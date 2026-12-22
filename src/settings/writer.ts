@@ -40,10 +40,6 @@ const SHARED_SETTING_PATHS = new Set<string>([
   "chrome_default",
 ]);
 
-export function isSharedSetting(path: string): boolean {
-  return SHARED_SETTING_PATHS.has(path);
-}
-
 function setJsonPath(root: JsonValue | null, segments: string[], value: JsonValue): JsonValue {
   const [head, ...tail] = segments;
   if (head === undefined) return value;
@@ -143,33 +139,18 @@ function writeBatch(
           entries.map(([path, value]) => ({ path, value })),
           target,
         );
-  if (shared) {
-    const targets = connectedHostIds();
-    const rollback = patchSettingsOptimistic(entries, targets.length > 0 ? targets : null);
-    if (targets.length > 1) {
-      void Promise.allSettled(targets.map((id) => send(id))).then((outcomes) => {
-        const failed = outcomes.filter((o): o is PromiseRejectedResult => o.status === "rejected");
-        if (failed.length === outcomes.length) {
-          rollback();
-          toast.error("That setting was not saved", { description: String(failed[0]?.reason) });
-        } else if (failed.length > 0) {
-          toast.warning("Saved on some devices", {
-            description: `${failed.length} ${failed.length === 1 ? "device" : "devices"} could not be reached right now and will catch up when reconnected.`,
-          });
-        }
-      });
-      return;
-    }
-    void send(hostId).catch((error: unknown) => {
+  const connected = shared ? connectedHostIds() : [];
+  const rollback = patchSettingsOptimistic(entries, connected.length > 0 ? connected : hostId && !shared ? [hostId] : null);
+  void Promise.allSettled(connected.length > 1 ? connected.map(send) : [send(hostId)]).then((outcomes) => {
+    const failed = outcomes.filter((outcome) => outcome.status === "rejected");
+    if (failed.length === outcomes.length) {
       rollback();
-      toast.error("That setting was not saved", { description: String(error) });
-    });
-    return;
-  }
-  const rollback = patchSettingsOptimistic(entries, hostId ? [hostId] : null);
-  void send(hostId).catch((error: unknown) => {
-    rollback();
-    toast.error("That setting was not saved", { description: String(error) });
+      toast.error("That setting was not saved", { description: String(failed[0]?.reason) });
+    } else if (failed.length > 0) {
+      toast.warning("Saved on some devices", {
+        description: `${failed.length} ${failed.length === 1 ? "device" : "devices"} could not be reached right now and will catch up when reconnected.`,
+      });
+    }
   });
 }
 
@@ -183,8 +164,8 @@ export function writeSettings(
   entries: ReadonlyArray<readonly [string, JsonValue]>,
   hostId?: string | null,
 ): void {
-  const shared = entries.filter(([path]) => isSharedSetting(path));
-  const local = entries.filter(([path]) => !isSharedSetting(path));
+  const shared = entries.filter(([path]) => SHARED_SETTING_PATHS.has(path));
+  const local = entries.filter(([path]) => !SHARED_SETTING_PATHS.has(path));
   writeBatch(shared, true, hostId);
   writeBatch(local, false, hostId);
 }

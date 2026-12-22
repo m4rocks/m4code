@@ -178,7 +178,7 @@ describe("SetupWizard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Install Codex" }));
     expect((await screen.findByTestId("setup-terminal-dialog")).textContent).toBe("codex:install");
     fireEvent.click(screen.getByRole("switch", { name: "Enable Codex" }));
-    await waitFor(() => expect(writeHarness).toHaveBeenCalledWith("codex", "enabled_harnesses", ["claude", "codex"], null));
+    await waitFor(() => expect(writeHarness).toHaveBeenCalledWith("codex", "enabled_harnesses", ["claude", "codex"]));
     fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
 
     // Step 3: Tools

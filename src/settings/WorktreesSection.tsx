@@ -3,21 +3,12 @@ import { FolderGit2, RefreshCw, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
-import { removalQuestion, type Question } from "@/composer/chips/worktree.logic";
+import { removalQuestion } from "@/composer/chips/worktree.logic";
+import { inspectRemoval, WorktreeQuestion, type Asking } from "@/composer/chips/WorktreeQuestion";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import type { StoredWorktree } from "@/protocol/StoredWorktree";
 import { api } from "@/runtime/api";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/ui/alert-dialog";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
 import { Spinner } from "@/ui/spinner";
@@ -36,11 +27,12 @@ export function WorktreesSection({ hostId }: { hostId?: string | null }) {
     queryFn: () => api.storedWorktrees(hostId),
     staleTime: 0,
   });
-  const [asking, setAsking] = useState<(Question & { act: () => void }) | null>(null);
+  const [asking, setAsking] = useState<Asking | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
-  const done = (promise: Promise<string>, failure: string) =>
-    promise
+  const remove = (row: StoredWorktree, removing: Promise<string>, failure: string) => {
+    setBusy(row.folder);
+    void removing
       .then((message) => toast.success(message))
       .catch((cause: unknown) => toast.error(failure, { description: messageOf(cause) }))
       .finally(() => {
@@ -48,6 +40,7 @@ export function WorktreesSection({ hostId }: { hostId?: string | null }) {
         void client.invalidateQueries({ queryKey: key });
         void client.invalidateQueries({ queryKey: ["worktrees", hostId ?? null] });
       });
+  };
 
   const askRemove = async (row: StoredWorktree) => {
     if (row.mainCheckout === null) {
@@ -57,34 +50,18 @@ export function WorktreesSection({ hostId }: { hostId?: string | null }) {
         body: "Git no longer lists this worktree, so m4code cannot say what is in it. The folder and everything in it will be deleted.",
         confirm: "Delete",
         danger: true,
-        act: () => {
-          setBusy(row.folder);
-          void done(api.deleteUnlistedWorktree(row.folder, hostId), `Could not delete ${row.name}`);
-        },
+        act: () => remove(row, api.deleteUnlistedWorktree(row.folder, hostId), `Could not delete ${row.name}`),
       });
       return;
     }
     setBusy(row.folder);
-    try {
-      const left = await api.inspectWorktree(row.folder, row.mainCheckout, hostId);
-      setBusy(null);
-      if (left.running) {
-        toast.error(`“${left.running.title}” is in ${row.name}`, {
-          description: "Switch it to another worktree, or stop it, first.",
-        });
-        return;
-      }
-      setAsking({
-        ...removalQuestion(left),
-        act: () => {
-          setBusy(row.folder);
-          void done(api.removeWorktree(row.folder, row.mainCheckout, left.files > 0, hostId), `Could not remove ${row.name}`);
-        },
-      });
-    } catch (cause) {
-      setBusy(null);
-      toast.error(`Could not look at ${row.name}`, { description: messageOf(cause) });
-    }
+    const left = await inspectRemoval(row.name, row.folder, row.mainCheckout, hostId);
+    setBusy(null);
+    if (left === null) return;
+    setAsking({
+      ...removalQuestion(left),
+      act: () => remove(row, api.removeWorktree(row.folder, row.mainCheckout, left.files > 0, hostId), `Could not remove ${row.name}`),
+    });
   };
 
   const rows = stored.data ?? [];
@@ -133,12 +110,7 @@ export function WorktreesSection({ hostId }: { hostId?: string | null }) {
               <>
                 {row.branch || row.sessions.length > 0 ? (
                   <span className="block truncate">
-                    {[
-                      row.branch,
-                      row.sessions.length > 0
-                        ? `${row.sessions.length} session${row.sessions.length === 1 ? "" : "s"}`
-                        : null,
-                    ]
+                    {[row.branch, row.sessions.length > 0 && `${row.sessions.length} session${row.sessions.length === 1 ? "" : "s"}`]
                       .filter(Boolean)
                       .join(" · ")}
                   </span>
@@ -165,34 +137,7 @@ export function WorktreesSection({ hostId }: { hostId?: string | null }) {
           />
         ))}
       </SettingsSection>
-      {asking !== null ? (
-        <AlertDialog
-          open
-          onOpenChange={(next) => {
-            if (!next) setAsking(null);
-          }}
-        >
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>{asking.title}</AlertDialogTitle>
-              <AlertDialogDescription>{asking.body}</AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction
-                variant={asking.danger ? "destructive" : undefined}
-                onClick={() => {
-                  const act = asking.act;
-                  setAsking(null);
-                  act();
-                }}
-              >
-                {asking.confirm}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      ) : null}
+      <WorktreeQuestion asking={asking} onClose={() => setAsking(null)} />
     </>
   );
 }

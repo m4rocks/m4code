@@ -159,7 +159,7 @@ function UsageDevicePicker({ devices, source }: { devices: EnvironmentState[]; s
   if (source === undefined || devices.length < 2) return null;
   return (
     <DeviceScopeSelect envs={devices} hostId={source.id} onPickHost={(usageHostId) => useAppStore.setState({ usageHostId })}
-      ariaLabel="Usage device" compact className="w-full" />
+      ariaLabel="Usage device" className="w-full" />
   );
 }
 

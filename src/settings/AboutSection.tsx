@@ -25,22 +25,20 @@ export function AboutSection() {
       {primary === null ? null : <AppUpdatesSection hostId={primary} />}
       <SettingsSection title="This host">
         <SettingRow label="Name" control={<span className="min-w-0 break-all text-sm">{host.hostName}</span>} />
-        {host.address ? (
-          <SettingRow label="Address" control={<span className="min-w-0 break-all font-mono text-xs">{host.address}</span>} />
-        ) : null}
-        <SettingRow
-          label="Version"
-          control={<span className="min-w-0 break-all font-mono text-xs">{host.version}</span>}
-        />
-        <SettingRow
-          label="Protocol"
-          control={<span className="font-mono text-xs">v{host.protocolVersion}</span>}
-        />
-        <SettingRow
-          label="Environment"
-          control={<span className="min-w-0 break-all font-mono text-xs">{host.environmentId}</span>}
-        />
-        <SettingRow label="Home" control={<span className="min-w-0 break-all font-mono text-xs">{welcome.home}</span>} />
+        {(
+          [
+            ["Address", host.address],
+            ["Version", host.version],
+            ["Protocol", `v${host.protocolVersion}`],
+            ["Environment", host.environmentId],
+            ["Home", welcome.home],
+          ] as const
+        ).map(([label, value]) =>
+          // A host with no address of its own leaves that row out.
+          label !== "Address" || value ? (
+            <SettingRow key={label} label={label} control={<span className="min-w-0 break-all font-mono text-xs">{value}</span>} />
+          ) : null,
+        )}
         <SettingRow
           label="Pairing"
           description="Whether this host lets another device pair with it."

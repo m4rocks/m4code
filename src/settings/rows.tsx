@@ -1,8 +1,10 @@
 import { Laptop, RefreshCw, RotateCcw } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 
 import { DeviceIcon } from "@/components/DeviceIcon";
 import { cn } from "@/lib/utils";
+import type { JsonValue } from "@/protocol/serde_json/JsonValue";
+import type { EnvironmentState } from "@/runtime/store";
 import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
 import {
@@ -12,6 +14,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/ui/select";
+import { Switch } from "@/ui/switch";
+
+import { settingFlag } from "./settings.logic";
+import { writeSetting } from "./writer";
 
 /**
  * The controls every settings page is built from, at the old app's density: a section under a small heading,
@@ -102,79 +108,166 @@ export function SettingRow({
   );
 }
 
-export interface Choice {
-  value: string;
-  label: string;
-}
-
-/** A picker for one setting; `value` is what the setting holds, `onPick` gets the chosen value back. */
-export function SettingSelect<T extends string = string>({
+/** A setting that is on or off. With a `fallback`, a revert button shows while the setting differs from it. */
+export function SwitchRow({
   label,
-  value,
-  choices,
-  onPick,
+  name,
+  checked,
+  fallback,
+  onChange,
   disabled,
-  className,
-}: {
-  label: string;
-  value: T;
-  choices: { value: T; label: string }[];
-  onPick: (value: T) => void;
+  beside,
+  ...row
+}: Omit<ComponentProps<typeof SettingRow>, "control" | "onReset"> & {
+  /** What the switch is called, when that is not the label. */
+  name?: string;
+  checked: boolean;
+  fallback?: boolean;
+  onChange: (next: boolean) => void;
   disabled?: boolean;
-  className?: string;
+  /** Another control, before the switch. */
+  beside?: ReactNode;
 }) {
   return (
-    <Select value={value} onValueChange={(next) => onPick(next as T)} disabled={disabled}>
-      <SelectTrigger size="sm" aria-label={label} className={cn("min-w-40 max-w-full bg-background hover:bg-row-hover max-sm:col-span-full max-sm:w-full", className)}>
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {choices.map((choice) => (
-          <SelectItem key={choice.value} value={choice.value}>
-            {choice.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+    <SettingRow
+      {...row}
+      label={label}
+      onReset={fallback !== undefined && checked !== fallback ? () => onChange(fallback) : undefined}
+      control={
+        <>
+          {beside}
+          <Switch
+            aria-label={name ?? (typeof label === "string" ? label : undefined)}
+            checked={checked}
+            disabled={disabled}
+            onCheckedChange={onChange}
+          />
+        </>
+      }
+    />
   );
 }
 
-/** A text field for a settings row. */
-export function SettingText({
+/** A switch over one on/off key of the host's settings, which is `fallback` until someone sets it. */
+export function FlagRow({ settings, path, hostId, fallback = true, ...row }: Omit<ComponentProps<typeof SwitchRow>, "checked" | "onChange"> & {
+  settings: JsonValue | null;
+  path: string;
+  /** The device a machine-local setting belongs to. */
+  hostId?: string | null;
+}) {
+  return (
+    <SwitchRow
+      {...row}
+      fallback={fallback}
+      checked={settingFlag(settings, path, fallback)}
+      onChange={(next) => writeSetting(path, next, hostId)}
+    />
+  );
+}
+
+/** A setting picked from a list; `onPick` gets the chosen value. With a `fallback`, it can be reverted to that. */
+export function SelectRow<T extends string>({
   label,
+  name = label,
+  description,
   value,
-  onCommit,
-  placeholder,
+  fallback,
+  choices,
+  onPick,
   className,
 }: {
   label: string;
-  value: string;
-  onCommit: (value: string) => void;
-  placeholder?: string;
+  /** What the picker is called, when that is not the label. */
+  name?: string;
+  description?: ReactNode;
+  value: T;
+  fallback?: T;
+  choices: { value: T; label: string }[];
+  onPick: (value: T) => void;
   className?: string;
+}) {
+  return (
+    <SettingRow
+      label={label}
+      description={description}
+      onReset={fallback !== undefined && value !== fallback ? () => onPick(fallback) : undefined}
+      control={
+        <Select value={value} onValueChange={(next) => onPick(next as T)}>
+          <SelectTrigger size="sm" aria-label={name} className={cn("min-w-40 max-w-full bg-background hover:bg-row-hover max-sm:col-span-full max-sm:w-full", className)}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {choices.map((choice) => (
+              <SelectItem key={choice.value} value={choice.value}>
+                {choice.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      }
+    />
+  );
+}
+
+/** An input that commits when it loses focus. `onCommit` answers with the text to keep showing, or null for `value`. */
+function DraftInput({ value, onCommit, ...props }: Omit<ComponentProps<typeof Input>, "value"> & {
+  value: string;
+  onCommit: (text: string) => string | null;
 }) {
   // A draft remembers the host value it was typed against: the host's answer replaces it, not an effect.
   const [draft, setDraft] = useState<{ base: string; text: string } | null>(null);
-  const shown = draft !== null && draft.base === value ? draft.text : value;
-
-  const commit = () => {
-    if (draft === null) return;
-    const next = draft.text.trim();
-    setDraft({ base: value, text: next });
-    if (next !== value) onCommit(next);
-  };
-
   return (
     <Input
-      aria-label={label}
-      className={cn("h-8 w-56 max-w-full font-mono text-[13px] max-sm:col-span-full max-sm:w-full", className)}
-      placeholder={placeholder}
-      value={shown}
+      {...props}
+      value={draft !== null && draft.base === value ? draft.text : value}
       onChange={(event) => setDraft({ base: value, text: event.target.value })}
-      onBlur={commit}
+      onBlur={() => {
+        if (draft === null) return;
+        const text = onCommit(draft.text);
+        setDraft(text === null ? null : { base: value, text });
+      }}
       onKeyDown={(event) => {
         if (event.key === "Enter") event.currentTarget.blur();
       }}
+    />
+  );
+}
+
+/** A text setting, which an empty field clears. */
+export function TextRow({
+  label,
+  name = label,
+  description,
+  value,
+  onCommit,
+  placeholder,
+}: {
+  label: string;
+  /** What the field is called, when that is not the label. */
+  name?: string;
+  description: ReactNode;
+  value: string;
+  onCommit: (value: string) => void;
+  placeholder: string;
+}) {
+  return (
+    <SettingRow
+      label={label}
+      description={description}
+      onReset={value !== "" ? () => onCommit("") : undefined}
+      control={
+        <DraftInput
+          aria-label={name}
+          className="h-8 w-56 max-w-full font-mono text-[13px] max-sm:col-span-full max-sm:w-full"
+          placeholder={placeholder}
+          value={value}
+          onCommit={(text) => {
+            const next = text.trim();
+            if (next !== value) onCommit(next);
+            return next;
+          }}
+        />
+      }
     />
   );
 }
@@ -193,71 +286,45 @@ export function SettingNumber({
   min: number;
   max: number;
   onCommit: (value: number) => void;
-  suffix?: string;
+  suffix: string;
 }) {
-  const [draft, setDraft] = useState<{ base: number; text: string } | null>(null);
-  const shown = draft !== null && draft.base === value ? draft.text : String(value);
-
-  const commit = () => {
-    if (draft === null) return;
-    const parsed = Number.parseInt(draft.text, 10);
-    setDraft(null);
-    if (Number.isNaN(parsed)) return;
-    const next = Math.min(Math.max(parsed, min), max);
-    if (next !== value) onCommit(next);
-  };
-
   return (
     <div className="flex items-center gap-1.5 max-sm:col-span-full">
-      <Input
+      <DraftInput
         aria-label={label}
         inputMode="numeric"
         className="h-8 w-16 text-center font-mono text-[13px]"
-        value={shown}
-        onChange={(event) => setDraft({ base: value, text: event.target.value })}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") event.currentTarget.blur();
+        value={String(value)}
+        onCommit={(text) => {
+          const next = Math.min(Math.max(Number.parseInt(text, 10), min), max);
+          if (!Number.isNaN(next) && next !== value) onCommit(next);
+          return null;
         }}
       />
-      {suffix === undefined ? null : <span className="text-[13px] text-subtle-foreground">{suffix}</span>}
+      <span className="text-[13px] text-subtle-foreground">{suffix}</span>
     </div>
   );
 }
 
-export interface SettingsEnv {
-  id: string;
-  name: string;
-  isLocal: boolean;
+/** The desktops a per-device page or section can be pointed at, and the one it is on. */
+export interface DeviceScope {
+  envs: EnvironmentState[];
+  hostId: string | null;
+  onPickHost: (id: string) => void;
 }
 
-/** Device selector for per-device settings pages and sections. */
+/** Device selector for per-device settings pages and sections, once there is more than one device. */
 export function DeviceScopeSelect({
   envs,
   hostId,
   onPickHost,
   ariaLabel = "Settings device scope",
-  compact = false,
-  className,
-}: {
-  envs: SettingsEnv[];
-  hostId: string;
-  onPickHost: (id: string) => void;
-  ariaLabel?: string;
-  compact?: boolean;
-  className?: string;
-}) {
+  className = "w-[152px]",
+}: DeviceScope & { ariaLabel?: string; className?: string }) {
+  if (envs.length < 2 || hostId === null) return null;
   return (
     <Select value={hostId} onValueChange={onPickHost}>
-      <SelectTrigger
-        size="sm"
-        aria-label={ariaLabel}
-        className={cn(
-          "bg-card",
-          compact ? "h-6 px-2 text-[12px]" : "h-8 text-[13px]",
-          className,
-        )}
-      >
+      <SelectTrigger size="sm" aria-label={ariaLabel} className={cn("h-6 bg-card px-2 text-[12px]", className)}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent align="end">
@@ -274,32 +341,17 @@ export function DeviceScopeSelect({
   );
 }
 
-/** Quiet indicator showing whether a page, section, or row syncs across devices or stays local. */
-export function ScopeBadge({
-  kind,
-  label,
-  title,
-  compact = false,
-  className,
-}: {
-  kind: "synced" | "local";
-  label: string;
-  title?: string;
-  compact?: boolean;
-  className?: string;
-}) {
-  const Icon = kind === "synced" ? RefreshCw : Laptop;
+/** Quiet indicator that a page, section or row syncs across `synced` devices, or stays on this one. */
+export function ScopeBadge({ synced, title, className }: { synced?: number; title?: string; className?: string }) {
+  const local = synced === undefined;
+  const Icon = local ? Laptop : RefreshCw;
   return (
     <span
-      title={title}
-      className={cn(
-        "inline-flex items-center gap-1.5 rounded-md bg-muted text-muted-foreground",
-        compact ? "h-6 px-2 text-[12px]" : "h-8 px-2.5 text-[13px]",
-        className,
-      )}
+      title={title ?? (local ? "These settings stay on this device and do not sync" : "These settings are the same on every connected device")}
+      className={cn("inline-flex h-6 items-center gap-1.5 rounded-md bg-muted px-2 text-[12px] text-muted-foreground", className)}
     >
-      <Icon aria-hidden className={cn("shrink-0 text-subtle-foreground", compact ? "size-3" : "size-3.5")} />
-      <span className="truncate">{label}</span>
+      <Icon aria-hidden className="size-3 shrink-0 text-subtle-foreground" />
+      <span className="truncate">{local ? "Local only" : `Synced to ${synced} devices`}</span>
     </span>
   );
 }

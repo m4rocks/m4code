@@ -1,4 +1,3 @@
-import type { GithubEntry } from "@/protocol/GithubEntry";
 import type { GithubItem } from "@/protocol/GithubItem";
 import type { GithubKind } from "@/protocol/GithubKind";
 import type { GithubState } from "@/protocol/GithubState";
@@ -26,37 +25,25 @@ export function initialQuery(kind: GithubKind): ListQuery {
 }
 
 export type QueryAction =
-  | { type: "kind"; kind: GithubKind }
   | { type: "state"; state: GithubState }
   | { type: "search"; text: string }
-  | { type: "filter"; field: ValueFilter; value: string }
-  | { type: "review"; value: ReviewFilter }
-  | { type: "checks"; value: ChecksFilter }
-  | { type: "sort"; value: SortFilter }
+  | { type: "filter"; field: ChipId; value: string }
   | { type: "clear" };
 
 export function listQuery(query: ListQuery, action: QueryAction): ListQuery {
   switch (action.type) {
-    case "kind":
-      return { ...query, kind: action.kind };
     case "state":
       return { ...query, state: action.state };
     case "search":
       return parseQuery(action.text, query);
     case "filter":
       return { ...query, [action.field]: action.value.trim() };
-    case "review":
-      return { ...query, review: action.value };
-    case "checks":
-      return { ...query, checks: action.value };
-    case "sort":
-      return { ...query, sort: action.value };
     case "clear":
       return { ...initialQuery(query.kind), state: query.state };
   }
 }
 
-export function tokens(text: string): string[] {
+function tokens(text: string): string[] {
   const out: string[] = [];
   let current = "";
   let quoted = false;
@@ -112,18 +99,20 @@ function extraTokens(query: ListQuery): string[] {
   ].filter(Boolean) as string[];
 }
 
+/** The value filters that are set, by field. */
+function qualifiersOf(query: ListQuery): [ValueFilter, string][] {
+  return QUALIFIERS.map((field): [ValueFilter, string] => [field, query[field].trim()]).filter(([, value]) => value !== "");
+}
+
 function filterTokens(query: ListQuery): string[] {
-  const out: string[] = [];
-  for (const field of QUALIFIERS) {
-    const value = query[field].trim();
-    if (value !== "") out.push(`${field}:${/\s/.test(value) ? `"${value}"` : value}`);
-  }
-  return [...out, ...extraTokens(query)];
+  return [
+    ...qualifiersOf(query).map(([field, value]) => `${field}:${/\s/.test(value) ? `"${value}"` : value}`),
+    ...extraTokens(query),
+  ];
 }
 
 export function formatQuery(query: ListQuery): string {
-  const free = query.search.trim();
-  return [`is:${query.state}`, ...filterTokens(query), ...(free ? [free] : [])].join(" ");
+  return [`is:${query.state}`, ...filterTokens(query), query.search.trim()].filter(Boolean).join(" ");
 }
 
 export function parseQuery(text: string, query: ListQuery): ListQuery {
@@ -136,8 +125,8 @@ export function parseQuery(text: string, query: ListQuery): ListQuery {
     const value = colon === -1 ? "" : token.slice(colon + 1).replace(/^"|"$/g, "");
     if (lower === "is:open" || lower === "is:closed" || lower === "is:merged") {
       next.state = lower.slice(3) as GithubState;
-    } else if (key === "author" || key === "label" || key === "assignee" || key === "milestone") {
-      next[key] = value;
+    } else if ((QUALIFIERS as readonly string[]).includes(key)) {
+      next[key as ValueFilter] = value;
     } else if ((key === "review" || key === "draft") && REVIEW_VALUES[lower] !== undefined) {
       next.review = REVIEW_VALUES[lower];
     } else if (key === "status" && CHECKS_VALUES[lower] !== undefined) {
@@ -152,24 +141,11 @@ export function parseQuery(text: string, query: ListQuery): ListQuery {
   return next;
 }
 
-export interface ItemsParams {
-  kind: GithubKind;
-  state: GithubState;
-  search?: string;
-  author?: string;
-  label?: string;
-  assignee?: string;
-  milestone?: string;
-}
+export type ItemsParams = { kind: GithubKind; state: GithubState; search?: string } & Partial<Record<ValueFilter, string>>;
 
 export function itemsParams(query: ListQuery): ItemsParams {
   const search = [query.search.trim(), ...extraTokens(query)].filter(Boolean).join(" ");
-  const qualifiers: Partial<Record<ValueFilter, string>> = {};
-  for (const field of QUALIFIERS) {
-    const value = query[field].trim();
-    if (value !== "") qualifiers[field] = value;
-  }
-  return { kind: query.kind, state: query.state, ...(search ? { search } : {}), ...qualifiers };
+  return { kind: query.kind, state: query.state, ...(search ? { search } : {}), ...Object.fromEntries(qualifiersOf(query)) };
 }
 
 export type ChipId = ValueFilter | "review" | "checks" | "sort";
@@ -221,14 +197,9 @@ export const CHECKS_CHOICES: { value: ChecksFilter; label: string }[] = [
 ];
 
 export function chipsOf(query: ListQuery): Chip[] {
-  const chips: Chip[] = [
-    ["author", "Author"],
-    ["label", "Label"],
-    ["assignee", "Assignee"],
-    ["milestone", "Milestone"],
-  ].map(([id, name]) => {
-    const val = query[id as ValueFilter];
-    return { id: id as ValueFilter, label: val === "" ? name : `${name}: ${val}`, active: val !== "" };
+  const chips: Chip[] = QUALIFIERS.map((id) => {
+    const name = id[0].toUpperCase() + id.slice(1);
+    return { id, label: query[id] === "" ? name : `${name}: ${query[id]}`, active: query[id] !== "" };
   });
   if (query.kind === "pulls") {
     chips.push(
@@ -297,17 +268,15 @@ export function stateStyle(item: Pick<GithubItem, "kind" | "state" | "draft" | "
   return { icon: "git-pull-request", tone: "open", pill: "Open" };
 }
 
-const PASS_CHECKS = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
-const FAIL_CHECKS = new Set(["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
+const PASS_CHECKS = ["SUCCESS", "NEUTRAL", "SKIPPED"];
+const FAIL_CHECKS = ["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"];
 
-export function checkTone(result: string | null | undefined): Tone {
-  const upper = (result ?? "").toUpperCase();
-  if (PASS_CHECKS.has(upper)) return "open";
-  if (FAIL_CHECKS.has(upper)) return "closed";
-  return "pending";
+export function checkTone(result: string): Tone {
+  const upper = result.toUpperCase();
+  return PASS_CHECKS.includes(upper) ? "open" : FAIL_CHECKS.includes(upper) ? "closed" : "pending";
 }
 
-export function reviewTag(review: string | null | undefined): { label: string; tone: Tone } | null {
+export function reviewTag(review: string | null): { label: string; tone: Tone } | null {
   if (review === "APPROVED") return { label: "Approved", tone: "open" };
   if (review === "CHANGES_REQUESTED") return { label: "Changes", tone: "closed" };
   return null;
@@ -318,17 +287,12 @@ const REVIEW_STATES: Record<string, { icon: StateIcon; tone: Tone; verb: string 
   CHANGES_REQUESTED: { icon: "circle-slash", tone: "closed", verb: "requested changes" },
   DISMISSED: { icon: "circle-dot", tone: "neutral", verb: "had a review dismissed" },
   PENDING: { icon: "circle-dot", tone: "pending", verb: "has a pending review" },
+  // Someone asked to review, who has not yet: only the reviewers list has these.
   REQUESTED: { icon: "circle-dot", tone: "pending", verb: "reviewed" },
 };
 
-export function reviewerStyle(state: string): { icon: StateIcon; tone: Tone } {
-  const entry = REVIEW_STATES[state.toUpperCase()];
-  return entry ? { icon: entry.icon, tone: entry.tone } : { icon: "circle-dot", tone: "neutral" };
-}
-
-export function reviewVerb(state: string): { icon: StateIcon; tone: Tone; verb: string } {
-  const key = state.toUpperCase();
-  return (key !== "REQUESTED" && REVIEW_STATES[key]) || { icon: "circle-dot", tone: "neutral", verb: "reviewed" };
+export function reviewStyle(state: string): { icon: StateIcon; tone: Tone; verb: string } {
+  return REVIEW_STATES[state.toUpperCase()] ?? { icon: "circle-dot", tone: "neutral", verb: "reviewed" };
 }
 
 const ASSOCIATIONS: Record<string, string> = {
@@ -354,22 +318,13 @@ const EMOJI: Record<string, string> = {
 };
 export const reactionEmoji = (content: string): string => EMOJI[content] ?? "?";
 
-export interface LabelStyle {
-  background: string;
-  border: string;
-  text: string;
-}
-
-export function labelStyle(color: string): LabelStyle {
+export function labelStyle(color: string): { background: string; border: string; text: string } {
   const clean = color.replace("#", "");
-  const [r, g, b] =
-    clean.length === 6
-      ? [parseInt(clean.slice(0, 2), 16), parseInt(clean.slice(2, 4), 16), parseInt(clean.slice(4, 6), 16)]
-      : [136, 136, 136];
+  const rgb = clean.length === 6 ? [0, 2, 4].map((at) => parseInt(clean.slice(at, at + 2), 16)).join(", ") : "136, 136, 136";
   return {
-    background: `rgba(${r}, ${g}, ${b}, 0.16)`,
-    border: `rgba(${r}, ${g}, ${b}, 0.5)`,
-    text: `color-mix(in srgb, rgb(${r}, ${g}, ${b}) 30%, var(--foreground))`,
+    background: `rgba(${rgb}, 0.16)`,
+    border: `rgba(${rgb}, 0.5)`,
+    text: `color-mix(in srgb, rgb(${rgb}) 30%, var(--foreground))`,
   };
 }
 
@@ -427,8 +382,4 @@ export function agentPrompt(item: Pick<GithubItem, "kind" | "number" | "title" |
     case "summarize":
       return `Summarize the discussion on GitHub ${head}. Read it with \`gh ${cli} view ${item.number} --comments\` and give me the state of play in a few lines.`;
   }
-}
-
-export function commitsOf(timeline: GithubEntry[]): { short: string; headline: string; author: string; created: number }[] {
-  return timeline.flatMap((entry) => (entry.type === "commit" ? [entry.commit] : []));
 }

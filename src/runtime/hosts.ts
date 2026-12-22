@@ -119,17 +119,6 @@ export function desktopLinkName(hostName: string): string {
   return `m4code Desktop (${hostName})`;
 }
 
-/**
- * The host a device stands for when it is one desktop's link to another rather than a client of its own: the token a
- * peer host calls back with (`Peer · <host>`, minted in `peers.rs`) or the other desktop's window
- * (`desktopLinkName`). Null for any other device.
- */
-export function linkedHostName(deviceName: string): string | null {
-  const name = deviceName.trim();
-  const match = /^Peer · (.+)$/.exec(name) ?? /^m4code Desktop \((.+)\)$/.exec(name);
-  return match ? match[1]!.trim() : null;
-}
-
 /** Whether this page may open a host's socket: an HTTPS page cannot open a plain one, except on loopback. */
 export function pageCanReach(wsUrl: string): boolean {
   if (typeof location === "undefined" || location.protocol !== "https:") return true;

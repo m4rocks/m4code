@@ -1,7 +1,7 @@
 import { modelCatalog, type DefaultOption, type PickerModel } from "@/components/ModelPicker";
 import { useAppStore } from "@/runtime/store";
 
-import { decodeModel, readSetting, storedModel } from "./settings.logic";
+import { modelSetting, readSetting } from "./settings.logic";
 import { writeSetting } from "./writer";
 
 /**
@@ -10,11 +10,11 @@ import { writeSetting } from "./writer";
  * clears it; without one the setting can only be set, and the button reads "Choose a model" until it is.
  * Pass `{ none: true }` to add a "None" option that disables the feature (persisted as `"none"`).
  */
-export function useModelSetting(path: string, fallback: string | null, options?: { none?: boolean }) {
+export function useModelSetting(path: string, fallback: string | null, { none = false } = {}) {
   const settings = useAppStore((state) => state.settings);
   const infos = useAppStore((state) => state.harnesses);
-  const isNone = options?.none === true && readSetting(settings, path) === "none";
-  const picked = isNone ? null : decodeModel(storedModel(settings, path));
+  const isNone = none && readSetting(settings, path) === "none";
+  const picked = modelSetting(settings, path);
   const info = picked ? infos.find((candidate) => candidate.harness === picked.harness) : undefined;
   const topOptions: DefaultOption[] = [];
   if (fallback !== null) {
@@ -24,7 +24,7 @@ export function useModelSetting(path: string, fallback: string | null, options?:
       onPick: () => writeSetting(path, null),
     });
   }
-  if (options?.none) {
+  if (none) {
     topOptions.push({
       label: "None",
       selected: isNone,
@@ -44,5 +44,5 @@ export function useModelSetting(path: string, fallback: string | null, options?:
     onPickModel: (choice) => writeSetting(path, { harness: choice.harness, id: choice.id }),
     thinking: null,
   };
-  return { picked, isNone, picker, reset: picked !== null || isNone ? () => writeSetting(path, null) : undefined };
+  return { picked, picker, reset: picked !== null || isNone ? () => writeSetting(path, null) : undefined };
 }

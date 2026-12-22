@@ -22,8 +22,9 @@ import {
   type LucideIcon,
   SquareTerminal,
 } from "lucide-react";
-import { useMemo, useState, type ComponentProps } from "react";
+import { useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import { toast } from "sonner";
+import { useShallow } from "zustand/react/shallow";
 
 import { continueFreshThread } from "@/chat/actions";
 import { useFind } from "@/chat/find/useFind";
@@ -38,11 +39,13 @@ import { harnessColorClass } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import type { AttachedGithub } from "@/protocol/AttachedGithub";
 import type { Harness } from "@/protocol/Harness";
+import type { ThreadState } from "@/protocol/ThreadState";
+import type { ThreadStatus } from "@/protocol/ThreadStatus";
 import { api, callForSession } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
 import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
-import { compactThresholdK, decodeModel, settingFlag, storedModel } from "@/settings/settings.logic";
+import { compactThresholdK, modelSetting, settingFlag } from "@/settings/settings.logic";
 import { APP_SHORTCUTS, formatShortcut } from "@/shell/commands/keybindings";
 import { useShellLayout } from "@/shell/layout";
 import { toggleTerminal, useTerminalOpen } from "@/terminal/tabs.logic";
@@ -69,36 +72,31 @@ async function attempt(work: () => Promise<unknown>, failure: string): Promise<v
   }
 }
 
-function useTargetFolder(): {
+interface TargetFolder {
   cwd: string | null;
   hostId: string | null;
-  threadStatus: Parameters<typeof useGitStatus>[1];
-} {
+  threadStatus: ThreadStatus | null;
+}
+
+/** The open session's folder, or the one a new session would start in. */
+function useTargetFolder(): TargetFolder {
   const threadId = useSelection((s) => s.threadId);
-  const thread = useAppStore((s) => (threadId === null ? undefined : s.threads[threadId]));
-  const threadHosts = useAppStore((s) => s.threadHosts);
-  const environments = useAppStore((s) => s.environments);
-  const primaryHostId = useAppStore((s) => s.primaryHostId);
-  const projects = useAppStore((s) => s.projects);
-  const threads = useAppStore((s) => s.threads);
   const targetId = useNewSessionTarget((s) => s.projectId);
   const targetHostId = useNewSessionTarget((s) => s.hostId);
-  if (thread) {
-    return {
-      cwd: thread.cwd,
-      hostId: threadHosts[thread.id] ?? primaryHostId,
-      threadStatus: thread.status,
-    };
-  }
-  const resolved = resolveNewSessionTarget({
-    environments,
-    primaryHostId,
-    allProjects: projects,
-    allThreads: threads,
-    preferredHostId: targetHostId,
-    preferredProjectId: targetId,
-  });
-  return { cwd: resolved.cwd, hostId: resolved.hostId, threadStatus: null };
+  // Every event any session sends changes the store; only an answer that differs draws the panel again.
+  return useAppStore(useShallow((s) => {
+    const thread = threadId === null ? undefined : s.threads[threadId];
+    if (thread) return { cwd: thread.cwd, hostId: s.threadHosts[thread.id] ?? s.primaryHostId, threadStatus: thread.status };
+    const { cwd, hostId } = resolveNewSessionTarget({
+      environments: s.environments,
+      primaryHostId: s.primaryHostId,
+      allProjects: s.projects,
+      allThreads: s.threads,
+      preferredHostId: targetHostId,
+      preferredProjectId: targetId,
+    });
+    return { cwd, hostId, threadStatus: null };
+  }));
 }
 
 /** One of the tools: an icon over a short word, with the full name and its shortcut on hover. */
@@ -194,7 +192,7 @@ function Tools({ cwd, hostId }: { cwd: string | null; hostId: string | null }) {
 const SHOWN_FILES = 6;
 
 /** The project's working tree: what is not committed yet, and what to do with it. */
-function Changes({ cwd, hostId, threadStatus }: ReturnType<typeof useTargetFolder> & { cwd: string }) {
+function Changes({ cwd, hostId, threadStatus }: TargetFolder & { cwd: string }) {
   const git = useGitStatus(cwd, threadStatus, hostId);
   const [busy, setBusy] = useState<GitOp | null>(null);
   const threadId = useSelection((s) => s.threadId);
@@ -209,21 +207,16 @@ function Changes({ cwd, hostId, threadStatus }: ReturnType<typeof useTargetFolde
   const behind = git.status?.behind ?? 0;
   // A branch with no upstream can still hold commits origin has never seen (`ahead` only counts against an
   // upstream), and the host publishes the branch on push, so it is not "nothing to push".
-  const unpublished = isRepo && git.status?.branch != null && git.status?.upstream == null;
+  const unpublished = git.status?.branch != null && git.status.upstream === null;
   const nothing = isRepo && !dirty && !unpublished && ahead === 0;
   if (git.error !== null) return null;
   if (git.loading) return <LoadingRows label="Reading changes…" />;
 
   const run = async (op: GitOp, work: () => Promise<string>, failure: string) => {
     setBusy(op);
-    try {
-      toast.success(await work());
-    } catch (cause) {
-      toast.error(failure, { description: messageOf(cause) });
-    } finally {
-      setBusy(null);
-      git.reload();
-    }
+    await attempt(async () => toast.success(await work()), failure);
+    setBusy(null);
+    git.reload();
   };
   const review = () => useEditor.getState().open({ kind: "diff", cwd, hostId, threadId });
   // Another session, or the user, may be changing the same folder: this session's commit takes only its own files.
@@ -258,16 +251,16 @@ function Changes({ cwd, hostId, threadStatus }: ReturnType<typeof useTargetFolde
     );
   }
   const branch = git.status?.branch ?? null;
-  const proposable = isRepo && !dirty && !unpublished && ahead === 0 && branch !== null && !["main", "master", "trunk", "develop"].includes(branch);
+  const proposable = nothing && branch !== null && !["main", "master", "trunk", "develop"].includes(branch);
 
   return (
     <Panel>
       <PanelLabel>
         <span>{own.length > 0 ? "Changed in this session" : "Changes"}</span>
-        {git.status?.branch != null && (
+        {branch !== null && (
           <span className="flex min-w-0 items-center gap-1">
             <GitBranch aria-hidden className="size-[11px] shrink-0" />
-            <span className="truncate">{git.status.branch}</span>
+            <span className="truncate">{branch}</span>
           </span>
         )}
       </PanelLabel>
@@ -359,6 +352,19 @@ function SubagentRow({ item, active }: { item: SubagentItem; active: boolean }) 
   );
 }
 
+/** A section that lists things, with how many in its heading. */
+function CountedPanel({ label, count, children }: { label: string; count: number; children: ReactNode }) {
+  return (
+    <Panel>
+      <PanelLabel>
+        <span>{label}</span>
+        <span className="tabular-nums">{count}</span>
+      </PanelLabel>
+      {children}
+    </Panel>
+  );
+}
+
 function SubagentsCard() {
   const threadId = useSelection((s) => s.threadId);
   const threads = useAppStore((s) => s.threads);
@@ -367,23 +373,17 @@ function SubagentsCard() {
   const [doneOpen, setDoneOpen] = useState(false);
   const items = useMemo(() => subagentsForThread(threadId, threads, details), [threadId, threads, details]);
   if (items.length === 0) return null;
-
   const active = items.filter((item) => isSubagentActive(item.phase));
   const done = items.filter((item) => !isSubagentActive(item.phase));
-  const isActive = (item: SubagentItem) =>
-    split?.kind === "subagent" && split.threadId === item.threadId && (split.toolCallId ?? null) === item.toolCallId;
+  const rows = (list: SubagentItem[]) =>
+    list.map((item) => (
+      <SubagentRow key={item.key} item={item}
+        active={split?.kind === "subagent" && split.threadId === item.threadId && (split.toolCallId ?? null) === item.toolCallId} />
+    ));
 
   return (
-    <Panel>
-      <PanelLabel>
-        <span>Subagents</span>
-        <span className="tabular-nums">{items.length}</span>
-      </PanelLabel>
-      {active.length > 0 && (
-        <PanelRows>
-          {active.map((item) => <SubagentRow key={item.key} item={item} active={isActive(item)} />)}
-        </PanelRows>
-      )}
+    <CountedPanel label="Subagents" count={items.length}>
+      {active.length > 0 && <PanelRows>{rows(active)}</PanelRows>}
       {done.length > 0 && (
         <Collapsible open={doneOpen} onOpenChange={setDoneOpen}>
           <CollapsibleTrigger className="flex h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-[12.5px] font-medium text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent">
@@ -395,14 +395,52 @@ function SubagentsCard() {
             />
           </CollapsibleTrigger>
           <CollapsibleContent>
-            <PanelRows className="mt-0.5">
-              {done.map((item) => <SubagentRow key={item.key} item={item} active={isActive(item)} />)}
-            </PanelRows>
+            <PanelRows className="mt-0.5">{rows(done)}</PanelRows>
           </CollapsibleContent>
         </Collapsible>
       )}
-    </Panel>
+    </CountedPanel>
   );
+}
+
+/** Something attached to the session: a press opens it, and the cross at its end takes it off. */
+function AttachedRow({ title, onOpen, removeLabel, onRemove, children }: {
+  title: string;
+  onOpen: () => void;
+  removeLabel: string;
+  onRemove: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <div className="group flex min-w-0 items-center gap-1 rounded-md transition-colors hover:bg-accent">
+      <button
+        type="button"
+        onClick={onOpen}
+        title={title}
+        className="flex min-h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-1 pl-2.5 text-left text-[13.5px] leading-[1.35] outline-none focus-visible:bg-accent"
+      >
+        {children}
+      </button>
+      <button
+        type="button"
+        aria-label={removeLabel}
+        title={removeLabel}
+        onClick={onRemove}
+        className="mr-1 grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-subtle-foreground opacity-0 transition-opacity pointer-coarse:opacity-100 hover:bg-secondary hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+      >
+        <X aria-hidden className="size-[12.5px]" />
+      </button>
+    </div>
+  );
+}
+
+/** Takes something off the session at once, and puts it back if the host refuses. */
+function takeOff(threadId: string, change: (state: ThreadState) => Partial<ThreadState>, work: Promise<unknown>, failure: string) {
+  const rollback = patchThreadStateOptimistic(threadId, (state) => ({ ...state, ...change(state) }));
+  void work.catch((cause: unknown) => {
+    rollback?.();
+    toast.error(failure, { description: messageOf(cause) });
+  });
 }
 
 function GithubItemIcon({ item }: { item: AttachedGithub }) {
@@ -417,141 +455,100 @@ function GithubItemIcon({ item }: { item: AttachedGithub }) {
   return <Icon aria-hidden className={cn("size-[14px] shrink-0", tone)} />;
 }
 
-function AttachedGithubCard() {
+function AttachedGithubCard({ cwd }: { cwd: string | null }) {
   const threadId = useSelection((s) => s.threadId);
-  const { cwd } = useTargetFolder();
   const attached = useAppStore((s) => (threadId === null ? undefined : s.details[threadId]?.state?.attachedGithub));
   if (threadId === null || !attached?.length) return null;
 
-  const openItem = (item: AttachedGithub) => {
-    useShellLayout.getState().openSplit({ kind: "github", cwd, repo: item.repo, item: { pull: item.pull, number: item.number } });
-  };
-
-  const detach = (item: AttachedGithub) => {
-    const rollback = patchThreadStateOptimistic(threadId, (cur) => ({
-      ...cur,
-      attachedGithub: (cur.attachedGithub ?? []).filter(
-        (c) => !((c.repo ?? "").toLowerCase() === (item.repo ?? "").toLowerCase() && c.pull === item.pull && c.number === item.number),
-      ),
-    }));
-    void api.detachGithub(threadId, item).catch((cause: unknown) => {
-      rollback?.();
-      toast.error("Could not detach GitHub item", { description: messageOf(cause) });
-    });
-  };
+  const keyOf = (item: AttachedGithub) => `${(item.repo ?? "").toLowerCase()}:${item.pull ? "pr" : "issue"}:${item.number}`;
+  const detach = (item: AttachedGithub) =>
+    takeOff(
+      threadId,
+      (state) => ({ attachedGithub: (state.attachedGithub ?? []).filter((other) => keyOf(other) !== keyOf(item)) }),
+      api.detachGithub(threadId, item),
+      "Could not detach GitHub item",
+    );
 
   return (
-    <Panel>
-      <PanelLabel>
-        <span>GitHub</span>
-        <span className="tabular-nums">{attached.length}</span>
-      </PanelLabel>
+    <CountedPanel label="GitHub" count={attached.length}>
       <PanelRows>
         {attached.map((item) => {
           const refLabel = `${item.repo ?? ""}#${item.number}`;
           const suffix = item.state === "closed" ? " (closed)" : item.state === "merged" ? " (merged)" : "";
           return (
-            <div key={`${item.repo ?? ""}:${item.pull ? "pr" : "issue"}:${item.number}`} className="group flex min-w-0 items-center gap-1 rounded-md transition-colors hover:bg-accent">
-              <button
-                type="button"
-                onClick={() => openItem(item)}
-                title={item.title ? `${refLabel} ${item.title}${suffix}` : refLabel}
-                className="flex min-h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-1 pl-2.5 text-left text-[13.5px] leading-[1.35] outline-none focus-visible:bg-accent"
-              >
-                <GithubItemIcon item={item} />
-                <span className="min-w-0 flex-1 truncate">
-                  <span className="font-medium text-muted-foreground">{refLabel}</span>
-                  {item.title ? (
-                    <span className="ml-1.5 text-foreground">
-                      {item.title}
-                      {suffix && <span className="text-subtle-foreground">{suffix}</span>}
-                    </span>
-                  ) : (
-                    <span className="ml-1.5 text-subtle-foreground">Loading…</span>
-                  )}
-                </span>
-              </button>
-              <button
-                type="button"
-                aria-label={`Detach ${refLabel}`}
-                title={`Detach ${refLabel}`}
-                onClick={() => detach(item)}
-                className="mr-1 grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-subtle-foreground opacity-0 transition-opacity pointer-coarse:opacity-100 hover:bg-secondary hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
-              >
-                <X aria-hidden className="size-[12.5px]" />
-              </button>
-            </div>
+            <AttachedRow
+              key={keyOf(item)}
+              title={item.title ? `${refLabel} ${item.title}${suffix}` : refLabel}
+              onOpen={() =>
+                useShellLayout.getState().openSplit({ kind: "github", cwd, repo: item.repo, item: { pull: item.pull, number: item.number } })
+              }
+              removeLabel={`Detach ${refLabel}`}
+              onRemove={() => detach(item)}
+            >
+              <GithubItemIcon item={item} />
+              <span className="min-w-0 flex-1 truncate">
+                <span className="font-medium text-muted-foreground">{refLabel}</span>
+                {item.title ? (
+                  <span className="ml-1.5 text-foreground">
+                    {item.title}
+                    {suffix && <span className="text-subtle-foreground">{suffix}</span>}
+                  </span>
+                ) : (
+                  <span className="ml-1.5 text-subtle-foreground">Loading…</span>
+                )}
+              </span>
+            </AttachedRow>
           );
         })}
       </PanelRows>
-    </Panel>
+    </CountedPanel>
   );
 }
 
 function LinkedSessionsCard() {
   const threadId = useSelection((s) => s.threadId);
-  const threads = useAppStore((s) => s.threads);
-  const linkedIds = useAppStore((s) => (threadId === null ? undefined : s.details[threadId]?.state?.linkedSessions));
-  const items = useMemo(
-    () => (linkedIds ?? []).flatMap((id) => {
-      const target = threads[id];
-      return target ? [target] : [];
-    }),
-    [linkedIds, threads],
-  );
+  const items = useAppStore(useShallow((s) => {
+    const linked = threadId === null ? undefined : s.details[threadId]?.state?.linkedSessions;
+    return (linked ?? []).flatMap((id) => s.threads[id] ?? []);
+  }));
   if (threadId === null || items.length === 0) return null;
 
-  const unlink = (targetId: string) => {
-    const rollback = patchThreadStateOptimistic(threadId, (cur) => ({
-      ...cur,
-      linkedSessions: (cur.linkedSessions ?? []).filter((id) => id !== targetId),
-    }));
-    void api.unlinkSession(threadId, targetId).catch((cause: unknown) => {
-      rollback?.();
-      toast.error("Could not unlink session", { description: messageOf(cause) });
-    });
-  };
+  const unlink = (targetId: string) =>
+    takeOff(
+      threadId,
+      (state) => ({ linkedSessions: (state.linkedSessions ?? []).filter((id) => id !== targetId) }),
+      api.unlinkSession(threadId, targetId),
+      "Could not unlink session",
+    );
 
   return (
-    <Panel>
-      <PanelLabel>
-        <span>Linked</span>
-        <span className="tabular-nums">{items.length}</span>
-      </PanelLabel>
+    <CountedPanel label="Linked" count={items.length}>
       <PanelRows>
         {items.map((item) => (
-          <div key={item.id} className="group flex min-w-0 items-center gap-1 rounded-md transition-colors hover:bg-accent">
-            <button
-              type="button"
-              onClick={() => useSelection.getState().select(item.id)}
-              title={item.title}
-              className="flex min-h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-1 pl-2.5 text-left text-[13.5px] leading-[1.35] outline-none focus-visible:bg-accent"
-            >
-              <HarnessLogo harness={item.harness} size={14} className={cn("shrink-0", harnessColorClass(item.harness))} />
-              <span className="min-w-0 flex-1 truncate text-foreground">
-                {item.title}
-                {item.closedAt !== null && <span className="ml-1 text-subtle-foreground">(closed)</span>}
-              </span>
-            </button>
-            <button
-              type="button"
-              aria-label={`Unlink ${item.title}`}
-              title={`Unlink ${item.title}`}
-              onClick={() => unlink(item.id)}
-              className="mr-1 grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-subtle-foreground opacity-0 transition-opacity pointer-coarse:opacity-100 hover:bg-secondary hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
-            >
-              <X aria-hidden className="size-[12.5px]" />
-            </button>
-          </div>
+          <AttachedRow
+            key={item.id}
+            title={item.title}
+            onOpen={() => useSelection.getState().select(item.id)}
+            removeLabel={`Unlink ${item.title}`}
+            onRemove={() => unlink(item.id)}
+          >
+            <HarnessLogo harness={item.harness} size={14} className={cn("shrink-0", harnessColorClass(item.harness))} />
+            <span className="min-w-0 flex-1 truncate text-foreground">
+              {item.title}
+              {item.closedAt !== null && <span className="ml-1 text-subtle-foreground">(closed)</span>}
+            </span>
+          </AttachedRow>
         ))}
       </PanelRows>
-    </Panel>
+    </CountedPanel>
   );
 }
 
-export function contextCaption(used: number, size: number): string {
+function contextCaption(used: number, size: number): string {
   return `${Math.trunc(used / 1000)}k of ${Math.trunc(size / 1000)}k tokens`;
 }
+
+type AdvisorModel = { harness: Harness; id: string };
 
 /** The model picker for the session's advisor: its own choice, else the Settings default, else Automatic. */
 function useAdvisorPicker(threadId: string | null): PickerModel | null {
@@ -562,30 +559,28 @@ function useAdvisorPicker(threadId: string | null): PickerModel | null {
   const session = useQuery({
     queryKey: key,
     enabled: threadId !== null,
-    queryFn: () => callForSession<{ advisor: { harness: Harness; id: string } | null }>("intelligence.session", { id: threadId }),
+    queryFn: () => callForSession<{ advisor: AdvisorModel | null }>("intelligence.session", { id: threadId }),
   });
   if (threadId === null) return null;
 
-  const nameOf = (model: { harness: Harness; id: string } | null) =>
-    model === null
-      ? null
-      : (infos.find((info) => info.harness === model.harness)?.models.find((m) => m.id === model.id)?.name ?? model.id);
+  const nameOf = (model: AdvisorModel) =>
+    infos.find((info) => info.harness === model.harness)?.models.find((m) => m.id === model.id)?.name ?? model.id;
   const own = session.data?.advisor ?? null;
-  const inherited = decodeModel(storedModel(settings, "advisor_model"));
+  const inherited = modelSetting(settings, "advisor_model");
   const chosen = own ?? inherited;
-  const save = (model: { harness: Harness; id: string } | null) => {
+  const save = (model: AdvisorModel | null) => {
     queryClient.setQueryData(key, { ...session.data, advisor: model });
     void callForSession("intelligence.advisor", { id: threadId, model }).catch((cause: unknown) => {
       toast.error("Could not set the advisor model", { description: messageOf(cause) });
       void queryClient.invalidateQueries({ queryKey: key });
     });
   };
-  const isInherited = (choice: { harness: Harness; id: string }) =>
+  const isInherited = (choice: AdvisorModel) =>
     inherited !== null && choice.harness === inherited.harness && choice.id === inherited.id;
   return {
     models: modelCatalog(infos),
     selected: { harness: chosen?.harness ?? null, model: chosen?.id ?? null },
-    modelName: nameOf(chosen) ?? "Automatic",
+    modelName: chosen === null ? "Automatic" : nameOf(chosen),
     effortName: null,
     // Only a session choice the Settings default cannot explain needs a way back; the checked model says the rest.
     defaultOption:
@@ -593,7 +588,7 @@ function useAdvisorPicker(threadId: string | null): PickerModel | null {
         ? null
         : {
             label: inherited === null ? "Automatic" : "Settings default",
-            model: inherited === null ? null : { harness: inherited.harness, name: nameOf(inherited) ?? inherited.id },
+            model: inherited === null ? null : { harness: inherited.harness, name: nameOf(inherited) },
             selected: false,
             onPick: () => save(null),
           },
@@ -660,7 +655,7 @@ export function ContextPanelBody() {
       {cwd !== null && <Changes key={`${target.hostId}:${cwd}`} {...target} cwd={cwd} />}
       <SubagentsCard />
       <LinkedSessionsCard />
-      <AttachedGithubCard />
+      <AttachedGithubCard cwd={cwd} />
       <Status />
     </div>
   );
