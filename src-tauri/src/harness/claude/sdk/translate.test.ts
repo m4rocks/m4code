@@ -21,7 +21,8 @@ import {
 describe("claude-sdk translation helpers", () => {
   it("spells out what an always-allow would allow, and says no more than it knows", () => {
     const rule = { type: "addRules", behavior: "allow", rules: [{ toolName: "Bash", ruleContent: "git push:*" }] } as const;
-    expect(alwaysAllowName([{ ...rule, rules: [...rule.rules], destination: "localSettings" }])).toBe("Always allow Bash(git push:*) in this project");
+    expect(alwaysAllowName([{ ...rule, rules: [...rule.rules], destination: "localSettings" }])).toBe("Always allow commands starting with git push in this project");
+    expect(alwaysAllowName([{ ...rule, rules: [{ toolName: "Bash", ruleContent: "npm test" }], destination: "session" }])).toBe("Always allow Bash(npm test) for this session");
     expect(alwaysAllowName([{ ...rule, rules: [{ toolName: "WebFetch" }], destination: "userSettings" }])).toBe("Always allow WebFetch in every project");
     expect(alwaysAllowName([
       { type: "setMode", mode: "acceptEdits", destination: "session" },

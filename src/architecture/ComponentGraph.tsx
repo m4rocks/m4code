@@ -27,8 +27,8 @@ import { cn } from "@/lib/utils";
 import type { Level, LevelLink, LevelNode } from "./components";
 
 // Large type on small boxes: a whole project has to fit the pane, so the graph is mostly read zoomed out.
-const WIDTH = 200;
-const HEIGHT = 108;
+const WIDTH = 212;
+const HEIGHT = 112;
 
 interface BoxData extends Record<string, unknown> {
   node: LevelNode;
@@ -69,11 +69,11 @@ function Box({ data }: NodeProps<BoxNode>) {
       <Handle type="target" position={across ? Position.Left : Position.Top} className="!size-1.5 !border-0 !bg-transparent" />
       <Handle type="source" position={across ? Position.Right : Position.Bottom} className="!size-1.5 !border-0 !bg-transparent" />
       <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-[16px] font-semibold tracking-tight">{node.name}</span>
+        <span className="min-w-0 flex-1 truncate text-[17px] font-semibold tracking-tight">{node.name}</span>
         {files !== null && <span className="shrink-0 text-[12.5px] tabular-nums text-muted-foreground">{files} {files === 1 ? "file" : "files"}</span>}
         {opens && <span aria-hidden className="shrink-0 text-[13px] text-info">▸</span>}
       </div>
-      <span className="line-clamp-3 text-[14px] leading-snug text-muted-foreground">
+      <span className="line-clamp-3 text-[15px] leading-snug text-muted-foreground">
         {node.ghost ? "Outside · click to go there" : node.purpose}
       </span>
     </div>
@@ -240,7 +240,7 @@ export function ComponentGraph({ level, files, opens, selected, onOpen, onInspec
         source: link.from,
         target: link.to,
         data: { ...(routes.get(key) ?? { points: [], at: null }), count: link.imports.length, active, faded, onPick: () => onInspect(link) },
-        markerEnd: { type: MarkerType.ArrowClosed, color, width: 16, height: 16 },
+        markerEnd: { type: MarkerType.ArrowClosed, color, width: 10, height: 10 },
         style: { stroke: color, strokeWidth: 1 + 2.5 * Math.log1p(link.imports.length) / Math.log1p(most), strokeOpacity: active || touches ? 1 : faded ? 0.1 : 0.4 },
       };
     });

@@ -18,6 +18,7 @@ import {
   Search,
   X,
   type LucideIcon,
+  SquareTerminal,
 } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -38,7 +39,9 @@ import { useSelection } from "@/runtime/selection";
 import { patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
 import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
 import { compactThresholdK, decodeModel, settingFlag, storedModel } from "@/settings/settings.logic";
+import { APP_SHORTCUTS, formatShortcut } from "@/shell/commands/keybindings";
 import { useShellLayout } from "@/shell/layout";
+import { toggleTerminal, useTerminalOpen } from "@/terminal/tabs.logic";
 import { isSubagentActive, subagentsForThread, type SubagentItem } from "@/subagent/subagent.logic";
 import { Button } from "@/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
@@ -173,6 +176,7 @@ function Actions() {
   const { cwd, hostId, threadStatus } = useTargetFolder();
   const git = useGitStatus(cwd, threadStatus, hostId);
   const threadId = useSelection((s) => s.threadId);
+  const terminalOpen = useTerminalOpen();
   const split = useShellLayout((s) => s.split);
   const [busy, setBusy] = useState<GitOp | null>(null);
   const [continuing, setContinuing] = useState(false);
@@ -226,9 +230,17 @@ function Actions() {
             <ActionRow
               icon={FileCode}
               label="Editor mode"
+              detail={formatShortcut(APP_SHORTCUTS.editor)}
               active={split?.kind === "editor"}
               disabled={cwd === null}
               onClick={() => useShellLayout.getState().toggleSplit({ kind: "editor" })}
+            />
+            <ActionRow
+              icon={SquareTerminal}
+              label="Terminal"
+              detail={formatShortcut(APP_SHORTCUTS.terminal)}
+              active={terminalOpen}
+              onClick={toggleTerminal}
             />
             <ActionRow
               icon={FolderOpen}
@@ -285,7 +297,7 @@ function Actions() {
             disabled={cwd === null}
             onClick={() => useShellLayout.getState().toggleSplit({ kind: "architecture" })}
           />
-          <ActionRow icon={Search} label="Find in session" onClick={() => useFind.getState().openFind()} />
+          <ActionRow icon={Search} label="Find in session" detail={narrow ? null : formatShortcut(APP_SHORTCUTS.find)} onClick={() => useFind.getState().openFind()} />
           <ActionRow
             icon={CornerDownRight}
             label={continuing ? "Continuing in fresh session…" : "Continue in fresh session"}
@@ -605,7 +617,7 @@ function Status() {
         <div className="flex items-baseline justify-between gap-2">
           <span className="text-[12px] font-medium text-subtle-foreground">Context</span>
           {mark !== null && (
-            <span className="shrink-0 text-[11px] text-subtle-foreground tabular-nums">compacts at {threshold}k</span>
+            <span className="shrink-0 text-[12px] text-subtle-foreground tabular-nums">compacts at {threshold}k</span>
           )}
         </div>
         {context === null ? <p className="text-[12px] text-muted-foreground">{caption}</p> : <MeterBar

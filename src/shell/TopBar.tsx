@@ -1,4 +1,4 @@
-import { ArrowLeft, GalleryVerticalEnd, Minus, PanelBottom, PanelLeft, Square, X } from "lucide-react";
+import { ArrowLeft, Minus, PanelLeft, PanelRight, Square, SquareTerminal, X } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
@@ -47,7 +47,7 @@ function IconButton({
       title={label}
       disabled={disabled}
       onClick={onClick}
-      className={cn("no-drag relative size-7 text-muted-foreground hover:text-foreground", active && "text-foreground")}
+      className={cn("no-drag relative size-7 text-muted-foreground hover:text-foreground", active && "bg-row-active text-foreground")}
     >
       {children}
     </Button>
@@ -145,10 +145,10 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight, onCloseOverlay }: TopB
               active={!narrow && rightOpen && split === null}
               onClick={onOpenRight}
             >
-              <GalleryVerticalEnd className="size-[17px]" />
+              <PanelRight className="size-[17px]" />
             </IconButton>
-            <IconButton label="Toggle shell" active={terminalOpen} onClick={toggleTerminal}>
-              <PanelBottom className="size-[17px]" />
+            <IconButton label="Toggle terminal" active={terminalOpen} onClick={toggleTerminal}>
+              <SquareTerminal className="size-[17px]" />
             </IconButton>
           </>
         )}

@@ -61,6 +61,7 @@ function RowAction({
   action,
   label,
   aria,
+  title,
   icon: Icon,
   onAction,
   disabled,
@@ -68,12 +69,14 @@ function RowAction({
   action: HarnessTerminalAction;
   label: string;
   aria: string;
+  /** The command it runs, on hover. */
+  title?: string;
   icon: typeof Download;
   onAction: (action: HarnessTerminalAction) => void;
   disabled?: boolean;
 }) {
   return (
-    <Button variant="outline" size="xs" aria-label={aria} disabled={disabled} onClick={() => onAction(action)} className="gap-1">
+    <Button variant="outline" size="xs" aria-label={aria} title={title} disabled={disabled} onClick={() => onAction(action)} className="gap-1">
       <Icon aria-hidden className="size-3" />
       {label}
     </Button>
@@ -166,9 +169,6 @@ function HarnessRow({
           {setup?.installed !== false && version.status !== null ? (
             <span className="block truncate tabular-nums text-subtle-foreground">{version.status}</span>
           ) : null}
-          {version.update?.command ? (
-            <code className="block text-xs break-all text-muted-foreground">{version.update.command}</code>
-          ) : null}
         </>
       }
       control={
@@ -178,7 +178,7 @@ function HarnessRow({
           ) : setup?.installed && setup.authenticated === false ? (
             <RowAction action={{ harness, name, kind: "signIn" }} label="Sign in" aria={`Sign in to ${name}`} icon={LogIn} onAction={onAction} />
           ) : version.update?.command ? (
-            <RowAction action={{ harness, name, kind: "update" }} label="Update" aria={`Update ${name}`} icon={Download} onAction={onAction} disabled={version.checking} />
+            <RowAction action={{ harness, name, kind: "update" }} label="Update" aria={`Update ${name}`} title={`Runs ${version.update.command}`} icon={Download} onAction={onAction} disabled={version.checking} />
           ) : null}
           <Button variant="outline" size="xs" aria-label={`Configure ${name}`} onClick={onOpen}>
             Configure

@@ -119,7 +119,7 @@ export function threadPicker({
     info || thought
       ? {
           id: "thinking",
-          label: "Thinking",
+          label: "Thinking level",
           value: thinkingValue,
           choices: thinkingChoices,
           onPick: (value) => {
@@ -225,7 +225,7 @@ export function newSessionPicker({
       info
         ? {
             id: "thinking",
-            label: "Thinking",
+            label: "Thinking level",
             value: value.effort ?? "",
             choices: efforts.map((effort) => ({ value: effort, label: effortLabel(effort) })),
             onPick: (effort) => onChange({ effort: effort as Effort }),

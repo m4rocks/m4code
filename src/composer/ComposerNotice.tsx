@@ -113,7 +113,11 @@ export function CacheExpiredNotice({
  * Why a failed or limited session is not answering and, for a limit, what m4code does about it under the Usage
  * limits setting. The conversation keeps the provider's message as a notice; this says what happens next.
  */
-export function SessionStatusNotice({ thread }: { thread: ThreadSummary | undefined }) {
+export function SessionStatusNotice({ thread, offer = null }: {
+  thread: ThreadSummary | undefined;
+  /** Another agent with room left, for a session stopped at its limit: one notice holds the problem and the way on. */
+  offer?: { name: string; reason: string; onSwitch: () => void } | null;
+}) {
   const entries = useAppStore((store) => (thread ? store.details[thread.id]?.entries : undefined));
   const settings = useAppStore((store) => store.settings);
   const harnesses = useAppStore((store) => store.harnesses);
@@ -139,11 +143,16 @@ export function SessionStatusNotice({ thread }: { thread: ThreadSummary | undefi
       <ComposerNotice
         icon={<Gauge />}
         tone="warning"
-        action={retry}
-        title={`${notice.reason} · ${notice.behavior}`}
+        action={
+          <>
+            {retry}
+            {offer !== null && <Button type="button" size="xs" onClick={offer.onSwitch}>Switch to {offer.name}</Button>}
+          </>
+        }
+        title={offer?.reason}
       >
-        <span className="font-medium text-foreground">{notice.reason}</span>
-        <span className="text-subtle-foreground"> · {notice.behavior}</span>
+        <span className="block font-medium text-foreground">{notice.reason}</span>
+        <span className="block">{offer?.reason ?? `${notice.behavior}.`}</span>
       </ComposerNotice>
     );
   }

@@ -1,15 +1,18 @@
 import { FileDiff as PierreFileDiff, type FileDiffOptions } from "@pierre/diffs/react";
-import { parseDiffFromFile } from "@pierre/diffs";
+import { parseDiffFromFile, registerCustomTheme, resolveTheme, type SelectedLineRange } from "@pierre/diffs";
 import { ChevronDown, ChevronRight, Columns2, RefreshCw, Rows2 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 
 import type { FileDiff } from "@/protocol/FileDiff";
 import { cn } from "@/lib/utils";
+import { focusComposer, quoteMessage } from "@/chat/actions";
 import { api } from "@/runtime/api";
+import { useSelection } from "@/runtime/selection";
 import { Button } from "@/ui/button";
 
 import type { EditorTab } from "../editorStore";
 import {
+  diffCitation,
   diffFileEntries,
   diffTotals,
   emptyDiffMessage,
@@ -46,10 +49,31 @@ const UNSAFE_CSS = `:host {
   --diffs-line-height: 19px;
 }`;
 
-function diffOptions(mode: "dark" | "light", style: "unified" | "split"): FileDiffOptions<undefined, undefined> {
+/** `pierre-dark` with its two dimmest greys lifted: comments and punctuation were too faint on an added line's green. */
+const DARK_THEME = "m4code-diff-dark";
+const LIFTED: Record<string, string> = { "#737373": "#a3a3a3", "#636363": "#949494" };
+registerCustomTheme(DARK_THEME, async () => {
+  const { textmate: base } = await resolveTheme("pierre-dark");
+  if (base === undefined) throw new Error("pierre-dark has no TextMate rules to lift");
+  const lift = (color: string | undefined) => (color === undefined ? undefined : (LIFTED[color.toLowerCase()] ?? color));
   return {
+    ...base,
+    name: DARK_THEME,
+    settings: base.settings.map((rule) => ({ ...rule, settings: { ...rule.settings, foreground: lift(rule.settings.foreground) } })),
+  };
+});
+
+function diffOptions(
+  mode: "dark" | "light",
+  style: "unified" | "split",
+  onComment: ((range: SelectedLineRange) => void) | null,
+): FileDiffOptions<undefined, undefined> {
+  return {
+    // The renderer's own button beside the line under the pointer, dragged for a run of lines.
+    enableGutterUtility: onComment !== null,
+    ...(onComment === null ? {} : { onGutterUtilityClick: onComment }),
     themeType: mode,
-    theme: mode === "dark" ? "pierre-dark" : "pierre-light",
+    theme: mode === "dark" ? DARK_THEME : "pierre-light",
     diffStyle: style,
     overflow: "scroll",
     lineDiffType: "none",
@@ -80,6 +104,7 @@ const DiffFile = memo(function DiffFile({
   style,
   mode,
   collapsed,
+  commentOn,
   onToggle,
   onMountSection,
 }: {
@@ -88,6 +113,8 @@ const DiffFile = memo(function DiffFile({
   style: "unified" | "split";
   mode: "dark" | "light";
   collapsed: boolean;
+  /** The session whose message box takes a comment on a line; none to comment to without one. */
+  commentOn: string | null;
   onToggle: () => void;
   onMountSection: (node: HTMLDivElement | null) => void;
 }) {
@@ -102,7 +129,14 @@ const DiffFile = memo(function DiffFile({
           ),
     [collapsed, entry.binary, file.new, file.old, file.oldPath, file.path],
   );
-  const options = useMemo(() => diffOptions(mode, style), [mode, style]);
+  const options = useMemo(
+    () => diffOptions(mode, style, commentOn === null ? null : (range) => {
+      quoteMessage(commentOn, diffCitation(file, range));
+      // The renderer calls this on pointer up, before the press has settled the focus on the diff.
+      setTimeout(focusComposer);
+    }),
+    [mode, style, commentOn, file],
+  );
 
   return (
     <div ref={onMountSection} className="mb-2">
@@ -152,6 +186,8 @@ const DiffFile = memo(function DiffFile({
  */
 export function DiffTab({ tab }: { tab: DiffKind }) {
   const mode = useThemeMode();
+  const selected = useSelection((state) => state.threadId);
+  const commentOn = tab.kind === "checkpoint" ? tab.threadId : selected;
   const [style, setStyle] = useState(preferredStyle);
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [revision, setRevision] = useState(0);
@@ -204,7 +240,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
       <div className="flex h-8 shrink-0 items-center gap-2 bg-card-header px-2 text-xs text-muted-foreground">
         {view.kind === "ready" ? (
           <>
-            <span className="truncate">{summary}</span>
+            <span className="shrink-0">{summary}</span>
             {entries.length > 0 && (
               <span className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
                 <span className="text-success">+{totals.additions}</span>
@@ -215,7 +251,10 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
         ) : (
           <span className="truncate">{view.kind === "loading" ? "Loading diff…" : "Cannot read the diff"}</span>
         )}
-        <div className="ml-auto flex items-center gap-1">
+        {commentOn !== null && entries.length > 0 && (
+          <span className="min-w-0 truncate text-subtle-foreground">Press + beside a line to comment</span>
+        )}
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           <Button
             variant="ghost"
             size="icon-xs"
@@ -251,7 +290,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
       {/* Beside a narrow diff the list would leave no room for the lines; each file still folds on its own header. */}
       <div className="@container flex min-h-0 flex-1">
         {entries.length > 1 && (
-          <nav aria-label="Changed files" className="hidden w-56 shrink-0 overflow-auto @2xl:block bg-card-header/60 py-1">
+          <nav aria-label="Changed files" className="hidden w-56 shrink-0 overflow-auto @4xl:block bg-card-header/60 py-1">
             {entries.map((entry) => (
               <button
                 key={entry.path}
@@ -293,6 +332,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
                 style={style}
                 mode={mode}
                 collapsed={collapsed.includes(file.path)}
+                commentOn={commentOn}
                 onToggle={() => setCollapsed((current) => toggleCollapsed(current, file.path))}
                 onMountSection={(node) => {
                   if (node === null) sections.current.delete(file.path);

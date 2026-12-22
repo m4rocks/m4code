@@ -131,7 +131,7 @@ const SCOPES: Record<PermissionUpdateDestination, string> = {
 };
 
 /**
- * What "Always allow" would allow, spelled out: `Always allow Bash(git push:*) in this project`. Anything here that
+ * What "Always allow" would allow, spelled out: `Always allow commands starting with git push in this project`. Anything here that
  * is not plainly an added allowance keeps the bare name rather than describe it wrongly.
  */
 export function alwaysAllowName(suggestions: readonly PermissionUpdate[]): string {
@@ -140,8 +140,11 @@ export function alwaysAllowName(suggestions: readonly PermissionUpdate[]): strin
     const scope = SCOPES[update.destination];
     if (scope === undefined) return "Always allow";
     if (update.type === "addRules" && update.behavior === "allow" && update.rules.length > 0) {
-      const rules = update.rules.map((rule) => rule.ruleContent ? `${rule.toolName}(${rule.ruleContent})` : rule.toolName);
-      parts.push(`${rules.join(", ")} ${scope}`);
+      const prefixes = update.rules.map((rule) => rule.toolName === "Bash" ? /^([^*]+):\*$/.exec(rule.ruleContent ?? "")?.[1] : undefined);
+      const rules = prefixes.every((prefix) => prefix !== undefined)
+        ? `commands starting with ${prefixes.join(" or ")}`
+        : update.rules.map((rule) => rule.ruleContent ? `${rule.toolName}(${rule.ruleContent})` : rule.toolName).join(", ");
+      parts.push(`${rules} ${scope}`);
     } else if (update.type === "addDirectories" && update.directories.length > 0) {
       parts.push(`access to ${update.directories.join(", ")} ${scope}`);
     } else if (update.type === "setMode" && update.mode === "acceptEdits") {

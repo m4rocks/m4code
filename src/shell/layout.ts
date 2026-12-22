@@ -33,7 +33,7 @@ export interface SplitPaneConfig {
 
 export const SPLIT_PANE_CONFIG: Record<SplitPaneKind, SplitPaneConfig> = {
   architecture: { minWidth: 420, defaultPercent: 46, hidesLeft: true, persisted: false },
-  editor: { minWidth: 460, defaultPercent: 44, hidesLeft: true, persisted: true },
+  editor: { minWidth: 460, defaultPercent: 54, hidesLeft: true, persisted: true },
   github: { minWidth: 420, defaultPercent: 42, hidesLeft: false, persisted: false },
   subagent: { minWidth: 380, defaultPercent: 40, hidesLeft: false, persisted: false },
 };

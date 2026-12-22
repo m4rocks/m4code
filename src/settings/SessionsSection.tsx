@@ -63,7 +63,7 @@ export function SessionsSection() {
   );
   const efforts = info !== undefined ? modelEfforts(info, modelStored) : EFFORTS;
   const effortChoices = [
-    { value: MODEL_DEFAULT, label: "Harness default" },
+    { value: MODEL_DEFAULT, label: "Agent default" },
     ...(effortStored !== MODEL_DEFAULT && !efforts.includes(effortStored)
       ? [{ value: effortStored, label: `${effortLabel(effortStored)} (not supported)` }]
       : []),
@@ -77,7 +77,7 @@ export function SessionsSection() {
   );
   const permissions = info !== undefined && info.permissions.length > 0 ? info.permissions : PERMISSIONS;
   const permissionChoices = [
-    { value: MODEL_DEFAULT, label: "Harness default" },
+    { value: MODEL_DEFAULT, label: "Agent default" },
     ...(permissionStored !== MODEL_DEFAULT && !permissions.includes(permissionStored)
       ? [{ value: permissionStored, label: `${permissionLabel(permissionStored)} (not supported)` }]
       : []),
@@ -92,11 +92,11 @@ export function SessionsSection() {
     },
     modelName:
       modelStored === ""
-        ? "Harness default"
+        ? "Agent default"
         : (info?.models.find((model) => model.id === modelStored)?.name ?? modelStored),
     effortName: null,
     defaultOption: {
-      label: "Harness default",
+      label: "Agent default",
       selected: modelStored === "",
       onPick: () => writeSetting("new_session.model", null),
     },
@@ -147,7 +147,7 @@ export function SessionsSection() {
       <SettingsSection title="New sessions">
         <SettingRow
           label="Model"
-          description="The harness and model a new session runs. Harness default lets the adapter choose."
+          description="The agent and model a new session runs. Agent default leaves the model to the agent."
           onReset={modelStored !== "" ? () => writeSetting("new_session.model", null) : undefined}
           resetLabel="Revert default model to default"
           control={
@@ -157,17 +157,17 @@ export function SessionsSection() {
               align="end"
               modal
               ariaLabel="Default model"
-              className="min-w-40 max-sm:col-span-full max-sm:w-full"
+              className="min-w-40 bg-background dark:bg-background max-sm:col-span-full max-sm:w-full"
             />
           }
         />
         <SettingRow
-          label="Effort"
-          description="Reasoning depth for a new session."
+          label="Thinking level"
+          description="How long the model thinks before it answers."
           onReset={effortStored !== MODEL_DEFAULT ? () => writeSetting("new_session.effort", null) : undefined}
           control={
             <SettingSelect
-              label="Default effort"
+              label="Default thinking level"
               value={effortStored}
               choices={effortChoices}
               onPick={(next) => writeSetting("new_session.effort", next === MODEL_DEFAULT ? null : next)}

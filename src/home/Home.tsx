@@ -1,5 +1,7 @@
 import { Composer } from "@/composer/Composer";
 
+import { WaitingSessions } from "./WaitingSessions";
+
 /**
  * The main pane when no session is selected, as the old app's Welcome: the question and the box that starts a
  * session, centred on desktop with the box lifted a little above the optical middle, and anchored at the bottom on
@@ -15,6 +17,7 @@ export function Home() {
       </div>
       <div className="w-full shrink-0 md:max-w-[680px]">
         <Composer threadId={null} />
+        <WaitingSessions />
       </div>
     </div>
   );

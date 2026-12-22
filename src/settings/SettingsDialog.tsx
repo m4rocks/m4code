@@ -158,7 +158,7 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
             }
           />
         ))}
-        <div className="px-4 py-3 md:px-6">
+        <div className="px-4 py-3">
           <Button variant="outline" size="sm" onClick={addProject} className="gap-1.5">
             <Plus aria-hidden className="size-3.5" />
             Add project…
@@ -220,6 +220,7 @@ function Scope({
     return (
       <div className={cn("flex items-center gap-1.5", className)}>
         <ScopeBadge
+          compact
           kind="local"
           label="Local only"
           title="These settings stay on this device and do not sync"
@@ -229,6 +230,7 @@ function Scope({
             envs={envs}
             hostId={hostId}
             onPickHost={onPickHost}
+            compact
             className="w-[160px] shrink-0"
           />
         ) : null}
@@ -238,6 +240,7 @@ function Scope({
   if (scope === "synced" && envs.length > 1) {
     return (
       <ScopeBadge
+          compact
         kind="synced"
         label={`Synced to ${envs.length} devices`}
         title="These settings are the same on every connected device"
@@ -393,9 +396,11 @@ function SettingsDialogBody({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         <header className="flex shrink-0 flex-col gap-1 px-6 pt-4 pb-2.5">
           <div className="flex h-8 items-center justify-between gap-3">
-            <h2 className="min-w-0 truncate text-[18px] font-semibold tracking-tight text-foreground">{current.label}</h2>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex min-w-0 items-center gap-3">
+              <h2 className="min-w-0 truncate text-[18px] font-semibold tracking-tight text-foreground">{current.label}</h2>
               <Scope scope={currentScope} envs={orderedEnvs} hostId={selectedHostId} onPickHost={setPickedHostId} className="shrink-0" />
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
               <Button
                 variant="ghost"
                 size="icon-sm"

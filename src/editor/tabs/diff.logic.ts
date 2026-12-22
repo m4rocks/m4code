@@ -50,6 +50,15 @@ export function lineStats(oldText: string | null, newText: string | null): DiffT
   return { additions: after.length - head - tail, deletions: before.length - head - tail };
 }
 
+/** The lines a comment is about, cited with where they are, as the message box quotes them. */
+export function diffCitation(file: FileDiff, range: { start: number; end: number; side?: "additions" | "deletions" }): string {
+  const removed = range.side === "deletions";
+  const [from, to] = [Math.min(range.start, range.end), Math.max(range.start, range.end)];
+  const lines = textLines(removed ? file.old : file.new).slice(from - 1, to);
+  const at = from === to ? `${from}` : `${from}-${to}`;
+  return `${(removed ? file.oldPath : null) ?? file.path}:${at}${removed ? " (before the change)" : ""}\n${lines.join("\n")}`;
+}
+
 export function diffFileStatus(file: FileDiff): DiffFileStatus {
   // Nothing on either side is nothing to show either: the renderer needs at least one version of the file.
   if (file.binary || (file.old === null && file.new === null)) return "binary";

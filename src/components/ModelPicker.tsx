@@ -263,7 +263,7 @@ export function ModelPicker({
   align?: "start" | "end";
   /** Pass true when rendered inside a modal Dialog so wheel scrolling inside the list isn't blocked by the dialog. */
   modal?: boolean;
-  /** `composer` renders a borderless ghost button that drops the effort and the chevron on mobile; `field` keeps the outline. */
+  /** `composer` renders a borderless ghost button that drops the chevron on mobile; `field` keeps the outline. */
   appearance?: "field" | "composer";
   ariaLabel?: string;
   className?: string;
@@ -329,7 +329,6 @@ export function ModelPicker({
             <span
               className={cn(
                 "shrink-0 rounded-sm bg-muted px-1 text-[11px] text-muted-foreground",
-                isComposer && "max-md:hidden",
               )}
             >
               {picker.effortName}

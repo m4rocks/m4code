@@ -115,6 +115,7 @@ export function NotificationsSection() {
       ) : null}
       <SettingsSection
         title="What to hear about"
+        footnote={showLocalPush ? "These apply to every device that has notifications on." : undefined}
         action={
           showLocalPush && multiDevice ? (
             <ScopeBadge

@@ -137,12 +137,12 @@ describe("SettingsDialog", () => {
     );
     expect(trigger.textContent).toContain("GPT-5.4");
     fireEvent.keyDown(screen.getByPlaceholderText("Search models"), { key: "Escape" });
-    expect(screen.getByRole("combobox", { name: "Default effort" }).textContent).toBe("Harness default");
+    expect(screen.getByRole("combobox", { name: "Default thinking level" }).textContent).toBe("Agent default");
 
     fireEvent.click(trigger);
-    fireEvent.click(await screen.findByRole("option", { name: "Harness default" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Agent default" }));
     expect(singleSpy).toHaveBeenCalledWith("new_session.model", null, undefined);
-    expect(trigger.textContent).toContain("Harness default");
+    expect(trigger.textContent).toContain("Agent default");
   });
 
   it("supports browser history back and forward navigation across settings pages", async () => {

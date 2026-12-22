@@ -55,7 +55,7 @@ export function PermissionChip({
             )}
           />
           <span className="truncate max-md:max-w-24">
-            {value === null ? "Harness default" : permissionLabel(value)}
+            {value === null ? "Agent default" : permissionLabel(value)}
           </span>
           <ChevronDown aria-hidden className="size-[13px] text-subtle-foreground max-md:hidden" />
         </ComposerChip>

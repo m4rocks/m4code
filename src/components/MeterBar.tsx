@@ -54,7 +54,7 @@ export function MeterBar({
           {label}
         </span>
         {detail === null || detail === undefined ? null : (
-          <span className="truncate text-[11px] tracking-tight text-subtle-foreground">{detail}</span>
+          <span className="truncate text-[11.5px] tracking-tight text-muted-foreground">{detail}</span>
         )}
       </div>
       {/* The tick stands a pixel proud of the track on both sides, so it reads over the fill and off it. */}

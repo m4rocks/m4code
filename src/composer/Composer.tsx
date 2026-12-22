@@ -6,7 +6,7 @@ import { ArrowLeftRight, ArrowUp, Bot, Clock, CornerDownRight, Paperclip, Square
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
-import { ModelPicker, modelCatalog } from "@/components/ModelPicker";
+import { ModelPicker, modelCatalog, type ModelChoice } from "@/components/ModelPicker";
 import { config as intelligenceConfig } from "@/intelligence/config";
 import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
 import { rememberSentImages } from "@/composer/sentImages";
@@ -599,6 +599,15 @@ export function Composer({
   const nudgeChoice = shownNudge === null ? undefined
     : modelCatalog(harnesses).find((m) => m.harness === shownNudge.harness && (shownNudge.model === null || m.id === shownNudge.model));
 
+  const takeNudge = (choice: ModelChoice, key: string) => {
+    picker.onPickModel(choice);
+    setDismissed((d) => [...d, key]);
+  };
+  // A session stopped at its limit shows one notice, with the way on inside it.
+  const limitOffer = summary?.status === "limited" && shownNudge !== null && nudgeChoice !== undefined
+    ? { choice: nudgeChoice, key: shownNudge.key, text: shownNudge.text }
+    : null;
+
   const sendLabel = working
     ? buttonFollowUp === "steer"
       ? "Steer message"
@@ -659,14 +668,19 @@ export function Composer({
             {threadId !== null && state?.pending.length ? (
               <PendingRequestCard threadId={threadId} requests={state.pending} />
             ) : null}
-            {threadId !== null && <SessionStatusNotice thread={summary} />}
-            {shownNudge !== null && !(state?.cacheExpired && state.coldPivot && !working && staged === null && !dismissed.includes(`cache:${threadId ?? "new"}:${summary?.lastActivity ?? 0}`)) ? (
+            {threadId !== null && (
+              <SessionStatusNotice
+                thread={summary}
+                offer={limitOffer === null ? null : { name: limitOffer.choice.harnessName, reason: limitOffer.text, onSwitch: () => takeNudge(limitOffer.choice, limitOffer.key) }}
+              />
+            )}
+            {shownNudge !== null && limitOffer === null && !(state?.cacheExpired && state.coldPivot && !working && staged === null && !dismissed.includes(`cache:${threadId ?? "new"}:${summary?.lastActivity ?? 0}`)) ? (
               <ComposerNotice
                 icon={<ArrowLeftRight />}
                 tone="warning"
                 title={shownNudge.text}
                 action={nudgeChoice ? (
-                  <Button size="xs" variant="secondary" onClick={() => { picker.onPickModel(nudgeChoice); setDismissed((d) => [...d, shownNudge.key]); }}>
+                  <Button size="xs" variant="secondary" onClick={() => takeNudge(nudgeChoice, shownNudge.key)}>
                     Switch to {nudgeChoice.harnessName}
                   </Button>
                 ) : undefined}

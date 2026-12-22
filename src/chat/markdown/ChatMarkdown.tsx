@@ -90,7 +90,7 @@ function FencedCode({ language, code }: { language: string; code: string }) {
       </div>
       {html ? (
         <div
-          className="overflow-x-auto py-2.5 font-mono text-[13px] leading-[1.55] [&_code]:bg-transparent! [&_pre]:m-0 [&_pre]:bg-transparent! [&_pre]:px-3.5"
+          className="overflow-x-auto py-2.5 pr-3.5 [mask-image:linear-gradient(to_right,black_calc(100%-1.25rem),transparent)] font-mono text-[13px] leading-[1.55] [&_code]:bg-transparent! [&_pre]:m-0 [&_pre]:bg-transparent! [&_pre]:px-3.5"
           dangerouslySetInnerHTML={{ __html: html }}
         />
       ) : (
