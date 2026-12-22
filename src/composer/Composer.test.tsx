@@ -14,6 +14,7 @@ import { usePendingSends } from "@/runtime/pendingSends";
 import { useNewSessionTarget } from "@/sessions/newSession";
 import { registerCommand } from "@/shell/commands/registry";
 
+import { parseReferences } from "./editor/references.logic";
 import { Composer } from "./Composer";
 import { readDraft, resolveKeyIntent } from "./composer.logic";
 
@@ -163,7 +164,7 @@ beforeEach(() => {
   checkpointValue = null;
   useComposerDraft.setState({ pending: {}, handoff: {} });
   useNewSessionTarget.setState({ hostId: null, projectId: null, picked: {} });
-  useAppStore.setState({ threads: {}, details: {}, projects: [], harnesses: [] });
+  useAppStore.setState({ threads: {}, details: {}, projects: [], harnesses: [], environments: {}, threadHosts: {}, primaryHostId: null });
 });
 
 /** The TipTap editor behind the box: TipTap keeps it on the element it edits. */
@@ -553,6 +554,51 @@ describe("Composer", () => {
     expect(sendMessage.mock.calls[0][0].text).toBe(
       'as in the m4code session "Fix the parser" (id t9; read it with read_code_session)',
     );
+  });
+
+  it("names a session on another computer with that computer, which the agent needs to find it", async () => {
+    seed();
+    const env = (id: string, name: string) => ({
+      id, name, url: "", address: null, isLocal: id === "here", status: "open" as const, welcome: null, projects: [], threads: {},
+      harnesses: [], usage: [], settings: null, peers: [],
+    });
+    useAppStore.setState((current) => ({
+      threads: { ...current.threads, t9: summary({ id: "t9", title: "Fix the parser", projectId: "unknown", cwd: "/Users/me/tools" }) },
+      threadHosts: { t1: "here", t9: "there" },
+      environments: { here: env("here", "studio"), there: env("there", "buzzard") },
+      primaryHostId: "here",
+    }));
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "as in @buzzard");
+
+    const option = await screen.findByRole("option", { name: /Fix the parser/ });
+    expect(option.textContent).toContain("session · tools · buzzard");
+    fireEvent.mouseDown(option);
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    const sent = sendMessage.mock.calls[0][0].text as string;
+    expect(sent).toBe('as in the m4code session "Fix the parser" (id t9 on device "buzzard"; read it with read_code_session)');
+    expect(parseReferences(sent)[1]).toEqual({ kind: "session", id: "t9", title: "Fix the parser", device: "buzzard" });
+  });
+
+  it("keeps the news that a new session is working when it comes before the answer that made it", async () => {
+    seed();
+    const env = {
+      id: "there", name: "buzzard", url: "", address: null, isLocal: false, status: "open" as const, welcome: null,
+      projects: useAppStore.getState().projects, threads: {}, harnesses: useAppStore.getState().harnesses, usage: [], settings: null, peers: [],
+    };
+    useAppStore.setState({ environments: { there: env }, primaryHostId: "there" });
+    createThread.mockImplementation(async () => {
+      useAppStore.getState().applyEnvironmentEvent("there", { type: "thread", seq: 5, thread: summary({ id: "t2", status: "working" }) });
+      return summary({ id: "t2", status: "stopped" });
+    });
+    render(<Composer threadId={null} />);
+    const box = screen.getByLabelText("First message");
+    type(box, "build it");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(usePendingSends.getState().byThread.t2).toBeDefined());
+    expect(useAppStore.getState().threads.t2?.status).toBe("working");
   });
 
   it("takes a citation from the chat as a block and sends it as a quote", async () => {

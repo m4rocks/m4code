@@ -103,7 +103,7 @@ export type MenuInsert =
   | { kind: "text"; text: string }
   | { kind: "file"; path: string; line: number | null; endLine: number | null }
   | { kind: "symbol"; path: string; line: number; name: string; symbolKind: string }
-  | { kind: "session"; id: string; title: string };
+  | { kind: "session"; id: string; title: string; device: string | null };
 
 /** One row of the slash or mention menu. */
 export interface MenuRow {
@@ -180,13 +180,19 @@ export interface MentionSession {
   id: string;
   title: string;
   project: string;
+  /** The computer it is on, when that is not the one the message goes to. */
+  device: string | null;
+  lastActivity: number;
+  /** Started by another session rather than by the user. */
+  subagent: boolean;
 }
 
 const SESSION_ROWS = 5;
 
 /**
  * The `@` menu: symbols for `@#name`, otherwise the files the host found (nearest first, each at the typed line or
- * range) and then the sessions whose title or project holds the query.
+ * range) and then the sessions whose title, project or device holds the query: the user's own before subagents, and
+ * the latest first, whichever computer they are on.
  */
 export function mentionRows({
   query,
@@ -222,13 +228,14 @@ export function mentionRows({
         insert: { kind: "file", path, line: parsed.line, endLine: parsed.endLine },
       };
     });
+  const latest = sessions.slice().sort((a, b) => Number(a.subagent) - Number(b.subagent) || b.lastActivity - a.lastActivity);
   // A line range names a file, never a session.
-  const named = at === "" ? ranked(sessions, parsed.path, (session) => `${session.title} ${session.project}`) : [];
+  const named = at === "" ? ranked(latest, parsed.path, (session) => `${session.title} ${session.project} ${session.device ?? ""}`) : [];
   const sessionRows: MenuRow[] = named.slice(0, SESSION_ROWS).map((session) => ({
     key: `session:${session.id}`,
     title: session.title,
-    subtitle: `session · ${session.project}`,
-    insert: { kind: "session", id: session.id, title: session.title },
+    subtitle: ["session", session.project, session.device].filter(Boolean).join(" · "),
+    insert: { kind: "session", id: session.id, title: session.title, device: session.device },
   }));
   return [...files, ...sessionRows];
 }

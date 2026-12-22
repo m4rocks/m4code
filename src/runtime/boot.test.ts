@@ -6,7 +6,8 @@ import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { Welcome } from "@/protocol/Welcome";
 
-import { attachRuntime, createAwayClock, RESUME_RELOAD_AFTER_MS } from "./boot";
+import { attachRuntime, createAwayClock, RESUME_RELOAD_AFTER_MS, startRuntime } from "./boot";
+import { useHosts } from "./hosts";
 import { Connection, ProtocolMismatchError, type SocketLike } from "./rpc";
 import { useSelection } from "./selection";
 import { useAppStore } from "./store";
@@ -16,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   getThread: vi.fn(),
   unsubscribeThread: vi.fn(),
   triageThread: vi.fn(),
+  getPlatform: vi.fn(),
   notify: vi.fn(),
 }));
 
@@ -25,12 +27,16 @@ vi.mock("@/runtime/api", () => ({
     getThread: (id: string) => mocks.getThread(id),
     unsubscribeThread: (id: string) => mocks.unsubscribeThread(id),
     triageThread: (id: string, action: string) => mocks.triageThread(id, action),
+    setVisibility: () => Promise.resolve(null),
   },
   setConnection: () => undefined,
   registerConnection: () => undefined,
   rekeyConnection: () => undefined,
   unregisterConnection: () => undefined,
 }));
+
+vi.mock("@/platform", () => ({ getPlatform: () => mocks.getPlatform() }));
+vi.mock("./relay", () => ({ startRelay: () => () => {}, clearRemoteCheckpoints: () => {} }));
 
 class FakeSocket implements SocketLike {
   readyState = 0;
@@ -304,6 +310,61 @@ describe("runtime wiring", () => {
     expect(useAppStore.getState().environments).toEqual({});
     consoleError.mockRestore();
     stop();
+  });
+});
+
+describe("a paired host", () => {
+  const row = (status: "idle" | "working") => ({ ...detail("t1", []).summary, status });
+  const event = (seq: number, status: "idle" | "working") => ({ jsonrpc: "2.0", method: "event", params: { type: "thread", seq, thread: row(status) } });
+  const shown = () => useAppStore.getState().threads.t1?.status;
+
+  it("shows the newer of the welcome and what arrived around it", async () => {
+    const sockets: FakeSocket[] = [];
+    vi.stubGlobal("WebSocket", function () {
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      return socket;
+    });
+    mocks.getPlatform.mockResolvedValue(fakePlatform("browser"));
+    useAppStore.setState({ environments: {}, primaryHostId: null, threadHosts: {} });
+    useHosts.setState({ hosts: [{ id: "env-1", name: "studio", url: "ws://studio:8734/ws", token: "t" }] });
+    let answer!: (value: Welcome) => void;
+    const ask = () => mocks.hello.mockImplementation(() => new Promise((done) => (answer = done)));
+    const wait = () => new Promise((done) => setTimeout(done, 80));
+
+    ask();
+    const runtime = await startRuntime();
+    sockets[0].open();
+    // The turn started after the host took the rows for its welcome, and the news of it came first.
+    sockets[0].receive(event(8, "working"));
+    answer({ ...welcome(), seq: 7, threads: [row("idle")] });
+    await wait();
+    expect(shown()).toBe("working");
+
+    // Older than a welcome that already has it.
+    ask();
+    sockets[0].receive({ jsonrpc: "2.0", method: "resync", params: {} });
+    sockets[0].receive(event(10, "working"));
+    answer({ ...welcome(), seq: 12, threads: [row("idle")] });
+    await wait();
+    expect(shown()).toBe("idle");
+    sockets[0].receive(event(11, "working"));
+    await wait();
+    expect(shown()).toBe("idle");
+
+    // The host restarted, and counts from the start.
+    ask();
+    sockets[0].close();
+    await vi.waitFor(() => expect(sockets).toHaveLength(2), { timeout: 2_000 });
+    sockets[1].open();
+    sockets[1].receive(event(3, "working"));
+    answer({ ...welcome(), seq: 2, threads: [row("idle")] });
+    await wait();
+    expect(shown()).toBe("working");
+
+    runtime.stop();
+    useHosts.setState({ hosts: [] });
+    vi.unstubAllGlobals();
   });
 });
 

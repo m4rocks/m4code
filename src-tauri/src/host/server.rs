@@ -16,10 +16,10 @@ use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::mpsc::error::TrySendError;
 
 use super::Host;
 use super::auth::Identity;
+use super::outbox::{Outbox, Outgoing};
 use super::rpc::{self, Client};
 use super::terminals;
 use crate::harness::thread::Entry;
@@ -28,8 +28,7 @@ use crate::protocol::{Event, RpcError, PROTOCOL_VERSION, ensure_protocol_version
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 const MAX_UPLOAD: usize = 50 * 1024 * 1024;
 
-/// Messages that may wait for one socket. Past this the client is told to resync rather than the queue growing: a
-/// client that stops reading must cost the host nothing.
+/// Answers that may wait for one socket. Events wait in its `Outbox` instead.
 const OUT_QUEUE: usize = 1024;
 
 /// How long a reply or an event may wait for a socket that is not reading it.
@@ -362,8 +361,15 @@ impl Drop for ConnectionGuard {
 async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, token: String) {
     let (mut sink, mut stream) = socket.split();
     let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<String>(OUT_QUEUE);
+    // One event at a time: what is still in the outbox can be replaced by something newer, what is in here cannot.
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<String>(1);
     let writer = tokio::spawn(async move {
-        while let Some(text) = out_rx.recv().await {
+        // Neither holds the other up: not a large answer the events, nor a stream of events an answer.
+        while let Some(text) = tokio::select! {
+            Some(text) = out_rx.recv() => Some(text),
+            Some(text) = event_rx.recv() => Some(text),
+            else => None,
+        } {
             if sink.send(Message::Text(text.into())).await.is_err() {
                 break;
             }
@@ -376,43 +382,8 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
     let _connection_guard = ConnectionGuard { host: host.clone(), connection: connection.clone() };
     let scopes = identity.scopes.clone();
     let client = Arc::new(tokio::sync::Mutex::new(Client { connection: connection.clone(), identity, subscriptions: Default::default(), appends: false }));
-    let mut events = host.subscribe();
-    let forward = {
-        let client = client.clone();
-        let out = out_tx.clone();
-        let connection = connection.clone();
-        tokio::spawn(async move {
-            // The socket missed events and has not yet been told to reload: nothing else goes out until it has.
-            let mut behind = false;
-            let mut sent = SentText::default();
-            while let Some(published) = next_event(&mut events, &out, &mut behind).await {
-                if published.native_only {
-                    continue;
-                }
-                let mut appends = false;
-                if let Some(thread) = &published.thread {
-                    let client = client.lock().await;
-                    if !client.subscriptions.contains(thread) {
-                        continue;
-                    }
-                    appends = client.appends;
-                }
-                if published.socket.as_ref().is_some_and(|socket| *socket != connection) {
-                    continue;
-                }
-                let append = if appends { sent.append(&published.event) } else { None };
-                let message = json!({"jsonrpc": "2.0", "method": "event", "params": append.as_ref().unwrap_or(&published.event)}).to_string();
-                match out.try_send(message) {
-                    Ok(()) if appends => sent.remember(published.event),
-                    Ok(()) => {}
-                    // The socket is not reading: dropping the backlog and asking it to reload costs less memory than
-                    // queueing a slow client's events, which this loop cannot bound otherwise.
-                    Err(TrySendError::Full(_)) => behind = true,
-                    Err(TrySendError::Closed(_)) => break,
-                }
-            }
-        })
-    };
+    let outbox = Arc::new(Waiting::default());
+    let forward = tokio::spawn(forward(host.subscribe(), connection.clone(), client.clone(), outbox.clone(), event_tx));
     // The revoke count this socket's token was last checked at. Every frame used to ask the store, which for a paired
     // device is a read and a write per keystroke in a terminal; now only a revoke sends it back to the store.
     let mut checked_at: Option<u64> = None;
@@ -461,17 +432,25 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
         let host = host.clone();
         let client = client.clone();
         let out = out_tx.clone();
+        let outbox = outbox.clone();
         let caller = terminals::Caller { connection: connection.clone(), scopes: scopes.clone(), gone: gone.clone() };
         // Each call runs on its own task so a slow one (a git push) never holds up the socket.
         // Visibility must be applied in socket order and cannot outlive the disconnect guard.
         let presence = method == "host.visibility";
         let lane = lane_of(&method, &params);
+        let snapshot = matches!(method.as_str(), "threads.get" | "host.hello");
         let call = terminals::as_caller(caller, async move {
             let result = {
                 let mut client = client.lock().await;
                 // Subscriptions change the client; everything else only reads it, so release it before long work.
                 if method.starts_with("threads.get") || method.starts_with("threads.unsubscribe") || method == "host.hello" {
-                    rpc::dispatch(&host, &mut client, &method, params).await
+                    let left = (method == "threads.unsubscribe").then(|| params["id"].as_str().unwrap_or_default().to_string());
+                    let result = rpc::dispatch(&host, &mut client, &method, params).await;
+                    // While the client is held, so nothing of a new subscription is dropped with it.
+                    if let Some(thread) = left {
+                        outbox.change(|outbox| outbox.forget(&thread));
+                    }
+                    result
                 } else {
                     let mut snapshot = Client { connection: client.connection.clone(), identity: client.identity.clone(), subscriptions: Default::default(), appends: false };
                     drop(client);
@@ -482,7 +461,11 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
                 Ok(value) => json!({"jsonrpc": "2.0", "id": id, "result": value}),
                 Err(RpcError { code, message }) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code.rpc_code(), "message": message, "data": {"code": code}}}),
             };
-            send(&out, reply.to_string()).await;
+            if snapshot {
+                outbox.change(|outbox| outbox.snapshot(reply.to_string()));
+            } else {
+                send(&out, reply.to_string()).await;
+            }
         });
         if presence {
             call.await;
@@ -583,37 +566,73 @@ fn resync() -> String {
     json!({"jsonrpc": "2.0", "method": "resync", "params": {}}).to_string()
 }
 
-/// The next event to forward to one socket, or `None` once the socket or the event bus is gone.
+/// One socket's outbox, and the wake-up for the task that empties it.
+#[derive(Default)]
+struct Waiting {
+    outbox: std::sync::Mutex<Outbox>,
+    changed: tokio::sync::Notify,
+}
+
+impl Waiting {
+    fn change(&self, change: impl FnOnce(&mut Outbox)) {
+        change(&mut self.outbox.lock().unwrap());
+        self.changed.notify_one();
+    }
+}
+
+/// Carries events to one socket until it or the event bus is gone.
 ///
-/// A socket that missed events (`behind`) is owed a `resync`. Until it is sent, this waits for room in the socket's
-/// queue and drops the events that arrive meanwhile, which the reload covers. It never waits for another event to try
-/// again: a phone suspended in the middle of a turn reads its backlog on waking, and if the turn ended while it slept
-/// nothing else may ever be published, so a resync that waited for one would leave it showing the turn still running.
-async fn next_event<T: Clone>(
-    events: &mut tokio::sync::broadcast::Receiver<T>,
-    out: &tokio::sync::mpsc::Sender<String>,
-    behind: &mut bool,
-) -> Option<T> {
+/// It always takes what is published, whether or not the socket has room, and never waits for another event to send
+/// what is owed: a phone suspended in the middle of a turn reads its backlog on waking, and if the turn ended while it
+/// slept nothing else may ever be published.
+async fn forward(
+    mut events: tokio::sync::broadcast::Receiver<super::Published>,
+    connection: String,
+    client: Arc<tokio::sync::Mutex<Client>>,
+    waiting: Arc<Waiting>,
+    socket: tokio::sync::mpsc::Sender<String>,
+) {
+    let mut sent = SentText::default();
     loop {
-        if *behind {
-            tokio::select! {
-                permit = out.reserve() => {
-                    permit.ok()?.send(resync());
-                    *behind = false;
-                }
-                received = events.recv() => {
-                    if let Err(RecvError::Closed) = received {
-                        return None;
+        let owed = !waiting.outbox.lock().unwrap().is_empty();
+        tokio::select! {
+            room = socket.reserve(), if owed => {
+                let Ok(room) = room else { return };
+                let next = waiting.outbox.lock().unwrap().next();
+                match next {
+                    Some(Outgoing::Event { event, appends }) => {
+                        let append = if appends { sent.append(&event) } else { None };
+                        room.send(json!({"jsonrpc": "2.0", "method": "event", "params": append.as_ref().unwrap_or(&*event)}).to_string());
+                        if appends {
+                            sent.remember(*event);
+                        }
                     }
+                    Some(Outgoing::Snapshot(reply)) => room.send(reply),
+                    Some(Outgoing::Resync) => room.send(resync()),
+                    None => {}
                 }
             }
-            continue;
-        }
-        match events.recv().await {
-            Ok(event) => return Some(event),
-            // A client that fell behind reloads everything rather than missing events.
-            Err(RecvError::Lagged(_)) => *behind = true,
-            Err(RecvError::Closed) => return None,
+            _ = waiting.changed.notified() => {}
+            received = events.recv() => match received {
+                Ok(published) if published.native_only => {}
+                Ok(published) => {
+                    if published.socket.as_ref().is_some_and(|socket| *socket != connection) {
+                        continue;
+                    }
+                    let Some(thread) = &published.thread else {
+                        waiting.outbox.lock().unwrap().event(published.event, false);
+                        continue;
+                    };
+                    // Held until the event is in, so leaving the conversation drops it with the rest.
+                    let client = client.lock().await;
+                    if client.subscriptions.contains(thread) {
+                        waiting.outbox.lock().unwrap().event(published.event, client.appends);
+                    }
+                }
+                // A client that fell behind reloads everything rather than missing events.
+                Err(RecvError::Lagged(_)) => waiting.outbox.lock().unwrap().missed(),
+                Err(RecvError::Closed) => return,
+            }
         }
     }
 }
@@ -1016,51 +1035,97 @@ mod tests {
         assert_eq!(err.0, StatusCode::FORBIDDEN);
     }
 
-    #[tokio::test]
-    async fn an_owed_resync_goes_out_once_the_client_reads_with_nothing_else_published() {
-        let (out, mut rx) = tokio::sync::mpsc::channel::<String>(1);
-        out.try_send("an event the client has not read".into()).unwrap();
-        let (bus, mut events) = tokio::sync::broadcast::channel::<u32>(4);
-        let forward = tokio::spawn(async move {
-            let mut behind = true;
-            let next = next_event(&mut events, &out, &mut behind).await;
-            (next, behind)
-        });
-        // The client wakes and reads its backlog; the turn already ended, so nothing more is published.
-        assert_eq!(rx.recv().await.unwrap(), "an event the client has not read");
-        let owed = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
-        assert_eq!(owed.ok().flatten(), Some(resync()), "the resync waited for another event");
-        bus.send(7).unwrap();
-        let (next, behind) = tokio::time::timeout(Duration::from_secs(5), forward).await.unwrap().unwrap();
-        assert_eq!(next, Some(7));
-        assert!(!behind);
+    /// A socket following "t", with nothing read from it until the test does.
+    fn forwarding(bus: &tokio::sync::broadcast::Sender<super::super::Published>) -> (Arc<Waiting>, tokio::sync::mpsc::Receiver<String>, tokio::task::JoinHandle<()>) {
+        let identity = Identity { device: None, scopes: vec![] };
+        let client = Client { connection: "c".into(), identity, subscriptions: ["t".to_string()].into(), appends: true };
+        let waiting = Arc::new(Waiting::default());
+        let (socket, read) = tokio::sync::mpsc::channel(1);
+        let task = tokio::spawn(forward(bus.subscribe(), "c".into(), Arc::new(tokio::sync::Mutex::new(client)), waiting.clone(), socket));
+        (waiting, read, task)
     }
 
-    #[tokio::test]
-    async fn events_while_owed_a_resync_are_covered_by_it() {
-        let (out, mut rx) = tokio::sync::mpsc::channel::<String>(1);
-        out.try_send("unread".into()).unwrap();
-        let (bus, mut events) = tokio::sync::broadcast::channel::<u32>(4);
-        bus.send(1).unwrap();
-        bus.send(2).unwrap();
-        let forward = tokio::spawn(async move {
-            let mut behind = true;
-            next_event(&mut events, &out, &mut behind).await
-        });
-        // The queue stays full until the events published so far have been taken off the bus and dropped.
+    fn reply(text: &str) -> super::super::Published {
+        let event = Event::Entry { thread_id: "t".into(), index: 0, entry: Entry::Agent(text.into()), origin: None };
+        super::super::Published { thread: Some("t".into()), socket: None, event, native_only: false }
+    }
+
+    async fn drained(bus: &tokio::sync::broadcast::Sender<super::super::Published>) {
         tokio::time::timeout(Duration::from_secs(5), async {
             while !bus.is_empty() {
                 tokio::task::yield_now().await;
             }
         })
         .await
-        .expect("the owed events were never drained");
-        assert_eq!(rx.recv().await.unwrap(), "unread");
-        let owed = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
-        assert_eq!(owed.ok().flatten(), Some(resync()));
-        bus.send(3).unwrap();
-        let next = tokio::time::timeout(Duration::from_secs(5), forward).await.unwrap().unwrap();
-        assert_eq!(next, Some(3), "an event the resync covered went out after it");
+        .expect("events were left on the bus while the socket was full");
+    }
+
+    async fn read(socket: &mut tokio::sync::mpsc::Receiver<String>) -> Value {
+        let text = tokio::time::timeout(Duration::from_secs(5), socket.recv()).await.expect("nothing was sent").unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_slow_socket_skips_to_the_latest_text() {
+        let (bus, _) = tokio::sync::broadcast::channel(8);
+        let (_, mut socket, _) = forwarding(&bus);
+        let mut text = String::from("0");
+        bus.send(reply(&text)).unwrap();
+        drained(&bus).await;
+        for n in 1..=50 {
+            text.push_str(&format!(" {n}"));
+            bus.send(reply(&text)).unwrap();
+            drained(&bus).await;
+        }
+        let first = read(&mut socket).await["params"].clone();
+        let held = first["entry"]["Agent"].as_str().unwrap().to_string();
+        let mut shown = held;
+        let mut messages = 1;
+        while shown != text {
+            let next = read(&mut socket).await["params"].clone();
+            assert_eq!(next["type"], "append");
+            shown.truncate(next["at"].as_u64().unwrap() as usize);
+            shown.push_str(next["text"].as_str().unwrap());
+            messages += 1;
+        }
+        assert!(messages <= 2, "{messages} messages for one entry");
+    }
+
+    #[tokio::test]
+    async fn an_owed_resync_goes_out_once_the_client_reads_with_nothing_else_published() {
+        let (bus, _) = tokio::sync::broadcast::channel(8);
+        let (waiting, mut socket, _) = forwarding(&bus);
+        waiting.change(|outbox| outbox.snapshot("1".into()));
+        waiting.change(|outbox| outbox.snapshot("2".into()));
+        waiting.change(Outbox::missed);
+        // What comes meanwhile is covered by the resync.
+        bus.send(reply("covered")).unwrap();
+        drained(&bus).await;
+        assert_eq!(read(&mut socket).await, json!(1));
+        assert_eq!(read(&mut socket).await, json!(2));
+        assert_eq!(read(&mut socket).await["method"], "resync");
+        bus.send(reply("after")).unwrap();
+        assert_eq!(read(&mut socket).await["params"]["entry"]["Agent"], "after");
+    }
+
+    #[tokio::test]
+    async fn an_answer_goes_out_while_no_events_come() {
+        let (bus, _) = tokio::sync::broadcast::channel(8);
+        let (waiting, mut socket, _) = forwarding(&bus);
+        bus.send(reply("one")).unwrap();
+        read(&mut socket).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        waiting.change(|outbox| outbox.snapshot("1".into()));
+        assert_eq!(read(&mut socket).await, json!(1));
+    }
+
+    #[tokio::test]
+    async fn a_closed_socket_ends_the_wait_for_room() {
+        let (bus, _) = tokio::sync::broadcast::channel(8);
+        let (waiting, socket, task) = forwarding(&bus);
+        drop(socket);
+        waiting.change(Outbox::missed);
+        tokio::time::timeout(Duration::from_secs(5), task).await.expect("still waiting on a closed socket").unwrap();
     }
 
     #[test]
@@ -1071,15 +1136,6 @@ mod tests {
         let (id, _) = host.auth.mint_device(&host.db, "phone");
         host.db.revoke_device(&id);
         assert!(crate::store::db::devices_epoch() > before, "a revoke left open sockets trusting their tokens");
-    }
-
-    #[tokio::test]
-    async fn a_closed_socket_ends_the_wait_for_room() {
-        let (out, rx) = tokio::sync::mpsc::channel::<String>(1);
-        drop(rx);
-        let (_bus, mut events) = tokio::sync::broadcast::channel::<u32>(4);
-        let mut behind = true;
-        assert_eq!(next_event(&mut events, &out, &mut behind).await, None);
     }
 
     #[test]

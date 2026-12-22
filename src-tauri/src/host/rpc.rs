@@ -200,6 +200,8 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 host.db.set_device_client(device_id, kind, client_id);
             }
             client.appends = params["appends"] == true;
+            // Read before the rows, so an event numbered past it may hold something they do not.
+            let seq = host.seq();
             let welcome = Welcome {
                 host: host.descriptor(),
                 home: directories::BaseDirs::new().map(|d| d.home_dir().to_string_lossy().into_owned()).unwrap_or_default(),
@@ -209,7 +211,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 usage: super::usage::windows(host),
                 settings: host.settings_value(),
                 peers: super::peers::list_peers(host),
-                seq: host.seq(),
+                seq,
             };
             Ok(serde_json::to_value(welcome)?)
         }

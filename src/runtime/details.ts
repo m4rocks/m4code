@@ -84,8 +84,10 @@ const owning = new Map<string, number>();
 let nextAttempt = 1;
 /** Consecutive re-fetches because an event skipped past the end of what this client had. */
 const gaps = new Map<string, number>();
-/** Past this, the host is not keeping up and a refetch loop would only spin. */
+/** Past this, the host is not keeping up: asking again waits, so a refetch loop does not spin. */
 const MAX_GAP_REFETCHES = 3;
+const GAP_RETRY_MS = 2_000;
+const gapRetries = new Map<string, ReturnType<typeof setTimeout>>();
 
 /** Why a conversation on screen could not be fetched, by thread, until it is asked for again. */
 export const useLoadFailures = create<Record<string, string>>()(() => ({}));
@@ -235,8 +237,19 @@ function replay(id: string): boolean {
 function refetchAfterGap(id: string): void {
   const count = (gaps.get(id) ?? 0) + 1;
   gaps.set(id, count);
-  if (count > MAX_GAP_REFETCHES) return;
-  void loadThread(id, { refresh: true });
+  if (count <= MAX_GAP_REFETCHES) {
+    void loadThread(id, { refresh: true });
+    return;
+  }
+  // Giving up here would leave the conversation frozen, with nothing on screen to say so.
+  if (gapRetries.has(id)) return;
+  gapRetries.set(
+    id,
+    setTimeout(() => {
+      gapRetries.delete(id);
+      if (useAppStore.getState().openThreads.includes(id)) void loadThread(id, { refresh: true });
+    }, GAP_RETRY_MS),
+  );
 }
 
 /**
@@ -281,6 +294,8 @@ export function releaseThread(id: string): void {
   buffering.delete(id);
   loading.delete(id);
   gaps.delete(id);
+  clearTimeout(gapRetries.get(id));
+  gapRetries.delete(id);
   summaryEvents.delete(id);
   setLoadFailure(id, null);
   useAppStore.getState().closeThread(id);
