@@ -80,3 +80,20 @@ it("ignores its keys while a dialog or overlay is open over the chat", () => {
   fireEvent.keyDown(document.body, { key: "Escape" });
   expect(respondApproval).not.toHaveBeenCalled();
 });
+
+it("asks again before a lasting permission, saying what it covers", () => {
+  const always = "Always allow commands starting with git push in this project";
+  render(<PendingRequestCard threadId="t" requests={[{ kind: "permission", id: "p", title: "Push?", tool: null, options: [
+    { id: "once", name: "Allow once", kind: "allow_once" }, { id: "always", name: always, kind: "allow_always" }, { id: "no", name: "Deny", kind: "reject_once" },
+  ] }]} />);
+  vi.mocked(respondApproval).mockClear();
+  fireEvent.keyDown(document.body, { key: "2" });
+  expect(screen.getByText(`${always}?`)).toBeTruthy();
+  // Neither the digits nor Esc answer for the user while it asks.
+  fireEvent.keyDown(document.body, { key: "1" });
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(respondApproval).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /Always allow…/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Always allow" }));
+  expect(respondApproval).toHaveBeenCalledExactlyOnceWith("t", "p", "always");
+});

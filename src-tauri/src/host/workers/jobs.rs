@@ -5,8 +5,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use serde_json::{Value, json};
+
 use crate::host::{Host, rpc};
-use crate::protocol::{EntryOrigin, LimitPolicy, NotifyKind, QueuedMessage, ThreadStatus};
+use crate::protocol::{EntryOrigin, ErrorCode, LimitPolicy, NotifyKind, QueuedMessage, RpcError, ThreadStatus};
 use crate::store::db::now_ms;
 
 /// How often the host looks at snoozes and threads that ran out of usage.
@@ -91,18 +93,46 @@ pub(crate) fn send_prompt(host: &Arc<Host>, id: &str, text: &str, origin: EntryO
     host.deliver(id, message, false);
 }
 
-/// Continue the threads whose policy is to resume once their usage window reset.
-fn resume_limited(host: &Arc<Host>) {
-    if !matches!(host.settings().limit_policy, LimitPolicy::AutoResume) {
-        return;
+/// Whether a limited session carries on by itself once its usage window resets: the setting says so for all, or the
+/// user asked it for this one. The ask names the reset it was made for, so it never outlives that limit.
+pub(crate) fn resumes(host: &Host, thread: &crate::protocol::ThreadSummary) -> bool {
+    if thread.status != ThreadStatus::Limited || thread.is_subagent() {
+        return false;
     }
+    matches!(host.settings().limit_policy, LimitPolicy::AutoResume)
+        || host.db.limit_reset(&thread.id).is_some_and(|at| host.db.thread_meta(&thread.id)[RESUME_AT].as_i64() == Some(at))
+}
+
+const RESUME_AT: &str = "resumeAtReset";
+
+/// Carry a limited session on at its reset, or stop it doing so.
+pub(crate) fn resume_at_reset(host: &Host, id: &str, on: bool) -> Result<(), RpcError> {
+    let thread = host.db.thread(id).ok_or_else(|| RpcError::new(ErrorCode::NotFound, "That session does not exist."))?;
+    if thread.status != ThreadStatus::Limited {
+        return Err(RpcError::new(ErrorCode::BadRequest, "This session is not at a usage limit."));
+    }
+    let at = reset_deadline(host, &thread);
+    if on && at.is_none() {
+        return Err(RpcError::new(ErrorCode::BadRequest, "The agent has not said when this limit resets."));
+    }
+    host.db.update_thread_meta(id, |meta| meta[RESUME_AT] = if on { json!(at) } else { Value::Null });
+    host.publish_row(id);
+    Ok(())
+}
+
+/// Continue the threads that carry on once their usage window reset.
+fn resume_limited(host: &Arc<Host>) {
     for thread in host.db.threads() {
         if thread.status != ThreadStatus::Limited || thread.is_subagent() {
             continue;
         }
-        if !reset_deadline(host, &thread).is_some_and(|at| at <= now_ms())
-            || !host.db.claim_limit_resume(&thread.id)
-        {
+        let known = host.db.limit_reset(&thread.id).is_some();
+        let at = reset_deadline(host, &thread);
+        // The row says when the limit resets as soon as the readings do.
+        if !known && at.is_some() {
+            host.publish_row(&thread.id);
+        }
+        if !at.is_some_and(|at| at <= now_ms()) || !resumes(host, &thread) || !host.db.claim_limit_resume(&thread.id) {
             continue;
         }
         host.publish_row(&thread.id);
@@ -201,6 +231,43 @@ mod tests {
         assert_eq!(reset_deadline(&host, &thread), None);
         host.db.save_usage_window(key, "gemini-models-five_hour", "Gemini", Some(100.), Some(reset), Some(300));
         assert_eq!(reset_deadline(&host, &thread), Some(reset));
+    }
+
+    #[tokio::test]
+    async fn one_session_can_carry_on_at_its_reset_and_the_ask_ends_with_that_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let limited = |id: &str| {
+            let mut thread = crate::host::new_thread("/tmp", None, Harness::Claude);
+            thread.id = id.into();
+            thread.status = ThreadStatus::Limited;
+            thread.last_activity = now_ms() - 10_000;
+            host.db.insert_thread(&thread).unwrap();
+        };
+        let status = |id: &str| host.db.thread(id).unwrap().status;
+        limited("asked");
+        limited("left");
+        assert!(resume_at_reset(&host, "asked", true).is_err(), "no reset is known yet");
+        let reset = now_ms() + 600;
+        host.db.save_usage_window("claude", "five_hour", "5-hour", Some(100.), Some(reset), Some(300));
+        resume_at_reset(&host, "asked", true).unwrap();
+        resume_at_reset(&host, "left", true).unwrap();
+        resume_at_reset(&host, "left", false).unwrap();
+        let row = |id: &str| host.decorate_summary(host.db.thread(id).unwrap());
+        assert_eq!((row("asked").limit_resets_at, row("asked").resumes), (Some(reset), true));
+        assert_eq!((row("left").limit_resets_at, row("left").resumes), (Some(reset), false));
+        resume_limited(&host);
+        assert_eq!(status("asked"), ThreadStatus::Limited, "not before the reset");
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        resume_limited(&host);
+        assert_ne!(status("asked"), ThreadStatus::Limited);
+        assert_eq!(status("left"), ThreadStatus::Limited);
+
+        // The next limit starts with nothing asked.
+        host.db.set_status("asked", ThreadStatus::Limited, None, false);
+        host.db.save_usage_window("claude", "five_hour", "5-hour", Some(100.), Some(now_ms() + 600_000), Some(300));
+        resume_limited(&host);
+        assert!(row("asked").limit_resets_at.is_some() && !row("asked").resumes);
     }
 
     #[test]

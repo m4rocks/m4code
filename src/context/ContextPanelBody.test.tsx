@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
@@ -172,13 +172,42 @@ function draw() {
 describe("ContextPanelBody", () => {
   it("draws only the actions that need no session with nothing selected", () => {
     draw();
-    expect(screen.getByText("Actions")).toBeTruthy();
-    expect(screen.getByText("Editor mode")).toBeTruthy();
+    expect(screen.getByRole("toolbar", { name: "Tools" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Editor mode" })).toBeTruthy();
     expect(screen.getByText("GitHub")).toBeTruthy();
     expect(screen.queryByText("Show shell")).toBeNull();
     expect(screen.queryByText("Subagents")).toBeNull();
     expect(screen.queryByText("Context")).toBeNull();
-    expect(screen.queryByText("Find in session")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Find in session" })).toBeNull();
+    expect(screen.queryByText("Changes")).toBeNull();
+  });
+
+  it("shows the plan with how far it is, and what a waiting session asks", () => {
+    useSelection.setState({ threadId: "t1" });
+    const plan = [{ text: "Read the contract", status: "completed" }, { text: "Wire the panel", status: "in_progress" }, { text: "Test it", status: "pending" }];
+    useAppStore.setState({ threads: { t1: thread() }, details: { t1: { entries: [], state: state({ plan }) } } });
+    draw();
+    expect(screen.getByText("1 of 3 done")).toBeTruthy();
+    expect(screen.getAllByRole("listitem").map((item) => [item.querySelector("[role=img]")?.getAttribute("aria-label"), item.textContent])).toEqual([
+      ["Done", "Read the contract"], ["In progress", "Wire the panel"], ["To do", "Test it"],
+    ]);
+    act(() => useAppStore.setState({ threads: { t1: thread({ status: "needsYou", currentStep: "git push" }) } }));
+    expect(screen.getByText("Waiting for you")).toBeTruthy();
+    expect(screen.getByText("git push")).toBeTruthy();
+    act(() => useAppStore.setState({ threads: { t1: thread() }, details: { t1: { entries: [], state: state() } } }));
+    expect(screen.queryByText("Plan")).toBeNull();
+  });
+
+  it("lists the first changed files and counts the rest", async () => {
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({ threads: { t1: thread({ cwd: "/work/changed" }) }, details: { t1: { entries: [], state: state() } } });
+    const files = Array.from({ length: 8 }, (_, at) => ({ path: `src/f${at}.ts`, status: " M", added: at, removed: 0 }));
+    host.gitStatus.mockResolvedValue({ branch: "main", upstream: "origin/main", ahead: 0, behind: 2, files } as never);
+    draw();
+    await waitFor(() => expect(screen.getByText("f0.ts")).toBeTruthy());
+    expect(screen.queryByText("f6.ts")).toBeNull();
+    expect(screen.getByText("and 2 more")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Pull" }).textContent).toBe("2");
   });
 
   it("shows the status for the selected session", () => {
@@ -616,7 +645,7 @@ describe("ContextPanelBody", () => {
     await waitFor(() => expect(host.gitStatus).toHaveBeenCalledWith("/work/unpublished", null));
     const button = screen.getByRole("button", { name: "Commit & Push" });
     expect((button as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.queryByText(/nothing to commit or push/)).toBeNull();
+    expect(screen.queryByText(/nothing to commit or push/i)).toBeNull();
   });
 
   it("still shows nothing to push on a clean tracked branch that is not ahead", async () => {
@@ -628,7 +657,7 @@ describe("ContextPanelBody", () => {
     host.gitStatus.mockResolvedValue({ branch: "main", upstream: "origin/main", ahead: 0, behind: 0, files: [] });
     draw();
 
-    await waitFor(() => expect(screen.getByText(/nothing to commit or push/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/nothing to commit or push/i)).toBeTruthy());
     const button = screen.getByRole("button", { name: /Commit & Push/ });
     expect((button as HTMLButtonElement).disabled).toBe(true);
   });

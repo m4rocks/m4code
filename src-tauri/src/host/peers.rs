@@ -177,6 +177,8 @@ fn shared_threads(host: &Host) -> Vec<ThreadSummary> {
     let mut threads = host.decorate_summaries(host.db.recent_threads(SHARED_THREADS));
     for thread in &mut threads {
         thread.current_step = None;
+        thread.limit_resets_at = None;
+        thread.resumes = false;
         thread.context = None;
         thread.tokens = 0;
         thread.cost_usd = None;

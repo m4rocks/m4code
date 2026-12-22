@@ -149,7 +149,7 @@ function QueueRow({
         <button
           type="button"
           aria-label="Send the queued message now"
-          title={canSteer ? "Send now" : (steeringReason ?? "Steering is unavailable for this harness")}
+          title={canSteer ? "Send now" : (steeringReason ?? "Steering is unavailable for this agent")}
           disabled={busy || !canSteer}
           onClick={() => void sendQueuedNow(threadId, message)}
           className={cn(

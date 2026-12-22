@@ -153,7 +153,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
   const handleToggleHarness = (harness: Harness) => {
     setBusyHarness(harness);
     void writeHarness(harness, "enabled_harnesses", toggledHarnesses(enabledHarnesses, harness), hostId)
-      .catch((err: unknown) => toast.error("Could not update harness", { description: messageOf(err) }))
+      .catch((err: unknown) => toast.error("Could not update the agent", { description: messageOf(err) }))
       .finally(() => setBusyHarness(null));
   };
 
@@ -161,7 +161,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
     setRecheckingHarnesses(true);
     void refreshHarnesses(hostId)
       .then(() => setHarnessReloads((count) => count + 1))
-      .catch((err: unknown) => toast.error("Could not recheck harnesses", { description: messageOf(err) }))
+      .catch((err: unknown) => toast.error("Could not check the agents again", { description: messageOf(err) }))
       .finally(() => setRecheckingHarnesses(false));
   };
 

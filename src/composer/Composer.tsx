@@ -91,6 +91,7 @@ export function Composer({
   const allProjects = useAppStore((s) => s.projects);
   const allThreads = useAppStore((s) => (threadId === null ? s.threads : null));
   const allHarnesses = useAppStore((s) => s.harnesses);
+  const usage = useAppStore((s) => s.usage);
   const environments = useAppStore((s) => s.environments);
   const threadHosts = useAppStore((s) => s.threadHosts);
   const primaryHostId = useAppStore((s) => s.primaryHostId);
@@ -415,7 +416,7 @@ export function Composer({
 
   const createSession = async (prompt: string, attachmentIds: string[], doc: JSONContent) => {
     if (!project) return void toast.error("Pick a project first", { description: "A session runs inside a project folder." });
-    if (!newSession.harness) return void toast.error("No harness can run", { description: "Enable one in Settings, or sign it in." });
+    if (!newSession.harness) return void toast.error("No agent can run", { description: "Enable one in Settings, or sign it in." });
     if (!prompt) return void toast.error("Write the first message", { description: "A session starts from what you ask it." });
     try {
       const payload = {
@@ -608,6 +609,17 @@ export function Composer({
     ? { choice: nudgeChoice, key: shownNudge.key, text: shownNudge.text }
     : null;
 
+  const otherAgents = summary?.status !== "limited" ? [] : modelCatalog(harnesses)
+    .filter((model, at, all) => model.harness !== summary.harness && all.findIndex((other) => other.harness === model.harness) === at)
+    .map((model) => {
+      const shares = usage.filter((window) => window.harness === model.harness).flatMap((window) => (window.usedPct === null ? [] : [window.usedPct]));
+      return {
+        name: model.harnessName,
+        left: shares.length === 0 ? null : Math.max(0, Math.round(100 - Math.max(...shares))),
+        onSwitch: () => picker.onPickModel(model),
+      };
+    });
+
   const sendLabel = working
     ? buttonFollowUp === "steer"
       ? "Steer message"
@@ -619,7 +631,7 @@ export function Composer({
   const sendTooltip = !working
     ? `Send · ${sendKey}`
     : !canSteer
-      ? `${sendKey} queues · ${steeringReason ?? "Steering unavailable for this harness"}`
+      ? `${sendKey} queues · ${steeringReason ?? "Steering unavailable for this agent"}`
       : isSlash
         ? `Slash commands always queue · ${sendKey}`
         : narrow
@@ -671,6 +683,7 @@ export function Composer({
             {threadId !== null && (
               <SessionStatusNotice
                 thread={summary}
+                others={otherAgents}
                 offer={limitOffer === null ? null : { name: limitOffer.choice.harnessName, reason: limitOffer.text, onSwitch: () => takeNudge(limitOffer.choice, limitOffer.key) }}
               />
             )}
@@ -760,7 +773,7 @@ export function Composer({
             <MessageEditor
               ref={editorRef}
               label={threadId === null ? "First message" : "Message the agent"}
-              placeholder="Ask anything…"
+              placeholder={state?.pending.length ? "Or send the agent a message instead…" : "Ask anything…"}
               enterKeyHint={narrow ? "enter" : "send"}
               initial={initial}
               // A waiting request answers to the digits, which a focused box would take as text.

@@ -9,6 +9,7 @@ import {
   MessagesSquare,
   Pencil,
   Plus,
+  Search,
   Settings2,
   Smartphone,
   Trash2,
@@ -30,6 +31,7 @@ import { ignoreNextNavPop, setSettingsHistoryActive } from "@/shell/useMobileNav
 import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/ui/dialog";
 import { Input } from "@/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/ui/input-group";
 import { Spinner } from "@/ui/spinner";
 
 import { AboutSection } from "./AboutSection";
@@ -41,11 +43,12 @@ import { useUpdateChecks } from "./updates";
 import { HarnessSection } from "./harness/HarnessSection";
 import { DeviceScopeSelect, ScopeBadge, SettingRow, SettingsSection, type SettingsEnv } from "./rows";
 import { applyTheme, themeSetting } from "./settings.logic";
+import { searchSettings, type SettingMatch } from "./settingsIndex";
 import { SkillsSection } from "./skills/SkillsSection";
 
 const DevicesSection = lazy(() => import("./devices/DevicesSection").then((m) => ({ default: m.DevicesSection })));
 
-type PageId = "general" | "sessions" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "about";
+export type PageId = "general" | "sessions" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "about";
 
 type PageScope = "synced" | "perDevice" | "local" | "mixed" | "none";
 
@@ -58,14 +61,14 @@ interface Page {
 }
 
 const PAGES: Page[] = [
-  { id: "general", label: "General", blurb: "Appearance syncs across all connected devices; system and terminal settings stay local.", icon: Settings2, scope: "mixed" },
-  { id: "sessions", label: "Sessions", blurb: "What a new session starts with, how a running one behaves, and what happens at a usage limit.", icon: MessagesSquare, scope: "synced" },
-  { id: "harnesses", label: "Harnesses", blurb: "Which coding agents this device runs, their versions and updates, their models, and what each one can do.", icon: Bot, scope: "perDevice" },
-  { id: "projects", label: "Projects", blurb: "The folders sessions run in on this device, the name each one shows, and the worktrees m4code made.", icon: FolderOpen, scope: "perDevice" },
-  { id: "skills", label: "Skills", blurb: "The skill packages installed for your agents, synced globally across every connected device.", icon: LayoutGrid, scope: "synced" },
-  { id: "notifications", label: "Notifications", blurb: "Which notices hosts send when a session finishes, needs you, fails, or hits a limit.", icon: Bell, scope: "synced" },
-  { id: "devices", label: "Devices", blurb: "Live network map of your desktops, discovered peers, and paired web or mobile clients.", icon: Smartphone, scope: "none" },
-  { id: "about", label: "About", blurb: "m4code updates, this host, and the client running this window.", icon: Info, scope: "local" },
+  { id: "general", label: "General", blurb: "How m4code looks and runs on this computer.", icon: Settings2, scope: "mixed" },
+  { id: "sessions", label: "Sessions", blurb: "What a new session starts with, and what happens while it runs.", icon: MessagesSquare, scope: "synced" },
+  { id: "harnesses", label: "Agents", blurb: "The coding agents on this device, their accounts, versions and models.", icon: Bot, scope: "perDevice" },
+  { id: "projects", label: "Projects", blurb: "The folders your sessions run in, and the worktrees m4code made.", icon: FolderOpen, scope: "perDevice" },
+  { id: "skills", label: "Skills", blurb: "Instructions your agents can load when a task needs them.", icon: LayoutGrid, scope: "synced" },
+  { id: "notifications", label: "Notifications", blurb: "When m4code tells you about a session you are not looking at.", icon: Bell, scope: "synced" },
+  { id: "devices", label: "Devices", blurb: "The computers, phones and browsers that share your sessions.", icon: Smartphone, scope: "none" },
+  { id: "about", label: "About", blurb: "Version, updates and this computer's details.", icon: Info, scope: "local" },
 ];
 
 function pageScopeLabel(scope: PageScope, multiDevice: boolean): string | null {
@@ -291,6 +294,17 @@ function SettingsDialogBody({
     entry.id === "notifications" && isWebClient ? "mixed" : entry.scope;
   const current = PAGES.find((c) => c.id === page) ?? PAGES[0]!;
   const currentScope = scopeOf(current);
+  const [query, setQuery] = useState("");
+  const matches = useMemo(() => searchSettings(query), [query]);
+  const jump = (match: SettingMatch) => {
+    onSelectPage(match.page);
+    // The page mounts with this press; its row is there on the next frame.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const row = [...document.querySelectorAll<HTMLElement>("[data-setting]")].find((el) => el.dataset.setting === match.label);
+      row?.scrollIntoView({ block: "center" });
+      row?.animate([{ backgroundColor: "var(--row-active)" }, { backgroundColor: "transparent" }], { duration: 1600, easing: "ease-out" });
+    }));
+  };
   const content = (
     <PageContent page={page} envs={orderedEnvs} hostId={selectedHostId} onPickHost={setPickedHostId} />
   );
@@ -367,8 +381,35 @@ function SettingsDialogBody({
   return (
     <div className="flex h-[min(720px,calc(100dvh-6rem))] min-h-0 min-w-0">
       <nav aria-label="Settings pages" className="flex w-[220px] shrink-0 flex-col bg-sidebar px-3.5 pt-4 pb-3.5">
-        <p className="mb-3 flex h-8 items-center px-2.5 text-[15px] font-semibold tracking-tight text-foreground">Settings</p>
-        <div className="flex flex-col gap-1">
+        <p className="mb-2 flex h-8 items-center px-2.5 text-[15px] font-semibold tracking-tight text-foreground">Settings</p>
+        <InputGroup className="mb-3 h-8 rounded-md border-transparent bg-inset shadow-none">
+          <InputGroupAddon align="inline-start" className="pl-2.5">
+            <Search aria-hidden className="size-[13px] text-subtle-foreground" />
+          </InputGroupAddon>
+          <InputGroupInput type="search" value={query} onChange={(event) => setQuery(event.target.value)} aria-label="Search settings" placeholder="Search"
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && matches[0]) jump(matches[0]);
+              // The first Esc clears the search; the next closes the dialog.
+              if (event.key === "Escape" && query !== "") {
+                event.stopPropagation();
+                event.preventDefault();
+                setQuery("");
+              }
+            }}
+            className="h-full px-2 text-[13.5px] placeholder:text-subtle-foreground" />
+        </InputGroup>
+        {query.trim() !== "" ? (
+          <div className="flex min-h-0 flex-col gap-0.5 overflow-y-auto" aria-label="Matching settings" role="group">
+            {matches.map((match) => (
+              <button key={`${match.page}:${match.label}`} type="button" onClick={() => jump(match)}
+                className="flex cursor-pointer flex-col rounded-md px-3 py-1.5 text-left outline-none transition-colors hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-ring">
+                <span className="text-[13.5px] leading-snug text-foreground">{match.label}</span>
+                <span className="text-[12px] text-subtle-foreground">{PAGES.find((entry) => entry.id === match.page)?.label}</span>
+              </button>
+            ))}
+            {matches.length === 0 && <p className="px-3 py-1.5 text-[13px] text-muted-foreground">No setting matches.</p>}
+          </div>
+        ) : <div className="flex flex-col gap-1">
           {PAGES.map((entry) => {
             const active = entry.id === page;
             return (
@@ -387,7 +428,7 @@ function SettingsDialogBody({
               </button>
             );
           })}
-        </div>
+        </div>}
         <div className="mt-auto px-2.5 pt-2 text-[12px] font-medium text-subtle-foreground">
           m4code {hostVersion}
         </div>

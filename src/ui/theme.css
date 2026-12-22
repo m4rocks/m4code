@@ -883,6 +883,10 @@
     @apply my-0;
   }
   .composer-editor p.is-editor-empty:first-child::before {
+    content: var(--placeholder, attr(data-placeholder));
+    @apply pointer-events-none float-left h-0 text-muted-foreground;
+  }
+  .composer-editor .node-citation + p.is-empty:last-child::before {
     content: attr(data-placeholder);
     @apply pointer-events-none float-left h-0 text-muted-foreground;
   }

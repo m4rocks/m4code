@@ -665,15 +665,24 @@ impl Host {
     /// Merge live in-memory fields (like the active running step) into a `ThreadSummary` read from SQLite.
     pub fn decorate_summary(&self, mut thread: ThreadSummary) -> ThreadSummary {
         thread.current_step = self.current_steps.lock().unwrap().get(&thread.id).cloned();
+        self.add_limit_reset(&mut thread);
         thread
     }
 
+    fn add_limit_reset(&self, thread: &mut ThreadSummary) {
+        if thread.status == ThreadStatus::Limited {
+            thread.limit_resets_at = self.db.limit_reset(&thread.id);
+            thread.resumes = workers::jobs::resumes(self, thread);
+        }
+    }
+
     pub fn decorate_summaries(&self, threads: Vec<ThreadSummary>) -> Vec<ThreadSummary> {
-        let steps = self.current_steps.lock().unwrap();
+        let steps = self.current_steps.lock().unwrap().clone();
         threads
             .into_iter()
             .map(|mut thread| {
                 thread.current_step = steps.get(&thread.id).cloned();
+                self.add_limit_reset(&mut thread);
                 thread
             })
             .collect()

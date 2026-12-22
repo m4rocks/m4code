@@ -324,10 +324,12 @@ fn room_in(windows: &[crate::store::db::StoredWindow], harness: Harness, model: 
         .min_by(|a, b| a.left.total_cmp(&b.left))
 }
 
+/// The same countdown the usage meters show, so a suggestion never disagrees with them.
 fn until(reset: Option<i64>) -> String {
-    let Some(end) = reset else { return "an unknown time".into() };
-    let minutes = ((end - now_ms()) / 60_000).max(1);
-    if minutes < 90 { format!("{minutes} min") } else if minutes < 48 * 60 { format!("{}h", minutes / 60) } else { format!("{}d", minutes / 1440) }
+    match reset {
+        Some(end) => crate::harness::limits::format_reset_in(Some(end), now_ms()).unwrap_or_else(|| "a moment".into()),
+        None => "an unknown time".into(),
+    }
 }
 
 /// A model to suggest on another agent: one the user starred there, the new-session model if that agent is the

@@ -42,6 +42,7 @@ import {
   showsUnreadDot,
   snoozePresets,
   snoozeWakeLabel,
+  wakeTimeLabel,
   type SessionStatus,
   type SessionThread,
 } from "./sessionList.logic";
@@ -270,12 +271,15 @@ export const SessionRow = memo(function SessionRow({
   );
   const elapsedLabel = useClock((now) => relativeTime(thread.lastActivity, now).label);
   const timeLabel = snoozed ? `wakes in ${timeValue}` : elapsedLabel;
+  // What it is doing, asking or stuck on: the list answers that without opening the session.
+  const resets = useClock((now) => thread.limitResetsAt === undefined ? null : `${thread.resumes ? "Carries on" : "Resets"} at ${wakeTimeLabel(thread.limitResetsAt, now)}`);
+  const step = status === "limited" && resets !== null ? resets : status === "working" || status === "needsYou" ? (thread.currentStep ?? null) : status === "failed" || status === "limited" ? (thread.statusReason ?? null) : null;
   const worktree = thread.worktree === null ? null : lastPathSegment(thread.worktree);
   const project = projectName || lastPathSegment(thread.cwd);
 
   const describe =
     `${thread.title}, ${STATUS_LABEL[status]}, ${harnessLabel(thread.harness)}` +
-    `${unread ? ", unread" : ""}, ${timeLabel}`;
+    `${unread ? ", unread" : ""}, ${timeLabel}${step === null ? "" : `. ${step}`}`;
 
   // The row's menu is the list's right-click menu (`SessionList`), which finds the row by its `data-session-id`; the
   // row itself carries only its two triage actions.
@@ -392,6 +396,10 @@ export const SessionRow = memo(function SessionRow({
           </span>
         )}
       </div>
+
+      {step !== null && !renaming && (
+        <div title={step} className="truncate ps-[calc(14px+var(--spacing)*2.5)] text-[12.5px] leading-4 text-muted-foreground">{step}</div>
+      )}
 
       {/* The device the session runs on, under its title. */}
       {hostName && (

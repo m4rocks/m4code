@@ -27,7 +27,11 @@ export type SessionThread = Pick<
   | "side"
   | "worktree"
   | "position"
->;
+  | "currentStep"
+  | "limitResetsAt"
+  | "resumes"
+> &
+  Partial<Pick<ThreadSummary, "statusReason">>;
 
 /** The attention a row's indicator shows. `starting` reads as working: both are a spinner. */
 export type SessionStatus = "working" | "needsYou" | "failed" | "limited" | "idle" | "stopped";

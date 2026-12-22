@@ -27,8 +27,8 @@ import { cn } from "@/lib/utils";
 import type { Level, LevelLink, LevelNode } from "./components";
 
 // Large type on small boxes: a whole project has to fit the pane, so the graph is mostly read zoomed out.
-const WIDTH = 212;
-const HEIGHT = 112;
+const WIDTH = 216;
+const HEIGHT = 68;
 
 interface BoxData extends Record<string, unknown> {
   node: LevelNode;
@@ -36,6 +36,8 @@ interface BoxData extends Record<string, unknown> {
   files: number | null;
   /** It opens into sub-components. */
   opens: boolean;
+  /** The search holds something, and it is not this. */
+  dimmed: boolean;
   /** The level runs left to right, so arrows meet the box at its sides. */
   across: boolean;
 }
@@ -43,7 +45,7 @@ interface BoxData extends Record<string, unknown> {
 type BoxNode = Node<BoxData, "component">;
 
 function Box({ data }: NodeProps<BoxNode>) {
-  const { node, files, opens, across } = data;
+  const { node, files, opens, across, dimmed } = data;
   const loose = node.index === null;
   return (
     <div
@@ -64,17 +66,15 @@ function Box({ data }: NodeProps<BoxNode>) {
         "flex cursor-pointer flex-col justify-center rounded-xl border px-3 py-2 text-left shadow-sm transition-colors select-none hover:border-info",
         node.ghost ? "border-dashed bg-transparent text-muted-foreground" : "border-ring/70 bg-secondary text-foreground",
         loose && !node.ghost && "bg-muted/40 text-muted-foreground",
+        dimmed && "opacity-25",
       )}
     >
       <Handle type="target" position={across ? Position.Left : Position.Top} className="!size-1.5 !border-0 !bg-transparent" />
       <Handle type="source" position={across ? Position.Right : Position.Bottom} className="!size-1.5 !border-0 !bg-transparent" />
-      <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-[17px] font-semibold tracking-tight">{node.name}</span>
-        {files !== null && <span className="shrink-0 text-[12.5px] tabular-nums text-muted-foreground">{files} {files === 1 ? "file" : "files"}</span>}
-        {opens && <span aria-hidden className="shrink-0 text-[13px] text-info">▸</span>}
-      </div>
-      <span className="line-clamp-3 text-[15px] leading-snug text-muted-foreground">
-        {node.ghost ? "Outside · click to go there" : node.purpose}
+      <span className="truncate text-[20px] leading-tight font-semibold tracking-tight">{node.name}</span>
+      <span className="flex items-center gap-1.5 truncate text-[15px] leading-snug tabular-nums text-muted-foreground">
+        {node.ghost ? "Outside this part" : `${files} ${files === 1 ? "file" : "files"}`}
+        {opens && <span className="text-info">· opens</span>}
       </span>
     </div>
   );
@@ -95,17 +95,19 @@ interface RouteData extends Record<string, unknown> {
 
 type RouteEdge = Edge<RouteData, "route">;
 
-/** Through each bend with a quadratic curve, so a route reads as one line rather than a polyline. */
-function smooth(points: { x: number; y: number }[]) {
+/**
+ * A curve through every point of the route (Catmull-Rom), so it goes around the boxes where dagre led it, and through
+ * the label's place, which is one of those points: a count always sits on its own line.
+ */
+export function smooth(points: { x: number; y: number }[]) {
   if (points.length < 2) return "";
-  const [first, ...rest] = points;
-  let path = `M${first!.x},${first!.y}`;
-  for (let i = 0; i < rest.length - 1; i++) {
-    const bend = rest[i]!, next = rest[i + 1]!;
-    path += ` Q${bend.x},${bend.y} ${(bend.x + next.x) / 2},${(bend.y + next.y) / 2}`;
+  let path = `M${points[0]!.x},${points[0]!.y}`;
+  for (let i = 0; i < points.length - 1; i++) {
+    const [from, to] = [points[i]!, points[i + 1]!];
+    const [before, after] = [points[i - 1] ?? from, points[i + 2] ?? to];
+    path += ` C${from.x + (to.x - before.x) / 6},${from.y + (to.y - before.y) / 6} ${to.x - (after.x - from.x) / 6},${to.y - (after.y - from.y) / 6} ${to.x},${to.y}`;
   }
-  const last = rest.at(-1)!;
-  return path + ` L${last.x},${last.y}`;
+  return path;
 }
 
 function Route({ data, markerEnd, style, ...ends }: EdgeProps<RouteEdge>) {
@@ -123,7 +125,7 @@ function Route({ data, markerEnd, style, ...ends }: EdgeProps<RouteEdge>) {
           aria-label={`Show the ${data.count} imports`}
           style={{ transform: `translate(-50%, -50%) translate(${at.x}px, ${at.y}px)` }}
           className={cn(
-            "nodrag nopan pointer-events-auto absolute rounded-full border bg-card px-2 text-[15px] tabular-nums transition-opacity",
+            "nodrag nopan pointer-events-auto absolute rounded-full border bg-card px-2.5 text-[17px] tabular-nums transition-opacity",
             data.active ? "border-info text-info" : "text-muted-foreground hover:border-info hover:text-foreground",
             data.faded && "opacity-15",
           )}
@@ -165,7 +167,7 @@ type Direction = "TB" | "LR";
  */
 function arrange(level: Level, main: ReadonlySet<string>, rankdir: Direction) {
   const graph = new dagre.graphlib.Graph();
-  graph.setGraph({ rankdir, nodesep: 24, ranksep: 56, marginx: 8, marginy: 8 });
+  graph.setGraph({ rankdir, nodesep: 36, ranksep: 64, marginx: 8, marginy: 8 });
   graph.setDefaultEdgeLabel(() => ({}));
   for (const node of level.nodes) graph.setNode(node.key, { width: WIDTH, height: HEIGHT });
   // The label gets room of its own, so counts never sit on a box or on each other.
@@ -194,12 +196,14 @@ function layout(level: Level, main: ReadonlySet<string>) {
   return longest(across) < longest(down) ? across : down;
 }
 
-export function ComponentGraph({ level, files, opens, selected, onOpen, onInspect }: {
+export function ComponentGraph({ level, files, opens, selected, find, onOpen, onInspect }: {
   level: Level;
   files: (node: LevelNode) => number | null;
   opens: (node: LevelNode) => boolean;
   /** The inspected arrow, by `linkKey`. */
   selected: string | null;
+  /** Dims every component whose name and purpose do not hold it. */
+  find: string;
   onOpen: (node: LevelNode) => void;
   onInspect: (link: LevelLink | null) => void;
 }) {
@@ -215,13 +219,13 @@ export function ComponentGraph({ level, files, opens, selected, onOpen, onInspec
     id: node.key,
     type: "component",
     position: boxes.get(node.key) ?? { x: 0, y: 0 },
-    data: { node, files: files(node), opens: opens(node), across: rankdir === "LR" },
+    data: { node, files: files(node), opens: opens(node), across: rankdir === "LR", dimmed: find !== "" && !`${node.name} ${node.purpose}`.toLowerCase().includes(find.toLowerCase()) },
     // Sized up front: fitted before React Flow has measured them, the outer boxes would fall outside the frame.
     width: WIDTH,
     height: HEIGHT,
     draggable: false,
     selectable: false,
-  })), [level, boxes, files, opens, rankdir]);
+  })), [level, boxes, files, opens, rankdir, find]);
   // Pointing at a box leaves only its own arrows drawn strongly: a dense level is unreadable all at once.
   const [pointed, setPointed] = useState<string | null>(null);
   const edges = useMemo((): RouteEdge[] => {
@@ -245,6 +249,7 @@ export function ComponentGraph({ level, files, opens, selected, onOpen, onInspec
       };
     });
   }, [level, main, routes, selected, pointed, onInspect]);
+  const described = level.nodes.find((node) => node.key === pointed) ?? null;
   const signature = nodes.map((n) => n.id).join("|");
   return (
     <div className="relative h-[min(68vh,760px)] min-h-[300px] w-full overflow-hidden rounded-xl border bg-card">
@@ -276,11 +281,11 @@ export function ComponentGraph({ level, files, opens, selected, onOpen, onInspec
           />
         </ReactFlow>
       </ReactFlowProvider>
-      {main.size < level.links.length && (
-        <p className="pointer-events-none absolute bottom-2 left-3 text-[12px] text-subtle-foreground">
-          Point at a component for its {level.links.length - main.size === 1 ? "lighter link" : "lighter links"}
-        </p>
-      )}
+      <p className="pointer-events-none absolute right-14 bottom-0 left-0 truncate bg-card/90 px-3 py-2 text-[12.5px] text-muted-foreground">
+        {described !== null ? (
+          <><span className="font-medium text-foreground">{described.name}</span> {described.purpose}</>
+        ) : main.size < level.links.length ? "Point at a component for what it does and its lighter links" : "Point at a component for what it does"}
+      </p>
     </div>
   );
 }

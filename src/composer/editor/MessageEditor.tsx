@@ -198,7 +198,8 @@ export function MessageEditor({
   const editor = useEditor({
     extensions: [
       StarterKit.configure({ link: false, underline: false, horizontalRule: false }),
-      Placeholder.configure({ placeholder }),
+      // Off the caret's paragraph too, for the line under a quote; the stylesheet picks which of them show it.
+      Placeholder.configure({ showOnlyCurrent: false, placeholder: ({ editor: current }) => (current.isEmpty ? placeholder : "Add a comment…") }),
       Markdown,
       ...REFERENCE_NODES,
     ],
@@ -242,6 +243,11 @@ export function MessageEditor({
   useEffect(() => {
     editor.view.dom.setAttribute("enterkeyhint", enterKeyHint);
   }, [editor, enterKeyHint]);
+
+  // The placeholder option is read once, with the editor; the stylesheet prefers this one, which follows the session.
+  useEffect(() => {
+    editor.view.dom.style.setProperty("--placeholder", JSON.stringify(placeholder));
+  }, [editor, placeholder]);
 
   useImperativeHandle(
     ref,

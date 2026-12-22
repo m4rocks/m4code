@@ -1,14 +1,20 @@
-import { CircleAlert, Clock, Gauge, RefreshCw, X } from "lucide-react";
+import { ChevronDown, CircleAlert, Clock, Gauge, RefreshCw, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { toast } from "sonner";
 
 import { continueFreshThread, retryTurn } from "@/chat/actions";
 import { userPrompt } from "@/chat/timeline/timeline.logic";
+import { useNow } from "@/hooks/useNow";
+import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import type { LimitPolicy } from "@/protocol/LimitPolicy";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
+import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
+import { wakeTimeLabel } from "@/sessions/sessionList.logic";
 import { readSetting } from "@/settings/settings.logic";
 import { Button } from "@/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 
 import { statusNotice } from "./notices.logic";
 
@@ -113,14 +119,17 @@ export function CacheExpiredNotice({
  * Why a failed or limited session is not answering and, for a limit, what m4code does about it under the Usage
  * limits setting. The conversation keeps the provider's message as a notice; this says what happens next.
  */
-export function SessionStatusNotice({ thread, offer = null }: {
+export function SessionStatusNotice({ thread, offer = null, others = [] }: {
   thread: ThreadSummary | undefined;
   /** Another agent with room left, for a session stopped at its limit: one notice holds the problem and the way on. */
   offer?: { name: string; reason: string; onSwitch: () => void } | null;
+  /** Every other agent the session can go to, with what is left of its tightest window. */
+  others?: { name: string; left: number | null; onSwitch: () => void }[];
 }) {
   const entries = useAppStore((store) => (thread ? store.details[thread.id]?.entries : undefined));
   const settings = useAppStore((store) => store.settings);
   const harnesses = useAppStore((store) => store.harnesses);
+  const now = useNow();
   const policy = (readSetting(settings, "limit_policy") as LimitPolicy | null) ?? { kind: "pause" };
   const notice = statusNotice(
     thread,
@@ -145,14 +154,49 @@ export function SessionStatusNotice({ thread, offer = null }: {
         tone="warning"
         action={
           <>
-            {retry}
+            {thread.limitResetsAt !== undefined && policy.kind !== "autoResume" && (
+              <Button type="button" size="xs" variant="secondary" onClick={() => {
+                void api.resumeAtReset(thread.id, !thread.resumes).catch((cause: unknown) => toast.error("Could not change that", { description: messageOf(cause) }));
+              }}>
+                {thread.resumes ? "Don't carry on" : `Carry on at ${wakeTimeLabel(thread.limitResetsAt, now)}`}
+              </Button>
+            )}
             {offer !== null && <Button type="button" size="xs" onClick={offer.onSwitch}>Switch to {offer.name}</Button>}
+            {(others.length > 0 || prompt !== null) && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button type="button" size="xs" variant="secondary" aria-label="More ways to continue">
+                    More
+                    <ChevronDown aria-hidden />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-56">
+                  {prompt !== null && (
+                    <DropdownMenuItem onSelect={() => void retryTurn(thread.id, prompt.index, prompt.text)}>
+                      <RefreshCw aria-hidden />
+                      Retry now
+                    </DropdownMenuItem>
+                  )}
+                  {others.length > 0 && <p className="px-2 pt-1.5 pb-1 text-[12px] text-subtle-foreground">Switch to</p>}
+                  {others.map((other) => (
+                    <DropdownMenuItem key={other.name} onSelect={other.onSwitch}>
+                      <span className="flex-1">{other.name}</span>
+                      {other.left !== null && <span className="text-[12px] text-subtle-foreground tabular-nums">{other.left}% left</span>}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
           </>
         }
         title={offer?.reason}
       >
         <span className="block font-medium text-foreground">{notice.reason}</span>
-        <span className="block">{offer?.reason ?? `${notice.behavior}.`}</span>
+        <span className="block">
+          {thread.resumes && thread.limitResetsAt !== undefined
+            ? `The turn carries on by itself at ${wakeTimeLabel(thread.limitResetsAt, now)}.`
+            : (offer?.reason ?? `${notice.behavior}.`)}
+        </span>
       </ComposerNotice>
     );
   }

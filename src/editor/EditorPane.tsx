@@ -1,4 +1,4 @@
-import { PanelLeft, X } from "lucide-react";
+import { PanelLeft, PanelRightClose } from "lucide-react";
 import { lazy, Suspense } from "react";
 
 import { cn } from "@/lib/utils";
@@ -97,7 +97,7 @@ export function EditorPane() {
               onClick={() => useShellLayout.getState().closeSplit()}
               className="size-6 rounded-[5px] text-muted-foreground hover:text-foreground"
             >
-              <X aria-hidden className="size-[14px]" />
+              <PanelRightClose aria-hidden className="size-[14px]" />
             </Button>
           </div>
         </div>

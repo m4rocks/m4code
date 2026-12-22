@@ -23,10 +23,13 @@ export function WaitingSessions() {
           key={thread.id}
           type="button"
           onClick={() => useSelection.getState().select(thread.id)}
-          className="flex h-9 w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 text-left text-[14px] outline-none transition-colors hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-ring"
+          className="flex min-h-11 w-full py-1.5 min-w-0 items-center gap-2.5 rounded-md px-2.5 text-left text-[14px] outline-none transition-colors hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-ring"
         >
           <CircleQuestionMark aria-hidden className="size-[15px] shrink-0 text-info" />
-          <span className="min-w-0 truncate text-foreground">{thread.title}</span>
+          <span className="flex min-w-0 flex-col">
+            <span className="truncate text-foreground">{thread.title}</span>
+            {thread.currentStep && <span className="truncate text-[12.5px] text-muted-foreground">{thread.currentStep}</span>}
+          </span>
           <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[12.5px] text-subtle-foreground">
             <HarnessLogo harness={thread.harness} className="size-3" />
             {projects.find((project) => project.id === thread.projectId)?.name}

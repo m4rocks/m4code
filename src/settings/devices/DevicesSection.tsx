@@ -3,9 +3,10 @@ import {
   Check,
   Copy,
   Globe,
-  Laptop,
   Link2,
+  List,
   Monitor,
+  Network,
   Plus,
   QrCode as QrCodeIcon,
   RefreshCw,
@@ -80,14 +81,17 @@ function DetailCard({
   dotClass,
   body,
   actions,
+  row = false,
 }: {
   icon: ReactNode;
   dotClass: string;
   body: ReactNode;
   actions: ReactNode;
+  /** On one line, as the list shows it. */
+  row?: boolean;
 }) {
   return (
-    <div className="flex flex-col gap-3">
+    <div className={cn("flex gap-3", row ? "flex-wrap items-center" : "flex-col")}>
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <div className="relative grid size-8 shrink-0 place-items-center rounded-md bg-background text-foreground">
           {icon}
@@ -153,7 +157,20 @@ function PairingPanel({ pairing }: { pairing: Pairing }) {
   );
 }
 
+function DeviceGroup({ title, note, children }: { title: string; note: string; children: ReactNode }) {
+  return (
+    <section className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-baseline gap-x-2 px-1">
+        <h3 className="text-[13.5px] font-medium text-foreground">{title}</h3>
+        <p className="text-[12.5px] text-subtle-foreground">{note}</p>
+      </div>
+      <ul className="divide-y divide-panel-border overflow-hidden rounded-xl bg-card">{children}</ul>
+    </section>
+  );
+}
+
 export function DevicesSection() {
+  const [view, setView] = useState<"list" | "map">("list");
   const isDesktop = usePlatform()?.kind === "desktop";
   const queryClient = useQueryClient();
   const environments = useAppStore((s) => s.environments);
@@ -355,16 +372,19 @@ export function DevicesSection() {
       .finally(() => setBusy(null));
   };
 
-  const selectedHost = selected?.kind === "host" ? snapshot.hosts.find((h) => h.id === selected.hostId) ?? null : null;
-  const selectedClient = selected?.kind === "client" ? snapshot.clients.find((c) => c.key === selected.clientKey) ?? null : null;
   const clientCount = snapshot.clients.length + Number(!isDesktop && !snapshot.clients.some((c) => c.current));
   const desktopCount = snapshot.hosts.length;
   const connectedHostsCount = snapshot.hosts.filter((h) => h.connected && h.status === "open").length;
   const defaultPairHost = (localEnv?.status === "open" ? localEnv : null) ?? orderedEnvs.find((e) => e.status === "open") ?? null;
   const pairingExpired = pairingState !== null && pairingState.pairing.expiresAt <= now;
 
-  const details = selectedHost ? (
+  /** One device with its status and what can be done to it: a row of the list, or the card the map opens. */
+  const cardFor = (target: SelectedMapTarget | null, row: boolean) => {
+    const selectedHost = target?.kind === "host" ? snapshot.hosts.find((h) => h.id === target.hostId) ?? null : null;
+    const selectedClient = target?.kind === "client" ? snapshot.clients.find((c) => c.key === target.clientKey) ?? null : null;
+    return selectedHost ? (
     <DetailCard
+      row={row}
       icon={<DeviceIcon name={selectedHost.name} isLocal={selectedHost.isLocal} className="size-[17px]" />}
       dotClass={
         selectedHost.status === "open"
@@ -456,6 +476,7 @@ export function DevicesSection() {
     />
   ) : selectedClient ? (
     <DetailCard
+      row={row}
       icon={
         selectedClient.kind === "browser" ? (
           <Globe aria-hidden className="size-[17px]" />
@@ -501,8 +522,9 @@ export function DevicesSection() {
         )
       }
     />
-  ) : selected?.kind === "self" ? (
+  ) : target?.kind === "self" ? (
     <DetailCard
+      row={row}
       icon={<Globe aria-hidden className="size-[17px]" />}
       dotClass="bg-state-open"
       body={
@@ -512,11 +534,11 @@ export function DevicesSection() {
             <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">this browser</Badge>
           </div>
           <p className="mt-0.5 text-[12.5px] text-muted-foreground">
-            Connected to {connectedHostsCount} {connectedHostsCount === 1 ? "desktop" : "desktops"} in your mesh.
+            Connected to {connectedHostsCount} {connectedHostsCount === 1 ? "desktop" : "desktops"}
           </p>
         </>
       }
-      actions={
+      actions={row ? null : (
         <Button
           type="button"
           size="sm"
@@ -530,22 +552,31 @@ export function DevicesSection() {
           <Link2 aria-hidden className="size-[15px]" />
           Link a desktop
         </Button>
-      }
+      )}
     />
   ) : null;
+  };
+
+  const rows: { key: string; target: SelectedMapTarget }[] = [
+    ...snapshot.hosts.map((host) => ({ key: `host:${host.id}`, target: { kind: "host" as const, hostId: host.id } })),
+    ...(isDesktop || snapshot.clients.some((c) => c.current) ? [] : [{ key: "self", target: { kind: "self" as const } }]),
+    ...snapshot.clients.map((client) => ({ key: `client:${client.key}`, target: { kind: "client" as const, clientKey: client.key } })),
+  ];
 
   return (
     <div className="mx-4 mt-1 flex min-h-0 md:mx-6 flex-1 flex-col gap-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted-foreground">
-          <Badge variant="secondary" className="h-5 gap-1 px-2 text-[12px] font-normal">
-            <Laptop aria-hidden className="size-[13px]" />
-            {desktopCount} {desktopCount === 1 ? "desktop" : "desktops"}
-          </Badge>
-          <Badge variant="secondary" className="h-5 gap-1 px-2 text-[12px] font-normal">
-            <Globe aria-hidden className="size-[13px]" />
-            {clientCount} {clientCount === 1 ? "client" : "clients"}
-          </Badge>
+        <div role="group" aria-label="View" className="flex rounded-md bg-inset p-0.5">
+          {([["list", List, "List"], ["map", Network, "Map"]] as const).map(([value, Icon, name]) => (
+            <button key={value} type="button" data-touch="off" aria-pressed={view === value} onClick={() => setView(value)}
+              className={cn(
+                "flex h-7 items-center gap-1.5 rounded-[5px] px-2.5 text-[12.5px] outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
+                view === value ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
+              )}>
+              <Icon aria-hidden className="size-[14px]" />
+              {name}
+            </button>
+          ))}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -665,18 +696,31 @@ export function DevicesSection() {
         </DialogContent>
       </Dialog>
 
-      <DevicesMap
-        snapshot={snapshot}
-        isDesktop={isDesktop}
-        selfLabel={selfLabel}
-        selected={selected}
-        onSelect={setSelected}
-        details={details}
-      />
-
-      <p className="text-[12.5px] text-subtle-foreground">
-        Click a device on the map to see its details, pair, connect or revoke access.
-      </p>
+      {view === "map" ? (
+        <>
+          <DevicesMap
+            snapshot={snapshot}
+            isDesktop={isDesktop}
+            selfLabel={selfLabel}
+            selected={selected}
+            onSelect={setSelected}
+            details={cardFor(selected, false)}
+          />
+          <p className="text-[12.5px] text-subtle-foreground">
+            Click a device to see its details, pair, connect or revoke access.
+          </p>
+        </>
+      ) : (
+        <>
+          <DeviceGroup title={desktopCount === 1 ? "Desktop" : "Desktops"} note="Each one runs its own agents and sessions.">
+            {rows.filter((row) => row.target.kind === "host").map((row) => <li key={row.key} className="px-4 py-3">{cardFor(row.target, true)}</li>)}
+          </DeviceGroup>
+          <DeviceGroup title="Phones and browsers" note="Paired with a code. Revoking one signs it out at once.">
+            {rows.filter((row) => row.target.kind !== "host").map((row) => <li key={row.key} className="px-4 py-3">{cardFor(row.target, true)}</li>)}
+            {clientCount === 0 && <li className="px-4 py-3 text-[13px] text-muted-foreground">None yet. Pair a phone to follow your sessions away from the desk.</li>}
+          </DeviceGroup>
+        </>
+      )}
     </div>
   );
 }

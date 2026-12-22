@@ -93,7 +93,11 @@ export function EditorTabs() {
                 aria-label={`Close ${title}`}
                 title={`Close ${title}`}
                 onClick={() => requestClose(index)}
-                className="flex size-5 shrink-0 items-center justify-center rounded-sm text-subtle-foreground opacity-0 transition-opacity outline-none hover:bg-secondary hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+                // The front tab always shows its own way out, so the pane's is not taken for it.
+                className={cn(
+                  "flex size-5 shrink-0 items-center justify-center rounded-sm text-subtle-foreground transition-opacity outline-none hover:bg-secondary hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100",
+                  !isActive && "opacity-0",
+                )}
               >
                 <X aria-hidden className="size-[13px]" />
               </button>

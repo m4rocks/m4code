@@ -81,7 +81,7 @@ export function GeneralSection({
       >
         <SettingRow
           label="Theme"
-          description="System follows the desktop's own light or dark appearance."
+          description="System follows your computer's light or dark mode."
           onReset={theme !== "system" ? () => chooseTheme("system") : undefined}
           control={
             <SettingSelect
@@ -94,7 +94,7 @@ export function GeneralSection({
         />
         <SettingRow
           label="Usage meters"
-          description="Show sidebar usage limits as the share used or the share left."
+          description="Count up what is used, or down what is left."
           onReset={usageDisplay !== "used" ? () => writeSetting("usage_display", "used") : undefined}
           control={
             <SettingSelect
@@ -113,7 +113,7 @@ export function GeneralSection({
       <SettingsSection title="Commits and pull requests">
         <SettingRow
           label="Credit agents"
-          description="Keep agent co-authors and generated-by lines. Turned off, m4code removes them from what it commits and asks every agent to leave them out."
+          description="Let agents add themselves as co-authors. Off removes those lines."
           onReset={!creditAgents ? () => writeSetting("disable_agent_attribution", false) : undefined}
           control={
             <Switch
@@ -128,7 +128,7 @@ export function GeneralSection({
       <SettingsSection title="System" action={localAction("Device for system settings")}>
         <SettingRow
           label="Prevent sleep"
-          description="Keep this machine from sleeping while m4code is running. The display can still sleep."
+          description="Keep this computer awake while m4code runs. The display can still sleep."
           onReset={!wakeLock ? () => writeSetting("wake_lock", true, hostId) : undefined}
           control={
             <Switch
@@ -140,7 +140,7 @@ export function GeneralSection({
         />
         <SettingRow
           label="Keep running in tray"
-          description="Show the tray icon and keep sessions running when you close the window. Turn this off to hide the icon and quit on close."
+          description="Closing the window leaves sessions running. Off quits instead."
           onReset={!closeToTray ? () => writeSetting("close_to_tray", true, hostId) : undefined}
           control={
             <Switch
@@ -152,7 +152,7 @@ export function GeneralSection({
         />
         <SettingRow
           label="Start at sign-in"
-          description="Open m4code in the tray when you sign in, without showing the window."
+          description="Open m4code in the tray, without its window."
           onReset={startOnLogin ? () => writeSetting("start_on_login", false, hostId) : undefined}
           control={
             <Switch
@@ -164,7 +164,7 @@ export function GeneralSection({
         />
         <SettingRow
           label="Start before sign-in"
-          description="Run sessions and paired devices unattended from the moment this machine boots. The window joins them when you sign in. Available on Linux; macOS and Windows keep agent sign-ins locked until you sign in."
+          description="Run sessions from the moment this computer boots. Linux only."
           onReset={startBeforeLogin ? () => writeSetting("start_before_login", false, hostId) : undefined}
           control={
             <Switch
@@ -176,7 +176,7 @@ export function GeneralSection({
         />
         <SettingRow
           label="Expose over Tailscale HTTPS"
-          description="Automatically configure Tailscale Serve on startup for paired web and mobile clients."
+          description="Let paired phones and browsers reach this computer."
           onReset={!tailscaleServe ? () => writeSetting("tailscale_serve", true, hostId) : undefined}
           control={
             <Switch
@@ -191,7 +191,7 @@ export function GeneralSection({
       <SettingsSection
         title="Terminal"
         action={localAction("Device for terminal settings")}
-        footnote="The terminal pane starts this program on this machine; an empty field uses the platform's own shell."
+        footnote="Leave it empty to use this computer's own shell."
       >
         <SettingRow
           label="Shell executable"

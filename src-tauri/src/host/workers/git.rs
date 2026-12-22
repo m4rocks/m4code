@@ -99,9 +99,15 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             Ok(serde_json::to_value(files.into_iter().map(|file| file.path).collect::<Vec<_>>())?)
         }
         "git.generateMessage" => {
-            let Cwd { cwd } = parse::<Cwd>(params)?;
+            #[derive(Deserialize)]
+            struct P {
+                cwd: String,
+                paths: Option<Vec<String>>,
+            }
+            let P { cwd, paths } = parse(params)?;
+            let paths = relatives(paths)?;
             let cwd = folder(host, &cwd)?;
-            Ok(Value::String(generate_message(host, cwd).await?))
+            Ok(Value::String(generate_message(host, cwd, paths).await?))
         }
         "git.commit" => {
             #[derive(Deserialize)]
@@ -109,8 +115,11 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
                 cwd: String,
                 message: String,
                 push: bool,
+                /// Only these files, relative to the checkout; everything that changed without it.
+                paths: Option<Vec<String>>,
             }
-            let P { cwd, message, push } = parse(params)?;
+            let P { cwd, message, push, paths } = parse(params)?;
+            let paths = relatives(paths)?;
             let message = if host.settings().disable_agent_attribution { without_agent_credits(&message) } else { message };
             let message = message.trim().to_string();
             if message.is_empty() {
@@ -119,10 +128,30 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             let cwd = folder(host, &cwd)?;
             let summary = blocking(move || {
                 let tree = root(&cwd)?;
-                commit_all(&tree, &message, push)
+                commit_changes(&tree, &message, push, paths.as_deref())
             })
             .await?;
             Ok(Value::String(summary))
+        }
+        // Puts one file of the checkout in a state a diff showed it in, which is how a review undoes a change and takes
+        // the undo back. `None` on either side is no file there.
+        "git.putFile" => {
+            #[derive(Deserialize)]
+            struct P {
+                cwd: String,
+                path: String,
+                expected: Option<String>,
+                text: Option<String>,
+            }
+            let P { cwd, path, expected, text } = parse(params)?;
+            let path = relative(&path)?;
+            let cwd = folder(host, &cwd)?;
+            let tree = blocking(move || root(&cwd)).await?;
+            let host = host.clone();
+            tokio::task::spawn_blocking(move || put_file(&host, &tree.join(path), expected.as_deref(), text.as_deref()))
+                .await
+                .map_err(|error| RpcError::new(ErrorCode::Failed, error.to_string()))??;
+            Ok(Value::Null)
         }
         "git.push" => {
             let Cwd { cwd } = parse::<Cwd>(params)?;
@@ -253,6 +282,22 @@ fn relative(path: &str) -> Result<String, RpcError> {
 }
 
 /// Blocking git or model work, off the runtime's threads.
+/// The files a commit is limited to, each checked as `relative` checks one.
+fn relatives(paths: Option<Vec<String>>) -> Result<Option<Vec<String>>, RpcError> {
+    paths.map(|paths| paths.iter().map(|path| relative(path)).collect()).transpose()
+}
+
+/// `args`, limited to `paths` when there are any to limit it to. `:(literal)`, so a file named with a `*` is that file
+/// and not a pattern.
+fn limited(args: &[&str], paths: Option<&[String]>) -> Vec<String> {
+    let mut args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    if let Some(paths) = paths {
+        args.push("--".into());
+        args.extend(paths.iter().map(|path| format!(":(literal){path}")));
+    }
+    args
+}
+
 async fn blocking<T: Send + 'static>(job: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, RpcError> {
     tokio::task::spawn_blocking(job)
         .await
@@ -592,15 +637,23 @@ fn agent_credit(line: &str) -> bool {
         | "opencode" | "grok" | "antigravity" | "google antigravity" | "vibe" | "mistral vibe")
 }
 
-fn commit_all(root: &Path, message: &str, push: bool) -> Result<String, String> {
+/// Commit everything that changed, or only `paths`, leaving whatever else was staged as it was. Blocking.
+fn commit_changes(root: &Path, message: &str, push: bool, paths: Option<&[String]>) -> Result<String, String> {
     // Staging now would commit the conflict markers.
     if !git(root, &["diff", "--name-only", "--diff-filter=U"])?.trim().is_empty() {
         return Err("Resolve the merge conflicts first.".into());
     }
-    git(root, &["add", "-A"])?;
-    let staged = !git(root, &["diff", "--cached", "--name-only"])?.trim().is_empty();
+    let run = |args: &[&str], input: Option<&str>| {
+        git_input(root, &limited(args, paths).iter().map(String::as_str).collect::<Vec<_>>(), input)
+    };
+    let staged = if paths.is_some_and(|paths| paths.is_empty()) {
+        false
+    } else {
+        run(&["add", "-A"], None)?;
+        !run(&["diff", "--cached", "--name-only"], None)?.trim().is_empty()
+    };
     if staged {
-        git_input(root, &["commit", "-F", "-"], Some(message))?;
+        run(&["commit", "-F", "-"], Some(message))?;
     }
     let subject = message.lines().next().unwrap_or_default().to_string();
     match (staged, push) {
@@ -614,6 +667,33 @@ fn commit_all(root: &Path, message: &str, push: bool) -> Result<String, String> 
             push_branch(root)?;
             Ok("Nothing to commit; pushed".into())
         }
+    }
+}
+
+/// Blocking.
+fn put_file(host: &Host, path: &Path, expected: Option<&str>, text: Option<&str>) -> Result<(), RpcError> {
+    // Resolved, so a link inside the checkout cannot lead the write out of what the host may touch.
+    let guarded = super::files::guarded(host, &path.to_string_lossy());
+    let now = match &guarded {
+        Ok(path) if path.is_file() => super::files::read_file(path)?["text"].as_str().map(String::from),
+        _ => None,
+    };
+    if now.as_deref() != expected || (expected.is_none() && path.exists()) {
+        return Err(RpcError::new(ErrorCode::Conflict, "This file has changed since the review was made. Reload it first."));
+    }
+    match (expected, text) {
+        (_, Some(text)) => {
+            if let Some(folder) = path.parent().filter(|folder| !folder.exists()) {
+                // Its folder went with the file; the nearest one still there must be ours to write in.
+                let standing = folder.ancestors().find(|folder| folder.exists()).unwrap_or(folder);
+                super::files::guarded(host, &standing.to_string_lossy())?;
+                std::fs::create_dir_all(folder).map_err(|e| RpcError::new(ErrorCode::Failed, format!("Could not make the folder: {e}")))?;
+            }
+            let path = super::files::guarded(host, &path.to_string_lossy())?;
+            if expected.is_none() { super::files::create_with(&path, text) } else { super::files::write_atomic(&path, text) }
+        }
+        (Some(_), None) => std::fs::remove_file(guarded?).map_err(|e| RpcError::new(ErrorCode::Failed, format!("Could not remove the file: {e}"))),
+        (None, None) => Ok(()),
     }
 }
 
@@ -684,11 +764,11 @@ fn base_branch(gh: &cli::Gh, repo: &cli::RepoRef) -> Result<String, String> {
 // ---- the side-job model -------------------------------------------------------------------------------------------
 
 /// A commit message for what changed in `cwd`, written by the side-job model (D48).
-async fn generate_message(host: &Arc<Host>, cwd: PathBuf) -> Result<String, RpcError> {
+async fn generate_message(host: &Arc<Host>, cwd: PathBuf, paths: Option<Vec<String>>) -> Result<String, RpcError> {
     let Some(model) = super::side_job_model(&host.settings()) else {
         return Err(RpcError::new(ErrorCode::Unsupported, "Choose a text generation model in Settings to write commit messages."));
     };
-    let prompt = blocking(move || message_prompt(&cwd)).await?;
+    let prompt = blocking(move || message_prompt(&cwd, paths.as_deref())).await?;
     let reply = crate::harness::text_generation::complete(&model, Vec::new(), SYSTEM, &prompt, tokio::time::sleep(Duration::from_secs(45)))
         .await
         .map_err(|e| RpcError::new(ErrorCode::Failed, e))?;
@@ -697,11 +777,12 @@ async fn generate_message(host: &Arc<Host>, cwd: PathBuf) -> Result<String, RpcE
 }
 
 /// What the model needs for the message: what changed, and how this repository's messages read.
-fn message_prompt(cwd: &Path) -> Result<String, String> {
+fn message_prompt(cwd: &Path, paths: Option<&[String]>) -> Result<String, String> {
     let root = root(cwd)?;
-    let status = git(&root, &["-c", "core.quotePath=false", "status", "--porcelain", "-uall"])?;
+    let run = |args: &[&str]| git(&root, &limited(args, paths).iter().map(String::as_str).collect::<Vec<_>>());
+    let status = run(&["-c", "core.quotePath=false", "status", "--porcelain", "-uall"])?;
     let recent = git(&root, &["log", "-8", "--format=%s"]).unwrap_or_default();
-    let patch = git(&root, &["-c", "core.quotePath=false", "diff", "--no-color", "HEAD"]).unwrap_or_default();
+    let patch = run(&["-c", "core.quotePath=false", "diff", "--no-color", "HEAD"]).unwrap_or_default();
     let cut = shortened(&patch);
     let more = if cut.len() < patch.len() { "\n[The changes are cut here.]" } else { "" };
     Ok(format!(
@@ -814,6 +895,62 @@ mod tests {
         let staged = diffs(root, Range::Staged, None).unwrap();
         assert_eq!((staged[0].old.as_deref(), staged[0].new.as_deref()), (Some("one\n"), Some("one\ntwo\n")));
         assert!(diffs(root, Range::Unstaged, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_commit_of_chosen_files_leaves_the_others_as_they_were() {
+        let dir = repo();
+        let root = dir.path();
+        for name in ["a.txt", "b.txt", "gone.txt"] {
+            std::fs::write(root.join(name), "one\n").unwrap();
+        }
+        commit_everything(root, "one");
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+        std::fs::write(root.join("b.txt"), "two\n").unwrap();
+        std::fs::write(root.join("new.txt"), "new\n").unwrap();
+        std::fs::remove_file(root.join("gone.txt")).unwrap();
+        git(root, &["add", "b.txt"]).unwrap();
+
+        let paths = ["a.txt", "gone.txt", "new.txt"].map(String::from);
+        let prompt = message_prompt(root, Some(&paths)).unwrap();
+        assert!(prompt.contains("a.txt") && prompt.contains("new.txt") && !prompt.contains("b.txt"));
+        assert_eq!(commit_changes(root, "Chosen", false, Some(&paths)).unwrap(), "Committed: Chosen");
+        let committed = git(root, &["show", "--name-only", "--format=", "HEAD"]).unwrap();
+        assert_eq!(committed.lines().collect::<Vec<_>>(), ["a.txt", "gone.txt", "new.txt"]);
+        // Staged before and not chosen: still staged, not committed.
+        assert_eq!(git(root, &["status", "--porcelain"]).unwrap(), "M  b.txt\n");
+        assert_eq!(commit_changes(root, "None", false, Some(&[])).unwrap(), "Nothing to commit");
+        assert_eq!(commit_changes(root, "Rest", false, None).unwrap(), "Committed: Rest");
+        assert!(git(root, &["status", "--porcelain"]).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn putting_a_file_back_refuses_one_that_changed_since() {
+        crate::datadir::use_throwaway_folders();
+        let data = tempfile::tempdir().unwrap();
+        let host = Host::open(data.path().to_path_buf()).unwrap();
+        let dir = repo();
+        let root = dir.path();
+        host.db.add_project(&root.to_string_lossy(), "p", true).unwrap();
+        let file = root.join("src/a.txt");
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(&file, "after\n").unwrap();
+        assert!(put_file(&host, &file, Some("other\n"), Some("before\n")).is_err());
+        assert!(put_file(&host, &file, None, Some("before\n")).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "after\n");
+        put_file(&host, &file, Some("after\n"), Some("before\n")).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "before\n");
+        // A file the change added goes, and comes back with its folder.
+        put_file(&host, &file, Some("before\n"), None).unwrap();
+        assert!(!file.exists());
+        std::fs::remove_dir(root.join("src")).unwrap();
+        put_file(&host, &file, None, Some("after\n")).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "after\n");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc", root.join("out")).unwrap();
+            assert!(put_file(&host, &root.join("out/m4code-test"), None, Some("x")).is_err());
+        }
     }
 
     #[test]

@@ -3629,9 +3629,16 @@ impl Actor {
             self.publish_entry(index);
         }
         self.published_len = len;
-        let step = current_step_of(&self.thread.entries, &self.cwd.to_string_lossy(), self.turn.is_some());
-        self.host.set_current_step(&self.id, step);
+        self.host.set_current_step(&self.id, self.current_step());
         self.flush_native_subagents();
+    }
+
+    /// What the row says the session is at: the request it waits on, else its running step.
+    fn current_step(&self) -> Option<String> {
+        match self.waiting.first().map(|w| &w.shown) {
+            Some(PendingRequest::Permission { title, .. } | PendingRequest::Question { title, .. }) => Some(title.clone()),
+            None => current_step_of(&self.thread.entries, &self.cwd.to_string_lossy(), self.turn.is_some()),
+        }
     }
 
     fn flush_native_subagents(&mut self) {
@@ -3807,7 +3814,7 @@ impl Actor {
             reason.as_deref(),
             status == ThreadStatus::Working && self.compaction.is_none(),
         );
-        if status != ThreadStatus::Working && status != ThreadStatus::Starting {
+        if !matches!(status, ThreadStatus::Working | ThreadStatus::Starting | ThreadStatus::NeedsYou) {
             self.host.set_current_step(&self.id, None);
         }
         self.host.publish_row(&self.id);
@@ -4485,6 +4492,8 @@ mod tests {
             id: "request-1".into(), title: "Count files".into(), tool: None, options: vec![],
         }, json!(12), vec![], Asker::Agent);
         actor.publish_state();
+        let step = |host: &Host| host.decorate_summary(host.db.thread(&child.id).unwrap()).current_step;
+        assert_eq!(step(&host).as_deref(), Some("Count files"), "the row says what it waits on");
         let Command::Send(notice, true) = notices.try_recv().unwrap() else { panic!("missing parent notice") };
         assert!(notice.text.contains("Count files") && notice.text.contains("request-1"));
         assert!(matches!(notice.origin, Some(EntryOrigin::Session { id, .. }) if id == child.id));
@@ -4499,6 +4508,7 @@ mod tests {
             });
             assert_eq!(result.is_ok(), expected);
             assert!(actor.waiting.is_empty());
+            assert_ne!(step(&host).as_deref(), Some("Count files"));
         }
         assert_eq!(actor.queue.len(), 1);
         assert_eq!(actor.queue[0].text, "Use the available file list.");

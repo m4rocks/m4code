@@ -98,38 +98,16 @@ export function GithubDetailColumn({
           <h2 className="min-w-0 flex-1 text-[15px] leading-snug font-medium break-words text-foreground">
             {item.title} <span className="font-normal text-subtle-foreground">#{item.number}</span>
           </h2>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <StatePill style={stateStyle(item)} />
-          <span className="text-[13px] text-muted-foreground">{openedLine(item, now)}</span>
-          {pr && (
-            <>
-              <span className="inline-flex h-[22px] max-w-full items-center gap-1 rounded-[6px] bg-inset px-[7px] font-mono text-[12.5px] text-muted-foreground">
-                <GitBranch aria-hidden size={12} className="shrink-0" />
-                <span className="truncate">
-                  {pr.crossRepo && pr.headRepo.includes("/") ? `${pr.headRepo.split("/")[0]}:` : ""}
-                  {item.head} → {item.base}
-                </span>
-              </span>
-              <span className="flex items-center gap-1.5 text-[13px]">
-                <span className="text-state-open">+{pr.additions}</span>
-                <span className="text-state-closed">−{pr.deletions}</span>
-              </span>
-            </>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           {onAsk && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button size="sm" className="mr-auto h-8 gap-1 px-3 text-[13px]">
+                <Button size="sm" className="h-8 gap-1 px-3 text-[13px]">
                   Ask agent
                   <ChevronDown aria-hidden size={12} />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-[240px]">
+              <DropdownMenuContent align="end" className="w-[240px]">
                 {agentActions(item).map((entry) => (
                   <DropdownMenuItem key={entry.action} className="text-[13.5px]" onSelect={() => onAsk?.(entry.action)}>
                     {entry.label}
@@ -173,6 +151,28 @@ export function GithubDetailColumn({
             </span>
           )}
         </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <StatePill style={stateStyle(item)} />
+          <span className="text-[13px] text-muted-foreground">{openedLine(item, now)}</span>
+          {pr && (
+            <>
+              <span className="inline-flex h-[22px] max-w-full items-center gap-1 rounded-[6px] bg-inset px-[7px] font-mono text-[12.5px] text-muted-foreground">
+                <GitBranch aria-hidden size={12} className="shrink-0" />
+                <span className="truncate">
+                  {pr.crossRepo && pr.headRepo.includes("/") ? `${pr.headRepo.split("/")[0]}:` : ""}
+                  {item.head} → {item.base}
+                </span>
+              </span>
+              <span className="flex items-center gap-1.5 text-[13px]">
+                <span className="text-state-open">+{pr.additions}</span>
+                <span className="text-state-closed">−{pr.deletions}</span>
+              </span>
+            </>
+          )}
+        </div>
+
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">

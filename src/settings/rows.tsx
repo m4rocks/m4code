@@ -65,6 +65,7 @@ export function SettingRow({
 }) {
   return (
     <div
+      data-setting={typeof label === "string" ? label : undefined}
       className={cn(
         "flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-3.5 md:gap-y-2 md:px-4 md:py-3",
         "max-sm:has-[[aria-haspopup],input:not([type=checkbox])]:grid max-sm:grid-cols-[minmax(0,1fr)_auto]",

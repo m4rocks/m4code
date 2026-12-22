@@ -171,7 +171,7 @@ export function QuoteCard({
       title={title}
       className={cn(
         "group/quote relative my-1 flex gap-2 rounded-[6px] border border-border border-l-2 border-l-muted-foreground/50 bg-muted/50 py-1.5 pl-2 text-left",
-        onRemove ? "pr-6" : "pr-2",
+        onRemove ? "pr-8" : "pr-2",
         selected && "border-ring ring-1 ring-ring/40",
       )}
     >
@@ -184,7 +184,7 @@ export function QuoteCard({
           type="button"
           aria-label="Remove the citation"
           onClick={onRemove}
-          className="absolute top-1 right-1 hidden size-4 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground group-hover/quote:flex"
+          className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           <X aria-hidden className="size-[13px]" />
         </button>

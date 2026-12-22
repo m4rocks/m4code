@@ -357,7 +357,7 @@ function HarnessDetail({
           <Button
             variant="ghost"
             size="xs"
-            aria-label="Back to Harnesses"
+            aria-label="Back to Agents"
             onClick={onBack}
             className="gap-1 px-2 text-[12.5px] font-medium text-subtle-foreground"
           >
@@ -376,14 +376,14 @@ function HarnessDetail({
       <SettingsSection title="Connection">
         <SettingRow
           label={`Enable ${name}`}
-          description="Make this harness available for new sessions."
+          description="Offer it for new sessions."
           control={
             <Switch
               aria-label={`Enable ${name}`}
               checked={config.enabled}
               disabled={config.enabled && enabled.length === 1}
               onCheckedChange={() =>
-                write("enabled_harnesses", toggledHarnesses(enabled, harness), "That harness was not changed")
+                write("enabled_harnesses", toggledHarnesses(enabled, harness), "That agent was not changed")
               }
             />
           }
@@ -520,11 +520,11 @@ function HarnessDetail({
 
       <SettingsSection title="Delegation">
         <SettingRow
-          label="Allow cross-harness subagents"
+          label="Start other agents"
           description={delegation.detail}
           control={
             <Switch
-              aria-label="Allow cross-harness subagents"
+              aria-label="Start other agents"
               checked={delegation.on}
               disabled={delegation.disabled}
               onCheckedChange={() => write(delegationPath(harness), !delegation.on)}
@@ -608,8 +608,8 @@ function HarnessDetail({
       )}
 
       <SettingsSection
-        title="Adapter features"
-        footnote="Reported by the adapter. Availability can also depend on session commands, authentication and your settings."
+        title="What it supports"
+        footnote="Some of these also depend on your account and settings."
       >
         {config.features.map((feature) => (
           <FeatureRow key={feature.label} feature={feature} />
@@ -706,7 +706,7 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
     void req
       .then(reload)
       .catch((error: unknown) => {
-        toast.error("That harness was not changed", { description: String(error) });
+        toast.error("That agent was not changed", { description: String(error) });
       });
   };
 
@@ -727,8 +727,8 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
       ) : (
         <div>
           <SettingsSection
-            title="Connected harnesses"
-            footnote="Install or update a coding agent globally, sign in or switch accounts, and configure its models. For custom paths or other package managers, update with the original installer."
+            title="Your agents"
+            footnote="Installed another way? Update it with the same installer."
             action={target !== null && targetOpen ? <CheckUpdatesButton hostId={target} /> : undefined}
           >
             {known.map((harness) => (

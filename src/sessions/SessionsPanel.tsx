@@ -1,8 +1,9 @@
-import { Plus, Search, Settings } from "lucide-react";
+import { CircleQuestionMark, Plus, Search, Settings } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { cn } from "@/lib/utils";
 import { usePlatform } from "@/platform/usePlatform";
+import { useAppStore } from "@/runtime/store";
 import { SessionList } from "@/sessions/SessionList";
 import { startNewSession } from "@/sessions/newSession";
 import { APP_SHORTCUTS, formatShortcut } from "@/shell/commands/keybindings";
@@ -18,6 +19,12 @@ import { UsageFooter } from "./UsageFooter";
  */
 export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } = {}) {
   const [filter, setFilter] = useState("");
+
+  const waiting = useAppStore((state) =>
+    Object.values(state.threads).filter((thread) => thread.status === "needsYou" && thread.closedAt === null && !thread.side).length);
+  const [filtering, setFiltering] = useState(false);
+  // The last one answered, the filter has nothing left to show and lets go.
+  if (filtering && waiting === 0) setFiltering(false);
 
   const query = useMemo(() => filter.trim().toLowerCase(), [filter]);
 
@@ -44,6 +51,25 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
             aria-label="Filter sessions"
             className="h-full px-2 text-[14px] placeholder:text-subtle-foreground"
           />
+          {waiting > 0 && (
+            <InputGroupAddon align="inline-end" className="pr-1">
+              <button
+                type="button"
+                data-touch="off"
+                aria-pressed={filtering}
+                aria-label={`Show only the ${waiting} waiting for you`}
+                title={filtering ? "Show every session" : "Show only the sessions waiting for you"}
+                onClick={() => setFiltering(!filtering)}
+                className={cn(
+                  "flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-[12px] font-medium tabular-nums outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
+                  filtering ? "bg-info text-sidebar" : "text-info hover:bg-accent",
+                )}
+              >
+                <CircleQuestionMark aria-hidden className="size-[13px]" />
+                {waiting}
+              </button>
+            </InputGroupAddon>
+          )}
         </InputGroup>
         <Button
           type="button"
@@ -76,7 +102,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <SessionList query={query} onOpenSession={onOpenSession} />
+        <SessionList query={query} waitingOnly={filtering} onOpenSession={onOpenSession} />
       </div>
 
       <UsageFooter />

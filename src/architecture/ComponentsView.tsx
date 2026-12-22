@@ -33,6 +33,7 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
   const queryClient = useQueryClient();
   const model = useModelSetting("architecture_model", null);
   // Ids, not indices: a rescan renumbers components but keeps their ids.
+  const [find, setFind] = useState("");
   const [scopeId, setScopeId] = useState<string | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [inspected, setInspected] = useState<string | null>(null);
@@ -182,6 +183,8 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
             </span>
           ))}
         </nav>
+        <Input type="search" value={find} onChange={(event) => setFind(event.target.value)} aria-label="Find a component" placeholder="Find a component"
+          className="h-7 w-40 border-transparent bg-inset text-[12.5px] shadow-none md:text-[12.5px]" />
         <Button variant="ghost" size="xs" disabled={running || !model.picked} title={model.picked ? undefined : "Choose an architecture model first"}
           onClick={() => void startMapping(current?.id ?? null)}>
           <RefreshCw className={running ? "animate-spin" : ""} />{current ? "Break down again" : "Map again"}
@@ -217,7 +220,7 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
         </div>
       )}
       {view.nodes.length > 0 && (
-        <ComponentGraph level={view} files={files} opens={opens} selected={inspected}
+        <ComponentGraph level={view} files={files} opens={opens} selected={inspected} find={find.trim()}
           onOpen={open} onInspect={inspect} />
       )}
       {link && <Inspector link={link} nodes={view.nodes} root={root} host={host} add={add} onClose={() => setInspected(null)} />}

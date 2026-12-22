@@ -147,7 +147,7 @@ export function SessionsSection() {
       <SettingsSection title="New sessions">
         <SettingRow
           label="Model"
-          description="The agent and model a new session runs. Agent default leaves the model to the agent."
+          description="Agent default leaves the choice to the agent."
           onReset={modelStored !== "" ? () => writeSetting("new_session.model", null) : undefined}
           resetLabel="Revert default model to default"
           control={
@@ -176,7 +176,7 @@ export function SessionsSection() {
         />
         <SettingRow
           label="Permission mode"
-          description="How tool calls and file edits are approved."
+          description="What the agent may do without asking you."
           onReset={permissionStored !== MODEL_DEFAULT ? () => writeSetting("new_session.permission_mode", null) : undefined}
           control={
             <SettingSelect
@@ -192,7 +192,7 @@ export function SessionsSection() {
       <SettingsSection title="While a session runs">
         <SettingRow
           label="Messages sent while the agent works"
-          description="Steer sends during the turn when supported or goes first afterward. Queue waits its turn. Cmd/Ctrl+Enter does the other one for a single message."
+          description="Steer reaches the agent mid-turn. Queue waits for it to finish. Cmd/Ctrl+Enter does the other one."
           onReset={followUp !== "steer" ? () => writeSetting("follow_up", "steer") : undefined}
           control={
             <SettingSelect
@@ -208,7 +208,7 @@ export function SessionsSection() {
         />
         <SettingRow
           label="Auto-compact"
-          description="Keep long conversations trim by compacting context between turns."
+          description="Summarise a long conversation between turns to free up context."
           onReset={!autoCompact ? () => writeSetting("auto_compact", true) : undefined}
           control={
             <Switch
@@ -221,7 +221,7 @@ export function SessionsSection() {
         {autoCompact ? (
           <SettingRow
             label="Auto-compact at"
-            description="Enter thousands of context tokens. For example, 100 means 100,000 tokens. Queued messages go first."
+            description="In thousands of tokens."
             onReset={threshold !== COMPACT_K.default ? () => writeSetting("auto_compact_k", COMPACT_K.default) : undefined}
             control={
               <SettingNumber
@@ -237,7 +237,7 @@ export function SessionsSection() {
         ) : null}
         <SettingRow
           label="Compact when idle"
-          description="At 40k tokens or more, compact 30 seconds before cache expiry when the agent reports a lifetime or repeated measurements agree. This uses tokens and can lose detail."
+          description="Summarise an unused session just before its cache expires. Uses some tokens and can lose detail."
           onReset={!idleCompact ? () => writeSetting("idle_compact", true) : undefined}
           control={
             <Switch
@@ -252,7 +252,7 @@ export function SessionsSection() {
       <SettingsSection title="Closing">
         <SettingRow
           label="Close the session when all GitHub items close"
-          description="When every attached issue or pull request is closed or merged, give the agent one cleanup turn. Close the session only after it finishes successfully."
+          description="The agent gets one last turn to clean up first."
           onReset={!autoClose ? () => writeSetting("auto_close_github", true) : undefined}
           control={
             <Switch
@@ -264,7 +264,7 @@ export function SessionsSection() {
         />
         <SettingRow
           label="Remove its worktree once merged"
-          description="Closing a session deletes the worktree m4code made for it, without asking, when it has no changed files and its commits or its pull request are merged. Worktrees with ignored files that exist nowhere else, such as .env.local, stay, and so do those another open session uses."
+          description="Closing a session deletes its worktree when nothing in it would be lost."
           onReset={!removeMerged ? () => writeSetting("remove_merged_worktrees", true) : undefined}
           control={
             <Switch
@@ -279,14 +279,14 @@ export function SessionsSection() {
       <SettingsSection title="Usage limits" footnote="You always pick the agent and model. Suggestions only offer a switch.">
         <SettingRow
           label="Agent suggestions"
-          description="Suggest another agent when the current one is running low or spending too fast, when this session's cache has expired so switching is cheap, or when another subscription is about to reset unused."
+          description="Offer another agent when this one runs low, or when switching costs little."
           onReset={auto.suggestions !== INTELLIGENCE.suggestions ? () => saveAuto({ suggestions: INTELLIGENCE.suggestions }) : undefined}
           control={<Switch aria-label="Agent suggestions" checked={auto.suggestions} onCheckedChange={(suggestions) => saveAuto({ suggestions })} />}
         />
         {auto.suggestions ? (
           <SettingRow
             label={`Running low below ${auto.reserve}%`}
-            description="When an agent has less than this left of a usage window, m4code suggests one with more room."
+            description="Suggest an agent with more room below this share."
             onReset={auto.reserve !== INTELLIGENCE.reserve ? () => saveAuto({ reserve: INTELLIGENCE.reserve }) : undefined}
             resetLabel="Revert running low threshold to default"
           >
@@ -320,7 +320,7 @@ export function SessionsSection() {
         {limit.kind === "handoff" ? (
           <SettingRow
             label="Hand off to"
-            description="The harness that takes the turn over, with its default model."
+            description="This agent takes the turn over, with its default model."
             control={
               <SettingSelect
                 label="Hand off to"
@@ -333,7 +333,7 @@ export function SessionsSection() {
         ) : null}
         <SettingRow
           label="Notify agents on usage pace and limits"
-          description="Tell the agent early when spending outpaces the window (including headroom on other permitted subagent harnesses) so it can work more efficiently, and warn once at 90% so it can wrap up cleanly."
+          description="The agent hears when it spends too fast, and once more at 90%, so it can wrap up."
           onReset={!notifyModelOnLimit ? () => writeSetting("notify_model_on_limit", true) : undefined}
           control={
             <Switch
@@ -345,7 +345,7 @@ export function SessionsSection() {
         />
       </SettingsSection>
 
-      <SettingsSection title="Offline conversations" footnote="Keep recent conversations on this device to read or continue on a linked desktop. Older copies make room for newer ones. Project files stay on their original computer.">
+      <SettingsSection title="Offline conversations" footnote="Recent conversations from your other computers, kept here to read offline.">
         <SettingRow label="Storage on this device" control={
           <SettingNumber label="Offline conversation storage" value={budget} min={8} max={512} suffix="MB"
             onCommit={(value) => { setCacheBudget(value); setBudget(value); }} />

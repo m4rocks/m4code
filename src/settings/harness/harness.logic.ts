@@ -7,7 +7,7 @@ import type { HarnessModelRow } from "@/protocol/HarnessModelRow";
  * (`harness.logic.test.ts`). The host enforces the same ones (`src-tauri/src/host/workers/harnesses.rs`).
  */
 
-/** What "Allow cross-harness subagents" means when the adapter allows it. */
+/** What "Start other agents" means when the adapter allows it. */
 export const DELEGATION_DETAIL = "Let other harnesses call this one, and let this harness call others";
 
 /** The settings path the one delegation switch writes: receiving delegated work and delegating out are one choice. */
@@ -31,17 +31,17 @@ export function delegationView(config: HarnessConfig): { on: boolean; disabled: 
 /** The three tones a row's second line uses: quiet, normal, and the warning the old page coloured `warning`. */
 export type RowTone = "subtle" | "muted" | "warning";
 
-/** "Disabled", "Enabled · couldn't load models (…)", or "Enabled · 12 models · cross-harness subagents on". */
+/** "Disabled", "Couldn't load models (…)", or "12 models · can start other agents". */
 export function statusLine(config: HarnessConfig): { text: string; tone: RowTone } {
   if (!config.enabled) return { text: "Disabled", tone: "subtle" };
   // The adapter could not be initialized, so its models are unavailable.
   if (config.problem !== null) {
-    return { text: `Enabled · couldn't load models (${config.problem})`, tone: "warning" };
+    return { text: `Couldn't load models (${config.problem})`, tone: "warning" };
   }
   const count = pickedCount(config);
-  const models = count === 0 ? "" : count === 1 ? " · 1 model" : ` · ${count} models`;
-  const delegation = config.delegation.on ? "cross-harness subagents on" : "cross-harness subagents off";
-  return { text: `Enabled${models} · ${delegation}`, tone: "muted" };
+  const models = count === 0 ? "No models" : count === 1 ? "1 model" : `${count} models`;
+  const delegation = config.delegation.on ? "can start other agents" : "works alone";
+  return { text: `${models} · ${delegation}`, tone: "muted" };
 }
 
 /** How many models are on: the ones ticked, or every offered model when the harness was never configured. */

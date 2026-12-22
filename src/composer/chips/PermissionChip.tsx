@@ -68,7 +68,7 @@ export function PermissionChip({
             <DropdownMenuItem
               key={permission}
               disabled={refused}
-              title={refused ? "Unavailable for this harness" : undefined}
+              title={refused ? "Unavailable for this agent" : undefined}
               onSelect={() => onPick(permission)}
             >
               <ModeIcon aria-hidden className={cn("size-[15px]", refused ? "text-muted-foreground" : TONES[permission])} />

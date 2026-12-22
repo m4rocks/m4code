@@ -18,7 +18,7 @@ import { TOUCH_QUERY, useMediaQuery } from "@/hooks/useMediaQuery";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { useNow } from "@/hooks/useNow";
 import { messageOf } from "@/lib/errors";
-import { harnessLabel, harnessMeterTone } from "@/lib/harness";
+import { harnessLabel } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import type { Pace } from "@/protocol/Pace";
@@ -212,16 +212,17 @@ function WindowDetails({ reading, left, now }: { reading: Reading; left: boolean
 }
 
 function ReadingBar({
-  harness,
   reading,
   ...rest
-}: { harness: Harness; reading: Reading } & Omit<MeterBarProps, "fraction">) {
+}: { reading: Reading } & Omit<MeterBarProps, "fraction">) {
   return (
     <MeterBar
       fraction={reading.shown}
       severity={reading.used}
-      detail={reading.reset}
-      tone={harnessMeterTone(harness)}
+      // The reset matters once a window runs short; before that it is one more number, and the details have it.
+      detail={reading.used !== null && reading.used >= 0.7 ? reading.reset : null}
+      // One neutral fill, so the only colours in the foot are the ones that warn.
+      tone="bg-muted-foreground"
       dimmed={reading.stale}
       mark={reading.mark}
       {...rest}
@@ -250,7 +251,6 @@ function Meter({
     <HoverCard>
       <HoverCardTrigger asChild>
         <ReadingBar
-          harness={harness}
           reading={reading}
           tabIndex={0}
           aria-label={ariaLabel}
@@ -325,8 +325,8 @@ function SourceRow({
           className="-mx-1 flex h-8 items-center gap-2.5 rounded-md px-1 outline-none focus-visible:ring-1 focus-visible:ring-ring active:bg-row-hover"
         >
           <SourceName harness={harness} poolName={pool.name} />
-          <ReadingBar harness={harness} reading={five} aria-hidden />
-          <ReadingBar harness={harness} reading={seven} aria-hidden />
+          <ReadingBar reading={five} aria-hidden />
+          <ReadingBar reading={seven} aria-hidden />
         </button>
       </PopoverTrigger>
       <PopoverContent side="top" align="end" className="w-64 max-md:w-full p-3 text-xs" aria-label={heading}>

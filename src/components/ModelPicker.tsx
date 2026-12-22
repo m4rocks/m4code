@@ -363,13 +363,15 @@ export function ModelPicker({
           onKeyDown={(event) => {
             const thinking = picker.thinking;
             if (thinking === null || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+            // With text in the search box they move through it.
+            if (event.target instanceof HTMLInputElement && event.target.value !== "") return;
             event.preventDefault();
             const next = stepChoice(thinking, event.key === "ArrowLeft" ? -1 : 1);
             if (next !== null) thinking.onPick(next);
           }}
         >
           <CommandInput placeholder="Search models" aria-label="Search models" />
-          <CommandList className="max-h-[300px] min-h-0 flex-1">
+          <CommandList className="max-h-[344px] min-h-0 flex-1">
             <CommandEmpty className="py-3 text-center text-xs text-subtle-foreground">No models match.</CommandEmpty>
             {topOptions.length > 0 ? (
               <CommandGroup>

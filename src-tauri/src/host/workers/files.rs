@@ -225,7 +225,7 @@ async fn read(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
 
 /// `{ text, binary, size }`. A file is binary when its first `SNIFF` bytes hold a NUL or its text is not UTF-8; `text`
 /// is `None` for a binary file and for one over `MAX_TEXT`, which is read only far enough to look for a NUL.
-fn read_file(path: &Path) -> Result<Value, RpcError> {
+pub(super) fn read_file(path: &Path) -> Result<Value, RpcError> {
     let meta = std::fs::metadata(path).map_err(|_| RpcError::new(ErrorCode::NotFound, "There is no such file."))?;
     if meta.is_dir() {
         return Err(RpcError::new(ErrorCode::BadRequest, "That is a folder, not a file."));
@@ -441,7 +441,7 @@ fn write_failed(name: &str, error: std::io::Error) -> RpcError {
 }
 
 /// Write a file that must not be there yet; the system refuses it when something else has put one there.
-fn create_with(path: &Path, text: &str) -> Result<(), RpcError> {
+pub(super) fn create_with(path: &Path, text: &str) -> Result<(), RpcError> {
     use std::io::Write;
     let name = path.file_name().map_or_else(|| "file".to_string(), |name| name.to_string_lossy().into_owned());
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| match e.kind() {
@@ -454,7 +454,7 @@ fn create_with(path: &Path, text: &str) -> Result<(), RpcError> {
 /// Write `text` over `path` without ever leaving half a file behind: the text goes to a temporary file beside it, which
 /// is then renamed over the file. A missing folder is refused rather than created, so a mistyped path cannot plant a
 /// tree of empty folders.
-fn write_atomic(path: &Path, text: &str) -> Result<(), RpcError> {
+pub(super) fn write_atomic(path: &Path, text: &str) -> Result<(), RpcError> {
     let Some(dir) = path.parent() else {
         return Err(RpcError::new(ErrorCode::BadRequest, "That path has no folder to write in."));
     };

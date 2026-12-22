@@ -1,4 +1,4 @@
-import { ArrowLeft, Minus, PanelLeft, PanelRight, Square, SquareTerminal, X } from "lucide-react";
+import { CircleQuestionMark, ArrowLeft, Minus, PanelLeft, PanelRight, Square, SquareTerminal, X } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
@@ -108,13 +108,15 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight, onCloseOverlay }: TopB
           onClick={onOpenLeft}
         >
           <PanelLeft className="size-[17px]" />
-          {/* With the list gone, this is all that says another session wants an answer. */}
-          {waiting > 0 && (
-            <span className="absolute top-0 -right-1 grid h-3.5 min-w-3.5 place-items-center rounded-full bg-info px-1 text-[10px] leading-none font-semibold text-info-foreground tabular-nums">
-              {waiting}
-            </span>
-          )}
         </IconButton>
+      )}
+      {/* With the list gone, this is all that says another session wants an answer. */}
+      {!narrow && waiting > 0 && (
+        <button type="button" tabIndex={-1} aria-hidden onClick={onOpenLeft}
+          className="no-drag flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[12.5px] font-medium text-info tabular-nums transition-colors hover:bg-row-hover">
+          <CircleQuestionMark className="size-[13px]" />
+          {waiting}
+        </button>
       )}
 
       {/* On a phone a tap on the title goes to the top of the conversation, as a tap on the status bar does in a native

@@ -335,6 +335,9 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
 
   // Slide a newly sent user message bubble to the top of the viewport once, keeping the same clock if row
   // measurements above it shift during the slide, and stopping immediately on completion or user scroll.
+  const contentRef = useRef<HTMLDivElement>(null);
+  /** The room above a conversation shorter than the pane, which stands at its foot, next to the message box. */
+  const gap = useRef(0);
   const slide = useRef<{ count: number; from: number; started: number } | null>(null);
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
@@ -345,7 +348,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     if (slide.current?.count !== turn.count) {
       userScrolling.current = false;
       follow.current = "sending";
-      slide.current = { count: turn.count, from: scroller.scrollTop, started: performance.now() };
+      slide.current = { count: turn.count, from: scroller.scrollTop - gap.current, started: performance.now() };
+      gap.current = 0;
     }
     if (follow.current !== "sending") return;
     const { from, started } = slide.current;
@@ -357,7 +361,10 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     const move = () => {
       if (follow.current !== "sending") return;
       const progress = reduced ? 1 : Math.min(1, (performance.now() - started) / 320);
-      scroller.scrollTop = anchorTarget + (from - anchorTarget) * (1 - progress) ** 3;
+      const at = anchorTarget + (from - anchorTarget) * (1 - progress) ** 3;
+      scroller.scrollTop = Math.max(0, at);
+      // A short conversation stood at the foot of the pane, which is above where scrolling starts.
+      if (contentRef.current) contentRef.current.style.transform = at < 0 ? `translateY(${-at}px)` : "";
       if (progress < 1) {
         frame = requestAnimationFrame(move);
       } else {
@@ -366,7 +373,11 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
       }
     };
     move();
-    return () => cancelAnimationFrame(frame);
+    const content = contentRef.current;
+    return () => {
+      cancelAnimationFrame(frame);
+      if (content) content.style.transform = "";
+    };
   }, [anchorTarget, turn.anchored, turn.count]);
 
   const beginScroll = () => {
@@ -384,7 +395,6 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     virtualizer.scrollToIndex(at, { align: "center" });
   }, [findOpen, findCursor, matchKey, virtualizer]);
 
-  const contentRef = useRef<HTMLDivElement>(null);
   // The way to the top of a long conversation, which a phone reaches by tapping its title.
   useEffect(
     () =>
@@ -413,6 +423,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     const content = contentRef.current;
     if (!scroller || !content || !loaded) return;
     const syncEnd = () => {
+      if (!turn.anchored) gap.current = Math.max(0, scroller.clientHeight - content.offsetHeight);
       if (follow.current === "latest") scroller.scrollTop = scroller.scrollHeight;
       if (follow.current === "opening") scroller.scrollTop = scroller.scrollHeight;
       setAtEnd(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1);
@@ -422,7 +433,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     sizes.observe(content);
     sizes.observe(scroller);
     return () => sizes.disconnect();
-  }, [anchorTarget, loaded]);
+  }, [anchorTarget, loaded, turn.anchored]);
 
   // Pin before paint when virtualized rows grow while following the bottom.
   useLayoutEffect(() => {
@@ -515,10 +526,12 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
           // scroll anchoring would correct the same change a second time.
           className="scroll-thin h-full overflow-y-auto [overflow-anchor:none]"
         >
+          <div className={turn.anchored ? "h-full" : "flex min-h-full flex-col justify-end"}>
           <div
             ref={contentRef}
-            className="relative w-full"
-            style={{ height, minHeight: anchorTarget === undefined ? undefined : `calc(100% + ${anchorTarget}px)` }}
+            data-timeline
+            className="relative w-full shrink-0"
+            style={{ height, minHeight: anchorTarget === undefined || !turn.anchored ? undefined : `calc(100% + ${anchorTarget}px)` }}
           >
             {virtualizer.getVirtualItems().map((virtual) => {
               const item = items[virtual.index]!;
@@ -587,6 +600,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                 </div>
               );
             })}
+          </div>
           </div>
         </div>
 

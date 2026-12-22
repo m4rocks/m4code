@@ -391,7 +391,7 @@ export function SkillsSection() {
             </button>
           ))}
         </div>
-        <span className="text-[12.5px] text-subtle-foreground">Syncs to all harnesses</span>
+        <span className="text-[12.5px] text-subtle-foreground">Shared with every agent</span>
       </div>
 
       <SettingsSection title="Scope">

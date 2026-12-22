@@ -128,10 +128,19 @@ pub struct ThreadSummary {
     /// Where the user dragged the session in the list: it sorts as if it had been created at this time (ms). `None`
     /// keeps it at its creation time.
     pub position: Option<i64>,
-    /// What a running session is doing right now (e.g. its active tool title or `"Thinking…"`), cleared once idle.
+    /// What a running session is doing right now (e.g. its active tool title or `"Thinking…"`), or what it asks while it
+    /// waits on the user. Cleared once idle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub current_step: Option<String>,
+    /// While `limited`: when the spent usage window resets, once that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub limit_resets_at: Option<i64>,
+    /// While `limited`: the turn carries on by itself at that reset, by the setting or because the user asked for this one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub resumes: bool,
     /// True when this child thread is projected from a provider-native subagent rather than spawned by m4code.
     #[serde(default)]
     pub native: bool,

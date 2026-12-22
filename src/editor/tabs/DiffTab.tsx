@@ -1,14 +1,19 @@
 import { FileDiff as PierreFileDiff, type FileDiffOptions } from "@pierre/diffs/react";
-import { parseDiffFromFile, registerCustomTheme, resolveTheme, type SelectedLineRange } from "@pierre/diffs";
-import { ChevronDown, ChevronRight, Columns2, RefreshCw, Rows2 } from "lucide-react";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { parseDiffFromFile, registerCustomTheme, resolveTheme, type DiffLineAnnotation, type SelectedLineRange } from "@pierre/diffs";
+import { ChevronDown, ChevronRight, Columns2, RefreshCw, Rows2, Undo2 } from "lucide-react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 
+import { useGitStatus } from "@/context/useGitStatus";
+import { messageOf } from "@/lib/errors";
 import type { FileDiff } from "@/protocol/FileDiff";
 import { cn } from "@/lib/utils";
 import { focusComposer, quoteMessage } from "@/chat/actions";
-import { api } from "@/runtime/api";
+import { activeSessionHostId, api, hostForThread } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
+import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
+import { Checkbox } from "@/ui/checkbox";
 
 import type { EditorTab } from "../editorStore";
 import {
@@ -21,6 +26,8 @@ import {
   toggleCollapsed,
   type DiffFileEntry,
 } from "./diff.logic";
+import { CommitBar } from "./CommitBar";
+import { committedPaths, redo, undoFile, undoHunk, type PutFile } from "./review.logic";
 import { basename, dirname, EDITOR_FONT, tabKey } from "../editor.logic";
 import { useThemeMode } from "@/hooks/useThemeMode";
 
@@ -67,7 +74,7 @@ function diffOptions(
   mode: "dark" | "light",
   style: "unified" | "split",
   onComment: ((range: SelectedLineRange) => void) | null,
-): FileDiffOptions<undefined, undefined> {
+): FileDiffOptions<number, undefined> {
   return {
     // The renderer's own button beside the line under the pointer, dragged for a run of lines.
     enableGutterUtility: onComment !== null,
@@ -105,6 +112,10 @@ const DiffFile = memo(function DiffFile({
   mode,
   collapsed,
   commentOn,
+  ticked,
+  committed,
+  onTick,
+  onRevert,
   onToggle,
   onMountSection,
 }: {
@@ -115,6 +126,12 @@ const DiffFile = memo(function DiffFile({
   collapsed: boolean;
   /** The session whose message box takes a comment on a line; none to comment to without one. */
   commentOn: string | null;
+  /** Whether the next commit takes it; null for a file with nothing left to commit. */
+  ticked: boolean | null;
+  committed: boolean;
+  onTick: (path: string) => void;
+  /** Puts back the steps given, of this file; null while the file cannot be written. */
+  onRevert: ((file: FileDiff, steps: PutFile[], what: string) => void) | null;
   onToggle: () => void;
   onMountSection: (node: HTMLDivElement | null) => void;
 }) {
@@ -138,13 +155,25 @@ const DiffFile = memo(function DiffFile({
     [mode, style, commentOn, file],
   );
 
+  // Each run of changes can go back on its own; with only one, the file's own button says the same thing.
+  const annotations = useMemo((): DiffLineAnnotation<number>[] =>
+    diff === null || onRevert === null || diff.hunks.length < 2 ? [] : diff.hunks.map((hunk, index) =>
+      hunk.additionCount > 0
+        ? { side: "additions", lineNumber: hunk.additionStart + hunk.additionCount - 1, metadata: index }
+        : { side: "deletions", lineNumber: hunk.deletionStart + hunk.deletionCount - 1, metadata: index }),
+  [diff, onRevert]);
+
   return (
     <div ref={onMountSection} className="mb-2">
+      <div className="flex w-full items-center gap-1 pr-2 pl-3 transition-colors hover:bg-row-hover">
+      {ticked !== null && (
+        <Checkbox checked={ticked} onCheckedChange={() => onTick(file.path)} data-touch="off" aria-label={`Commit ${entry.path}`} title="Include in the commit" className="size-3.5 [&_svg]:size-3" />
+      )}
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={!collapsed}
-        className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-xs transition-colors hover:bg-row-hover"
+        className="flex min-w-0 flex-1 items-center gap-1.5 px-1.5 py-2 text-left text-xs"
       >
         {collapsed ? (
           <ChevronRight className="size-[13px] shrink-0 text-muted-foreground" aria-hidden />
@@ -170,11 +199,34 @@ const DiffFile = memo(function DiffFile({
           )}
         </span>
       </button>
+      {committed && <span className="shrink-0 pl-1 text-[12px] text-subtle-foreground">Committed</span>}
+      {onRevert !== null && !entry.binary && (
+        <Button type="button" size="xs" variant="ghost" data-touch="off" className="text-muted-foreground"
+          title={`Put ${basename(entry.path)} back as it was before these changes`}
+          onClick={() => onRevert(file, undoFile(file), basename(entry.path))}>
+          <Undo2 aria-hidden />
+          Revert
+        </Button>
+      )}
+      </div>
       {!collapsed &&
         (diff === null ? (
           <p className="px-3 pb-2 text-xs text-subtle-foreground">Binary file, so there is nothing to compare.</p>
         ) : (
-          <PierreFileDiff fileDiff={diff} options={options} />
+          <PierreFileDiff<number>
+            fileDiff={diff}
+            options={options}
+            lineAnnotations={annotations}
+            renderAnnotation={({ metadata }) => (
+              <div className="flex justify-end px-2 py-0.5 font-sans">
+                <Button type="button" size="xs" variant="ghost" data-touch="off" className="text-muted-foreground"
+                  onClick={() => onRevert?.(file, undoHunk(file, diff.hunks[metadata]!), "this change")}>
+                  <Undo2 aria-hidden />
+                  Revert this change
+                </Button>
+              </div>
+            )}
+          />
         ))}
     </div>
   );
@@ -192,6 +244,15 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [revision, setRevision] = useState(0);
   const sections = useRef(new Map<string, HTMLDivElement>());
+
+  // Where the files are: the turn's own session, or the folder the diff was taken in.
+  const thread = useAppStore((state) => (tab.kind === "checkpoint" ? state.threads[tab.threadId] : undefined));
+  const cwd = tab.kind === "checkpoint" ? (thread?.cwd ?? null) : tab.cwd;
+  const [diffHost] = useState(activeSessionHostId);
+  const hostId = tab.kind === "checkpoint" ? hostForThread(tab.threadId) : diffHost;
+  const git = useGitStatus(cwd, thread?.status ?? null, hostId);
+  const [left, setLeft] = useState<string[]>([]);
+  const tick = useCallback((path: string) => setLeft((current) => toggleCollapsed(current, path)), []);
 
   const id = tabKey(tab);
   // The answer is stamped with the request it belongs to, so a reload shows "loading" without setting state in an
@@ -221,6 +282,31 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
 
   const view: View = answer !== null && answer.key === key ? answer.view : { kind: "loading" };
 
+  const { reload } = git;
+  const refresh = useCallback(() => {
+    setRevision((current) => current + 1);
+    reload();
+  }, [reload]);
+  const revert = useCallback(async (file: FileDiff, steps: PutFile[], what: string) => {
+    if (cwd === null) return;
+    const put = async (list: PutFile[]) => {
+      try {
+        for (const step of list) await api.putFile(cwd, step.path, step.expected, step.text, hostId);
+      } finally {
+        refresh();
+      }
+    };
+    try {
+      await put(steps);
+      toast.success(`Reverted ${what}`, {
+        description: file.path,
+        action: { label: "Undo", onClick: () => void put(redo(steps)).catch((cause: unknown) => toast.error("Could not undo", { description: messageOf(cause) })) },
+      });
+    } catch (cause) {
+      toast.error(`Could not revert ${what}`, { description: messageOf(cause) });
+    }
+  }, [cwd, hostId, refresh]);
+
   function chooseStyle(next: "unified" | "split"): void {
     preferredStyle = next;
     setStyle(next);
@@ -233,11 +319,15 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
 
   const entries = view.kind === "ready" ? diffFileEntries(view.files) : [];
   const totals = diffTotals(entries);
+  // A turn's files stay in its diff once they are committed; only what git still calls changed can be committed.
+  const changed = new Set(git.status?.files.map((file) => file.path));
+  const open = entries.filter((entry) => changed.has(entry.path));
+  const chosen = open.filter((entry) => !left.includes(entry.path));
   const summary = view.kind === "ready" ? `${entries.length} ${entries.length === 1 ? "file" : "files"}` : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-8 shrink-0 items-center gap-2 bg-card-header px-2 text-xs text-muted-foreground">
+      <div className="flex h-10 shrink-0 items-center gap-2 bg-card-header px-3 text-[12.5px] text-muted-foreground">
         {view.kind === "ready" ? (
           <>
             <span className="shrink-0">{summary}</span>
@@ -255,32 +345,30 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
           <span className="min-w-0 truncate text-subtle-foreground">Press + beside a line to comment</span>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-1">
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Unified diff"
-            aria-pressed={style === "unified"}
-            className={cn("text-muted-foreground", style === "unified" && "text-foreground")}
-            onClick={() => chooseStyle("unified")}
-          >
-            <Rows2 aria-hidden />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Split diff"
-            aria-pressed={style === "split"}
-            className={cn("text-muted-foreground", style === "split" && "text-foreground")}
-            onClick={() => chooseStyle("split")}
-          >
-            <Columns2 aria-hidden />
-          </Button>
+          <div role="group" aria-label="Diff layout" className="mr-1 flex rounded-md bg-inset p-0.5">
+            {([["unified", Rows2, "Unified"], ["split", Columns2, "Split"]] as const).map(([value, Icon, name]) => (
+              <button
+                key={value}
+                type="button"
+                data-touch="off"
+                aria-pressed={style === value}
+                onClick={() => chooseStyle(value)}
+                className={cn(
+                  "flex h-6 items-center gap-1.5 rounded-[5px] px-2 text-[12px] outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
+                  style === value ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Icon aria-hidden className="size-3" />
+                {name}
+              </button>
+            ))}
+          </div>
           <Button
             variant="ghost"
             size="icon-xs"
             aria-label="Reload the diff"
             className="text-muted-foreground"
-            onClick={() => setRevision((current) => current + 1)}
+            onClick={refresh}
           >
             <RefreshCw aria-hidden />
           </Button>
@@ -333,6 +421,10 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
                 mode={mode}
                 collapsed={collapsed.includes(file.path)}
                 commentOn={commentOn}
+                ticked={git.status === null || !changed.has(file.path) ? null : !left.includes(file.path)}
+                committed={git.status !== null && !changed.has(file.path)}
+                onTick={tick}
+                onRevert={cwd === null ? null : revert}
                 onToggle={() => setCollapsed((current) => toggleCollapsed(current, file.path))}
                 onMountSection={(node) => {
                   if (node === null) sections.current.delete(file.path);
@@ -342,6 +434,10 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
             ))}
         </div>
       </div>
+      {cwd !== null && open.length > 0 && (
+        <CommitBar cwd={cwd} hostId={hostId} branch={git.status?.branch ?? null} paths={committedPaths(chosen)}
+          count={chosen.length} of={open.length} onDone={refresh} />
+      )}
     </div>
   );
 }

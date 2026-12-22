@@ -1,15 +1,20 @@
-import { Check } from "lucide-react";
+import { Check, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { useGitStatus } from "@/context/useGitStatus";
+import { lastPathSegment } from "@/lib/path";
 import { cn } from "@/lib/utils";
 import type { ElicitationField } from "@/protocol/ElicitationField";
 import type { PendingRequest } from "@/protocol/PendingRequest";
+import { hostForThread } from "@/runtime/api";
+import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
 import { ScrollArea } from "@/ui/scroll-area";
 import { Switch } from "@/ui/switch";
 import { Textarea } from "@/ui/textarea";
 
+import { commandEffects } from "./command.logic";
 import { respondApproval, respondQuestion } from "../actions";
 import { collectAnswers, type Answer } from "./question.logic";
 import { Kbd } from "@/ui/kbd";
@@ -103,10 +108,31 @@ function OptionRow({
   );
 }
 
+/** Where a command would run and what it would reach, so an approval is judged on more than its text. */
+function CommandContext({ threadId, command }: { threadId: string; command: string }) {
+  const cwd = useAppStore((state) => state.threads[threadId]?.cwd ?? null);
+  const branch = useGitStatus(cwd, null, hostForThread(threadId)).status?.branch ?? null;
+  const effects = commandEffects(command);
+  if (cwd === null && effects.length === 0) return null;
+  return (
+    <div className="mx-3 mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-muted-foreground">
+      {effects.map((effect) => (
+        <span key={effect} className="flex items-center gap-1.5 font-medium text-warning">
+          <TriangleAlert aria-hidden className="size-[13px]" />
+          {effect}
+        </span>
+      ))}
+      {cwd === null ? null : <span title={cwd}>Runs in {lastPathSegment(cwd)}{branch === null ? "" : ` on ${branch}`}</span>}
+    </div>
+  );
+}
+
 /** One answer to an approval, with the digit that gives it. A long rule wraps rather than being cut. */
-function ApprovalButton({ index, name, tone, className, onChoose }: {
+function ApprovalButton({ index, name, title, tone, className, onChoose }: {
   index: number;
   name: string;
+  /** All of it, when the button says it short. */
+  title?: string;
   tone: "primary" | "allow" | "reject";
   className?: string;
   onChoose: () => void;
@@ -116,6 +142,7 @@ function ApprovalButton({ index, name, tone, className, onChoose }: {
       type="button"
       size="sm"
       data-option={index}
+      title={title}
       variant={tone === "primary" ? "default" : tone === "allow" ? "secondary" : "ghost"}
       onClick={onChoose}
       className={cn(
@@ -212,6 +239,8 @@ export function PendingRequestCard({
   });
   if (draft.id !== (request?.id ?? null)) setDraft({ id: request?.id ?? null, answers: {} });
   const answers = draft.answers;
+  // A lasting grant is asked for twice: the first press spells out what it covers.
+  const [granting, setGranting] = useState<{ request: string; option: string } | null>(null);
   const setAnswers = (update: (current: Record<string, Answer>) => Record<string, Answer>) =>
     setDraft((current) => ({ id: current.id, answers: update(current.answers) }));
 
@@ -224,6 +253,11 @@ export function PendingRequestCard({
           kind: option.kind,
         }))
       : [];
+  const lasting = granting !== null && granting.request === request?.id ? choices.find((choice) => choice.id === granting.option) : undefined;
+  const answerApproval = (option: { id: string; kind: string }) => {
+    if (option.kind === "allow_always") setGranting({ request: request.id, option: option.id });
+    else void respondApproval(threadId, request.id, option.id);
+  };
   const fields = request.kind === "question" ? request.fields : [];
   const choiceFields = fields.filter(isChoice);
   const plainFields = fields.filter((field) => !isChoice(field));
@@ -239,6 +273,10 @@ export function PendingRequestCard({
   ];
 
   const decline = () => {
+    if (lasting !== undefined) {
+      setGranting(null);
+      return;
+    }
     if (request.kind === "permission") void respondApproval(threadId, request.id, null);
     else void respondQuestion(threadId, request.id, null);
   };
@@ -278,6 +316,9 @@ export function PendingRequestCard({
     decline,
     submit,
     choose,
+    choices,
+    lasting,
+    answerApproval,
   });
   useEffect(() => {
     latestKeyRef.current = {
@@ -289,6 +330,9 @@ export function PendingRequestCard({
       decline,
       submit,
       choose,
+      choices,
+      lasting,
+      answerApproval,
     };
   });
 
@@ -322,7 +366,8 @@ export function PendingRequestCard({
         if (!picked) return;
         event.preventDefault();
         if (picked.field === null) {
-          void respondApproval(current.threadId, current.request.id, picked.value);
+          const option = current.choices.find((choice) => choice.id === picked.value);
+          if (option && current.lasting === undefined) current.answerApproval(option);
           return;
         }
         const field = current.choiceFields.find((entry) => entry.field === picked.field);
@@ -375,21 +420,32 @@ export function PendingRequestCard({
             {command}
           </pre>
         )}
+        {command === null ? null : <CommandContext threadId={threadId} command={command} />}
       </ScrollArea>
 
       <ScrollArea className="flex min-h-0 flex-1 flex-col" viewportClassName="overscroll-contain">
         <div className="space-y-3 px-3 pb-3">
-          {choices.length > 0 ? (
+          {lasting !== undefined ? (
+            <div role="group" aria-label="Confirm a lasting permission" className="flex flex-wrap items-center gap-2 rounded-[8px] bg-inset px-3 py-2.5">
+              <p className="min-w-[16rem] flex-1 text-[13.5px] leading-5 text-foreground">
+                {lasting.name.replace(/[.?]$/, "")}?
+                <span className="block text-[12.5px] text-muted-foreground">The agent will not ask again for these.</span>
+              </p>
+              <Button type="button" size="sm" variant="ghost" onClick={() => setGranting(null)}>Back</Button>
+              <Button type="button" size="sm" autoFocus onClick={() => void respondApproval(threadId, request.id, lasting.id)}>Always allow</Button>
+            </div>
+          ) : choices.length > 0 ? (
             // Side by side with the refusal set apart, so the three do not read as one list of equals.
             <div className="flex flex-wrap gap-2 max-sm:flex-col">
               {choices.map((choice, index) => (
                 <ApprovalButton
                   key={choice.id}
                   index={index}
-                  name={choice.name}
-                  tone={isReject(choice.kind) ? "reject" : index === 0 ? "primary" : "allow"}
+                  name={choice.kind === "allow_always" ? "Always allow…" : choice.name}
+                  title={choice.kind === "allow_always" ? choice.name : undefined}
+                  tone={isReject(choice.kind) ? "reject" : index === 0 && !(command !== null && commandEffects(command).length > 0) ? "primary" : "allow"}
                   className={isReject(choice.kind) && !isReject(choices[index - 1]?.kind ?? "") ? "sm:ms-auto" : undefined}
-                  onChoose={() => void respondApproval(threadId, request.id, choice.id)}
+                  onChoose={() => answerApproval(choice)}
                 />
               ))}
             </div>
@@ -494,7 +550,7 @@ export function PendingRequestCard({
         <div className="flex items-center justify-between px-3 pb-3">
           <Hints>
             {embedded && "Focused: "}<Kbd>{digits}</Kbd> to choose
-            <Kbd>Esc</Kbd> to decline
+            <Kbd>Esc</Kbd> {lasting === undefined ? "to decline" : "to go back"}
           </Hints>
           {embedded && <button type="button" className="text-[13px] text-muted-foreground hover:text-foreground" onClick={decline}>Decline</button>}
         </div>
