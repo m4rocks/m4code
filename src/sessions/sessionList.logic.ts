@@ -2,7 +2,7 @@ import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 /**
  * What the session list draws, in order: the sessions, then the shelves the tucked-away sessions live on
- * (snoozed, closed). Pure, so ordering, nesting and the snooze clock are testable without a host.
+ * (snoozed, closed). Pure, so ordering and the snooze clock are testable without a host.
  *
  * The list does not reorder itself as sessions work: a session keeps its place (pinned first, then newest started
  * first), as the old app's list did. A closed session leaves it for the Closed shelf.
@@ -84,35 +84,13 @@ export function showsUnreadDot(thread: SessionThread, now: number): boolean {
   return (status === "idle" || status === "stopped") && isUnread(thread);
 }
 
-export interface SessionThreadRow {
-  kind: "thread";
-  thread: SessionThread;
-  /** 0 at the top level, 1 under a parent, and so on. */
-  depth: number;
-  childCount: number;
-  childrenOpen: boolean;
-}
-
 export type SessionShelf = "snoozed" | "closed";
 
-export interface SessionShelfRow {
-  kind: "shelf";
-  shelf: SessionShelf;
-  count: number;
-  expanded: boolean;
-}
-
-export type SessionRow = SessionThreadRow | SessionShelfRow;
-
-export interface SessionListOptions {
-  /**
-   * Parent ids the user opened or closed. A parent with no entry is open while it is active and folded
-   * once it is closed, so a closed session does not keep its subagents on screen.
-   */
-  childrenOpen?: Readonly<Record<string, boolean>>;
-  shelves?: Readonly<Record<SessionShelf, boolean>>;
-  /** Lists every session at the top level, ignoring nesting. For stepping session to session. */
-  flat?: boolean;
+export interface SessionSections {
+  /** The sessions in the list itself, in their order. */
+  live: SessionThread[];
+  /** The shelves with something on them, in the order they stand at the foot of the list. */
+  shelves: { shelf: SessionShelf; threads: SessionThread[] }[];
 }
 
 /**
@@ -129,50 +107,23 @@ export function placementTime(threads: readonly SessionThread[], now: number): n
   return latest;
 }
 
-export function buildSessionList(
-  threads: readonly SessionThread[],
-  now: number,
-  options: SessionListOptions = {},
-): SessionRow[] {
-  const shelves = options.shelves ?? { snoozed: false, closed: false };
-
-  const inbox: SessionThread[] = [];
-  const snoozed: SessionThread[] = [];
-  const closed: SessionThread[] = [];
-
+export function buildSessionList(threads: readonly SessionThread[], now: number): SessionSections {
+  const placed: Record<SessionPlacement, SessionThread[]> = { inbox: [], snoozed: [], closed: [], hidden: [] };
   for (const thread of threads) {
     // Subagents live in the right sidebar under their parent, not in the left session list.
-    if (thread.parentId !== null) continue;
-    const placement = sessionPlacement(thread, now);
-    if (placement === "hidden") continue;
-    if (placement === "closed") closed.push(thread);
-    else if (placement === "snoozed") snoozed.push(thread);
-    else inbox.push(thread);
+    if (thread.parentId === null) placed[sessionPlacement(thread, now)].push(thread);
   }
-
-  const rows: SessionRow[] = [];
-  for (const root of inbox.sort(byPinnedThenCreated)) {
-    rows.push({ kind: "thread", thread: root, depth: 0, childCount: 0, childrenOpen: false });
-  }
-
-  snoozed.sort(
+  placed.inbox.sort(byPinnedThenCreated);
+  placed.snoozed.sort(
     (left, right) => (left.snoozedUntil ?? 0) - (right.snoozedUntil ?? 0) || byActivityDesc(left, right),
   );
-  closed.sort((left, right) => (right.closedAt ?? 0) - (left.closedAt ?? 0) || byActivityDesc(left, right));
-
-  const pushShelf = (shelf: SessionShelf, threads: readonly SessionThread[]): void => {
-    if (threads.length === 0) return;
-    const expanded = shelves[shelf];
-    rows.push({ kind: "shelf", shelf, count: threads.length, expanded });
-    if (!expanded) return;
-    for (const thread of threads) {
-      rows.push({ kind: "thread", thread, depth: 0, childCount: 0, childrenOpen: false });
-    }
+  placed.closed.sort((left, right) => (right.closedAt ?? 0) - (left.closedAt ?? 0) || byActivityDesc(left, right));
+  return {
+    live: placed.inbox,
+    shelves: (["snoozed", "closed"] as const)
+      .map((shelf) => ({ shelf, threads: placed[shelf] }))
+      .filter((held) => held.threads.length > 0),
   };
-  pushShelf("snoozed", snoozed);
-  pushShelf("closed", closed);
-
-  return rows;
 }
 
 function byActivityDesc(left: SessionThread, right: SessionThread): number {
@@ -221,13 +172,6 @@ export function dropPlace(
   }
   if (above !== undefined) return { position: sortKey(above) - STEP, pinned };
   return { position: sortKey(below!) + STEP, pinned };
-}
-
-/** Session ids in row order, for stepping the keyboard highlight and `threads.next`. */
-export function threadRowIds(rows: readonly SessionRow[]): string[] {
-  const ids: string[] = [];
-  for (const row of rows) if (row.kind === "thread") ids.push(row.thread.id);
-  return ids;
 }
 
 /** The session to answer next: the longest waiting, or the one after the open session when that one waits too. */

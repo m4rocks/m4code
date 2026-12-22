@@ -41,7 +41,7 @@ const writeFile = vi.hoisted(() => vi.fn());
 vi.mock("@/runtime/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/runtime/api")>();
   const readFile = async () => {
-    if (disk.text === null) throw new RpcError("There is no such file.", "not_found", 0);
+    if (disk.text === null) throw new RpcError("There is no such file.", "not_found");
     return { text: disk.text, binary: false, size: disk.text.length };
   };
   return { ...actual, api: { ...actual.api, readFile, writeFile } };
@@ -61,7 +61,7 @@ beforeEach(() => {
   disk.text = "original";
   useEditor.setState({ tabs: [tab], active: 0, drafts: {}, bases: {} });
   writeFile.mockReset().mockImplementation(async (_path: string, text: string, _host: string, over?: string | null) => {
-    if (over !== undefined && disk.text !== over) throw new RpcError("changed", "conflict", 0);
+    if (over !== undefined && disk.text !== over) throw new RpcError("changed", "conflict");
     disk.text = text;
     return null;
   });

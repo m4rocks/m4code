@@ -12,7 +12,7 @@ import {
   SquarePen,
   Trash2,
 } from "lucide-react";
-import type { ComponentType, ReactNode } from "react";
+import type { ComponentType } from "react";
 
 import {
   ContextMenuItem,
@@ -22,44 +22,7 @@ import {
   ContextMenuSubTrigger,
 } from "@/ui/context-menu";
 
-import type { SessionMenuEntry, SessionMenuIcon } from "./sessionMenu.logic";
-
-/**
- * One menu tree, drawn twice: the row's right-click menu and its hover button use different Radix item
- * components, so the entries are rendered through whichever set the caller passes.
- */
-
-interface MenuPart {
-  className?: string;
-  children?: ReactNode;
-}
-
-interface MenuItemPart extends MenuPart {
-  variant?: "default" | "destructive";
-  disabled?: boolean;
-  onSelect?: (event: Event) => void;
-}
-
-interface MenuSubTriggerPart extends MenuPart {
-  disabled?: boolean;
-}
-
-interface MenuPrimitives {
-  Item: ComponentType<MenuItemPart>;
-  Separator: ComponentType<MenuPart>;
-  Sub: ComponentType<MenuPart>;
-  SubTrigger: ComponentType<MenuSubTriggerPart>;
-  SubContent: ComponentType<MenuPart>;
-}
-
-// The two item components take the props of their own Radix primitive; they differ only in name here.
-export const contextMenuPrimitives: MenuPrimitives = {
-  Item: ContextMenuItem,
-  Separator: ContextMenuSeparator,
-  Sub: ContextMenuSub,
-  SubTrigger: ContextMenuSubTrigger,
-  SubContent: ContextMenuSubContent,
-};
+import type { SessionMenuAction, SessionMenuEntry, SessionMenuIcon } from "./sessionMenu.logic";
 
 const ICONS: Record<SessionMenuIcon, ComponentType<{ className?: string }>> = {
   beside: Columns2,
@@ -76,68 +39,38 @@ const ICONS: Record<SessionMenuIcon, ComponentType<{ className?: string }>> = {
   delete: Trash2,
 };
 
-export function SessionMenuEntries({
-  entries,
-  onAction,
-  primitives,
-}: {
-  entries: readonly SessionMenuEntry[];
-  onAction: (entryId: string) => void;
-  primitives: MenuPrimitives;
-}) {
-  const { Item, Separator, Sub, SubTrigger, SubContent } = primitives;
+function Action({ entry, onAction }: { entry: SessionMenuAction; onAction: (entryId: string) => void }) {
+  const Icon = ICONS[entry.icon];
   return (
-    <>
-      {entries.map((entry, index) => {
-        if (entry.kind === "separator") {
-          return <Separator key={`separator-${index}`} />;
-        }
-        const Icon = ICONS[entry.icon];
-        if (entry.kind === "submenu") {
-          return (
-            <Sub key={entry.id}>
-              <SubTrigger disabled={entry.disabled} className="gap-2 text-xs">
-                <Icon className="size-[15px]" />
-                {entry.label}
-              </SubTrigger>
-              <SubContent>
-                {entry.children.map((child) => {
-                  const ChildIcon = ICONS[child.icon];
-                  return (
-                    <Item
-                      key={child.id}
-                      disabled={child.disabled}
-                      onSelect={() => onAction(child.id)}
-                      className="gap-2 text-xs"
-                    >
-                      <ChildIcon className="size-[15px]" />
-                      <span className="truncate">{child.label}</span>
-                      {child.hint && (
-                        <span className="ml-auto shrink-0 text-subtle-foreground tabular-nums">{child.hint}</span>
-                      )}
-                    </Item>
-                  );
-                })}
-              </SubContent>
-            </Sub>
-          );
-        }
-        return (
-          <Item
-            key={entry.id}
-            variant={entry.destructive ? "destructive" : "default"}
-            disabled={entry.disabled}
-            onSelect={() => onAction(entry.id)}
-            className="gap-2 text-xs"
-          >
-            <Icon className="size-[15px]" />
-            {entry.label}
-            {entry.hint && (
-              <span className="ml-auto shrink-0 text-subtle-foreground tabular-nums">{entry.hint}</span>
-            )}
-          </Item>
-        );
-      })}
-    </>
+    <ContextMenuItem
+      variant={entry.destructive ? "destructive" : "default"}
+      disabled={entry.disabled}
+      onSelect={() => onAction(entry.id)}
+      className="gap-2 text-xs"
+    >
+      <Icon className="size-[15px]" />
+      <span className="truncate">{entry.label}</span>
+      {entry.hint && <span className="ml-auto shrink-0 text-subtle-foreground tabular-nums">{entry.hint}</span>}
+    </ContextMenuItem>
   );
+}
+
+/** A session's menu (`buildSessionMenu`) as the items of a right-click menu. */
+export function SessionMenuEntries({ entries, onAction }: { entries: readonly SessionMenuEntry[]; onAction: (entryId: string) => void }) {
+  return entries.map((entry, index) => {
+    if (entry.kind === "separator") return <ContextMenuSeparator key={`separator-${index}`} />;
+    if (entry.kind === "action") return <Action key={entry.id} entry={entry} onAction={onAction} />;
+    const Icon = ICONS[entry.icon];
+    return (
+      <ContextMenuSub key={entry.id}>
+        <ContextMenuSubTrigger disabled={entry.disabled} className="gap-2 text-xs">
+          <Icon className="size-[15px]" />
+          {entry.label}
+        </ContextMenuSubTrigger>
+        <ContextMenuSubContent>
+          {entry.children.map((child) => <Action key={child.id} entry={child} onAction={onAction} />)}
+        </ContextMenuSubContent>
+      </ContextMenuSub>
+    );
+  });
 }

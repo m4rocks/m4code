@@ -6,10 +6,10 @@ import { useShellLayout } from "@/shell/layout";
 import { evictCachedThread } from "@/runtime/details";
 import { useSelection } from "@/runtime/selection";
 import { queueClose } from "@/runtime/sessionCache";
-import { patchThreadOptimistic, useAppStore } from "@/runtime/store";
+import { patchThreadOptimistic, removeThreadOptimistic, useAppStore } from "@/runtime/store";
 
 import { sendOff } from "./sendOff";
-import { buildSessionList, threadRowIds, type SessionThread } from "./sessionList.logic";
+import { buildSessionList, type SessionThread } from "./sessionList.logic";
 
 /**
  * The writes the session list makes. Triage covers pinning, settling, snoozing, reading and closing, so one
@@ -122,46 +122,8 @@ export function deleteSession(id: string): void {
   // Close the conversation first: its events stop arriving before the row disappears.
   if (useSelection.getState().threadId === id) useSelection.getState().select(null);
   evictCachedThread(id);
-  const snapshot = useAppStore.getState();
-  const prevThread = snapshot.threads[id];
-  const prevOwner = snapshot.threadHosts[id];
-  if (prevThread !== undefined) {
-    useAppStore.setState((state) => {
-      const threads = { ...state.threads };
-      delete threads[id];
-      const ownerEnv = prevOwner ? state.environments[prevOwner] : undefined;
-      if (prevOwner && ownerEnv) {
-        const envThreads = { ...ownerEnv.threads };
-        delete envThreads[id];
-        return {
-          threads,
-          environments: {
-            ...state.environments,
-            [prevOwner]: { ...ownerEnv, threads: envThreads },
-          },
-        };
-      }
-      return { threads };
-    });
-  }
-  call(api.deleteThread(id), "Cannot delete the session", () => {
-    if (prevThread === undefined) return;
-    useAppStore.setState((state) => {
-      if (state.threads[id] !== undefined) return {};
-      const ownerEnv = prevOwner ? state.environments[prevOwner] : undefined;
-      return {
-        threads: { ...state.threads, [id]: prevThread },
-        ...(prevOwner && ownerEnv
-          ? {
-              environments: {
-                ...state.environments,
-                [prevOwner]: { ...ownerEnv, threads: { ...ownerEnv.threads, [id]: prevThread } },
-              },
-            }
-          : {}),
-      };
-    });
-  });
+  const rollback = removeThreadOptimistic(id);
+  call(api.deleteThread(id), "Cannot delete the session", rollback);
 }
 
 /**
@@ -200,7 +162,7 @@ export function runSessionMenuAction(thread: SessionThread, entryId: string): vo
   }
 }
 
-/** Every listed session, in row order, whatever the panel's folds say. Feeds `threads.next`. */
+/** Every listed session, in row order. Feeds `threads.next`. */
 export function orderedSessionIds(): string[] {
-  return threadRowIds(buildSessionList(Object.values(useAppStore.getState().threads), Date.now(), { flat: true }));
+  return buildSessionList(Object.values(useAppStore.getState().threads), Date.now()).live.map((thread) => thread.id);
 }

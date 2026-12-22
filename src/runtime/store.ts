@@ -12,6 +12,7 @@ import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { UsageWindow } from "@/protocol/UsageWindow";
 import type { Welcome } from "@/protocol/Welcome";
+import { without } from "@/lib/utils";
 
 import { appendTo } from "./eventBatch";
 import type { ConnectionStatus } from "./rpc";
@@ -116,17 +117,17 @@ export function hostOffline(status: ConnectionStatus): boolean {
   return status === "reconnecting" || status === "offline";
 }
 
+/** The connected hosts as every list draws them: this computer first, then by name. */
+export function orderEnvironments(environments: Record<string, EnvironmentState>): EnvironmentState[] {
+  return Object.values(environments).sort((a, b) => Number(b.isLocal) - Number(a.isLocal) || a.name.localeCompare(b.name));
+}
+
 const DEFAULT_ENV_ID = "local";
 
 function indexThreads(threads: ThreadSummary[]): Record<string, ThreadSummary> {
   const out: Record<string, ThreadSummary> = {};
   for (const thread of threads) out[thread.id] = thread;
   return out;
-}
-
-function without<T>(record: Record<string, T>, id: string): Record<string, T> {
-  const { [id]: _, ...rest } = record;
-  return rest;
 }
 
 /** `list` with `value` at `index`, which may be one past its end. */
@@ -199,10 +200,7 @@ function projectEnvironments(
 
   if (rebuildThreads || rebuildProjects) {
     // Local environment first so ordering stays predictable across updates.
-    const ordered =
-      list.length <= 1
-        ? list
-        : [...list].sort((a, b) => Number(b.isLocal) - Number(a.isLocal) || a.name.localeCompare(b.name));
+    const ordered = orderEnvironments(environments);
     if (rebuildThreads) {
       threads = {};
       threadHosts = {};
@@ -535,28 +533,32 @@ export function patchThreadOptimistic(
   const prev = useAppStore.getState().threads[id];
   if (prev === undefined) return null;
   const next = typeof patch === "function" ? patch(prev) : { ...prev, ...patch };
-  const apply = (target: ThreadSummary) => {
-    useAppStore.setState((state) => {
-      const owner = state.threadHosts[id];
-      const ownerEnv = owner ? state.environments[owner] : undefined;
-      return {
-        threads: { ...state.threads, [id]: target },
-        ...(owner && ownerEnv?.threads[id]
-          ? {
-              environments: {
-                ...state.environments,
-                [owner]: { ...ownerEnv, threads: { ...ownerEnv.threads, [id]: target } },
-              },
-            }
-          : {}),
-      };
-    });
-  };
-  apply(next);
+  writeThread(id, next);
   return () => {
-    const current = useAppStore.getState().threads[id];
-    if (current === next) apply(prev);
+    if (useAppStore.getState().threads[id] === next) writeThread(id, prev);
   };
+}
+
+/** Takes a session out of both lists at once, returning what puts it back if the host does not delete it. */
+export function removeThreadOptimistic(id: string): (() => void) | null {
+  const prev = useAppStore.getState().threads[id];
+  if (prev === undefined) return null;
+  writeThread(id, undefined);
+  return () => {
+    if (useAppStore.getState().threads[id] === undefined) writeThread(id, prev, true);
+  };
+}
+
+/** One session's summary in `threads` and in its owner's list, or gone from both; `add` lists it where the owner has none. */
+function writeThread(id: string, thread: ThreadSummary | undefined, add = false): void {
+  const edit = (threads: Record<string, ThreadSummary>) => (thread === undefined ? without(threads, id) : { ...threads, [id]: thread });
+  useAppStore.setState((state) => {
+    const env = state.environments[state.threadHosts[id] ?? ""];
+    return {
+      threads: edit(state.threads),
+      ...(env && (add || env.threads[id]) ? { environments: { ...state.environments, [env.id]: { ...env, threads: edit(env.threads) } } } : {}),
+    };
+  });
 }
 
 /** Optimistically updates a thread's `ThreadState` (queue, pending requests, mode, etc.) with rollback on failure. */
