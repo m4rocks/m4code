@@ -12,6 +12,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 
 import {
+  alwaysAllowName,
   askUserQuestionToElicitation,
   buildSessionMetadata,
   commandsUpdate,
@@ -269,7 +270,7 @@ export class ClaudeSession {
       const options = [
         { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
         ...(opts.suggestions && opts.suggestions.length > 0
-          ? [{ optionId: "allow_always", name: "Always allow", kind: "allow_always" }]
+          ? [{ optionId: "allow_always", name: alwaysAllowName(opts.suggestions), kind: "allow_always" }]
           : []),
         { optionId: "reject_once", name: "Deny", kind: "reject_once" },
       ];

@@ -88,7 +88,7 @@ const SortableSessionGroup = memo(
       ref={setNodeRef}
       data-session-group
       style={style}
-      className={cn("flex flex-col gap-1 rounded-md", isDragging && "relative z-10 bg-sidebar/95 opacity-90 shadow-sm")}
+      className={cn("flex flex-col gap-1 rounded-md", isDragging && "relative z-10 mr-2 bg-sidebar/95 opacity-90 shadow-sm")}
       {...listeners}
     >
       {rows.map(draw)}
@@ -101,7 +101,7 @@ const SortableSessionGroup = memo(
 );
 
 /**
- * An open shelf's sessions. The Done shelf grows with every finished session, so it scrolls in a capped box and only
+ * An open shelf's sessions. The Closed shelf grows with every closed session, so it scrolls in a capped box and only
  * draws the rows in view; the cap leaves the live list most of the sidebar, on a phone too.
  */
 function ShelfSessions({ rows, draw }: { rows: SessionThreadRow[]; draw: (row: Row) => ReactNode }) {
@@ -138,20 +138,22 @@ function ShelfSessions({ rows, draw }: { rows: SessionThreadRow[]; draw: (row: R
 
 /**
  * The session list: every session in one list that keeps its order, pinned first and then newest started, each row
- * naming its project. Done, snoozed and closed sessions sit on folded shelves pinned to the foot of the list, one
+ * naming its project. Snoozed and closed sessions sit on folded shelves pinned to the foot of the list, one
  * open at a time.
  */
 export function SessionList({
   query: typedQuery = "",
+  waitingOnly = false,
   onOpenSession,
 }: {
   query?: string;
+  /** Only the sessions that wait for the user, with the ones they were started from. */
+  waitingOnly?: boolean;
   onOpenSession?: () => void;
 }) {
   const projects = useAppStore((state) => state.projects);
   const threads = useAppStore((state) => state.threads);
   const threadHosts = useAppStore((state) => state.threadHosts);
-  const welcomeHostName = useAppStore((state) => state.welcome?.host.hostName ?? null);
   const loaded = useAppStore(
     (state) => state.welcome !== null || Object.keys(state.threads).length > 0 || state.projects.length > 0,
   );
@@ -217,6 +219,16 @@ export function SessionList({
   );
 
   const { visible, blocks, folded, sortableKey } = useMemo(() => {
+    const waits = new Set<string>();
+    if (waitingOnly) {
+      for (let thread of threadList) {
+        if (thread.status !== "needsYou") continue;
+        while (thread !== undefined && !waits.has(thread.id)) {
+          waits.add(thread.id);
+          thread = threads[thread.parentId ?? ""]!;
+        }
+      }
+    }
     const holds = (thread: SessionThread) => {
       if (query === "") return true;
       const title = thread.title.toLowerCase();
@@ -230,6 +242,7 @@ export function SessionList({
     };
 
     const keeps = (thread: SessionThread): boolean => {
+      if (waitingOnly && !waits.has(thread.id)) return false;
       let current: SessionThread | undefined = thread;
       const seen = new Set<string>();
       while (current !== undefined && !seen.has(current.id)) {
@@ -265,14 +278,14 @@ export function SessionList({
     }));
     // A folded shelf still shows its header and count; only a search that nothing in it holds hides it. The logic only
     // lists an open shelf's rows, so a folded one is kept while the search is empty.
-    const nextFolded = shelved.filter((group) => query === "" || group.rows.length > 0);
+    const nextFolded = shelved.filter((group) => (query === "" && !waitingOnly) || group.rows.length > 0);
     return {
       visible: nextVisible,
       blocks: nextBlocks,
       folded: nextFolded,
       sortableKey: nextBlocks.map((block) => block.root.thread.id).join("\u0000"),
     };
-  }, [rows, query, threadHosts, projectNames, envMeta, threads]);
+  }, [rows, query, waitingOnly, threadList, threadHosts, projectNames, envMeta, threads]);
   // The same ids in the same order are the same list to the sortable context, which re-renders every group when it
   // is handed a new array.
   const sortableIds = useMemo(() => (sortableKey === "" ? [] : sortableKey.split("\u0000")), [sortableKey]);
@@ -345,7 +358,8 @@ export function SessionList({
         childrenOpen={row.childrenOpen}
         renaming={renamingThreadId === row.thread.id}
         projectName={projectName}
-        hostName={owner?.name ?? welcomeHostName}
+        // With one device every row would name the same one.
+        hostName={envMeta.size > 1 || owner?.away ? (owner?.name ?? null) : null}
         isLocalHost={owner?.isLocal ?? false}
         hostAway={owner?.away ?? null}
         onToggleChildren={toggleChildren}
@@ -372,7 +386,6 @@ export function SessionList({
     renamingThreadId,
     threadHosts,
     toggleChildren,
-    welcomeHostName,
   ]);
 
   return (

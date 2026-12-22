@@ -189,7 +189,7 @@ fn live_in(host: &Host, folder: &Path) -> Vec<ThreadSummary> {
 }
 
 /// A session mid-turn in `folder`, which has to finish, leave or stop before the folder can go. An idle agent (say,
-/// of a session marked done) does not count: removal stops it.
+/// of a closed session) does not count: removal stops it.
 fn busy_in(host: &Host, folder: &Path) -> Option<WorktreeSession> {
     live_in(host, folder).into_iter().filter(|t| is_busy(t.status)).max_by_key(|t| t.last_activity).map(|t| session_of(&t))
 }

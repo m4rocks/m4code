@@ -1,5 +1,6 @@
+import { LoadingRows } from "@/ui/loading-rows";
 import { Editor } from "@monaco-editor/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { api } from "@/runtime/api";
@@ -17,18 +18,6 @@ type View =
   | { kind: "loading" }
   | { kind: "problem"; problem: FileProblem; size: number }
   | { kind: "ready"; text: string };
-
-const MAX_CACHED_FILES = 40;
-const fileViewCache = new Map<string, Exclude<View, { kind: "loading" }>>();
-
-function rememberFileView(path: string, next: Exclude<View, { kind: "loading" }>): void {
-  fileViewCache.delete(path);
-  if (fileViewCache.size >= MAX_CACHED_FILES) {
-    const oldest = fileViewCache.keys().next();
-    if (!oldest.done) fileViewCache.delete(oldest.value);
-  }
-  fileViewCache.set(path, next);
-}
 
 /** The save under way for each file, so two quick ones land in the order they were made. */
 const saving = new Map<string, Promise<void>>();
@@ -55,7 +44,8 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
   useEffect(() => {
     if (root !== null) ensureLanguageServer(root, language, hostId);
   }, [root, language, hostId]);
-  const [view, setView] = useState<View>(() => fileViewCache.get(key) ?? { kind: "loading" });
+  const [view, setView] = useState<View>({ kind: "loading" });
+  const previous = useRef<string | null>(null);
   const [generation, setGeneration] = useState(0);
 
   useEffect(() => {
@@ -68,15 +58,14 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
         const problem = fileProblem(file);
         if (problem !== null) {
           const next: Exclude<View, { kind: "loading" }> = { kind: "problem", problem, size: file.size };
-          rememberFileView(key, next);
+          previous.current = null;
           setView(next);
           return;
         }
         const nextText = file.text ?? "";
-        const prevCached = fileViewCache.get(key);
-        const unchanged = prevCached?.kind === "ready" && prevCached.text === nextText;
+        const unchanged = previous.current === nextText;
+        previous.current = nextText;
         const next: Exclude<View, { kind: "loading" }> = { kind: "ready", text: nextText };
-        rememberFileView(key, next);
         // The disk copy always lands in the view, even with an unsaved edit in front of it: the draft is what the
         // reader sees, and the view is the baseline a save leaves behind. Skipping it here used to leave the tab
         // on "Reading file…" forever once the draft was saved away.
@@ -117,7 +106,7 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
         setGone(false);
         useEditor.getState().saved(key, text);
         // The saved text is the new baseline, whatever the view held before; a problem view stays put until reread.
-        rememberFileView(key, { kind: "ready", text });
+        previous.current = text;
         setView((current) => (current.kind === "problem" ? current : { kind: "ready", text }));
       })
       .catch((error: unknown) => {
@@ -141,7 +130,7 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
 
   // A tab opened again with unsaved text has a draft before the disk answer arrives; show the draft, not a spinner.
   if (view.kind === "loading" && draft === undefined) {
-    return <div className="flex h-full items-center justify-center text-xs text-subtle-foreground">Reading file…</div>;
+    return <LoadingRows label="Reading file…" rows={8} />;
   }
 
   const baseline = view.kind === "ready" ? view.text : null;
@@ -157,7 +146,7 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
       defaultValue={text}
       defaultLanguage={language}
       options={EDITOR_OPTIONS}
-      loading={<div className="flex h-full items-center justify-center text-xs text-subtle-foreground">Loading editor…</div>}
+      loading={<LoadingRows label="Loading editor…" rows={8} />}
       onMount={(editor, instance) => {
         editor.addCommand(instance.KeyMod.CtrlCmd | instance.KeyCode.KeyS, () => save(editor.getValue()));
       }}

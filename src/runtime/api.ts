@@ -134,7 +134,7 @@ export function activeSessionHostId(): string | null {
   return defaultHostId;
 }
 
-function hostForThread(id: string): string | null {
+export function hostForThread(id: string): string | null {
   const owner = useAppStore.getState().threadHosts[id];
   // A session of a desktop this client is not connected to belongs to no connection here, never to whichever is open.
   if (owner) return owner;
@@ -311,6 +311,8 @@ export const api = {
     ),
   linkSession: (id: string, targetId: string) =>
     call<null>("threads.linkSession", { id, targetId }, hostForThread(id)),
+  /** Whether a session at its usage limit carries on by itself when the window resets. */
+  resumeAtReset: (id: string, on: boolean) => call<null>("threads.resumeAtReset", { id, on }, hostForThread(id)),
   unlinkSession: (id: string, targetId: string) =>
     call<null>("threads.unlinkSession", { id, targetId }, hostForThread(id)),
   rewindThread: (id: string, ordinal: number, files: boolean) =>
@@ -384,12 +386,13 @@ export const api = {
     callForSession<string[]>("files.search", { root, query, ...(limit === undefined ? {} : { limit }) }, hostId),
 
   gitStatus: (cwd: string, hostId?: string | null) => callForSession<GitStatus>("git.status", { cwd }, hostId),
-  gitDiff: (cwd: string, path?: string, staged?: boolean, hostId?: string | null) =>
+  gitDiff: (cwd: string, path?: string, staged?: boolean, hostId?: string | null, review = false) =>
     callForSession<FileDiff[]>(
       "git.diff",
       {
         cwd,
         ...(path === undefined ? {} : { path }),
+        ...(review ? { review } : {}),
         ...(staged === undefined ? {} : { staged }),
       },
       hostId,
@@ -399,10 +402,16 @@ export const api = {
     call<string[]>("git.checkpointFiles", { threadId, ordinal }, hostForThread(threadId)),
   checkpointDiff: (threadId: string, ordinal: number) =>
     call<FileDiff[]>("git.checkpointDiff", { threadId, ordinal }, hostForThread(threadId)),
-  generateCommitMessage: (cwd: string, hostId?: string | null) =>
-    callForSession<string>("git.generateMessage", { cwd }, hostId),
-  commit: (cwd: string, message: string, push: boolean, hostId?: string | null) =>
-    callForSession<string>("git.commit", { cwd, message, push }, hostId),
+  /** `paths` limits the message, and the commit below, to those files; without it both cover everything that changed. */
+  generateCommitMessage: (cwd: string, hostId?: string | null, paths?: string[]) =>
+    callForSession<string>("git.generateMessage", { cwd, ...(paths === undefined ? {} : { paths }) }, hostId),
+  commit: (cwd: string, message: string, push: boolean, hostId?: string | null, paths?: string[], reviewed?: FileDiff[]) =>
+    callForSession<string>("git.commit", { cwd, message, push, ...(reviewed ? { reviewed } : {}), ...(paths === undefined ? {} : { paths }) }, hostId),
+  /** Puts one file of a checkout from the state a diff showed to another; `null` is no file there. */
+  putFile: (cwd: string, path: string, expected: string | null, text: string | null, hostId?: string | null) =>
+    callForSession<null>("git.putFile", { cwd, path, expected, text }, hostId),
+  createPr: (cwd: string, title: string, body: string, threadId?: string, hostId?: string | null) =>
+    callForSession<string>("git.createPr", { cwd, title, body, ...(threadId === undefined ? {} : { threadId }) }, hostId),
   push: (cwd: string, hostId?: string | null) => callForSession<string>("git.push", { cwd }, hostId),
   pull: (cwd: string, hostId?: string | null) => callForSession<string>("git.pull", { cwd }, hostId),
   branches: (cwd: string, hostId?: string | null) => callForSession<Branches>("git.branches", { cwd }, hostId),

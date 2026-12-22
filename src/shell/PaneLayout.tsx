@@ -20,9 +20,9 @@ import {
 } from "./layout";
 
 /**
- * The one pane layout of the app: one flat surface for the top bar, the conversation, the sidebar, and the universal
- * splitscreen pane (editor, GitHub, subagents, future side chats), separated by hairlines that double as resize
- * handles, and the right sidebar as a stack of cards on that surface.
+ * The one pane layout of the app: the session list and the right sidebar sit on the window's ground, and between them a
+ * rounded sheet holds the top bar, the conversation, the universal splitscreen pane (editor, GitHub, subagents, future
+ * side chats) and the terminal. The gaps between panes double as resize handles. On a phone the sheet is the window.
  *
  * When a split pane is open, it sits beside the conversation in a splitscreen where the conversation keeps most of
  * the width, and the right context cards fold away until the split pane closes.
@@ -36,7 +36,7 @@ import {
 export interface PaneLayoutProps {
   left?: ReactNode;
   main?: ReactNode;
-  /** The right column: the inspector's own stack of cards, so this slot is not a card itself. */
+  /** The right column, on the ground beside the sheet. */
   right?: ReactNode;
   /** The universal splitscreen pane beside the conversation (editor, GitHub, subagent, side chat). */
   split?: ReactNode;
@@ -44,8 +44,12 @@ export interface PaneLayoutProps {
   bottom?: ReactNode;
   /** The top bar: over everything right of the session list, which takes the window's full height. */
   top?: ReactNode;
+  /** The strip over the right column: the window's top edge there, which drags it and may hold its buttons. */
+  rightTop?: ReactNode;
   /** Drawn over everything under the top bar, as a side pane is when the window is too narrow for it. */
   overlay?: ReactNode;
+  /** Stands in for the session list, under the top bar, while a wide pane has its room. */
+  rail?: ReactNode;
   className?: string;
 }
 
@@ -54,7 +58,8 @@ export interface PaneLayoutProps {
 const grip =
   "[&>div]:opacity-0 [&>div]:transition-opacity data-[separator=hover]:[&>div]:opacity-100 data-[separator=active]:[&>div]:opacity-100";
 const edgeHandle = cn(
-  "w-px bg-transparent transition-colors hover:bg-resize-handle-hover data-[separator=hover]:bg-resize-handle-hover data-[separator=active]:bg-resize-handle-hover",
+  // No width of its own, so the open session's row meets the sheet; the line it lights up is drawn over the seam.
+  "z-10 w-0 bg-transparent after:w-px after:transition-colors data-[separator=hover]:after:bg-resize-handle-hover data-[separator=active]:after:bg-resize-handle-hover",
   grip,
 );
 const verticalGutter = cn(
@@ -93,7 +98,9 @@ export function PaneLayout({
   split,
   bottom,
   top,
+  rightTop,
   overlay,
+  rail,
   className,
 }: PaneLayoutProps) {
   const narrow = useNarrow();
@@ -124,15 +131,10 @@ export function PaneLayout({
   const rememberColumns = (_layout: Layout, meta: LayoutChangedMeta) => {
     if (!meta.isUserInteraction) {
       if (!showLeft && !leftPanel.current?.isCollapsed()) leftPanel.current?.collapse();
-      return;
-    }
-    if (showLeft) saveWidth("left", leftPanel.current?.getSize().inPixels ?? 0);
-  };
-  const rememberRight = (_layout: Layout, meta: LayoutChangedMeta) => {
-    if (!meta.isUserInteraction) {
       if (!showRight && !rightPanel.current?.isCollapsed()) rightPanel.current?.collapse();
       return;
     }
+    if (showLeft) saveWidth("left", leftPanel.current?.getSize().inPixels ?? 0);
     if (showRight) saveWidth("cards", rightPanel.current?.getSize().inPixels ?? 0);
   };
   const rememberSplit = (layout: Layout, meta: LayoutChangedMeta) => {
@@ -150,11 +152,10 @@ export function PaneLayout({
     if (showTerminal) saveSizes("rows", withoutCollapsed(layout));
   };
 
-  // Only the group whose own pane moved eases to its new width; nested groups (like the right cards when the left
-  // sidebar toggles) keep instant layout so `preserve-pixel-size` never lags behind a CSS transition.
+  // Only the group whose own pane moved eases to its new width; nested groups keep instant layout so
+  // `preserve-pixel-size` never lags behind a CSS transition.
   const root = useRef<HTMLDivElement | null>(null);
-  useGroupMotion(root, "columns", String(showLeft));
-  useGroupMotion(root, "content-split", String(showRight));
+  useGroupMotion(root, "columns", `${showLeft} ${showRight}`);
   useGroupMotion(root, "chat-split", String(showSplit));
   useGroupMotion(root, "rows", String(showTerminal));
 
@@ -206,7 +207,7 @@ export function PaneLayout({
   }, [showTerminal]);
 
   return (
-    <div ref={root} className={cn("flex min-h-0 flex-1 bg-background", className)}>
+    <div ref={root} className={cn("flex min-h-0 flex-1", narrow ? "bg-background" : "bg-sidebar", className)}>
       <ResizablePanelGroup orientation="horizontal" id="columns" onLayoutChanged={rememberColumns} className="h-full">
         <ResizablePanel
           id="left"
@@ -220,15 +221,18 @@ export function PaneLayout({
           groupResizeBehavior="preserve-pixel-size"
           className="min-w-0"
         >
-          <div inert={!showLeft} className="h-full min-h-0 overflow-hidden bg-sidebar">{left}</div>
+          <div inert={!showLeft} className="h-full min-h-0 overflow-hidden">{left}</div>
         </ResizablePanel>
         <ResizableHandle withHandle disabled={!showLeft} className={cn(edgeHandle, !showLeft && "hidden")} />
 
         <ResizablePanel id="center" minSize="30" className="min-w-0">
-          {/* The session list runs the window's full height; the top bar and everything under it sit beside it. */}
-          <div className="flex h-full min-h-0 flex-col">
+          {/* The session list runs the window's full height; the sheet beside it holds the top bar and everything under
+              it. The gutter around the sheet is the window's edge, so it drags the window too. */}
+          <div data-tauri-drag-region className={cn("flex h-full min-h-0", !narrow && "py-[var(--panel-gap)]", !narrow && !showRight && "pr-[var(--panel-gap)]", !narrow && !showLeft && rail == null && "pl-[var(--panel-gap)]")}>
+            {rail == null ? null : <div className="-my-[var(--panel-gap)] flex min-h-0">{rail}</div>}
+            <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col bg-background", !narrow && "overflow-hidden rounded-[var(--sheet-radius)]")}>
             {top}
-            <div className="relative flex min-h-0 flex-1 flex-col">
+            <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
               <ResizablePanelGroup
                 orientation="vertical"
                 id="rows"
@@ -238,52 +242,27 @@ export function PaneLayout({
                 <ResizablePanel id="content" className="min-h-0">
                   <ResizablePanelGroup
                     orientation="horizontal"
-                    id="content-split"
-                    onLayoutChanged={rememberRight}
+                    id="chat-split"
+                    onLayoutChanged={rememberSplit}
                     className="h-full"
                   >
-                    <ResizablePanel id="chat-split-pane" minSize="30" className="min-w-0">
-                      <ResizablePanelGroup
-                        orientation="horizontal"
-                        id="chat-split"
-                        onLayoutChanged={rememberSplit}
-                        className="h-full"
-                      >
-                        <ResizablePanel id="main" minSize="35" className="min-w-0">
-                          <div className="h-full min-h-0 overflow-hidden bg-background">{main}</div>
-                        </ResizablePanel>
-                        <ResizableHandle withHandle disabled={!showSplit} className={cn(verticalGutter, !showSplit && "hidden")} />
-                        <ResizablePanel
-                          id="split"
-                          panelRef={splitPanel}
-                          disabled={!showSplit}
-                          collapsible
-                          collapsedSize="0%"
-                          // Chat keeps most of the row; the split pane extends beside it like editor mode.
-                          defaultSize={showSplit ? initialSplitPercent : "0%"}
-                          minSize="28"
-                          maxSize="65"
-                          className="min-w-0"
-                        >
-                          <div inert={!showSplit} className="h-full min-h-0 overflow-hidden bg-background pr-[var(--panel-gap)] pb-[var(--panel-gap)]">{split}</div>
-                        </ResizablePanel>
-                      </ResizablePanelGroup>
+                    <ResizablePanel id="main" minSize="35" className="min-w-0">
+                      <div className="h-full min-h-0 overflow-hidden bg-background">{main}</div>
                     </ResizablePanel>
-
-                    <ResizableHandle withHandle disabled={!showRight} className={cn(verticalGutter, !showRight && "hidden")} />
+                    <ResizableHandle withHandle disabled={!showSplit} className={cn(verticalGutter, !showSplit && "hidden")} />
                     <ResizablePanel
-                      id="right"
-                      panelRef={rightPanel}
-                      disabled={!showRight}
+                      id="split"
+                      panelRef={splitPanel}
+                      disabled={!showSplit}
                       collapsible
                       collapsedSize="0%"
-                      defaultSize={showRight ? loadWidth("cards") : "0%"}
-                      minSize={COLUMN_WIDTHS.cards.min}
-                      maxSize={COLUMN_WIDTHS.cards.max}
-                      groupResizeBehavior="preserve-pixel-size"
+                      // Chat keeps most of the row; the split pane extends beside it like editor mode.
+                      defaultSize={showSplit ? initialSplitPercent : "0%"}
+                      minSize="28"
+                      maxSize="65"
                       className="min-w-0"
                     >
-                      <div inert={!showRight} className="h-full min-h-0 overflow-hidden bg-background">{right}</div>
+                      <div inert={!showSplit} className="h-full min-h-0 overflow-hidden bg-background pr-[var(--panel-gap)] pb-[var(--panel-gap)]">{split}</div>
                     </ResizablePanel>
                   </ResizablePanelGroup>
                 </ResizablePanel>
@@ -303,6 +282,26 @@ export function PaneLayout({
               </ResizablePanelGroup>
               {overlay}
             </div>
+            </div>
+          </div>
+        </ResizablePanel>
+
+        <ResizableHandle withHandle disabled={!showRight} className={cn(edgeHandle, !showRight && "hidden")} />
+        <ResizablePanel
+          id="right"
+          panelRef={rightPanel}
+          disabled={!showRight}
+          collapsible
+          collapsedSize="0%"
+          defaultSize={showRight ? loadWidth("cards") : "0%"}
+          minSize={COLUMN_WIDTHS.cards.min}
+          maxSize={COLUMN_WIDTHS.cards.max}
+          groupResizeBehavior="preserve-pixel-size"
+          className="min-w-0"
+        >
+          <div inert={!showRight} className="flex h-full min-h-0 flex-col overflow-hidden">
+            {rightTop}
+            <div className="min-h-0 flex-1">{right}</div>
           </div>
         </ResizablePanel>
       </ResizablePanelGroup>

@@ -14,8 +14,8 @@ import {
 } from "@/ui/select";
 
 /**
- * The controls every settings page is built from, at the old app's density: a section whose label is a 10.5px
- * uppercase heading, rows divided by hairlines, and a picker row.
+ * The controls every settings page is built from, at the old app's density: a section under a small heading,
+ * rows divided by hairlines, and a picker row.
  */
 
 export function SettingsSection({
@@ -32,14 +32,14 @@ export function SettingsSection({
   return (
     <section className="mt-5 first:mt-1">
       <div className="flex items-center justify-between gap-2 px-4 pb-2 md:px-6">
-        <h3 className="min-w-0 truncate text-[11.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">
+        <h3 className="min-w-0 truncate text-[13px] font-medium text-muted-foreground">
           {title}
         </h3>
         {action === undefined ? null : <div className="flex shrink-0 items-center gap-1.5">{action}</div>}
       </div>
       <div className="mx-4 overflow-hidden rounded-[var(--panel-radius)] bg-card md:mx-6">{children}</div>
       {footnote === undefined ? null : (
-        <p className="mt-2 px-4 text-[12.5px] text-subtle-foreground md:px-6">{footnote}</p>
+        <p className="mt-2 px-4 text-[13px] text-subtle-foreground md:px-6">{footnote}</p>
       )}
     </section>
   );
@@ -65,6 +65,7 @@ export function SettingRow({
 }) {
   return (
     <div
+      data-setting={typeof label === "string" ? label : undefined}
       className={cn(
         "flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-3.5 md:gap-y-2 md:px-4 md:py-3",
         "max-sm:has-[[aria-haspopup],input:not([type=checkbox])]:grid max-sm:grid-cols-[minmax(0,1fr)_auto]",
@@ -75,7 +76,7 @@ export function SettingRow({
       <div className={cn("min-w-0 flex-[1_1_14rem]", !onReset && "max-sm:col-span-full")}>
         <div className="text-[14px] leading-5 wrap-anywhere text-foreground">{label}</div>
         {description === undefined ? null : (
-          <div className="mt-0.5 text-[12.5px] leading-relaxed wrap-anywhere text-subtle-foreground">{description}</div>
+          <div className="mt-0.5 text-[13px] leading-relaxed wrap-anywhere text-muted-foreground">{description}</div>
         )}
         {children}
       </div>
@@ -219,7 +220,7 @@ export function SettingNumber({
           if (event.key === "Enter") event.currentTarget.blur();
         }}
       />
-      {suffix === undefined ? null : <span className="text-[12.5px] text-subtle-foreground">{suffix}</span>}
+      {suffix === undefined ? null : <span className="text-[13px] text-subtle-foreground">{suffix}</span>}
     </div>
   );
 }
@@ -253,7 +254,7 @@ export function DeviceScopeSelect({
         aria-label={ariaLabel}
         className={cn(
           "bg-card",
-          compact ? "h-6 px-2 text-[11.5px]" : "h-8 text-[13px]",
+          compact ? "h-6 px-2 text-[12px]" : "h-8 text-[13px]",
           className,
         )}
       >
@@ -293,7 +294,7 @@ export function ScopeBadge({
       title={title}
       className={cn(
         "inline-flex items-center gap-1.5 rounded-md bg-muted text-muted-foreground",
-        compact ? "h-6 px-2 text-[11.5px]" : "h-8 px-2.5 text-[13px]",
+        compact ? "h-6 px-2 text-[12px]" : "h-8 px-2.5 text-[13px]",
         className,
       )}
     >

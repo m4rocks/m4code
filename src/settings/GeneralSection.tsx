@@ -35,11 +35,10 @@ export function GeneralSection({
 
   const theme = themeSetting(sharedSettings);
   const usageDisplay = settingChoice(sharedSettings, "usage_display", ["used", "left"] as const, "used");
+  const creditAgents = !settingFlag(sharedSettings, "disable_agent_attribution", false);
   const wakeLock = settingFlag(hostSettings, "wake_lock", true);
   const closeToTray = settingFlag(hostSettings, "close_to_tray", true);
-  const tailscaleServe = settingFlag(hostSettings, "tailscale_serve", true);
   const startOnLogin = settingFlag(hostSettings, "start_on_login", false);
-  const startBeforeLogin = settingFlag(hostSettings, "start_before_login", false);
   const shell = settingText(hostSettings, "shell");
 
   const localAction = (ariaLabel: string) => (
@@ -80,7 +79,7 @@ export function GeneralSection({
       >
         <SettingRow
           label="Theme"
-          description="System follows the desktop's own light or dark appearance."
+          description="System follows your computer's light or dark mode."
           onReset={theme !== "system" ? () => chooseTheme("system") : undefined}
           control={
             <SettingSelect
@@ -93,7 +92,7 @@ export function GeneralSection({
         />
         <SettingRow
           label="Usage meters"
-          description="Show sidebar usage limits as the share used or the share left."
+          description="Count up what is used, or down what is left."
           onReset={usageDisplay !== "used" ? () => writeSetting("usage_display", "used") : undefined}
           control={
             <SettingSelect
@@ -109,10 +108,25 @@ export function GeneralSection({
         />
       </SettingsSection>
 
+      <SettingsSection title="Commits and pull requests">
+        <SettingRow
+          label="Credit agents"
+          description="Let agents add themselves as co-authors. Off removes those lines."
+          onReset={!creditAgents ? () => writeSetting("disable_agent_attribution", false) : undefined}
+          control={
+            <Switch
+              aria-label="Credit agents"
+              checked={creditAgents}
+              onCheckedChange={(next) => writeSetting("disable_agent_attribution", !next)}
+            />
+          }
+        />
+      </SettingsSection>
+
       <SettingsSection title="System" action={localAction("Device for system settings")}>
         <SettingRow
           label="Prevent sleep"
-          description="Keep this machine from sleeping while m4code is running. The display can still sleep."
+          description="Keep this computer awake while m4code runs. The display can still sleep."
           onReset={!wakeLock ? () => writeSetting("wake_lock", true, hostId) : undefined}
           control={
             <Switch
@@ -124,7 +138,7 @@ export function GeneralSection({
         />
         <SettingRow
           label="Keep running in tray"
-          description="Show the tray icon and keep sessions running when you close the window. Turn this off to hide the icon and quit on close."
+          description="Closing the window leaves sessions running. Off quits instead."
           onReset={!closeToTray ? () => writeSetting("close_to_tray", true, hostId) : undefined}
           control={
             <Switch
@@ -136,7 +150,7 @@ export function GeneralSection({
         />
         <SettingRow
           label="Start at sign-in"
-          description="Open m4code in the tray when you sign in, without showing the window."
+          description="Open m4code in the tray, without its window."
           onReset={startOnLogin ? () => writeSetting("start_on_login", false, hostId) : undefined}
           control={
             <Switch
@@ -146,36 +160,12 @@ export function GeneralSection({
             />
           }
         />
-        <SettingRow
-          label="Start before sign-in"
-          description="Run sessions and paired devices unattended from the moment this machine boots. The window joins them when you sign in. Available on Linux; macOS and Windows keep agent sign-ins locked until you sign in."
-          onReset={startBeforeLogin ? () => writeSetting("start_before_login", false, hostId) : undefined}
-          control={
-            <Switch
-              aria-label="Start before sign-in"
-              checked={startBeforeLogin}
-              onCheckedChange={(next) => writeSetting("start_before_login", next, hostId)}
-            />
-          }
-        />
-        <SettingRow
-          label="Expose over Tailscale HTTPS"
-          description="Automatically configure Tailscale Serve on startup for paired web and mobile clients."
-          onReset={!tailscaleServe ? () => writeSetting("tailscale_serve", true, hostId) : undefined}
-          control={
-            <Switch
-              aria-label="Expose over Tailscale HTTPS"
-              checked={tailscaleServe}
-              onCheckedChange={(next) => writeSetting("tailscale_serve", next, hostId)}
-            />
-          }
-        />
       </SettingsSection>
 
       <SettingsSection
         title="Terminal"
         action={localAction("Device for terminal settings")}
-        footnote="The terminal pane starts this program on this machine; an empty field uses the platform's own shell."
+        footnote="Leave it empty to use this computer's own shell."
       >
         <SettingRow
           label="Shell executable"

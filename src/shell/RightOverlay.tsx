@@ -38,7 +38,7 @@ export function RightOverlay({
         ref={panel}
         className={cn(
           "relative h-full w-full animate-in fade-in-0 slide-in-from-right-6 duration-200 max-md:slide-in-from-right-full max-md:duration-300 max-md:ease-out",
-          size === "full" ? "bg-card" : "max-w-[300px] pl-[var(--panel-gap)]",
+          size === "full" ? "bg-card" : "max-w-[300px] rounded-l-[var(--sheet-radius)] bg-sidebar pt-[var(--panel-gap)]",
         )}
       >
         {children}

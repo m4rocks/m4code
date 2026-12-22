@@ -112,7 +112,7 @@ function HarnessMarkStack({ items }: { items: ReadonlyArray<ResolvedSubagentNoti
         />
       ))}
       {overflow > 0 ? (
-        <span aria-hidden className="pl-0.5 text-[11.5px] font-medium tabular-nums text-subtle-foreground">
+        <span aria-hidden className="pl-0.5 text-[12px] font-medium tabular-nums text-subtle-foreground">
           {`+${overflow}`}
         </span>
       ) : null}
@@ -177,12 +177,12 @@ function SubagentItemRow({
         <span className="min-w-0 truncate text-[13.5px] font-medium leading-[1.35] text-foreground">
           {item.title}
           {item.scout && modelName !== null ? (
-            <span className="ml-2 text-[12px] font-normal text-subtle-foreground">{modelName}</span>
+            <span className="ml-2 text-[12.5px] font-normal text-subtle-foreground">{modelName}</span>
           ) : null}
         </span>
         <span
           className={cn(
-            "min-w-0 truncate text-[12px] leading-[1.35]",
+            "min-w-0 truncate text-[12.5px] leading-[1.35]",
             running ? "text-muted-foreground shimmer" : "text-subtle-foreground",
           )}
         >
@@ -190,12 +190,12 @@ function SubagentItemRow({
         </span>
       </span>
       <span className="flex shrink-0 items-center gap-2.5 pl-2">
-        <span className={cn("text-[12px]", statusTextClass(item.phase))}>{label}</span>
+        <span className={cn("text-[12.5px]", statusTextClass(item.phase))}>{label}</span>
         {formattedTime !== null ? (
           <time
             dateTime={formattedTime.iso}
             title={formattedTime.full}
-            className="hidden select-none text-[12px] tabular-nums text-subtle-foreground/80 sm:inline"
+            className="hidden select-none text-[12.5px] tabular-nums text-subtle-foreground/80 sm:inline"
           >
             {formattedTime.label}
           </time>
@@ -311,12 +311,12 @@ export const SubagentNoticeGroup = memo(function SubagentNoticeGroup({
             {summary.heading}
           </span>
           {summary.breakdown.length > 0 ? (
-            <span className={cn("min-w-0 truncate text-[12px] leading-[1.3]", breakdownToneClass(summary.tone))}>
+            <span className={cn("min-w-0 truncate text-[12.5px] leading-[1.3]", breakdownToneClass(summary.tone))}>
               {summary.breakdown}
             </span>
           ) : null}
         </span>
-        <span className="flex shrink-0 items-center gap-1.5 text-[12px] tabular-nums text-subtle-foreground">
+        <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] tabular-nums text-subtle-foreground">
           {summary.anyRunning && summary.startedAt !== null ? (
             <LiveElapsed startedAt={summary.startedAt} />
           ) : summary.durationMs !== null ? (

@@ -54,8 +54,8 @@ export function PermissionChip({
               value === null ? "text-muted-foreground" : TONES[value],
             )}
           />
-          <span className="truncate max-md:hidden">
-            {value === null ? "Harness default" : permissionLabel(value)}
+          <span className="truncate max-md:max-w-24">
+            {value === null ? "Agent default" : permissionLabel(value)}
           </span>
           <ChevronDown aria-hidden className="size-[13px] text-subtle-foreground max-md:hidden" />
         </ComposerChip>
@@ -68,7 +68,7 @@ export function PermissionChip({
             <DropdownMenuItem
               key={permission}
               disabled={refused}
-              title={refused ? "Unavailable for this harness" : undefined}
+              title={refused ? "Unavailable for this agent" : undefined}
               onSelect={() => onPick(permission)}
             >
               <ModeIcon aria-hidden className={cn("size-[15px]", refused ? "text-muted-foreground" : TONES[permission])} />

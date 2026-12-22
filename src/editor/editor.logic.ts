@@ -117,7 +117,7 @@ export function tabKey(tab: EditorTab): string {
       // The tree hands out the host's `C:\…\a.ts`, quick open and chat links `C:\…/a.ts`: one file, one tab.
       return `file:${tab.hostId ?? ""}:${normalizePath(tab.path)}`;
     case "diff":
-      return `diff:${tab.cwd}:${tab.path ?? ""}:${tab.staged ? "staged" : "worktree"}`;
+      return JSON.stringify(["diff", tab.hostId, tab.threadId, tab.cwd, tab.path, !!tab.staged]);
     case "checkpoint":
       return `checkpoint:${tab.threadId}:${tab.ordinal}`;
   }
@@ -131,7 +131,7 @@ export function tabTitle(tab: EditorTab): string {
     case "diff":
       return tab.path ? basename(tab.path) : "Changes";
     case "checkpoint":
-      return `Checkpoint ${tab.ordinal}`;
+      return `Turn ${tab.ordinal} changes`;
   }
 }
 

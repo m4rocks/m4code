@@ -16,7 +16,7 @@ function tool(id: string, status: ToolCall["status"] = "Done", kind = "read"): E
 function shape(items: FoldedItem[]): string[] {
   return items.map((item) => {
     if (item.kind === "activity") {
-      const state = item.block.live ? "live" : item.block.stopped ? "stopped" : "done";
+      const state = item.block.live ? "live" : (item.block.ended ?? "done");
       const open = item.block.expanded ? "+" : "";
       const kinds = item.block.steps.map((s) => s.kind).join(",");
       return `activity:${state}${open}[${kinds}]`;
@@ -246,6 +246,14 @@ describe("foldTurns", () => {
     expect(shape(folded)).toEqual(["user", "activity:live[notice]"]);
     const block = folded[1]!.kind === "activity" ? folded[1]!.block : null;
     expect(block && noticeSummary(block.steps)).toEqual({ kinds: ["compaction"], text: "Compacting" });
+  });
+
+  it("marks only the last turn failed or stopped by a limit, and not while it runs", () => {
+    const turns: Entry[] = [{ User: "go" }, tool("a"), { Agent: "Done" }, { User: "again" }, tool("b")];
+    const rows = buildTimeline(turns);
+    expect(shape(foldTurns(rows, { ...closed, ended: "failed" }))).toEqual(["user", "activity:done[tool]", "agent:Done", "user", "activity:failed[tool]"]);
+    expect(shape(foldTurns(rows, { ...closed, ended: "limited" })).at(-1)).toBe("activity:limited[tool]");
+    expect(shape(foldTurns(rows, { ...closed, ended: "failed", running: true, turnStartedAt: 1 })).at(-1)).toBe("activity:live[tool]");
   });
 
   it("marks stopped turns and keeps the Stopped notice after the last words", () => {

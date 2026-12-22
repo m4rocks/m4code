@@ -45,7 +45,7 @@ export function NoticeSummaryLine({ summary, onOpen }: { summary: NoticeSummary;
       type="button"
       onClick={onOpen}
       aria-label={`${summary.text}. Show in the trace`}
-      className="group/notices flex min-h-6 max-w-full min-w-0 cursor-pointer items-center gap-2 text-left text-[12.5px] text-muted-foreground outline-none hover:text-foreground focus-visible:underline"
+      className="group/notices flex min-h-6 max-w-full min-w-0 cursor-pointer items-center gap-2 text-left text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:underline"
     >
       <span aria-hidden className="flex shrink-0 items-center ps-1">
         {summary.kinds.map((kind) => (

@@ -28,7 +28,7 @@ export function CodeBlock({
       )}
     >
       {label ? (
-        <div className="bg-card-header px-[9px] py-[4px] text-[12px] text-muted-foreground">
+        <div className="bg-card-header px-[9px] py-[4px] text-[12.5px] text-muted-foreground">
           {label}
         </div>
       ) : null}
@@ -39,9 +39,9 @@ export function CodeBlock({
           </div>
         ))}
         {hidden > 0 ? (
-          <div className="flex items-center gap-[5px] pt-[2px] text-[12px] text-subtle-foreground">
+          <div className="flex items-center gap-[5px] pt-[2px] text-[12.5px] text-subtle-foreground">
             <span>{`… ${hidden} more lines`}</span>
-            <Kbd className="h-[15px] min-w-[15px] text-[11px]">Ctrl+O</Kbd>
+            <Kbd className="h-[15px] min-w-[15px] text-[12px]">Ctrl+O</Kbd>
           </div>
         ) : null}
       </div>

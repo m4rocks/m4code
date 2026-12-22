@@ -1,11 +1,11 @@
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 /**
- * What the session list draws, in order: the sessions, then the shelves the tucked-away sessions live on (done,
- * snoozed, closed). Pure, so ordering, nesting and the snooze clock are testable without a host.
+ * What the session list draws, in order: the sessions, then the shelves the tucked-away sessions live on
+ * (snoozed, closed). Pure, so ordering, nesting and the snooze clock are testable without a host.
  *
  * The list does not reorder itself as sessions work: a session keeps its place (pinned first, then newest started
- * first), as the old app's list did. A session marked done leaves it for the Done shelf.
+ * first), as the old app's list did. A closed session leaves it for the Closed shelf.
  */
 
 /** The fields the list reads. Narrower than `ThreadSummary` so a test can build one in three lines. */
@@ -27,7 +27,11 @@ export type SessionThread = Pick<
   | "side"
   | "worktree"
   | "position"
->;
+  | "currentStep"
+  | "limitResetsAt"
+  | "resumes"
+> &
+  Partial<Pick<ThreadSummary, "statusReason">>;
 
 /** The attention a row's indicator shows. `starting` reads as working: both are a spinner. */
 export type SessionStatus = "working" | "needsYou" | "failed" | "limited" | "idle" | "stopped";
@@ -226,6 +230,16 @@ export function threadRowIds(rows: readonly SessionRow[]): string[] {
   return ids;
 }
 
+/** The session to answer next: the longest waiting, or the one after the open session when that one waits too. */
+export function nextWaiting(threads: readonly SessionThread[], current: string | null): string | null {
+  const waiting = threads
+    .filter((thread) => thread.status === "needsYou" && thread.closedAt === null && thread.parentId === null)
+    .sort((a, b) => a.lastActivity - b.lastActivity || a.id.localeCompare(b.id))
+    .map((thread) => thread.id);
+  if (waiting.length === 0) return null;
+  return waiting[(waiting.indexOf(current ?? "") + 1) % waiting.length]!;
+}
+
 /** The next id in `order`, wrapping at either end; null when nothing is listed. */
 export function stepSessionId(order: readonly string[], currentId: string | null, delta: number): string | null {
   if (order.length === 0) return null;
@@ -277,7 +291,7 @@ export interface SnoozePreset {
 
 const HOUR_MS = 60 * 60 * 1000;
 const MONDAY = 1;
-const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const WEEKDAY_FORMAT = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 
 let cachedPresetsMinute = -1;

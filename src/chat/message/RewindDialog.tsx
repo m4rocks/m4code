@@ -81,7 +81,7 @@ export function RewindDialog({
                     {files.length === 1 ? "1 file goes back" : `${files.length} files go back`}, including changes you or
                     another session made since:
                   </p>
-                  <ul className="mt-1 max-h-32 overflow-y-auto font-mono text-[11px] text-foreground">
+                  <ul className="mt-1 max-h-32 overflow-y-auto font-mono text-[12px] text-foreground">
                     {files.map((file) => (
                       <li key={file} className="truncate" title={file}>
                         {file}

@@ -350,6 +350,24 @@ describe("Composer", () => {
     expect(interruptThread).not.toHaveBeenCalled();
   });
 
+  it("keeps a follow-up typed before a question separate from the answer", async () => {
+    seed({ status: "working" });
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "Run the suite afterwards");
+    const pending: ThreadState["pending"] = [{
+      id: "q", kind: "question", title: "Colour?", fields: [{
+        title: "Colour?", field: "colour", kind: "Choice",
+        options: [{ label: "Red", value: "red", description: null }],
+        note: { field: "comment", value: "None of the above" },
+      }],
+    }];
+    act(() => useAppStore.setState({ details: { t1: { entries: [], state: { ...state(), pending } } } }));
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    expect(sendMessage.mock.calls[0][0]).toMatchObject({ text: "Run the suite afterwards" });
+  });
+
   it("treats a pending approval as a busy session", async () => {
     seed({ status: "needsYou" });
     renderComposer();

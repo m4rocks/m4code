@@ -478,7 +478,7 @@ impl Host {
             address: self.pair_address(),
             protocol_version: PROTOCOL_VERSION,
             version: env!("CARGO_PKG_VERSION").into(),
-            capabilities: CAPABILITIES.iter().map(|c| c.to_string()).collect(),
+            capabilities: CAPABILITIES.iter().copied().map(str::to_string).collect(),
             pairing_open: self.auth.pairing_open(),
         }
     }
@@ -628,18 +628,11 @@ impl Host {
         Ok(())
     }
 
-    /// Register or remove each start-with-the-computer switch these updates change, before they are saved: a switch the
-    /// system refused (a declined administrator prompt, say) stays off. Blocking: Windows may ask for approval.
+    /// Register the sign-in entry before saving so a failed registration leaves the switch unchanged.
     pub fn sync_autostart(&self, updates: &[(String, Value)]) -> Result<(), String> {
-        let settings = self.settings();
         for (path, value) in updates {
-            let (Some(start), Some(on)) = (crate::autostart::Start::from_setting(path), value.as_bool()) else { continue };
-            let current = match start {
-                crate::autostart::Start::Login => settings.start_on_login,
-                crate::autostart::Start::Boot => settings.start_before_login,
-            };
-            if on != current {
-                crate::autostart::set(start, on)?;
+            if path == "start_on_login" && let Some(on) = value.as_bool() && on != self.settings().start_on_login {
+                crate::autostart::set(on)?;
             }
         }
         Ok(())
@@ -665,15 +658,24 @@ impl Host {
     /// Merge live in-memory fields (like the active running step) into a `ThreadSummary` read from SQLite.
     pub fn decorate_summary(&self, mut thread: ThreadSummary) -> ThreadSummary {
         thread.current_step = self.current_steps.lock().unwrap().get(&thread.id).cloned();
+        self.add_limit_reset(&mut thread);
         thread
     }
 
+    fn add_limit_reset(&self, thread: &mut ThreadSummary) {
+        if thread.status == ThreadStatus::Limited {
+            thread.limit_resets_at = self.db.limit_reset(&thread.id);
+            thread.resumes = workers::jobs::resumes(self, thread);
+        }
+    }
+
     pub fn decorate_summaries(&self, threads: Vec<ThreadSummary>) -> Vec<ThreadSummary> {
-        let steps = self.current_steps.lock().unwrap();
+        let steps = self.current_steps.lock().unwrap().clone();
         threads
             .into_iter()
             .map(|mut thread| {
                 thread.current_step = steps.get(&thread.id).cloned();
+                self.add_limit_reset(&mut thread);
                 thread
             })
             .collect()
@@ -1448,9 +1450,9 @@ pub async fn start(options: Options) -> Result<Launch, String> {
     let (bound, server) = server::serve(host.clone(), options.bind, options.allow_any_bind).await?;
     *host.listen_addr.lock().unwrap() = Some(bound.addr);
     *host.remote_addr.lock().unwrap() = bound.remote_addr;
-    if bound.addr.ip().is_loopback() {
+    if bound.addr.ip().is_loopback() && host.settings().tailscale_serve {
         // HTTPS Serve is skipped in fake-agent demos, so they never repoint the machine's tailnet address.
-        let https = host.settings().tailscale_serve && std::env::var_os("M4CODE_ACP_SERVER").is_none();
+        let https = std::env::var_os("M4CODE_ACP_SERVER").is_none();
         tokio::spawn(expose_on_tailnet(host.clone(), bound.addr.port(), https));
     }
     let advert = json!({"url": format!("ws://{}/ws", bound.addr), "http": format!("http://{}", bound.addr), "token": host.auth.bootstrap(), "pid": std::process::id()});
@@ -1490,7 +1492,7 @@ pub async fn start(options: Options) -> Result<Launch, String> {
     // Point the sign-in entry at this binary again, in case the app moved since it was registered.
     if host.settings().start_on_login {
         std::thread::spawn(|| {
-            if let Err(why) = crate::autostart::set(crate::autostart::Start::Login, true) {
+            if let Err(why) = crate::autostart::set(true) {
                 tracing::warn!("could not refresh the sign-in entry: {why}");
             }
         });
@@ -1503,7 +1505,7 @@ const TAILNET_RETRY: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Puts a loopback host on the tailnet: a listener on the Tailscale address and, with `https`, `tailscale serve` on
 /// port 8734 (8735 for a dev build) so hosted web clients (including mobile Safari and Chrome) get a trusted
-/// certificate. The boot task starts the host before the network is up, so it keeps looking until Tailscale connects
+/// certificate. The host may start before the network is up, so it keeps looking until Tailscale connects
 /// rather than checking once and staying off the tailnet until the next restart.
 async fn expose_on_tailnet(host: Arc<Host>, local_port: u16, https: bool) {
     let (mut listening, mut serving) = (false, !https);

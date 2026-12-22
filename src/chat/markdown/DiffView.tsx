@@ -22,7 +22,7 @@ export function DiffView({
     <div className="my-[2px] flex flex-col overflow-hidden rounded-[8px] bg-card">
       <div className="flex items-center gap-[6px] bg-card-header px-[9px] py-[4px]">
         <FileText className="size-[12px] shrink-0 text-muted-foreground" aria-hidden />
-        <span className="truncate font-mono text-[12px] text-muted-foreground">{path}</span>
+        <span className="truncate font-mono text-[12.5px] text-muted-foreground">{path}</span>
       </div>
       <MultiFileDiff
         oldFile={{ name: path, contents: before ?? "" }}

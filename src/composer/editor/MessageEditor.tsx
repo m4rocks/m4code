@@ -2,7 +2,7 @@ import { Markdown } from "@tiptap/markdown";
 import { EditorContent, useEditor, type Editor, type JSONContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
-import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
+import { useEffect, useLayoutEffect, useImperativeHandle, useRef, type Ref, type CSSProperties } from "react";
 
 import type { ComposerInsert } from "@/composer/composerDraft";
 import { NARROW_QUERY } from "@/hooks/useMediaQuery";
@@ -165,6 +165,7 @@ export function MessageEditor({
   placeholder,
   enterKeyHint = "send",
   initial,
+  autoFocus = true,
   onChange,
   onTrigger,
   onKeyDown,
@@ -177,6 +178,8 @@ export function MessageEditor({
   placeholder: string;
   enterKeyHint?: "send" | "enter";
   initial: JSONContent | undefined;
+  /** Take the caret when the box appears; a phone never does, or its keyboard would cover the page. */
+  autoFocus?: boolean;
   /** After every edit: whether the editor is empty, and whether any attachment nodes exist. */
   onChange: (empty: boolean, attachmentCount: number) => void;
   onTrigger: (trigger: EditorTrigger | null) => void;
@@ -188,19 +191,20 @@ export function MessageEditor({
 }) {
   // The editor is made once; the props it calls back into change every render, so it reads them through a ref.
   const latest = useRef({ onChange, onTrigger, onKeyDown, onFiles, onFocus, onBlur });
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = { onChange, onTrigger, onKeyDown, onFiles, onFocus, onBlur };
   });
 
   const editor = useEditor({
     extensions: [
       StarterKit.configure({ link: false, underline: false, horizontalRule: false }),
-      Placeholder.configure({ placeholder }),
+      // Off the caret's paragraph too, for the line under a quote; the stylesheet picks which of them show it.
+      Placeholder.configure({ showOnlyCurrent: false, placeholder: ({ pos }) => (pos === 0 ? placeholder : "Add a comment…") }),
       Markdown,
       ...REFERENCE_NODES,
     ],
     content: initial,
-    autofocus: typeof window !== "undefined" && window.matchMedia(NARROW_QUERY).matches ? false : "end",
+    autofocus: typeof window !== "undefined" && (!autoFocus || window.matchMedia(NARROW_QUERY).matches) ? false : "end",
     editorProps: {
       attributes: {
         "aria-label": label,
@@ -237,7 +241,11 @@ export function MessageEditor({
     editorRef.current = editor;
   }, [editor]);
   useEffect(() => {
-    editor.view.dom.setAttribute("enterkeyhint", enterKeyHint);
+    const apply = () => editor.view.dom.setAttribute("enterkeyhint", enterKeyHint);
+    // In a pane still loading the box can be taken off the page and put back, with no view until it is.
+    if (!editor.isDestroyed) apply();
+    editor.on("mount", apply);
+    return () => void editor.off("mount", apply);
   }, [editor, enterKeyHint]);
 
   useImperativeHandle(
@@ -298,10 +306,23 @@ export function MessageEditor({
         if (editor.isEmpty) editor.commands.setContent({ type: "doc", content: [...content, { type: "paragraph" }] });
         else editor.chain().focus("end").insertContent(content).run();
         editor.commands.focus("end");
+        // Chromium can draw the caret under a new quote and yet take nothing typed there, holding the line to be not
+        // editable until the caret is placed again. After the frame in which the focus above lands.
+        requestAnimationFrame(() => {
+          const caret = editor.isDestroyed || !editor.view.hasFocus() ? null : editor.view.dom.ownerDocument.getSelection();
+          if (caret?.isCollapsed && caret.anchorNode) caret.collapse(caret.anchorNode, caret.anchorOffset);
+        });
       },
     }),
     [editor],
   );
 
-  return <EditorContent editor={editor} className="scroll-thin max-h-52 overflow-y-auto px-3.5 pt-3 pb-2 md:px-4 md:pt-3.5 md:pb-2.5" />;
+  return (
+    <EditorContent
+      editor={editor}
+      // The placeholder option is read once, with the editor; the stylesheet prefers this one, which follows the session.
+      style={{ "--placeholder": JSON.stringify(placeholder) } as CSSProperties}
+      className="scroll-thin max-h-52 overflow-y-auto px-3.5 pt-3 pb-2 md:px-4 md:pt-3.5 md:pb-2.5"
+    />
+  );
 }

@@ -176,7 +176,7 @@ pub struct Settings {
     /// Closing the desktop window hides to the system tray instead of quitting (machine-local).
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
-    /// Automatically expose the loopback host over Tailscale HTTPS Serve on startup (machine-local).
+    /// Allow remote access over Tailscale and enable HTTPS Serve on startup (machine-local).
     #[serde(default = "default_true")]
     pub tailscale_serve: bool,
     /// Automatically check for new m4code releases in the background (machine-local).
@@ -185,9 +185,6 @@ pub struct Settings {
     /// Start the app in the tray when the user signs in (machine-local; `autostart.rs` registers it with the system).
     #[serde(default)]
     pub start_on_login: bool,
-    /// Start the host at boot, before anyone signs in, so sessions keep working unattended (machine-local).
-    #[serde(default)]
-    pub start_before_login: bool,
 }
 
 impl Default for Settings {
@@ -236,7 +233,6 @@ impl Default for Settings {
             tailscale_serve: true,
             auto_update: true,
             start_on_login: false,
-            start_before_login: false,
         }
     }
 }
@@ -478,12 +474,12 @@ mod tests {
     }
 
     #[test]
-    fn auto_compact_settings_default_on_at_100k_and_ignore_legacy_percentages() {
+    fn auto_compact_settings_default_on_at_400k_and_ignore_legacy_percentages() {
         let older: super::Settings = serde_json::from_str("{}").unwrap();
         assert!(older.auto_compact);
-        assert_eq!(older.auto_compact_k, 100);
+        assert_eq!(older.auto_compact_k, 400);
         let legacy: super::Settings = serde_json::from_str(r#"{"auto_compact_threshold":75,"cache_minutes":{"codex":10}}"#).unwrap();
-        assert_eq!(legacy.auto_compact_k, 100);
+        assert_eq!(legacy.auto_compact_k, 400);
         assert!(serde_json::to_value(legacy).unwrap().get("cache_minutes").is_none());
         let custom: super::Settings = serde_json::from_str(r#"{"auto_compact":false,"auto_compact_k":75}"#).unwrap();
         assert!(!custom.auto_compact);

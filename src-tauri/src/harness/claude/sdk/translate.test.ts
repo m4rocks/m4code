@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  alwaysAllowName,
   askUserQuestionToElicitation,
   buildSessionMetadata,
   commandsUpdate,
@@ -18,6 +19,21 @@ import {
 } from "./translate.ts";
 
 describe("claude-sdk translation helpers", () => {
+  it("spells out what an always-allow would allow, and says no more than it knows", () => {
+    const rule = { type: "addRules", behavior: "allow", rules: [{ toolName: "Bash", ruleContent: "git push:*" }] } as const;
+    expect(alwaysAllowName([{ ...rule, rules: [...rule.rules], destination: "localSettings" }])).toBe("Always allow commands starting with git push in this project");
+    expect(alwaysAllowName([{ ...rule, rules: [{ toolName: "Bash", ruleContent: "npm test" }], destination: "session" }])).toBe("Always allow Bash(npm test) for this session");
+    expect(alwaysAllowName([{ ...rule, rules: [{ toolName: "WebFetch" }], destination: "userSettings" }])).toBe("Always allow WebFetch in every project");
+    expect(alwaysAllowName([
+      { type: "setMode", mode: "acceptEdits", destination: "session" },
+      { type: "addDirectories", directories: ["/tmp/out"], destination: "session" },
+    ])).toBe("Always allow file edits for this session and access to /tmp/out for this session");
+    // Part of it unclear is all of it unclear: a name that covers only some of the grant would mislead.
+    expect(alwaysAllowName([{ ...rule, rules: [...rule.rules], destination: "session" }, { type: "setMode", mode: "bypassPermissions", destination: "session" }])).toBe("Always allow");
+    expect(alwaysAllowName([{ ...rule, rules: [...rule.rules], behavior: "deny", destination: "session" }])).toBe("Always allow");
+    expect(alwaysAllowName([])).toBe("Always allow");
+  });
+
   it("converts ACP text, image and resource blocks into Anthropic prompt blocks", () => {
     const blocks = toPromptBlocks([
       { type: "text", text: "Check this image" },

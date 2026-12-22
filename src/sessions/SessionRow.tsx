@@ -4,7 +4,7 @@ import {
   MessageSquareReply,
   ChevronRight,
   CircleAlert,
-  CircleDashed,
+  Circle,
   CircleDotDashed,
   CircleQuestionMark,
   Clock,
@@ -42,6 +42,7 @@ import {
   showsUnreadDot,
   snoozePresets,
   snoozeWakeLabel,
+  wakeTimeLabel,
   type SessionStatus,
   type SessionThread,
 } from "./sessionList.logic";
@@ -54,6 +55,7 @@ export interface SessionRowProps {
   childrenOpen: boolean;
   renaming: boolean;
   projectName: string;
+  /** The device to name under the title, or null when naming it would tell nothing. */
   hostName: string | null;
   isLocalHost: boolean;
   /** Its device is down, or up but out of this client's reach: the session is listed as last heard. */
@@ -72,31 +74,40 @@ const STATUS_LABEL: Record<SessionStatus, string> = {
   stopped: "stopped",
 };
 
+/** Lines up with the title: the agent's mark (14px) and its gap. */
+const UNDER_TITLE = "ps-[calc(14px+var(--spacing)*2.5)]";
+
+/** Said in the time's place, for the states where what happened matters more than when. */
+const STATE_PHRASE: Partial<Record<SessionStatus, { text: string; className: string }>> = {
+  needsYou: { text: "Needs you", className: "text-info" },
+  failed: { text: "Failed", className: "text-destructive" },
+  limited: { text: "At limit", className: "text-warning" },
+};
+
 /**
- * The one mark a row gets, a lucide icon for each: a slowly turning dotted circle while it works, a circled question
- * mark when it waits on you, a dashed circle with a check once done, an alert or a clock for trouble, and a faint
- * dashed circle otherwise.
+ * The one mark a row gets: a slowly turning dotted circle while it works, a filled question mark when it waits on you,
+ * an alert or a clock for trouble, a green dot once it finished something you have not seen, and a faint dot otherwise.
  */
-function statusMark(thread: SessionThread): { icon: LucideIcon; className: string } {
+function statusMark(thread: SessionThread, unread: boolean): { icon: LucideIcon; className: string } {
   const status = sessionStatus(thread);
   switch (status) {
     case "working":
       // A full turn in three seconds: the default second-long spin reads as busy rather than at work.
-      return { icon: CircleDotDashed, className: "animate-[spin_3s_linear_infinite] text-muted-foreground" };
+      return { icon: CircleDotDashed, className: "animate-[spin_3s_linear_infinite] text-foreground" };
     case "needsYou":
       // The one coloured mark that asks for the user, so a waiting session stands out from a busy list.
-      return { icon: CircleQuestionMark, className: "animate-pulse text-info" };
+      return { icon: CircleQuestionMark, className: "fill-info text-sidebar" };
     case "failed":
       return { icon: CircleAlert, className: "text-destructive" };
     case "limited":
       return { icon: Clock, className: "text-warning" };
     default:
-      return { icon: CircleDashed, className: "text-subtle-foreground/60" };
+      return { icon: Circle, className: unread ? "scale-50 fill-success text-success" : "scale-[0.35] fill-subtle-foreground text-subtle-foreground" };
   }
 }
 
-function StatusIndicator({ thread }: { thread: SessionThread }) {
-  const { icon: Icon, className } = statusMark(thread);
+export function StatusIndicator({ thread, unread }: { thread: SessionThread; unread: boolean }) {
+  const { icon: Icon, className } = statusMark(thread, unread);
   return <Icon aria-hidden className={cn("size-[14px] shrink-0", className)} />;
 }
 
@@ -263,12 +274,15 @@ export const SessionRow = memo(function SessionRow({
   );
   const elapsedLabel = useClock((now) => relativeTime(thread.lastActivity, now).label);
   const timeLabel = snoozed ? `wakes in ${timeValue}` : elapsedLabel;
+  // What it is doing, asking or stuck on: the list answers that without opening the session.
+  const resets = useClock((now) => thread.limitResetsAt === undefined ? null : `${thread.resumes ? "Carries on" : "Resets"} at ${wakeTimeLabel(thread.limitResetsAt, now)}`);
+  const step = status === "limited" && resets !== null ? resets : status === "working" || status === "needsYou" ? (thread.currentStep ?? null) : status === "failed" || status === "limited" ? (thread.statusReason ?? null) : null;
   const worktree = thread.worktree === null ? null : lastPathSegment(thread.worktree);
   const project = projectName || lastPathSegment(thread.cwd);
 
   const describe =
     `${thread.title}, ${STATUS_LABEL[status]}, ${harnessLabel(thread.harness)}` +
-    `${unread ? ", unread" : ""}, ${timeLabel}`;
+    `${unread ? ", unread" : ""}, ${timeLabel}${step === null ? "" : `. ${step}`}`;
 
   // The row's menu is the list's right-click menu (`SessionList`), which finds the row by its `data-session-id`; the
   // row itself carries only its two triage actions.
@@ -279,6 +293,7 @@ export const SessionRow = memo(function SessionRow({
       aria-label={describe}
       aria-current={selected ? "true" : undefined}
       data-session-id={thread.id}
+      data-joined={showSelected ? "" : undefined}
       onClick={() => {
         useSelection.getState().select(thread.id);
         onSelect?.();
@@ -300,16 +315,36 @@ export const SessionRow = memo(function SessionRow({
       }}
       style={{ paddingLeft: `${10 + depth * 14}px` }}
       className={cn(
-        "group/session relative flex min-w-0 flex-col justify-center gap-1 rounded-lg py-2 pr-2.5 text-left outline-none select-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
-        showSelected ? "bg-row-active" : "[@media(hover:hover)]:hover:bg-row-hover",
+        "group/session relative flex min-w-0 flex-col justify-center gap-0.5 rounded-lg py-2 pr-2.5 text-left outline-none select-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
+        // The open session is the sheet's colour and runs on through the list's edge into it.
+        showSelected ? "-mr-2 rounded-r-none bg-background pr-[calc(var(--spacing)*4.5)]" : "[@media(hover:hover)]:hover:bg-row-hover",
       )}
     >
-      <div className="flex min-w-0 items-center gap-1.5 ps-1">
-        <StatusIndicator thread={thread} />
-        <span className="flex min-w-0 items-center gap-1 text-[12px] text-subtle-foreground">
-          <HarnessLogo harness={thread.harness} className="size-2.5" />
-          <span className="min-w-0 truncate">{project}</span>
-        </span>
+      <div className="flex min-w-0 items-start gap-2.5">
+        <HarnessLogo harness={thread.harness} className="mt-[3px] size-3.5" />
+        {renaming ? (
+          <TitleEditor
+            title={thread.title}
+            onCommit={(title) => {
+              renameSession(thread.id, title);
+              onEndRename();
+            }}
+            onCancel={onEndRename}
+          />
+        ) : (
+          <span className="line-clamp-2 min-w-0 flex-1 text-[14px] leading-5 font-medium wrap-anywhere text-foreground">
+            {thread.title}
+          </span>
+        )}
+        <span className="mt-[3px] flex shrink-0"><StatusIndicator thread={thread} unread={unread} /></span>
+      </div>
+
+      {step !== null && !renaming && (
+        <div title={step} className={cn(UNDER_TITLE, "truncate text-[13px] leading-[18px] text-muted-foreground")}>{step}</div>
+      )}
+
+      <div className={cn(UNDER_TITLE, "flex min-w-0 items-center gap-1.5 text-[12.5px] leading-[18px] text-subtle-foreground")}>
+        <span className="min-w-0 truncate">{project}</span>
         {childCount > 0 && (
           <button
             type="button"
@@ -319,7 +354,7 @@ export const SessionRow = memo(function SessionRow({
               event.stopPropagation();
               onToggleChildren(thread.id);
             }}
-            className="flex shrink-0 items-center gap-0.5 rounded-sm text-[12px] text-subtle-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="flex shrink-0 items-center gap-0.5 rounded-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             <ChevronRight
               aria-hidden
@@ -329,13 +364,22 @@ export const SessionRow = memo(function SessionRow({
           </button>
         )}
         {worktree && (
-          <span title={thread.worktree ?? undefined} className="flex min-w-0 items-center gap-1 truncate text-[12px] text-subtle-foreground">
+          <span title={thread.worktree ?? undefined} className="flex min-w-0 items-center gap-1 truncate">
             <GitBranch aria-hidden className="size-[11px] shrink-0" />
             <span className="truncate">{worktree}</span>
           </span>
         )}
-        {/* Under the pointer the top line ends in the two triage actions a row is most often given. The box keeps
-            the line's height, so the row does not grow when they appear. */}
+        {/* The line ends in the time; under the pointer the two triage actions a row is most often given take its place.
+            The box keeps the line's height, so the row does not grow. */}
+        <span
+          className={cn(
+            "ml-auto shrink-0 tabular-nums",
+            onSelect === undefined &&
+              "group-hover/session:hidden group-focus-within/session:hidden group-has-[[data-state=open]]/session:hidden",
+          )}
+        >
+          {!snoozed && STATE_PHRASE[status] ? <span className={STATE_PHRASE[status].className}>{STATE_PHRASE[status].text}</span> : timeValue}
+        </span>
         {onSelect === undefined && (
           <span
             className="ml-auto hidden h-4 shrink-0 items-center gap-0.5 group-hover/session:flex group-focus-within/session:flex has-[[data-state=open]]:flex"
@@ -354,35 +398,11 @@ export const SessionRow = memo(function SessionRow({
         )}
       </div>
 
-      {/* Under the title of the line above: the status mark (14px), its gap and its inset. */}
-      <div className="flex min-w-0 items-center gap-1.5 ps-[calc(14px+var(--spacing)*2.5)]">
-        {renaming ? (
-          <TitleEditor
-            title={thread.title}
-            onCommit={(title) => {
-              renameSession(thread.id, title);
-              onEndRename();
-            }}
-            onCancel={onEndRename}
-          />
-        ) : (
-          <span
-            className={cn(
-              "min-w-0 flex-1 truncate text-[14px] leading-5",
-              showSelected || unread ? "font-medium text-foreground" : "text-foreground",
-            )}
-          >
-            {thread.title}
-          </span>
-        )}
-        <span className="ml-auto shrink-0 text-[12px] tabular-nums text-subtle-foreground">{timeValue}</span>
-      </div>
-
       {/* The device the session runs on, under its title. */}
       {hostName && (
         <div
           title={hostName}
-          className="flex min-w-0 items-center gap-1 ps-[calc(14px+var(--spacing)*2.5)] text-[12px] text-subtle-foreground"
+          className={cn(UNDER_TITLE, "flex min-w-0 items-center gap-1 text-[12.5px] text-subtle-foreground")}
         >
           <DeviceIcon name={hostName} isLocal={isLocalHost} className="size-[11px] shrink-0" />
           <span className="truncate">{hostName}</span>

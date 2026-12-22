@@ -68,7 +68,7 @@ function MessageTimestamp({ timestamp }: { timestamp?: number | null }) {
     <time
       dateTime={formatted.iso}
       title={formatted.full}
-      className="select-none text-[12px] tabular-nums text-subtle-foreground/80"
+      className="select-none text-[12.5px] tabular-nums text-subtle-foreground/80"
     >
       {formatted.label}
     </time>

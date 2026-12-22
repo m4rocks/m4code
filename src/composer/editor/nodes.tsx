@@ -131,13 +131,27 @@ export const AttachmentRef = Node.create({
     attachmentMarker(String(node.attrs?.name ?? ""), String(node.attrs?.mime ?? ""), node.attrs?.index ?? null),
 });
 
+/** A quote of code names its lines first (`diffCitation`), and is set as code under them. */
+const CODE_QUOTE = /^(\S+:\d+(?:-\d+)?(?: \(before the change\))?)\n([\s\S]*)$/;
+
+function Cited({ text: quote }: { text: string }) {
+  const code = CODE_QUOTE.exec(quote);
+  if (code === null) return quote;
+  return (
+    <>
+      <span className="block text-[13px] text-muted-foreground">{code[1]}</span>
+      <code className="!bg-transparent !p-0 font-mono text-[13px] whitespace-pre-wrap">{code[2]}</code>
+    </>
+  );
+}
+
 /** A cited message, in the card the sent message draws its quotes in. */
 function CitationView({ node, selected, deleteNode }: NodeViewProps) {
   const { text: quote } = node.attrs as { text: string };
   return (
     <NodeViewWrapper>
       <QuoteCard selected={selected} onRemove={deleteNode}>
-        {quote}
+        <Cited text={quote} />
       </QuoteCard>
     </NodeViewWrapper>
   );

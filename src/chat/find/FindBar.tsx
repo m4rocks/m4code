@@ -48,7 +48,7 @@ export function FindBar() {
           className="text-[13.5px]"
         />
         <InputGroupAddon align="inline-end">
-          <InputGroupText className="text-[12.5px] tabular-nums">
+          <InputGroupText className="text-[13px] tabular-nums">
             {count === 0 ? "0 matches" : `${cursor + 1} of ${count}`}
           </InputGroupText>
           <InputGroupButton size="icon-xs" aria-label="Previous match" disabled={count === 0} onClick={() => step(-1)}>

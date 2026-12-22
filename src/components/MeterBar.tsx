@@ -5,9 +5,9 @@ import { cn } from "@/lib/utils";
 export interface MeterBarProps extends Omit<ComponentPropsWithRef<"div">, "children"> {
   /** Filled share in `0..1`, or `null` when there is no reading yet. */
   fraction: number | null;
-  /** Primary text on the left inside the bar; defaults to the rounded percentage or `—`. */
+  /** Primary text on the left over the bar; defaults to the rounded percentage or `—`. */
   value?: ReactNode;
-  /** Optional secondary text on the right inside the bar (reset countdown, token count, status). */
+  /** Optional secondary text on the right over the bar (reset countdown, token count, status). */
   detail?: ReactNode;
   /** Fill colour class used below the warning (70%) and destructive (90%) thresholds. */
   tone?: string;
@@ -15,12 +15,13 @@ export interface MeterBarProps extends Omit<ComponentPropsWithRef<"div">, "child
   severity?: number | null;
   /** Dims the fill and text (e.g. for a stale reading). */
   dimmed?: boolean;
-  /** Optional threshold tick inside the bar, as a percentage in `0..100` (e.g. auto-compact threshold or even pace). */
+  /** Optional threshold tick on the bar, as a percentage in `0..100` (e.g. auto-compact threshold or even pace). */
   mark?: number | null;
 }
 
 /**
- * Compact horizontal meter bar carrying its primary reading on the left and optional secondary detail on the right.
+ * Compact horizontal meter: its primary reading on the left, an optional detail on the right, and the bar under them,
+ * so neither the fill nor the tick ever runs through the text.
  * Shared by the sidebar usage limits and the session context card so every capacity gauge reads the same way.
  */
 export function MeterBar({
@@ -45,37 +46,29 @@ export function MeterBar({
   return (
     <div
       {...rest}
-      className={cn("relative h-5 min-w-0 flex-1 overflow-hidden rounded-[5px] bg-row-hover", className)}
+      className={cn("flex min-w-0 flex-1 flex-col gap-[3px] rounded-[3px]", className)}
       title={title}
     >
-      <div
-        className={cn(
-          "absolute inset-y-0 left-0 rounded-[3px]",
-          fillTone,
-          dimmed ? "opacity-[0.18]" : "opacity-[0.32]",
-        )}
-        style={{ width: `${Math.round((clamped ?? 0) * 100)}%` }}
-      />
-      {clampedMark === null ? null : (
-        <div
-          aria-hidden
-          className="absolute inset-y-[3px] w-[1.5px] -translate-x-1/2 rounded-full bg-muted-foreground/60"
-          style={{ left: `${clampedMark}%` }}
-        />
-      )}
-      <div className="absolute inset-0 flex items-center justify-between gap-1.5 px-[5px] tabular-nums">
-        <span className={cn("shrink-0 text-[12px]", clamped === null || dimmed ? "text-subtle-foreground" : "text-foreground")}>
+      <div className="flex min-w-0 items-baseline justify-between gap-1 leading-4 tabular-nums">
+        <span className={cn("shrink-0 text-[12.5px]", clamped === null || dimmed ? "text-subtle-foreground" : "text-foreground")}>
           {label}
         </span>
         {detail === null || detail === undefined ? null : (
-          <span
-            className={cn(
-              "truncate text-[11px]",
-              clamped === null || dimmed ? "text-subtle-foreground" : "text-muted-foreground",
-            )}
-          >
-            {detail}
-          </span>
+          <span className="truncate text-[12px] tracking-tight text-muted-foreground">{detail}</span>
+        )}
+      </div>
+      {/* The tick stands a pixel proud of the track on both sides, so it reads over the fill and off it. */}
+      <div className="relative h-1 rounded-full bg-input">
+        <div
+          className={cn("absolute inset-y-0 left-0 rounded-full", fillTone, dimmed && "opacity-40")}
+          style={{ width: `${Math.round((clamped ?? 0) * 100)}%` }}
+        />
+        {clampedMark === null ? null : (
+          <div
+            aria-hidden
+            className="absolute -inset-y-px w-[2px] -translate-x-1/2 rounded-full bg-foreground ring-1 ring-card"
+            style={{ left: `${clampedMark}%` }}
+          />
         )}
       </div>
     </div>

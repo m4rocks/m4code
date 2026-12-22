@@ -675,6 +675,8 @@ impl Db {
             },
             position: r.get(23)?,
             current_step: None,
+            limit_resets_at: None,
+            resumes: false,
             native: r.get::<_, i64>(24)? != 0,
         })
     }

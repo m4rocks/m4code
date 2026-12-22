@@ -1,3 +1,4 @@
+import { LoadingRows } from "@/ui/loading-rows";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownToLine,
@@ -6,11 +7,12 @@ import {
   CircleAlert,
   CircleDot,
   CornerDownRight,
+  Ellipsis,
   ExternalLink,
   FileCode,
   FolderOpen,
   Gauge,
-  GitCommitHorizontal,
+  GitBranch,
   GitMerge,
   GitPullRequest,
   Network,
@@ -18,8 +20,9 @@ import {
   Search,
   X,
   type LucideIcon,
+  SquareTerminal,
 } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, type ComponentProps } from "react";
 import { toast } from "sonner";
 
 import { continueFreshThread } from "@/chat/actions";
@@ -27,9 +30,11 @@ import { useFind } from "@/chat/find/useFind";
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { ModelPicker, modelCatalog, type PickerModel } from "@/components/ModelPicker";
 import { MeterBar } from "@/components/MeterBar";
+import { basename } from "@/editor/editor.logic";
+import { useEditor } from "@/editor/editorStore";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { messageOf } from "@/lib/errors";
-import { harnessColorClass, harnessMeterTone } from "@/lib/harness";
+import { harnessColorClass } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import type { AttachedGithub } from "@/protocol/AttachedGithub";
 import type { Harness } from "@/protocol/Harness";
@@ -38,7 +43,9 @@ import { useSelection } from "@/runtime/selection";
 import { patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
 import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
 import { compactThresholdK, decodeModel, settingFlag, storedModel } from "@/settings/settings.logic";
+import { APP_SHORTCUTS, formatShortcut } from "@/shell/commands/keybindings";
 import { useShellLayout } from "@/shell/layout";
+import { toggleTerminal, useTerminalOpen } from "@/terminal/tabs.logic";
 import { isSubagentActive, subagentsForThread, type SubagentItem } from "@/subagent/subagent.logic";
 import { Button } from "@/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
@@ -47,6 +54,8 @@ import { Panel, PanelLabel, PanelRow, PanelRows } from "@/ui/panel";
 import { Spinner } from "@/ui/spinner";
 
 import { formatTokens } from "./format.logic";
+import { CreatePullRequest } from "./CreatePullRequest";
+import { editedPaths, splitChanges } from "./sessionFiles.logic";
 import { contextFraction } from "./usage.logic";
 import { useGitStatus } from "./useGitStatus";
 
@@ -58,29 +67,6 @@ async function attempt(work: () => Promise<unknown>, failure: string): Promise<v
   } catch (cause) {
     toast.error(failure, { description: messageOf(cause) });
   }
-}
-
-function ActionRow({
-  icon: Icon,
-  label,
-  busy = false,
-  disabled = false,
-  active = false,
-  onClick,
-}: {
-  icon: LucideIcon;
-  label: ReactNode;
-  busy?: boolean;
-  disabled?: boolean;
-  active?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <PanelRow onClick={onClick} active={active} disabled={disabled || busy}>
-      {busy ? <Spinner className="size-[15px] shrink-0 text-muted-foreground" /> : <Icon aria-hidden className="size-[15px] shrink-0 text-muted-foreground" />}
-      <span className={cn("min-w-0 flex-1 truncate", disabled ? "text-subtle-foreground" : "text-foreground")}>{label}</span>
-    </PanelRow>
-  );
 }
 
 function useTargetFolder(): {
@@ -115,71 +101,118 @@ function useTargetFolder(): {
   return { cwd: resolved.cwd, hostId: resolved.hostId, threadStatus: null };
 }
 
-function OpenInEditor({ cwd, hostId }: { cwd: string | null; hostId: string | null }) {
-  const client = useQueryClient();
-  const editors = useQuery({ queryKey: ["editors", hostId], queryFn: () => api.editors(hostId), staleTime: 60_000 });
-  const available = (editors.data ?? []).filter((e) => e.available);
-  const preferred = available.find((e) => e.preferred) ?? available[0];
-  if (editors.isSuccess && !preferred) return null;
-  if (cwd === null || !preferred) {
-    return (
-      <PanelRow disabled>
-        <ExternalLink aria-hidden className="size-[15px] shrink-0 text-muted-foreground" />
-        <span className="min-w-0 flex-1 truncate text-foreground">Open in editor</span>
-      </PanelRow>
-    );
-  }
+/** One of the tools: an icon over a short word, with the full name and its shortcut on hover. */
+function Tool({ icon: Icon, label, name = label, shortcut = null, busy = false, active = false, disabled = false, ...props }: {
+  icon: LucideIcon;
+  label: string;
+  /** What it does in full, when the word under the icon is short for it. */
+  name?: string;
+  shortcut?: string | null;
+  busy?: boolean;
+  active?: boolean;
+  disabled?: boolean;
+} & Omit<ComponentProps<"button">, "name" | "type">) {
   return (
-    <div className="flex items-center gap-px">
-      <div className="min-w-0 flex-1">
-        <PanelRow title={preferred.label} onClick={() => void attempt(() => api.openEditor(cwd, undefined, hostId), "Could not open the editor")}>
-          <ExternalLink aria-hidden className="size-[15px] shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1 truncate text-foreground">Open in {preferred.label}</span>
-        </PanelRow>
-      </div>
-      {available.length > 1 && (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button type="button" variant="ghost" size="icon-xs" aria-label="Choose an editor" className="size-7 text-muted-foreground hover:text-foreground">
-              <ChevronDown aria-hidden className="size-[13px]" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            {available.map((editor) => (
-              <DropdownMenuItem
-                key={editor.id}
-                onSelect={() => {
-                  void attempt(() => api.openEditor(cwd, editor.id, hostId), "Could not open the editor").then(() =>
-                    client.invalidateQueries({ queryKey: ["editors", hostId] }),
-                  );
-                }}
-              >
-                {editor.label}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
+    <button
+      {...props}
+      type="button"
+      data-touch="off"
+      aria-label={name}
+      aria-pressed={active || undefined}
+      title={shortcut === null ? name : `${name} (${shortcut})`}
+      disabled={disabled || busy}
+      className={cn(
+        "flex h-[52px] min-w-0 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-md px-0.5 text-[12.5px] leading-none text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-accent",
+        active && "bg-row-active text-foreground",
       )}
-    </div>
+    >
+      {busy ? <Spinner className="size-4" /> : <Icon aria-hidden className="size-4" />}
+      <span className="max-w-full truncate">{label}</span>
+    </button>
   );
 }
 
-function Actions() {
+/** What opens beside the conversation, in one row; what is used less is behind its last button. */
+function Tools({ cwd, hostId }: { cwd: string | null; hostId: string | null }) {
   const narrow = useNarrow();
-  const { cwd, hostId, threadStatus } = useTargetFolder();
-  const git = useGitStatus(cwd, threadStatus, hostId);
   const threadId = useSelection((s) => s.threadId);
+  const terminalOpen = useTerminalOpen();
   const split = useShellLayout((s) => s.split);
-  const [busy, setBusy] = useState<GitOp | null>(null);
   const [continuing, setContinuing] = useState(false);
+  const client = useQueryClient();
+  const editors = useQuery({ queryKey: ["editors", hostId], queryFn: () => api.editors(hostId), staleTime: 60_000, enabled: !narrow });
+  const available = (editors.data ?? []).filter((e) => e.available);
+  const toggle = useShellLayout.getState().toggleSplit;
+  return (
+    <Panel className="py-1.5">
+      <div role="toolbar" aria-label="Tools" className="grid auto-cols-fr grid-flow-col gap-0.5">
+        {!narrow && (
+          <>
+            <Tool icon={FileCode} label="Editor" shortcut={formatShortcut(APP_SHORTCUTS.editor)} active={split?.kind === "editor"}
+              disabled={cwd === null} onClick={() => toggle({ kind: "editor" })} />
+            <Tool icon={SquareTerminal} label="Terminal" shortcut={formatShortcut(APP_SHORTCUTS.terminal)} active={terminalOpen} onClick={toggleTerminal} />
+          </>
+        )}
+        <Tool icon={GitPullRequest} label="GitHub" active={split?.kind === "github"} disabled={cwd === null} onClick={() => toggle({ kind: "github", cwd })} />
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Tool icon={Ellipsis} label="More" name="More tools" busy={continuing} />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-60">
+            {threadId !== null && (
+              <>
+                <DropdownMenuItem disabled={cwd === null} onSelect={() => toggle({ kind: "architecture" })}><Network aria-hidden />Architecture map</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => useFind.getState().openFind()}>
+                  <Search aria-hidden />Find in session
+                  {!narrow && <span className="ml-auto text-[12.5px] text-subtle-foreground">{formatShortcut(APP_SHORTCUTS.find)}</span>}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => {
+                  setContinuing(true);
+                  void continueFreshThread(threadId).finally(() => setContinuing(false));
+                }}><CornerDownRight aria-hidden />Continue in fresh session</DropdownMenuItem>
+              </>
+            )}
+            {!narrow && cwd !== null && (
+              <>
+                {available.map((editor) => (
+                  <DropdownMenuItem key={editor.id} onSelect={() => void attempt(() => api.openEditor(cwd, editor.id, hostId), "Could not open the editor").then(() =>
+                    client.invalidateQueries({ queryKey: ["editors", hostId] }))}>
+                    <ExternalLink aria-hidden />Open in {editor.label}
+                  </DropdownMenuItem>
+                ))}
+                <DropdownMenuItem onSelect={() => void attempt(() => api.revealFolder(cwd, hostId), "Could not open the folder")}><FolderOpen aria-hidden />Open folder</DropdownMenuItem>
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    </Panel>
+  );
+}
 
-  const dirty = (git.status?.files.length ?? 0) > 0;
+/** Past this many files the card counts the rest; the review has them all. */
+const SHOWN_FILES = 6;
+
+/** The project's working tree: what is not committed yet, and what to do with it. */
+function Changes({ cwd, hostId, threadStatus }: ReturnType<typeof useTargetFolder> & { cwd: string }) {
+  const git = useGitStatus(cwd, threadStatus, hostId);
+  const [busy, setBusy] = useState<GitOp | null>(null);
+  const threadId = useSelection((s) => s.threadId);
+  const entries = useAppStore((s) => (threadId === null ? undefined : s.details[threadId]?.entries));
+  const edited = useMemo(() => editedPaths(entries ?? [], cwd), [entries, cwd]);
+  const title = useAppStore((s) => (threadId === null ? undefined : s.threads[threadId]?.title));
+  const [proposing, setProposing] = useState(false);
+  const files = git.status?.files ?? [];
+  const dirty = files.length > 0;
   const isRepo = git.status !== null;
+  const ahead = git.status?.ahead ?? 0;
+  const behind = git.status?.behind ?? 0;
   // A branch with no upstream can still hold commits origin has never seen (`ahead` only counts against an
   // upstream), and the host publishes the branch on push, so it is not "nothing to push".
   const unpublished = isRepo && git.status?.branch != null && git.status?.upstream == null;
-  const nothing = isRepo && !dirty && !unpublished && (git.status?.ahead ?? 0) === 0;
-  const showsGit = cwd !== null && git.error === null;
+  const nothing = isRepo && !dirty && !unpublished && ahead === 0;
+  if (git.error !== null) return null;
+  if (git.loading) return <LoadingRows label="Reading changes…" />;
 
   const run = async (op: GitOp, work: () => Promise<string>, failure: string) => {
     setBusy(op);
@@ -192,102 +225,94 @@ function Actions() {
       git.reload();
     }
   };
+  const review = () => useEditor.getState().open({ kind: "diff", cwd, hostId, threadId });
+  // Another session, or the user, may be changing the same folder: this session's commit takes only its own files.
+  const { own, others } = splitChanges(files, edited, cwd);
+  const shared = own.length > 0 && others.length > 0;
+  const paths = shared ? own.map((file) => file.path) : undefined;
+  const rows = (list: typeof files, shown: number) => (
+    <>
+      {list.slice(0, shown).map((file) => (
+        <PanelRow key={file.path} title={file.path} onClick={review}>
+          <span className="min-w-0 truncate text-[13.5px] text-foreground">{basename(file.path)}</span>
+          <span className="ml-auto flex shrink-0 gap-1.5 font-mono text-[12.5px] tabular-nums">
+            {file.added > 0 && <span className="text-success">+{file.added}</span>}
+            {file.removed > 0 && <span className="text-destructive">−{file.removed}</span>}
+          </span>
+        </PanelRow>
+      ))}
+      {list.length > shown && <p className="px-2.5 text-[12.5px] text-subtle-foreground">and {list.length - shown} more</p>}
+    </>
+  );
 
-  const commitAndPush = (folder: string) =>
-    run(
-      "commit",
-      async () =>
-        !dirty
-          ? api.push(folder, hostId)
-          : api.commit(folder, await api.generateCommitMessage(folder, hostId), true, hostId),
-      "Could not commit and push",
+  // Nothing here is this session's: say so in a line, with the review as the only way on, rather than offer a commit of
+  // someone else's work.
+  if (threadId !== null && dirty && own.length === 0) {
+    return (
+      <Panel className="flex-row items-center gap-2 py-1.5">
+        <span title="Changed in this folder by you or another session" className="min-w-0 flex-1 truncate px-2.5 text-[13px] text-muted-foreground">
+          {files.length} other {files.length === 1 ? "change" : "changes"} here
+        </span>
+        <Button type="button" size="xs" variant="ghost" className="h-7" onClick={review}>Review</Button>
+      </Panel>
     );
-
-  const continueFresh = async (id: string) => {
-    setContinuing(true);
-    try {
-      await continueFreshThread(id);
-    } finally {
-      setContinuing(false);
-    }
-  };
+  }
+  const branch = git.status?.branch ?? null;
+  const proposable = isRepo && !dirty && !unpublished && ahead === 0 && branch !== null && !["main", "master", "trunk", "develop"].includes(branch);
 
   return (
     <Panel>
-      <PanelLabel>Actions</PanelLabel>
-      <div className="flex flex-col gap-2.5">
-        {!narrow && (
-          <PanelRows>
-            <OpenInEditor cwd={cwd} hostId={hostId} />
-            <ActionRow
-              icon={FileCode}
-              label="Editor mode"
-              active={split?.kind === "editor"}
-              disabled={cwd === null}
-              onClick={() => useShellLayout.getState().toggleSplit({ kind: "editor" })}
-            />
-            <ActionRow
-              icon={FolderOpen}
-              label="Open folder"
-              disabled={cwd === null}
-              onClick={() => cwd !== null && void attempt(() => api.revealFolder(cwd, hostId), "Could not open the folder")}
-            />
-          </PanelRows>
+      <PanelLabel>
+        <span>{own.length > 0 ? "Changed in this session" : "Changes"}</span>
+        {git.status?.branch != null && (
+          <span className="flex min-w-0 items-center gap-1">
+            <GitBranch aria-hidden className="size-[11px] shrink-0" />
+            <span className="truncate">{git.status.branch}</span>
+          </span>
         )}
+      </PanelLabel>
+      {dirty ? (
         <PanelRows>
-          {showsGit && (
-            <>
-              <ActionRow
-                icon={GitCommitHorizontal}
-                label={
-                  busy === "commit" ? (
-                    "Committing…"
-                  ) : nothing ? (
-                    <>
-                      Commit &amp; Push <span className="text-subtle-foreground">· nothing to commit or push</span>
-                    </>
-                  ) : (
-                    "Commit & Push"
-                  )
-                }
-                busy={busy === "commit"}
-                disabled={!isRepo || busy !== null || nothing}
-                onClick={() => void commitAndPush(cwd)}
-              />
-              <ActionRow
-                icon={ArrowDownToLine}
-                label={busy === "pull" ? "Pulling…" : "Pull"}
-                busy={busy === "pull"}
-                disabled={!isRepo || busy !== null}
-                onClick={() => void run("pull", () => api.pull(cwd, hostId), "Could not pull")}
-              />
-            </>
+          {rows(own.length > 0 ? own : files, SHOWN_FILES)}
+          {shared && (
+            <Collapsible>
+              <CollapsibleTrigger className="group flex h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-left text-[13px] text-muted-foreground outline-none transition-colors hover:bg-accent focus-visible:bg-accent">
+                <span className="min-w-0 flex-1 truncate">{others.length} from outside this session</span>
+                <ChevronDown aria-hidden className="size-[13px] shrink-0 -rotate-90 transition-transform group-data-[state=open]:rotate-0" />
+              </CollapsibleTrigger>
+              <CollapsibleContent>{rows(others, SHOWN_FILES)}</CollapsibleContent>
+            </Collapsible>
           )}
-          <ActionRow
-            icon={GitPullRequest}
-            label="GitHub"
-            active={split?.kind === "github"}
-            disabled={cwd === null}
-            onClick={() => useShellLayout.getState().toggleSplit({ kind: "github", cwd })}
-          />
         </PanelRows>
-        <PanelRows>
-          <ActionRow
-            icon={Network}
-            label="Architecture"
-            active={split?.kind === "architecture"}
-            disabled={threadId === null || cwd === null}
-            onClick={() => useShellLayout.getState().toggleSplit({ kind: "architecture" })}
-          />
-          <ActionRow icon={Search} label="Find in session" disabled={threadId === null} onClick={() => useFind.getState().openFind()} />
-          <ActionRow
-            icon={CornerDownRight}
-            label={continuing ? "Continuing in fresh session…" : "Continue in fresh session"}
-            busy={continuing}
-            disabled={threadId === null}
-            onClick={() => threadId !== null && void continueFresh(threadId)}
-          />
-        </PanelRows>
+      ) : (
+        <p className="px-2.5 text-[13px] text-muted-foreground">
+          {!isRepo ? "Reading the working tree…" : unpublished ? "This branch is not on origin yet" : ahead > 0 ? `${ahead} ${ahead === 1 ? "commit" : "commits"} to push` : behind > 0 ? `${behind} ${behind === 1 ? "commit" : "commits"} behind origin` : proposable ? "Everything is pushed" : "Nothing to commit or push"}
+        </p>
+      )}
+      {proposing && branch !== null && <CreatePullRequest cwd={cwd} hostId={hostId} branch={branch} threadId={threadId} title={title ?? ""} onClose={() => setProposing(false)} />}
+      <div className="flex gap-1.5 px-1 pt-1 pb-0.5">
+        {proposable ? (
+          <Button type="button" size="xs" variant="secondary" className="h-7 flex-1" onClick={() => setProposing(true)}>Create pull request</Button>
+        ) : (
+        <>
+        {dirty && (
+          <Button type="button" size="xs" variant="secondary" className="h-7 flex-1" onClick={review}>
+            Review
+          </Button>
+        )}
+        <Button type="button" size="xs" variant={isRepo && !nothing ? "default" : "secondary"} className="h-7 flex-1" disabled={!isRepo || busy !== null || nothing}
+          title={shared ? `Commits the ${own.length === 1 ? "file" : `${own.length} files`} this session changed` : undefined}
+          onClick={() => void run("commit", async () => !dirty ? api.push(cwd, hostId) : api.commit(cwd, await api.generateCommitMessage(cwd, hostId, paths), true, hostId, paths), dirty ? "Could not commit and push" : "Could not push")}>
+          {busy === "commit" ? <Spinner /> : null}
+          {dirty || nothing ? (busy === "commit" ? "Committing…" : "Commit & Push") : busy === "commit" ? "Pushing…" : unpublished ? "Publish branch" : "Push"}
+        </Button>
+        </>
+        )}
+        <Button type="button" size="xs" variant="secondary" className="h-7 px-2" aria-label={busy === "pull" ? "Pulling…" : "Pull"} title={behind > 0 ? `Pull ${behind} from origin` : "Pull"}
+          disabled={!isRepo || busy !== null} onClick={() => void run("pull", () => api.pull(cwd, hostId), "Could not pull")}>
+          {busy === "pull" ? <Spinner /> : <ArrowDownToLine aria-hidden />}
+          {behind > 0 && <span className="tabular-nums">{behind}</span>}
+        </Button>
       </div>
     </Panel>
   );
@@ -323,7 +348,7 @@ function SubagentRow({ item, active }: { item: SubagentItem; active: boolean }) 
         <span className={cn("min-w-0 truncate text-[13.5px] leading-[1.3] font-medium", running ? "text-foreground" : "text-muted-foreground")}>
           {item.title}
         </span>
-        <span className={cn("min-w-0 truncate text-[12px] leading-[1.3]", running ? "text-muted-foreground shimmer" : "text-subtle-foreground")}>
+        <span className={cn("min-w-0 truncate text-[12.5px] leading-[1.3]", running ? "text-muted-foreground shimmer" : "text-subtle-foreground")}>
           {item.currentStep}
         </span>
       </span>
@@ -361,7 +386,7 @@ function SubagentsCard() {
       )}
       {done.length > 0 && (
         <Collapsible open={doneOpen} onOpenChange={setDoneOpen}>
-          <CollapsibleTrigger className="flex h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-[12px] font-medium text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent">
+          <CollapsibleTrigger className="flex h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-[12.5px] font-medium text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent">
             <span>Done</span>
             <span className="tabular-nums">{done.length}</span>
             <ChevronDown
@@ -586,47 +611,53 @@ function Status() {
   const autoCompact = settingFlag(settings, "auto_compact", true);
   const threshold = compactThresholdK(settings);
   const context = thread?.context ?? null;
-  const caption = !thread
-    ? "no session"
-    : context === null
-      ? "no reading yet"
+  if (!thread) return null;
+  const caption = context === null
+      ? "Measured after the first turn"
       : context.size > 0
         ? contextCaption(context.used, context.size)
         : `${formatTokens(context.used)} tokens`;
   const mark = autoCompact && context && context.size >= threshold * 1000 ? (threshold * 1000 / context.size) * 100 : null;
 
   return (
+    <>
     <Panel>
       <div className="flex flex-col gap-1.5 px-2.5 py-1.5">
         <div className="flex items-baseline justify-between gap-2">
-          <span className="text-[11.5px] font-semibold text-subtle-foreground uppercase">Context</span>
+          <span className="text-[14px] font-medium text-foreground">Context</span>
           {mark !== null && (
-            <span className="shrink-0 text-[11px] text-subtle-foreground tabular-nums">compacts at {threshold}k</span>
+            <span className="shrink-0 text-[12.5px] text-subtle-foreground tabular-nums">compacts at {threshold}k</span>
           )}
         </div>
-        <MeterBar
-          fraction={thread ? contextFraction(context) : null}
+        {context === null ? <p className="text-[12.5px] text-muted-foreground">{caption}</p> : <MeterBar
+          fraction={contextFraction(context)}
           detail={caption}
-          tone={harnessMeterTone(thread?.harness, "bg-primary")}
+          tone="bg-muted-foreground"
           mark={mark}
           title={mark === null ? caption : `${caption} · compacts at ${threshold}k`}
           className="w-full flex-none"
-        />
-        {advisor !== null && (
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11.5px] font-semibold text-subtle-foreground uppercase">Advisor</span>
-            <ModelPicker picker={advisor} side="bottom" align="end" ariaLabel="Advisor model" className="min-w-0 max-w-[60%]" />
-          </div>
-        )}
+        />}
       </div>
     </Panel>
+    {advisor !== null && (
+      <Panel className="py-1">
+        <div className="flex items-center justify-between gap-2 px-2.5" title="The model this session's agent asks when it wants a second opinion">
+          <span className="shrink-0 text-[13px] text-muted-foreground">Second opinion from</span>
+          <ModelPicker picker={advisor} side="bottom" align="end" ariaLabel="Advisor model" className="min-w-0" />
+        </div>
+      </Panel>
+    )}
+    </>
   );
 }
 
 export function ContextPanelBody() {
+  const target = useTargetFolder();
+  const { cwd } = target;
   return (
-    <div className="flex h-full min-h-0 flex-col gap-[var(--panel-gap)] overflow-y-auto pr-[var(--panel-gap)] pb-[var(--panel-gap)]">
-      <Actions />
+    <div className="flex h-full min-h-0 flex-col gap-[var(--panel-gap)] overflow-y-auto px-[var(--panel-gap)] pb-[var(--panel-gap)]">
+      <Tools cwd={cwd} hostId={target.hostId} />
+      {cwd !== null && <Changes key={`${target.hostId}:${cwd}`} {...target} cwd={cwd} />}
       <SubagentsCard />
       <LinkedSessionsCard />
       <AttachedGithubCard />

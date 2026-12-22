@@ -23,9 +23,18 @@ side: boolean, worktree: string | null, tokens: number, costUsd: number | null, 
  */
 position: number | null, 
 /**
- * What a running session is doing right now (e.g. its active tool title or `"Thinking…"`), cleared once idle.
+ * What a running session is doing right now (e.g. its active tool title or `"Thinking…"`), or what it asks while it
+ * waits on the user. Cleared once idle.
  */
 currentStep?: string, 
+/**
+ * While `limited`: when the spent usage window resets, once that is known.
+ */
+limitResetsAt?: number, 
+/**
+ * While `limited`: the turn carries on by itself at that reset, by the setting or because the user asked for this one.
+ */
+resumes?: boolean, 
 /**
  * True when this child thread is projected from a provider-native subagent rather than spawned by m4code.
  */

@@ -11,6 +11,12 @@ it("previews supported image extensions without matching directories or unrelate
 });
 
 describe("tabKey", () => {
+  it("keeps reviews of the same path separate across desktops and conversations", () => {
+    const tab = { kind: "diff" as const, cwd: "/repo", hostId: "desktop", threadId: "one" };
+    expect(tabKey(tab)).not.toBe(tabKey({ ...tab, hostId: "laptop" }));
+    expect(tabKey(tab)).not.toBe(tabKey({ ...tab, threadId: "two" }));
+  });
+
   it("gives one file one tab, whichever separator named it", () => {
     expect(tabKey({ kind: "file", path: "C:\\w\\src\\main.tsx" })).toBe(tabKey({ kind: "file", path: "C:\\w/src/main.tsx" }));
   });

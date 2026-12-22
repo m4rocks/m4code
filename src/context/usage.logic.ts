@@ -1,4 +1,5 @@
 import type { ContextUse } from "@/protocol/ContextUse";
+import type { Harness } from "@/protocol/Harness";
 import type { Pace } from "@/protocol/Pace";
 import type { UsageWindow } from "@/protocol/UsageWindow";
 
@@ -83,4 +84,27 @@ export function usagePools(windows: UsageWindow[]): UsagePool[] {
 /** `Gemini Models 5-hour` → `Gemini Models`. */
 function groupName(label: string): string {
   return label.replace(/\s+(5-hour|7-day)$/, "");
+}
+
+/** The window that will stop an agent first, of the model group with the most room: what choosing it would run into. */
+export interface AgentRoom {
+  used: number;
+  resetsAt: number | null;
+}
+
+export function agentRoom(windows: readonly UsageWindow[], harness: Harness, now: number): AgentRoom | null {
+  const live = windows.filter((window) => window.harness === harness && window.usedPct !== null && (!window.resetsAt || window.resetsAt > now));
+  const tightest = usagePools(live).flatMap((pool): AgentRoom[] => {
+    const held = [pool.five, pool.seven].filter((window) => window !== undefined);
+    if (held.length === 0) return [];
+    const worst = held.reduce((a, b) => ((b.usedPct ?? 0) > (a.usedPct ?? 0) ? b : a));
+    return [{ used: Math.round(windowFraction(worst.usedPct) * 100), resetsAt: worst.resetsAt || null }];
+  });
+  return tightest.length === 0 ? null : tightest.reduce((a, b) => (b.used < a.used ? b : a));
+}
+
+/** `62% left` or `38% used`, as the sidebar's meters are set to read; a spent window says when it is back. */
+export function roomLabel(room: AgentRoom, left: boolean, at: (time: number) => string): string {
+  if (room.used >= 100) return room.resetsAt === null ? "At limit" : `At limit until ${at(room.resetsAt)}`;
+  return left ? `${100 - room.used}% left` : `${room.used}% used`;
 }

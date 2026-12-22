@@ -1,15 +1,24 @@
+import { LoadingRows } from "@/ui/loading-rows";
 import { FileDiff as PierreFileDiff, type FileDiffOptions } from "@pierre/diffs/react";
-import { parseDiffFromFile } from "@pierre/diffs";
-import { ChevronDown, ChevronRight, Columns2, RefreshCw, Rows2 } from "lucide-react";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { parseDiffFromFile, registerCustomTheme, resolveTheme, type DiffLineAnnotation, type SelectedLineRange } from "@pierre/diffs";
+import { ChevronDown, ChevronRight, Columns2, MessageSquareText, RefreshCw, Rows2, Undo2, X } from "lucide-react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 
+import { editedPaths, splitChanges } from "@/context/sessionFiles.logic";
+import { useGitStatus } from "@/context/useGitStatus";
+import { messageOf } from "@/lib/errors";
 import type { FileDiff } from "@/protocol/FileDiff";
 import { cn } from "@/lib/utils";
-import { api } from "@/runtime/api";
+import { api, hostForThread } from "@/runtime/api";
+import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
+import { Checkbox } from "@/ui/checkbox";
+import { Textarea } from "@/ui/textarea";
 
-import type { EditorTab } from "../editorStore";
+import { useEditor, type EditorTab } from "../editorStore";
 import {
+  diffCitation,
   diffFileEntries,
   diffTotals,
   emptyDiffMessage,
@@ -18,6 +27,9 @@ import {
   toggleCollapsed,
   type DiffFileEntry,
 } from "./diff.logic";
+import { CommitBar } from "./CommitBar";
+import { reviewMessage, useReviewComments, type ReviewComment, type Side } from "./comments.logic";
+import { committedPaths, redo, undoFile, undoHunk, type PutFile } from "./review.logic";
 import { basename, dirname, EDITOR_FONT, tabKey } from "../editor.logic";
 import { useThemeMode } from "@/hooks/useThemeMode";
 
@@ -25,16 +37,23 @@ type DiffKind = Extract<EditorTab, { kind: "diff" } | { kind: "checkpoint" }>;
 
 type View = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; files: FileDiff[] };
 
-const MAX_CACHED_DIFFS = 16;
-const diffCache = new Map<string, FileDiff[]>();
+const NO_COMMENTS: ReviewComment[] = [];
 
-function rememberDiff(id: string, files: FileDiff[]): void {
-  diffCache.delete(id);
-  if (diffCache.size >= MAX_CACHED_DIFFS) {
-    const oldest = diffCache.keys().next();
-    if (!oldest.done) diffCache.delete(oldest.value);
+/** Sends a review to its session: queued behind a turn that runs, and kept when the host refuses it. */
+const sendingComments = new Set<string>();
+
+async function sendReview(threadId: string, comments: readonly ReviewComment[], order: readonly string[]): Promise<void> {
+  if (comments.some((comment) => sendingComments.has(comment.id))) return;
+  for (const comment of comments) sendingComments.add(comment.id);
+  try {
+    const { queued } = await api.sendMessage({ threadId, text: reviewMessage(comments, order), attachments: [], steer: false });
+    for (const comment of comments) useReviewComments.getState().remove(threadId, comment.id);
+    toast.success(queued ? "Sent. The agent gets it after this turn." : "Sent to the agent");
+  } catch (cause) {
+    toast.error("Could not send the comments", { description: messageOf(cause) });
+  } finally {
+    for (const comment of comments) sendingComments.delete(comment.id);
   }
-  diffCache.set(id, files);
 }
 
 /** Unified unless the reader asks for two columns; remembered across diff tabs for the session. */
@@ -46,10 +65,31 @@ const UNSAFE_CSS = `:host {
   --diffs-line-height: 19px;
 }`;
 
-function diffOptions(mode: "dark" | "light", style: "unified" | "split"): FileDiffOptions<undefined, undefined> {
+/** `pierre-dark` with its two dimmest greys lifted: comments and punctuation were too faint on an added line's green. */
+const DARK_THEME = "m4code-diff-dark";
+const LIFTED: Record<string, string> = { "#737373": "#a3a3a3", "#636363": "#949494" };
+registerCustomTheme(DARK_THEME, async () => {
+  const { textmate: base } = await resolveTheme("pierre-dark");
+  if (base === undefined) throw new Error("pierre-dark has no TextMate rules to lift");
+  const lift = (color: string | undefined) => (color === undefined ? undefined : (LIFTED[color.toLowerCase()] ?? color));
   return {
+    ...base,
+    name: DARK_THEME,
+    settings: base.settings.map((rule) => ({ ...rule, settings: { ...rule.settings, foreground: lift(rule.settings.foreground) } })),
+  };
+});
+
+function diffOptions(
+  mode: "dark" | "light",
+  style: "unified" | "split",
+  onComment: ((range: SelectedLineRange) => void) | null,
+): FileDiffOptions<Note, undefined> {
+  return {
+    // The renderer's own button beside the line under the pointer, dragged for a run of lines.
+    enableGutterUtility: onComment !== null,
+    ...(onComment === null ? {} : { onGutterUtilityClick: onComment }),
     themeType: mode,
-    theme: mode === "dark" ? "pierre-dark" : "pierre-light",
+    theme: mode === "dark" ? DARK_THEME : "pierre-light",
     diffStyle: style,
     overflow: "scroll",
     lineDiffType: "none",
@@ -73,6 +113,50 @@ function statusColor(entry: DiffFileEntry): string {
   }
 }
 
+/** What sits under a line of a diff: a run's way back, a comment written, or one being written. */
+type Note = { kind: "revert"; hunk: number } | { kind: "comment"; comment: ReviewComment } | { kind: "draft" };
+
+interface Draft {
+  side: Side;
+  line: number;
+  quote: string;
+}
+
+/** A comment being written under its lines: added to the others of the review, or sent on its own. */
+function CommentBox({ onAdd, onCancel }: { onAdd: (text: string, send: boolean) => void; onCancel: () => void }) {
+  const [text, setText] = useState("");
+  const ready = text.trim() !== "";
+  const box = useRef<HTMLTextAreaElement>(null);
+  // The renderer opens this on pointer up, and the press then settles the focus back where it was.
+  useEffect(() => {
+    const timer = setTimeout(() => box.current?.focus());
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <div className="m-2 flex max-w-[640px] flex-col gap-2 rounded-[8px] bg-popover p-2.5 font-sans shadow-md">
+      <Textarea
+        ref={box}
+        rows={2}
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={(event) => {
+          event.stopPropagation();
+          if (event.key === "Escape") onCancel();
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && ready) onAdd(text, false);
+        }}
+        aria-label="Comment"
+        placeholder="What should change here?"
+        className="min-h-14 resize-none text-[13.5px] md:text-[13.5px]"
+      />
+      <div className="flex items-center justify-end gap-1.5">
+        <Button type="button" size="xs" variant="ghost" onClick={onCancel}>Cancel</Button>
+        <Button type="button" size="xs" variant="secondary" disabled={!ready} onClick={() => onAdd(text, true)}>Send now</Button>
+        <Button type="button" size="xs" disabled={!ready} onClick={() => onAdd(text, false)}>Add to review</Button>
+      </div>
+    </div>
+  );
+}
+
 /** One file of a diff: a header that folds it, and the renderer's view of the change. */
 const DiffFile = memo(function DiffFile({
   file,
@@ -80,6 +164,11 @@ const DiffFile = memo(function DiffFile({
   style,
   mode,
   collapsed,
+  commentOn,
+  ticked,
+  committed,
+  onTick,
+  onRevert,
   onToggle,
   onMountSection,
 }: {
@@ -88,6 +177,14 @@ const DiffFile = memo(function DiffFile({
   style: "unified" | "split";
   mode: "dark" | "light";
   collapsed: boolean;
+  /** The session whose message box takes a comment on a line; none to comment to without one. */
+  commentOn: string | null;
+  /** Whether the next commit takes it; null for a file with nothing left to commit. */
+  ticked: boolean | null;
+  committed: boolean;
+  onTick: (path: string) => void;
+  /** Puts back the steps given, of this file; null while the file cannot be written. */
+  onRevert: ((file: FileDiff, steps: PutFile[], what: string) => void) | null;
   onToggle: () => void;
   onMountSection: (node: HTMLDivElement | null) => void;
 }) {
@@ -102,15 +199,49 @@ const DiffFile = memo(function DiffFile({
           ),
     [collapsed, entry.binary, file.new, file.old, file.oldPath, file.path],
   );
-  const options = useMemo(() => diffOptions(mode, style), [mode, style]);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const comments = useReviewComments((state) => (commentOn === null ? undefined : state.byThread[commentOn]));
+  const options = useMemo(
+    () => diffOptions(mode, style, commentOn === null ? null : (range) =>
+      setDraft({ side: range.side ?? "additions", line: Math.max(range.start, range.end), quote: diffCitation(file, range) })),
+    [mode, style, commentOn, file],
+  );
+  const addComment = (text: string, send: boolean) => {
+    if (commentOn === null || draft === null) return;
+    const comment = { path: file.path, ...draft, text };
+    const queued = useReviewComments.getState().add(commentOn, comment);
+    if (send) void sendReview(commentOn, [queued], []);
+    setDraft(null);
+  };
+
+  // Each run of changes can go back on its own; with only one, the file's own button says the same thing.
+  const annotations = useMemo((): DiffLineAnnotation<Note>[] => {
+    if (diff === null) return [];
+    const notes: DiffLineAnnotation<Note>[] = onRevert === null || diff.hunks.length < 2 ? [] : diff.hunks.map((hunk, index) => ({
+      ...(hunk.additionCount > 0
+        ? { side: "additions" as const, lineNumber: hunk.additionStart + hunk.additionCount - 1 }
+        : { side: "deletions" as const, lineNumber: hunk.deletionStart + hunk.deletionCount - 1 }),
+      metadata: { kind: "revert", hunk: index },
+    }));
+    for (const comment of comments ?? [])
+      if (comment.path === file.path) notes.push({ side: comment.side, lineNumber: comment.line, metadata: { kind: "comment", comment } });
+    if (draft !== null) notes.push({ side: draft.side, lineNumber: draft.line, metadata: { kind: "draft" } });
+    return notes;
+  }, [diff, onRevert, comments, file.path, draft]);
 
   return (
     <div ref={onMountSection} className="mb-2">
+      <div className="flex w-full items-center gap-1 pr-2 pl-3 transition-colors hover:bg-row-hover">
+      {ticked !== null && (
+        <label className="inline-flex shrink-0 items-center justify-center max-md:size-(--touch-target) [@media(pointer:coarse)]:size-(--touch-target)">
+          <Checkbox checked={ticked} onCheckedChange={() => onTick(file.path)} data-touch="off" aria-label={`Commit ${entry.path}`} title="Include in the commit" className="size-3.5 [&_svg]:size-3" />
+        </label>
+      )}
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={!collapsed}
-        className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-xs transition-colors hover:bg-row-hover"
+        className="flex min-w-0 flex-1 items-center gap-1.5 px-1.5 py-2 text-left text-xs"
       >
         {collapsed ? (
           <ChevronRight className="size-[13px] shrink-0 text-muted-foreground" aria-hidden />
@@ -136,11 +267,46 @@ const DiffFile = memo(function DiffFile({
           )}
         </span>
       </button>
+      {committed && <span className="shrink-0 pl-1 text-[12.5px] text-subtle-foreground">Committed</span>}
+      {onRevert !== null && !entry.binary && (
+        <Button type="button" size="xs" variant="ghost" data-touch="off" className="text-muted-foreground"
+          title={`Put ${basename(entry.path)} back as it was before these changes`}
+          onClick={() => onRevert(file, undoFile(file), basename(entry.path))}>
+          <Undo2 aria-hidden />
+          Revert
+        </Button>
+      )}
+      </div>
       {!collapsed &&
         (diff === null ? (
-          <p className="px-3 pb-2 text-xs text-subtle-foreground">Binary file, so there is nothing to compare.</p>
+          <p className="px-3 pb-2 text-xs text-subtle-foreground">This change cannot be verified as text. Use Git to review and commit it.</p>
         ) : (
-          <PierreFileDiff fileDiff={diff} options={options} />
+          <PierreFileDiff<Note>
+            fileDiff={diff}
+            options={options}
+            lineAnnotations={annotations}
+            renderAnnotation={({ metadata: note }) => {
+              if (note.kind === "draft") return <CommentBox onAdd={addComment} onCancel={() => setDraft(null)} />;
+              if (note.kind === "comment") return (
+                <div className="group/comment m-2 flex max-w-[640px] items-start gap-2 rounded-[8px] border-l-2 border-info bg-popover py-2 pr-2 pl-3 font-sans">
+                  <p className="min-w-0 flex-1 text-[13.5px] leading-5 whitespace-pre-wrap wrap-anywhere text-foreground">{note.comment.text}</p>
+                  <Button type="button" size="icon-xs" variant="ghost" aria-label="Remove the comment" title="Remove the comment" className="size-5 text-muted-foreground"
+                    onClick={() => commentOn !== null && useReviewComments.getState().remove(commentOn, note.comment.id)}>
+                    <X aria-hidden />
+                  </Button>
+                </div>
+              );
+              return (
+                <div className="flex justify-end px-2 py-0.5 font-sans">
+                  <Button type="button" size="xs" variant="ghost" data-touch="off" className="text-muted-foreground"
+                    onClick={() => onRevert?.(file, undoHunk(file, diff.hunks[note.hunk]!), "this change")}>
+                    <Undo2 aria-hidden />
+                    Revert this change
+                  </Button>
+                </div>
+              );
+            }}
+          />
         ))}
     </div>
   );
@@ -152,38 +318,72 @@ const DiffFile = memo(function DiffFile({
  */
 export function DiffTab({ tab }: { tab: DiffKind }) {
   const mode = useThemeMode();
+  const commentOn = tab.threadId;
+  const [message, setMessage] = useState("");
   const [style, setStyle] = useState(preferredStyle);
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [revision, setRevision] = useState(0);
   const sections = useRef(new Map<string, HTMLDivElement>());
 
+  // Where the files are: the turn's own session, or the folder the diff was taken in.
+  const thread = useAppStore((state) => (tab.kind === "checkpoint" ? state.threads[tab.threadId] : undefined));
+  const cwd = tab.kind === "checkpoint" ? (thread?.cwd ?? null) : tab.cwd;
+  const hostId = tab.kind === "checkpoint" ? hostForThread(tab.threadId) : tab.hostId;
+  const git = useGitStatus(cwd, thread?.status ?? null, hostId);
+  // The files the reader ticked or unticked, against what they start as.
+  const [flipped, setFlipped] = useState<string[]>([]);
+  const tick = useCallback((path: string) => setFlipped((current) => toggleCollapsed(current, path)), []);
+  const sessionEntries = useAppStore((state) => (tab.kind === "diff" && commentOn !== null ? state.details[commentOn]?.entries : undefined));
+  const edited = useMemo(() => editedPaths(sessionEntries ?? [], cwd ?? ""), [sessionEntries, cwd]);
+
   const id = tabKey(tab);
   // The answer is stamped with the request it belongs to, so a reload shows "loading" without setting state in an
   // effect and a late answer for the old request cannot paint over the new one.
   const key = `${id}:${revision}`;
-  const [answer, setAnswer] = useState<{ key: string; view: View } | null>(() => {
-    const cached = diffCache.get(id);
-    return cached !== undefined ? { key, view: { kind: "ready", files: cached } } : null;
-  });
+  const [answer, setAnswer] = useState<{ key: string; tab: DiffKind; view: View } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     const request =
-      tab.kind === "diff" ? api.gitDiff(tab.cwd, tab.path, tab.staged) : api.checkpointDiff(tab.threadId, tab.ordinal);
+      tab.kind === "diff" ? api.gitDiff(tab.cwd, tab.path, tab.staged, tab.hostId, !tab.staged) : api.checkpointDiff(tab.threadId, tab.ordinal);
     request
       .then((files) => {
-        rememberDiff(id, files);
-        if (!cancelled) setAnswer({ key, view: { kind: "ready", files } });
+        if (!cancelled) setAnswer({ key, tab, view: { kind: "ready", files } });
       })
       .catch((error: unknown) => {
-        if (!cancelled) setAnswer({ key, view: { kind: "error", message: String(error) } });
+        if (!cancelled) setAnswer({ key, tab, view: { kind: "error", message: String(error) } });
       });
     return () => {
       cancelled = true;
     };
   }, [tab, id, key]);
 
-  const view: View = answer !== null && answer.key === key ? answer.view : { kind: "loading" };
+  const view: View = answer !== null && answer.tab === tab && answer.key === key ? answer.view : { kind: "loading" };
+
+  const { reload } = git;
+  const refresh = useCallback(() => {
+    setRevision((current) => current + 1);
+    reload();
+  }, [reload]);
+  const revert = useCallback(async (file: FileDiff, steps: PutFile[], what: string) => {
+    if (cwd === null) return;
+    const put = async (list: PutFile[]) => {
+      try {
+        for (const step of list) await api.putFile(cwd, step.path, step.expected, step.text, hostId);
+      } finally {
+        refresh();
+      }
+    };
+    try {
+      await put(steps);
+      toast.success(`Reverted ${what}`, {
+        description: file.path,
+        action: { label: "Undo", onClick: () => void put(redo(steps)).catch((cause: unknown) => toast.error("Could not undo", { description: messageOf(cause) })) },
+      });
+    } catch (cause) {
+      toast.error(`Could not revert ${what}`, { description: messageOf(cause) });
+    }
+  }, [cwd, hostId, refresh]);
 
   function chooseStyle(next: "unified" | "split"): void {
     preferredStyle = next;
@@ -195,16 +395,26 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
     sections.current.get(path)?.scrollIntoView({ block: "start" });
   }
 
-  const entries = view.kind === "ready" ? diffFileEntries(view.files) : [];
+  // In a folder others change too, this session's files come first and are the ones a commit starts with.
+  const { own, others } = splitChanges(view.kind === "ready" ? view.files : [], edited, cwd ?? "");
+  const shared = own.length > 0 && others.length > 0;
+  const files = shared ? [...own, ...others] : view.kind === "ready" ? view.files : [];
+  const ticked = (path: string) => (shared && others.some((file) => file.path === path)) === flipped.includes(path);
+  const entries = diffFileEntries(files);
   const totals = diffTotals(entries);
+  const written = useReviewComments((state) => (commentOn === null ? undefined : state.byThread[commentOn])) ?? NO_COMMENTS;
+  // A turn's files stay in its diff once they are committed; only what git still calls changed can be committed.
+  const changed = new Set(git.status?.files.map((file) => file.path));
+  const open = entries.filter((entry) => !entry.binary && changed.has(entry.path));
+  const chosen = files.filter((file) => !file.binary && changed.has(file.path) && ticked(file.path));
   const summary = view.kind === "ready" ? `${entries.length} ${entries.length === 1 ? "file" : "files"}` : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-8 shrink-0 items-center gap-2 bg-card-header px-2 text-xs text-muted-foreground">
+      <div className="flex h-10 shrink-0 items-center gap-2 bg-card-header px-3 text-[13px] text-muted-foreground">
         {view.kind === "ready" ? (
           <>
-            <span className="truncate">{summary}</span>
+            <span className="shrink-0">{summary}</span>
             {entries.length > 0 && (
               <span className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
                 <span className="text-success">+{totals.additions}</span>
@@ -215,42 +425,44 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
         ) : (
           <span className="truncate">{view.kind === "loading" ? "Loading diff…" : "Cannot read the diff"}</span>
         )}
-        <div className="ml-auto flex items-center gap-1">
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Unified diff"
-            aria-pressed={style === "unified"}
-            className={cn("text-muted-foreground", style === "unified" && "text-foreground")}
-            onClick={() => chooseStyle("unified")}
-          >
-            <Rows2 aria-hidden />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Split diff"
-            aria-pressed={style === "split"}
-            className={cn("text-muted-foreground", style === "split" && "text-foreground")}
-            onClick={() => chooseStyle("split")}
-          >
-            <Columns2 aria-hidden />
-          </Button>
+        {commentOn !== null && entries.length > 0 && (
+          <span className="min-w-0 truncate text-subtle-foreground max-md:hidden">Click + beside a line to comment</span>
+        )}
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          <div role="group" aria-label="Diff layout" className="mr-1 flex rounded-md bg-inset p-0.5">
+            {([["unified", Rows2, "Unified"], ["split", Columns2, "Split"]] as const).map(([value, Icon, name]) => (
+              <button
+                key={value}
+                type="button"
+                data-touch="off"
+                aria-pressed={style === value}
+                onClick={() => chooseStyle(value)}
+                className={cn(
+                  "flex h-6 items-center gap-1.5 rounded-[5px] px-2 text-[12.5px] outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
+                  style === value ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Icon aria-hidden className="size-3" />
+                {name}
+              </button>
+            ))}
+          </div>
           <Button
             variant="ghost"
             size="icon-xs"
             aria-label="Reload the diff"
             className="text-muted-foreground"
-            onClick={() => setRevision((current) => current + 1)}
+            onClick={refresh}
           >
             <RefreshCw aria-hidden />
           </Button>
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1">
+      {/* Beside a narrow diff the list would leave no room for the lines; each file still folds on its own header. */}
+      <div className="@container flex min-h-0 flex-1">
         {entries.length > 1 && (
-          <nav aria-label="Changed files" className="w-56 shrink-0 overflow-auto bg-card-header/60 py-1">
+          <nav aria-label="Changed files" className="hidden w-56 shrink-0 overflow-auto @4xl:block bg-card-header/60 py-1">
             {entries.map((entry) => (
               <button
                 key={entry.path}
@@ -275,7 +487,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
 
         <div className="min-h-0 flex-1 overflow-auto">
           {view.kind === "loading" && (
-            <p className="px-3 py-2 text-xs text-subtle-foreground">Reading the diff from the host…</p>
+            <LoadingRows label="Reading the diff…" rows={8} />
           )}
           {view.kind === "error" && <p className="px-3 py-2 text-xs text-destructive">{view.message}</p>}
           {view.kind === "ready" && view.files.length === 0 && (
@@ -284,23 +496,54 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
             </p>
           )}
           {view.kind === "ready" &&
-            view.files.map((file, index) => (
+            files.map((file, index) => (
+              <Fragment key={file.path}>
+              {shared && index === own.length && (
+                <p className="px-3 pt-3 pb-1.5 text-[13px] text-muted-foreground">Changed outside this session</p>
+              )}
               <DiffFile
-                key={file.path}
                 file={file}
                 entry={entries[index]!}
                 style={style}
                 mode={mode}
                 collapsed={collapsed.includes(file.path)}
+                commentOn={commentOn}
+                ticked={tab.kind === "checkpoint" || file.binary || git.status === null || !changed.has(file.path) ? null : ticked(file.path)}
+                committed={git.status !== null && !changed.has(file.path)}
+                onTick={tick}
+                onRevert={cwd === null ? null : revert}
                 onToggle={() => setCollapsed((current) => toggleCollapsed(current, file.path))}
                 onMountSection={(node) => {
                   if (node === null) sections.current.delete(file.path);
                   else sections.current.set(file.path, node);
                 }}
               />
+              </Fragment>
             ))}
         </div>
       </div>
+      {commentOn !== null && written.length > 0 && (
+        <div role="status" className="flex shrink-0 items-center gap-2 border-t border-panel-border bg-info/10 px-3 py-2 text-[13px]">
+          <MessageSquareText aria-hidden className="size-[14px] shrink-0 text-info" />
+          <span className="min-w-0 flex-1 truncate text-foreground">{written.length} {written.length === 1 ? "comment" : "comments"} for the agent</span>
+          <Button type="button" size="xs" variant="ghost" className="h-7 text-muted-foreground" onClick={() => useReviewComments.getState().clear(commentOn)}>Discard</Button>
+          <Button type="button" size="xs" className="h-7" onClick={() => void sendReview(commentOn, written, files.map((file) => file.path))}>
+            Send {written.length === 1 ? "comment" : `${written.length} comments`}
+          </Button>
+        </div>
+      )}
+      {cwd !== null && tab.kind === "checkpoint" && open.length > 0 && (
+        <div className="flex shrink-0 justify-end border-t border-panel-border p-2">
+          <Button type="button" size="sm" variant="secondary"
+            onClick={() => useEditor.getState().open({ kind: "diff", cwd, hostId, threadId: tab.threadId })}>
+            Review current changes to commit
+          </Button>
+        </div>
+      )}
+      {cwd !== null && tab.kind === "diff" && open.length > 0 && (
+        <CommitBar cwd={cwd} message={message} setMessage={setMessage} hostId={hostId} branch={git.status?.branch ?? null} paths={committedPaths(chosen)} reviewed={chosen}
+          count={chosen.length} of={open.length} quiet={written.length > 0} onDone={refresh} />
+      )}
     </div>
   );
 }

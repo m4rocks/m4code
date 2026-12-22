@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import type { Project } from "@/protocol/Project";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useSelection } from "@/runtime/selection";
-import { useAppStore } from "@/runtime/store";
+import { useAppStore, type EnvironmentState } from "@/runtime/store";
 
 import { moveSession } from "./sessionActions";
 import { buildSessionMenu } from "./sessionMenu.logic";
@@ -98,6 +98,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  useAppStore.setState({ environments: {}, threadHosts: {} });
   cleanup();
   Element.prototype.getBoundingClientRect = originalRect;
   Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
@@ -291,31 +292,17 @@ describe("the session list", () => {
     expect(await screen.findByRole("menuitem", { name: "Unpin" })).toBeTruthy();
   });
 
-  it("shows the host device name on each session row when connected", () => {
-    useAppStore.setState({
-      welcome: {
-        host: {
-          environmentId: "env-1",
-          hostName: "workstation-1",
-          address: null,
-          protocolVersion: 2,
-          version: "1.0.0",
-          capabilities: [],
-          pairingOpen: false,
-        },
-        home: "/home/user",
-        projects,
-        threads: [],
-        harnesses: [],
-        usage: [],
-        settings: {},
-        peers: [],
-        seq: 1,
-      },
-    });
+  it("names a session's device only when there is more than one to tell apart, or it is away", () => {
+    const env = (id: string, name: string) => ({ id, name, isLocal: id === "env-1", status: "open" }) as EnvironmentState;
     seed([thread({ id: "t1", title: "Session one" })]);
+    useAppStore.setState({ threadHosts: { t1: "env-1" }, environments: { "env-1": env("env-1", "workstation-1") } });
     render(<SessionList />);
+    expect(screen.queryByText("workstation-1")).toBeNull();
 
+    act(() => useAppStore.setState({ environments: { "env-1": env("env-1", "workstation-1"), "env-2": env("env-2", "laptop") } }));
+    expect(screen.getByText("workstation-1")).toBeTruthy();
+
+    act(() => useAppStore.setState({ environments: { "env-1": { ...env("env-1", "workstation-1"), status: "offline" } } }));
     expect(screen.getByText("workstation-1")).toBeTruthy();
   });
 
@@ -354,6 +341,7 @@ describe("the session list", () => {
       "close",
       "snooze",
       "---",
+      "beside",
       "rename",
       "regenerateTitle",
       "---",

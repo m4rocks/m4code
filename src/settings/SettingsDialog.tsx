@@ -4,12 +4,12 @@ import {
   ChevronLeft,
   ChevronRight,
   FolderOpen,
-  GitBranch,
   Info,
   LayoutGrid,
   MessagesSquare,
   Pencil,
   Plus,
+  Search,
   Settings2,
   Smartphone,
   Trash2,
@@ -31,7 +31,7 @@ import { ignoreNextNavPop, setSettingsHistoryActive } from "@/shell/useMobileNav
 import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/ui/dialog";
 import { Input } from "@/ui/input";
-import { Switch } from "@/ui/switch";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/ui/input-group";
 import { Spinner } from "@/ui/spinner";
 
 import { AboutSection } from "./AboutSection";
@@ -42,13 +42,13 @@ import { WorktreesSection } from "./WorktreesSection";
 import { useUpdateChecks } from "./updates";
 import { HarnessSection } from "./harness/HarnessSection";
 import { DeviceScopeSelect, ScopeBadge, SettingRow, SettingsSection, type SettingsEnv } from "./rows";
-import { writeSetting } from "./writer";
-import { applyTheme, settingFlag, themeSetting } from "./settings.logic";
+import { applyTheme, themeSetting } from "./settings.logic";
+import { searchSettings, type SettingMatch } from "./settingsIndex";
 import { SkillsSection } from "./skills/SkillsSection";
 
 const DevicesSection = lazy(() => import("./devices/DevicesSection").then((m) => ({ default: m.DevicesSection })));
 
-type PageId = "general" | "sessions" | "sourceControl" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "about";
+export type PageId = "general" | "sessions" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "about";
 
 type PageScope = "synced" | "perDevice" | "local" | "mixed" | "none";
 
@@ -61,15 +61,14 @@ interface Page {
 }
 
 const PAGES: Page[] = [
-  { id: "general", label: "General", blurb: "Appearance syncs across all connected devices; system and terminal settings stay local.", icon: Settings2, scope: "mixed" },
-  { id: "sessions", label: "Sessions", blurb: "What a new session starts with, how a running one behaves, and what happens at a usage limit.", icon: MessagesSquare, scope: "synced" },
-  { id: "harnesses", label: "Harnesses", blurb: "Which coding agents this device runs, their versions and updates, their models, and what each one can do.", icon: Bot, scope: "perDevice" },
-  { id: "sourceControl", label: "Source Control", blurb: "How agents credit their work in Git and pull requests.", icon: GitBranch, scope: "synced" },
-  { id: "projects", label: "Projects", blurb: "The folders sessions run in on this device, the name each one shows, and the worktrees m4code made.", icon: FolderOpen, scope: "perDevice" },
-  { id: "skills", label: "Skills", blurb: "The skill packages installed for your agents, synced globally across every connected device.", icon: LayoutGrid, scope: "synced" },
-  { id: "notifications", label: "Notifications", blurb: "Which notices hosts send when a session finishes, needs you, fails, or hits a limit.", icon: Bell, scope: "synced" },
-  { id: "devices", label: "Devices", blurb: "Live network map of your desktops, discovered peers, and paired web or mobile clients.", icon: Smartphone, scope: "none" },
-  { id: "about", label: "About", blurb: "m4code updates, this host, and the client running this window.", icon: Info, scope: "local" },
+  { id: "general", label: "General", blurb: "How m4code looks and runs on this computer.", icon: Settings2, scope: "mixed" },
+  { id: "sessions", label: "Sessions", blurb: "What a new session starts with, and what happens while it runs.", icon: MessagesSquare, scope: "synced" },
+  { id: "harnesses", label: "Agents", blurb: "The coding agents on this device, their accounts, versions and models.", icon: Bot, scope: "perDevice" },
+  { id: "projects", label: "Projects", blurb: "The folders your sessions run in, and the worktrees m4code made.", icon: FolderOpen, scope: "perDevice" },
+  { id: "skills", label: "Skills", blurb: "Instructions your agents can load when a task needs them.", icon: LayoutGrid, scope: "synced" },
+  { id: "notifications", label: "Notifications", blurb: "When m4code tells you about a session you are not looking at.", icon: Bell, scope: "synced" },
+  { id: "devices", label: "Devices", blurb: "The computers, phones and browsers that share your sessions.", icon: Smartphone, scope: "none" },
+  { id: "about", label: "About", blurb: "Version, updates and this computer's details.", icon: Info, scope: "local" },
 ];
 
 function pageScopeLabel(scope: PageScope, multiDevice: boolean): string | null {
@@ -84,25 +83,6 @@ function pageScopeLabel(scope: PageScope, multiDevice: boolean): string | null {
     case "none":
       return null;
   }
-}
-
-function SourceControlSection() {
-  const disabled = useAppStore((s) => settingFlag(s.settings, "disable_agent_attribution", false));
-  return (
-    <SettingsSection title="Attribution">
-      <SettingRow
-        label="Disable agent credits"
-        description="Remove agent credits from commits and pull requests made through m4code. Ask every agent to omit credits when running its own commands."
-        control={
-          <Switch
-            aria-label="Disable agent credits"
-            checked={disabled}
-            onCheckedChange={(next) => writeSetting("disable_agent_attribution", next)}
-          />
-        }
-      />
-    </SettingsSection>
-  );
 }
 
 function ProjectsPage({ hostId }: { hostId?: string | null }) {
@@ -181,7 +161,7 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
             }
           />
         ))}
-        <div className="px-4 py-3 md:px-6">
+        <div className="px-4 py-3">
           <Button variant="outline" size="sm" onClick={addProject} className="gap-1.5">
             <Plus aria-hidden className="size-3.5" />
             Add project…
@@ -207,7 +187,6 @@ function PageContent({
 }) {
   switch (page) {
     case "general": return <GeneralSection key={hostId ?? "primary"} envs={envs} hostId={hostId} onPickHost={onPickHost} />;
-    case "sourceControl": return <SourceControlSection />;
     case "sessions": return <SessionsSection />;
     case "harnesses": return <HarnessSection key={hostId ?? "primary"} hostId={hostId} />;
     case "projects": return <ProjectsPage key={hostId ?? "primary"} hostId={hostId} />;
@@ -216,7 +195,7 @@ function PageContent({
     case "devices":
       return (
         <Suspense fallback={<div className="flex flex-1 items-center justify-center py-12 text-muted-foreground"><Spinner className="size-4" /></div>}>
-          <DevicesSection />
+          <DevicesSection envs={envs} hostId={hostId} onPickHost={onPickHost} />
         </Suspense>
       );
     case "about": return <AboutSection />;
@@ -244,6 +223,7 @@ function Scope({
     return (
       <div className={cn("flex items-center gap-1.5", className)}>
         <ScopeBadge
+          compact
           kind="local"
           label="Local only"
           title="These settings stay on this device and do not sync"
@@ -253,6 +233,7 @@ function Scope({
             envs={envs}
             hostId={hostId}
             onPickHost={onPickHost}
+            compact
             className="w-[160px] shrink-0"
           />
         ) : null}
@@ -262,6 +243,7 @@ function Scope({
   if (scope === "synced" && envs.length > 1) {
     return (
       <ScopeBadge
+          compact
         kind="synced"
         label={`Synced to ${envs.length} devices`}
         title="These settings are the same on every connected device"
@@ -312,6 +294,17 @@ function SettingsDialogBody({
     entry.id === "notifications" && isWebClient ? "mixed" : entry.scope;
   const current = PAGES.find((c) => c.id === page) ?? PAGES[0]!;
   const currentScope = scopeOf(current);
+  const [query, setQuery] = useState("");
+  const matches = useMemo(() => searchSettings(query), [query]);
+  const jump = (match: SettingMatch) => {
+    onSelectPage(match.page);
+    // The page mounts with this press; its row is there on the next frame.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const row = [...document.querySelectorAll<HTMLElement>("[data-setting]")].find((el) => el.dataset.setting === match.label);
+      row?.scrollIntoView({ block: "center" });
+      row?.animate([{ backgroundColor: "var(--row-active)" }, { backgroundColor: "transparent" }], { duration: 1600, easing: "ease-out" });
+    }));
+  };
   const content = (
     <PageContent page={page} envs={orderedEnvs} hostId={selectedHostId} onPickHost={setPickedHostId} />
   );
@@ -360,7 +353,7 @@ function SettingsDialogBody({
                     <span className="min-w-0 flex-1">
                       <span className="block text-[15px] font-medium leading-snug text-foreground">{entry.label}</span>
                       {pageScopeLabel(scopeOf(entry), multiDevice) !== null && (
-                        <span className="mt-0.5 block text-[12.5px] leading-snug text-subtle-foreground">
+                        <span className="mt-0.5 block text-[13px] leading-snug text-subtle-foreground">
                           {pageScopeLabel(scopeOf(entry), multiDevice)}
                         </span>
                       )}
@@ -369,7 +362,7 @@ function SettingsDialogBody({
                   </button>
                 ))}
               </div>
-              <p className="mt-4 text-center text-[12px] text-subtle-foreground">m4code {hostVersion}</p>
+              <p className="mt-4 text-center text-[12.5px] text-subtle-foreground">m4code {hostVersion}</p>
             </nav>
           ) : (
             <>
@@ -386,10 +379,37 @@ function SettingsDialogBody({
   }
 
   return (
-    <div className="flex h-[min(620px,calc(100dvh-6rem))] min-h-0 min-w-0">
+    <div className="flex h-[min(720px,calc(100dvh-6rem))] min-h-0 min-w-0">
       <nav aria-label="Settings pages" className="flex w-[220px] shrink-0 flex-col bg-sidebar px-3.5 pt-4 pb-3.5">
-        <p className="mb-3 flex h-8 items-center px-2.5 text-[15px] font-semibold tracking-tight text-foreground">Settings</p>
-        <div className="flex flex-col gap-1">
+        <p className="mb-2 flex h-8 items-center px-2.5 text-[15px] font-semibold tracking-tight text-foreground">Settings</p>
+        <InputGroup className="mb-3 h-8 rounded-md border-transparent bg-inset shadow-none">
+          <InputGroupAddon align="inline-start" className="pl-2.5">
+            <Search aria-hidden className="size-[13px] text-subtle-foreground" />
+          </InputGroupAddon>
+          <InputGroupInput type="search" value={query} onChange={(event) => setQuery(event.target.value)} aria-label="Search settings" placeholder="Search"
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && matches[0]) jump(matches[0]);
+              // The first Esc clears the search; the next closes the dialog.
+              if (event.key === "Escape" && query !== "") {
+                event.stopPropagation();
+                event.preventDefault();
+                setQuery("");
+              }
+            }}
+            className="h-full px-2 text-[13.5px] placeholder:text-subtle-foreground" />
+        </InputGroup>
+        {query.trim() !== "" ? (
+          <div className="flex min-h-0 flex-col gap-0.5 overflow-y-auto" aria-label="Matching settings" role="group">
+            {matches.map((match) => (
+              <button key={`${match.page}:${match.label}`} type="button" onClick={() => jump(match)}
+                className="flex cursor-pointer flex-col rounded-md px-3 py-1.5 text-left outline-none transition-colors hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-ring">
+                <span className="text-[13.5px] leading-snug text-foreground">{match.label}</span>
+                <span className="text-[12.5px] text-subtle-foreground">{PAGES.find((entry) => entry.id === match.page)?.label}</span>
+              </button>
+            ))}
+            {matches.length === 0 && <p className="px-3 py-1.5 text-[13px] text-muted-foreground">No setting matches.</p>}
+          </div>
+        ) : <div className="flex flex-col gap-1">
           {PAGES.map((entry) => {
             const active = entry.id === page;
             return (
@@ -408,8 +428,8 @@ function SettingsDialogBody({
               </button>
             );
           })}
-        </div>
-        <div className="mt-auto px-2.5 pt-2 text-[12px] font-medium text-subtle-foreground">
+        </div>}
+        <div className="mt-auto px-2.5 pt-2 text-[12.5px] font-medium text-subtle-foreground">
           m4code {hostVersion}
         </div>
       </nav>
@@ -417,9 +437,11 @@ function SettingsDialogBody({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         <header className="flex shrink-0 flex-col gap-1 px-6 pt-4 pb-2.5">
           <div className="flex h-8 items-center justify-between gap-3">
-            <h2 className="min-w-0 truncate text-[18px] font-semibold tracking-tight text-foreground">{current.label}</h2>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex min-w-0 items-center gap-3">
+              <h2 className="min-w-0 truncate text-[18px] font-semibold tracking-tight text-foreground">{current.label}</h2>
               <Scope scope={currentScope} envs={orderedEnvs} hostId={selectedHostId} onPickHost={setPickedHostId} className="shrink-0" />
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -431,26 +453,28 @@ function SettingsDialogBody({
               </Button>
             </div>
           </div>
-          <p className="text-[12.5px] text-muted-foreground">{current.blurb}</p>
+          <p className="text-[13px] text-muted-foreground">{current.blurb}</p>
         </header>
 
         <div
           key={page}
           className={cn(
-            "scroll-thumb min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto pt-3 pb-5 animate-in fade-in-0 duration-150",
+            "scroll-thumb min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto pt-3 pb-8 animate-in fade-in-0 duration-150",
+            // Rows fade out at the foot rather than stop at a hard edge, so a longer page reads as one that scrolls.
+            "[mask-image:linear-gradient(to_bottom,black_calc(100%-2rem),transparent)]",
             page === "devices" && "flex flex-col pt-0",
           )}
         >
           {content}
         </div>
 
-        <footer className="flex shrink-0 items-center gap-3 px-6 py-3 text-[12px] text-subtle-foreground">
+        <footer className="flex shrink-0 items-center gap-3 px-6 py-3 text-[12.5px] text-subtle-foreground">
           <span className="inline-flex items-center gap-1">
-            <kbd className="rounded bg-muted px-1 py-px font-mono text-[11px]">Esc</kbd>
+            <kbd className="rounded bg-muted px-1 py-px font-mono text-[12px]">Esc</kbd>
             close
           </span>
           <span className="ms-auto">
-            {multiDevice ? "Shared settings sync across connected devices" : "Changes save as you make them"}
+            {page === "about" || page === "devices" ? null : multiDevice ? "Shared settings sync across connected devices" : "Changes save as you make them"}
           </span>
         </footer>
       </div>
@@ -619,7 +643,7 @@ export function SettingsDialog() {
         className={
           narrow
             ? "inset-0 top-0 left-0 h-[var(--vvh,100dvh)] w-full min-w-0 max-w-none translate-x-0 translate-y-0 gap-0 overflow-hidden rounded-none border-0 bg-background p-0 sm:max-w-none data-[state=open]:zoom-in-100 data-[state=open]:slide-in-from-bottom-6"
-            : "min-w-0 max-w-[min(880px,calc(100vw-2rem))] gap-0 overflow-hidden rounded-[12px] border-panel-border bg-background p-0 sm:max-w-[min(880px,calc(100vw-2rem))]"
+            : "min-w-0 max-w-[min(960px,calc(100vw-2rem))] gap-0 overflow-hidden rounded-[12px] border-panel-border bg-background p-0 sm:max-w-[min(960px,calc(100vw-2rem))]"
         }
       >
         <DialogTitle className="sr-only">Settings</DialogTitle>

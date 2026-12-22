@@ -108,7 +108,7 @@ export function GithubList({
             ))}
             {hasFilters(query) && (
               <button type="button" onClick={() => onAction({ type: "clear" })}
-                className="inline-flex items-center gap-1 px-1 text-[12.5px] text-muted-foreground hover:text-foreground">
+                className="inline-flex items-center gap-1 px-1 text-[13px] text-muted-foreground hover:text-foreground">
                 <X aria-hidden size={13} />
                 Clear
               </button>
@@ -141,7 +141,7 @@ export function GithubList({
       </div>
 
       {items.length > 0 && page ? (
-        <div className="flex shrink-0 items-center justify-between bg-card-header/60 px-3 py-1.5 text-[12px] text-subtle-foreground">
+        <div className="flex shrink-0 items-center justify-between bg-card-header/60 px-3 py-1.5 text-[12.5px] text-subtle-foreground">
           {page.next === null ? `${plural(page.total, "result")}` : `Showing ${items.length} of ${page.total}`}
           {page.next && onLoadMore ? (
             <Button size="sm" variant="outline" className="h-7" disabled={loadingMore} onClick={onLoadMore}>
@@ -202,7 +202,7 @@ function StateTabs({ query, page, onAction }: { query: ListQuery; page: GithubPa
             <Icon aria-hidden size={12.5} />
             {tab.label}
             {tab.count === undefined ? null : (
-              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[11px] text-muted-foreground">
+              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[12px] text-muted-foreground">
                 {tab.count}
               </span>
             )}
@@ -259,7 +259,7 @@ function ChipButton({ chip, query, page, onAction }: { chip: Chip; query: ListQu
         <button
           type="button"
           className={cn(
-            "inline-flex h-7 max-w-full items-center gap-1 rounded-[5px] px-2 text-[12.5px] font-medium transition-colors",
+            "inline-flex h-7 max-w-full items-center gap-1 rounded-[5px] px-2 text-[13px] font-medium transition-colors",
             chip.id === "sort" ? "min-w-0 px-1 text-muted-foreground hover:text-foreground" : chip.active
               ? "bg-row-active text-foreground"
               : "bg-secondary text-muted-foreground hover:bg-secondary-hover hover:text-foreground",
@@ -273,7 +273,7 @@ function ChipButton({ chip, query, page, onAction }: { chip: Chip; query: ListQu
         <Command>
           <CommandInput aria-label={`Filter ${chip.id}`} placeholder="Filter" className="text-xs" />
           <CommandList className="max-h-[280px]">
-            <CommandEmpty className="py-3 text-center text-[12.5px] text-subtle-foreground">Nothing matches</CommandEmpty>
+            <CommandEmpty className="py-3 text-center text-[13px] text-subtle-foreground">Nothing matches</CommandEmpty>
             {chip.id === "review" || chip.id === "checks" || chip.id === "sort" ? null : (
               <MenuRow label={ANY_LABELS[chip.id]} checked={current === ""} onSelect={() => pick("")} />
             )}
@@ -324,13 +324,13 @@ function ItemRow({ item, now, selected, onOpen }: { item: GithubItem; now: numbe
         <span className="flex min-w-0 items-center gap-1.5">
           <span className="min-w-0 flex-1 text-[13.5px] font-medium wrap-anywhere text-foreground">{item.title}</span>
           {item.draft ? (
-            <span className="shrink-0 rounded-full bg-secondary px-[7px] py-px text-[12px] font-medium text-muted-foreground">
+            <span className="shrink-0 rounded-full bg-secondary px-[7px] py-px text-[12.5px] font-medium text-muted-foreground">
               Draft
             </span>
           ) : null}
         </span>
         <span className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[12.5px] text-subtle-foreground">{rowMeta(item, now)}</span>
+          <span className="text-[13px] text-subtle-foreground">{rowMeta(item, now)}</span>
           {tag ? (
             <span
               className={cn("rounded-[4px] px-1.5 py-px text-xs font-medium", tag.tone === "open" ? "text-state-open" : "text-state-closed")}
@@ -342,10 +342,10 @@ function ItemRow({ item, now, selected, onOpen }: { item: GithubItem; now: numbe
           {item.labels.slice(0, 3).map((label) => (
             <LabelPill key={label.id || label.name} label={label} />
           ))}
-          {item.labels.length > 3 ? <span className="text-[12.5px] text-subtle-foreground">+{item.labels.length - 3}</span> : null}
+          {item.labels.length > 3 ? <span className="text-[13px] text-subtle-foreground">+{item.labels.length - 3}</span> : null}
         </span>
       </span>
-      <span className="flex shrink-0 items-center gap-2 text-[12.5px]">
+      <span className="flex shrink-0 items-center gap-2 text-[13px]">
         {checks === null ? null : (
           <StateGlyph icon={checks === "open" ? "circle-check" : checks === "closed" ? "circle-slash" : "circle-dot"} tone={checks} />
         )}

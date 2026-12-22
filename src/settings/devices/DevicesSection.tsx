@@ -1,11 +1,13 @@
+import { LoadingRows } from "@/ui/loading-rows";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
   Copy,
   Globe,
-  Laptop,
   Link2,
+  List,
   Monitor,
+  Network,
   Plus,
   QrCode as QrCodeIcon,
   RefreshCw,
@@ -34,12 +36,14 @@ import { Input } from "@/ui/input";
 import { Label } from "@/ui/label";
 import { Spinner } from "@/ui/spinner";
 
+import { Switch } from "@/ui/switch";
+import { DeviceScopeSelect, SettingRow, SettingsSection, type SettingsEnv } from "../rows";
+import { settingFlag } from "../settings.logic";
+import { writeSetting } from "../writer";
 import { formatPairCode, momentLabel, remainingLabel } from "../settings.logic";
 import { DevicesMap, type SelectedMapTarget } from "./DevicesMap";
 import { QrCode } from "./QrCode";
 import {
-  buildNetworkSnapshot,
-  loadDeviceMapCache,
   saveDeviceMapCache,
   scanNetwork,
   type NetworkScanSnapshot,
@@ -80,14 +84,17 @@ function DetailCard({
   dotClass,
   body,
   actions,
+  row = false,
 }: {
   icon: ReactNode;
   dotClass: string;
   body: ReactNode;
   actions: ReactNode;
+  /** On one line, as the list shows it. */
+  row?: boolean;
 }) {
   return (
-    <div className="flex flex-col gap-3">
+    <div className={cn("flex gap-3", row ? "flex-wrap items-center" : "flex-col")}>
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <div className="relative grid size-8 shrink-0 place-items-center rounded-md bg-background text-foreground">
           {icon}
@@ -118,15 +125,15 @@ function PairingPanel({ pairing }: { pairing: Pairing }) {
         {phoneLink ? (
           <>
             <QrCode value={phoneLink} label="Pairing QR code" className="size-44 rounded-lg" />
-            <span className="flex items-center gap-1 text-[12px] text-muted-foreground">
+            <span className="flex items-center gap-1 text-[12.5px] text-muted-foreground">
               <Smartphone aria-hidden className="size-[13px]" />
               Scan with your phone
               <CopyButton value={phoneLink} label="Copy pairing link" />
             </span>
           </>
         ) : (
-          <div className="flex size-44 items-center rounded-lg bg-inset p-3 text-center text-[12px] text-muted-foreground">
-            Turn on Tailscale HTTPS for this machine to pair a phone by scanning.
+          <div className="flex size-44 items-center rounded-lg bg-inset p-3 text-center text-[12.5px] text-muted-foreground">
+            Remote access needs HTTPS to pair a phone by scanning.
           </div>
         )}
       </div>
@@ -137,7 +144,7 @@ function PairingPanel({ pairing }: { pairing: Pairing }) {
           </span>
           <CopyButton value={pairing.code} label="Copy pairing code" />
         </div>
-        <p className="text-[12.5px] leading-relaxed text-muted-foreground">
+        <p className="text-[13px] leading-relaxed text-muted-foreground">
           <Monitor aria-hidden className="mr-1 inline size-[13px] align-[-2px]" />
           On another desktop, choose <span className="text-foreground">Link a desktop</span>
           {machine ? (
@@ -153,7 +160,14 @@ function PairingPanel({ pairing }: { pairing: Pairing }) {
   );
 }
 
-export function DevicesSection() {
+export function DevicesSection({ envs = [], hostId, onPickHost }: {
+  envs?: SettingsEnv[];
+  hostId?: string | null;
+  onPickHost?: (id: string) => void;
+} = {}) {
+  const settings = useAppStore((state) => hostId && state.environments[hostId] ? state.environments[hostId].settings : state.settings);
+  const remote = settingFlag(settings, "tailscale_serve", true);
+  const [view, setView] = useState<"list" | "map">("list");
   const isDesktop = usePlatform()?.kind === "desktop";
   const queryClient = useQueryClient();
   const environments = useAppStore((s) => s.environments);
@@ -175,14 +189,10 @@ export function DevicesSection() {
         .join("|"),
     [orderedEnvs],
   );
-  const initialCached = useMemo(() => loadDeviceMapCache(), []);
 
   const networkQuery = useQuery<NetworkScanSnapshot>({
     queryKey: ["network-device-map", envSignature],
     queryFn: () => scanNetwork(useAppStore.getState().environments, { forceSync: true }),
-    // The scan syncs every host's peers before it returns, so until then draw the hosts the store already knows.
-    placeholderData: (prev) =>
-      prev ?? initialCached ?? buildNetworkSnapshot(orderedEnvs.map((env) => ({ env, devices: null, peers: env.peers }))),
     staleTime: RESCAN_MS / 2,
     refetchInterval: RESCAN_MS,
     refetchOnWindowFocus: true,
@@ -348,23 +358,29 @@ export function DevicesSection() {
         saveDeviceMapCache(next);
         queryClient.setQueryData(["network-device-map", envSignature], next);
         setSelected(null);
-        toast.success(`Revoked ${client.name}`);
+        if (left.length) toast.warning(`${client.name} is still paired with ${left.map((pair) => pair.hostName).join(", ")}`);
+        else toast.success(`Revoked ${client.name}`);
         rescanNetwork();
       })
       .catch((err: unknown) => toast.error(`Cannot revoke ${client.name}`, { description: messageOf(err) }))
       .finally(() => setBusy(null));
   };
 
-  const selectedHost = selected?.kind === "host" ? snapshot.hosts.find((h) => h.id === selected.hostId) ?? null : null;
-  const selectedClient = selected?.kind === "client" ? snapshot.clients.find((c) => c.key === selected.clientKey) ?? null : null;
   const clientCount = snapshot.clients.length + Number(!isDesktop && !snapshot.clients.some((c) => c.current));
   const desktopCount = snapshot.hosts.length;
   const connectedHostsCount = snapshot.hosts.filter((h) => h.connected && h.status === "open").length;
-  const defaultPairHost = (localEnv?.status === "open" ? localEnv : null) ?? orderedEnvs.find((e) => e.status === "open") ?? null;
+  const defaultPairHost = hostId ? environments[hostId] : localEnv ?? orderedEnvs.find((e) => e.status === "open");
+  const canPair = (id: string) => environments[id]?.status === "open" && settingFlag(environments[id]?.settings ?? null, "tailscale_serve", true);
   const pairingExpired = pairingState !== null && pairingState.pairing.expiresAt <= now;
 
-  const details = selectedHost ? (
+  /** One device with its status and what can be done to it: a row of the list, or the card the map opens. */
+  const cardFor = (target: SelectedMapTarget | null, row: boolean) => {
+    const selectedHost = target?.kind === "host" ? snapshot.hosts.find((h) => h.id === target.hostId) ?? null : null;
+    const selectedClient = target?.kind === "client" ? snapshot.clients.find((c) => c.key === target.clientKey) ?? null : null;
+    const paired = snapshot.clients.filter((c) => c.pairings.some((p) => p.hostId === selectedHost?.id)).length;
+    return selectedHost ? (
     <DetailCard
+      row={row}
       icon={<DeviceIcon name={selectedHost.name} isLocal={selectedHost.isLocal} className="size-[17px]" />}
       dotClass={
         selectedHost.status === "open"
@@ -377,30 +393,28 @@ export function DevicesSection() {
         <>
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="truncate text-[14px] font-medium text-foreground">{selectedHost.name}</span>
-            {selectedHost.isLocal && <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">this computer</Badge>}
-            <span className="text-[12px] text-subtle-foreground">{hostStatusText(selectedHost)}</span>
+            {selectedHost.isLocal && <Badge variant="secondary" className="h-4 px-1.5 text-[12px]">this computer</Badge>}
+            <span className="text-[12.5px] text-subtle-foreground">{hostStatusText(selectedHost)}</span>
           </div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted-foreground">
+          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[13px] text-muted-foreground">
             {selectedHost.address && (
               <>
-                <code className="truncate font-mono text-[12px]">{selectedHost.address}</code>
+                <code className="truncate font-mono text-[12.5px]">{selectedHost.address}</code>
                 <CopyButton value={selectedHost.address} label="Copy address" />
               </>
             )}
-            <span className="text-subtle-foreground">
-              · {snapshot.clients.filter((c) => c.pairings.some((p) => p.hostId === selectedHost.id)).length} paired clients
-            </span>
+            {paired > 0 && <span className="text-subtle-foreground">{paired} paired</span>}
           </div>
         </>
       }
       actions={
         <>
-          {selectedHost.connected && selectedHost.status === "open" ? (
+          {selectedHost.connected && selectedHost.status === "open" ? row && desktopCount === 1 ? null : (
             <Button
               type="button"
               size="sm"
               variant="secondary"
-              disabled={busy === `pair:${selectedHost.id}`}
+              disabled={!canPair(selectedHost.id) || busy === `pair:${selectedHost.id}`}
               onClick={() => {
                 setSelected(null);
                 startPairing(selectedHost.id, selectedHost.name);
@@ -456,6 +470,7 @@ export function DevicesSection() {
     />
   ) : selectedClient ? (
     <DetailCard
+      row={row}
       icon={
         selectedClient.kind === "browser" ? (
           <Globe aria-hidden className="size-[17px]" />
@@ -470,13 +485,13 @@ export function DevicesSection() {
         <>
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="truncate text-[14px] font-medium text-foreground">{selectedClient.name}</span>
-            <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">
+            <Badge variant="secondary" className="h-4 px-1.5 text-[12px]">
               {selectedClient.kind === "browser" ? "web client" : selectedClient.kind === "mobile" ? "mobile" : "client"}
             </Badge>
-            {selectedClient.current && <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">this client</Badge>}
-            <span className="text-[12px] text-subtle-foreground">{selectedClient.online ? "Online" : "Offline"}</span>
+            {selectedClient.current && <Badge variant="secondary" className="h-4 px-1.5 text-[12px]">this client</Badge>}
+            <span className="text-[12.5px] text-subtle-foreground">{selectedClient.online ? "Online" : "Offline"}</span>
           </div>
-          <p className="mt-0.5 text-[12.5px] text-muted-foreground">
+          <p className="mt-0.5 text-[13px] text-muted-foreground">
             Paired on <span className="font-medium text-foreground">{selectedClient.pairings.map((p) => p.hostName).join(", ")}</span> · Paired{" "}
             {momentLabel(selectedClient.pairedAt)}
             {selectedClient.lastSeenAt !== null && ` · last seen ${momentLabel(selectedClient.lastSeenAt)}`}
@@ -497,26 +512,27 @@ export function DevicesSection() {
             Revoke
           </Button>
         ) : (
-          <span className="text-[12px] text-subtle-foreground">Connect to {selectedClient.hostName} to revoke</span>
+          <span className="text-[12.5px] text-subtle-foreground">Connect to {selectedClient.hostName} to revoke</span>
         )
       }
     />
-  ) : selected?.kind === "self" ? (
+  ) : target?.kind === "self" ? (
     <DetailCard
+      row={row}
       icon={<Globe aria-hidden className="size-[17px]" />}
       dotClass="bg-state-open"
       body={
         <>
           <div className="flex items-center gap-1.5">
             <span className="truncate text-[14px] font-medium text-foreground">{selfLabel}</span>
-            <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">this browser</Badge>
+            <Badge variant="secondary" className="h-4 px-1.5 text-[12px]">this browser</Badge>
           </div>
-          <p className="mt-0.5 text-[12.5px] text-muted-foreground">
-            Connected to {connectedHostsCount} {connectedHostsCount === 1 ? "desktop" : "desktops"} in your mesh.
+          <p className="mt-0.5 text-[13px] text-muted-foreground">
+            Connected to {connectedHostsCount} {connectedHostsCount === 1 ? "desktop" : "desktops"}
           </p>
         </>
       }
-      actions={
+      actions={row ? null : (
         <Button
           type="button"
           size="sm"
@@ -530,22 +546,44 @@ export function DevicesSection() {
           <Link2 aria-hidden className="size-[15px]" />
           Link a desktop
         </Button>
-      }
+      )}
     />
   ) : null;
+  };
+
+  const rows: { key: string; target: SelectedMapTarget }[] = [
+    ...snapshot.hosts.map((host) => ({ key: `host:${host.id}`, target: { kind: "host" as const, hostId: host.id } })),
+    ...(isDesktop || snapshot.clients.some((c) => c.current) ? [] : [{ key: "self", target: { kind: "self" as const } }]),
+    ...snapshot.clients.map((client) => ({ key: `client:${client.key}`, target: { kind: "client" as const, clientKey: client.key } })),
+  ];
 
   return (
-    <div className="mx-3.5 mt-1 flex min-h-0 flex-1 flex-col gap-2.5">
+    <div className="mx-4 mt-1 flex min-h-0 md:mx-6 flex-1 flex-col gap-2.5">
+      <SettingRow
+        label="Remote access"
+        description="Let other devices connect over Tailscale. Restart m4code on that computer after changing this setting."
+        onReset={!remote ? () => writeSetting("tailscale_serve", true, hostId) : undefined}
+        control={
+          <>
+            {envs.length > 1 && hostId && onPickHost && (
+              <DeviceScopeSelect envs={envs} hostId={hostId} onPickHost={onPickHost} ariaLabel="Device for remote access" compact className="w-[152px]" />
+            )}
+            <Switch aria-label="Remote access" checked={remote} onCheckedChange={(next) => writeSetting("tailscale_serve", next, hostId)} />
+          </>
+        }
+      />
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted-foreground">
-          <Badge variant="secondary" className="h-5 gap-1 px-2 text-[12px] font-normal">
-            <Laptop aria-hidden className="size-[13px]" />
-            {desktopCount} {desktopCount === 1 ? "desktop" : "desktops"}
-          </Badge>
-          <Badge variant="secondary" className="h-5 gap-1 px-2 text-[12px] font-normal">
-            <Globe aria-hidden className="size-[13px]" />
-            {clientCount} {clientCount === 1 ? "client" : "clients"}
-          </Badge>
+        <div role="group" aria-label="View" className="flex rounded-md bg-inset p-0.5">
+          {([["list", List, "List"], ["map", Network, "Map"]] as const).map(([value, Icon, name]) => (
+            <button key={value} type="button" data-touch="off" aria-pressed={view === value} onClick={() => setView(value)}
+              className={cn(
+                "flex h-7 items-center gap-1.5 rounded-[5px] px-2.5 text-[13px] outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
+                view === value ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
+              )}>
+              <Icon aria-hidden className="size-[14px]" />
+              {name}
+            </button>
+          ))}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -554,7 +592,7 @@ export function DevicesSection() {
               type="button"
               size="sm"
               variant="secondary"
-              disabled={busy === `pair:${defaultPairHost.id}`}
+              disabled={!canPair(defaultPairHost.id) || busy === `pair:${defaultPairHost.id}`}
               onClick={() => startPairing(defaultPairHost.id, defaultPairHost.name)}
               className="h-7 gap-1.5 px-2.5 text-xs"
             >
@@ -596,13 +634,13 @@ export function DevicesSection() {
                 autoFocus
                 spellCheck={false}
               />
-              <p className="min-h-4 truncate text-[12px] text-subtle-foreground">
+              <p className="min-h-4 truncate text-[12.5px] text-subtle-foreground">
                 {normalizedRemote ? (
                   <>Connects to <span className="font-mono">{machineLabel(normalizedRemote.displayHost)}</span></>
                 ) : remoteHost.trim() ? (
-                  tailnet ? "Use the name Tailscale shows for that machine." : "Use its full .ts.net name or its 100.x Tailscale address."
+                  tailnet ? "Use the computer’s name." : "Use its full .ts.net name or its 100.x address."
                 ) : (
-                  "The name it has in Tailscale."
+                  "Enter the computer’s name."
                 )}
               </p>
             </div>
@@ -665,18 +703,35 @@ export function DevicesSection() {
         </DialogContent>
       </Dialog>
 
-      <DevicesMap
-        snapshot={snapshot}
-        isDesktop={isDesktop}
-        selfLabel={selfLabel}
-        selected={selected}
-        onSelect={setSelected}
-        details={details}
-      />
-
-      <p className="px-0.5 text-[12.5px] text-subtle-foreground">
-        Click a device on the map to see its details, pair, connect or revoke access.
-      </p>
+      {networkQuery.isPending ? (
+        <LoadingRows label="Checking devices…" rows={5} />
+      ) : networkQuery.isError && !networkQuery.data ? (
+        <Button type="button" variant="secondary" onClick={rescanNetwork}>Retry device scan</Button>
+      ) : view === "map" ? (
+        <>
+          <DevicesMap
+            snapshot={snapshot}
+            isDesktop={isDesktop}
+            selfLabel={selfLabel}
+            selected={selected}
+            onSelect={setSelected}
+            details={cardFor(selected, false)}
+          />
+          <p className="text-[13px] text-subtle-foreground">
+            Click a device to see its details, pair, connect or revoke access.
+          </p>
+        </>
+      ) : (
+        <div className="-mx-4 md:-mx-6">
+          <SettingsSection title="Computers" footnote="Each one runs its own agents and sessions.">
+            {rows.filter((row) => row.target.kind === "host").map((row) => <div key={row.key} className="px-4 py-3">{cardFor(row.target, true)}</div>)}
+          </SettingsSection>
+          <SettingsSection title="Phones and browsers" footnote="Paired with a code. Revoking one signs it out at once.">
+            {rows.filter((row) => row.target.kind !== "host").map((row) => <div key={row.key} className="px-4 py-3">{cardFor(row.target, true)}</div>)}
+            {clientCount === 0 && <p className="px-4 py-3 text-[13px] text-muted-foreground">None yet. Pair a phone to follow your sessions away from the desk.</p>}
+          </SettingsSection>
+        </div>
+      )}
     </div>
   );
 }

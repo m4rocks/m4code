@@ -352,6 +352,13 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             handoff(host, &id, harness, model, effort).await?;
             ok()
         }
+        "threads.resumeAtReset" => {
+            #[derive(Deserialize)]
+            struct P { id: String, on: bool }
+            let P { id, on } = parse(params)?;
+            super::workers::jobs::resume_at_reset(host, &id, on)?;
+            ok()
+        }
         "threads.triage" => {
             #[derive(Deserialize)]
             struct P { id: String, action: String, until: Option<i64>, position: Option<i64> }
@@ -1186,7 +1193,7 @@ mod tests {
         for method in ["harness.config", "harness.models", "platform.editors", "github.items", "git.status", "skills.list"] {
             assert_eq!(scope(method), "read", "{method} only reads");
         }
-        for method in ["git.pull", "git.commit", "skills.toggle"] {
+        for method in ["git.pull", "git.commit", "git.putFile", "skills.toggle"] {
             assert_ne!(scope(method), "read", "{method} changes something");
         }
         // A write-scope device may write files; it must not be able to make the host run one of them.

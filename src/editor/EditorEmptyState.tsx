@@ -9,8 +9,8 @@ export function EditorEmptyState() {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
       <FileText aria-hidden className="size-5 text-subtle-foreground" />
-      <p className="text-xs text-subtle-foreground">Open a file with {formatShortcut("mod+p")}</p>
-      <Button variant="ghost" size="xs" onClick={() => runCommand("editor.quickOpen")}>
+      <p className="text-xs text-subtle-foreground">Pick a file from the tree, or press {formatShortcut("mod+p")} to find one</p>
+      <Button variant="secondary" size="sm" onClick={() => runCommand("editor.quickOpen")}>
         Open a file
       </Button>
     </div>

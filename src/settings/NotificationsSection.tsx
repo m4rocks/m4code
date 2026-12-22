@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { cn } from "@/lib/utils";
 import { messageOf } from "@/lib/errors";
 import { isInstalledApp, isIos } from "@/lib/pwa";
 import { usePlatform } from "@/platform/usePlatform";
@@ -27,7 +28,7 @@ function pushDescription(state: PushState): string {
 }
 
 /** Whether this browser hears the notices below, asked for in answer to the tap iOS requires. */
-function ThisDeviceRow() {
+function ThisDeviceRow({ onChange }: { onChange: () => void }) {
   const [state, setState] = useState(pushState);
   const [busy, setBusy] = useState(false);
 
@@ -41,6 +42,7 @@ function ThisDeviceRow() {
       });
     } finally {
       setState(pushState());
+      onChange();
       setBusy(false);
     }
   };
@@ -72,6 +74,9 @@ export function NotificationsSection() {
   const platform = usePlatform();
   const showLocalPush = platform !== null && platform.kind !== "desktop";
   const multiDevice = envCount > 1;
+  // Heard nowhere here until this browser is allowed to: the switches under it say so rather than look in force.
+  const [heard, setHeard] = useState(() => pushState() === "on");
+  const silent = showLocalPush && !heard;
 
   const rows = [
     {
@@ -110,11 +115,12 @@ export function NotificationsSection() {
             />
           }
         >
-          <ThisDeviceRow />
+          <ThisDeviceRow onChange={() => setHeard(pushState() === "on")} />
         </SettingsSection>
       ) : null}
       <SettingsSection
-        title="Notices"
+        title="What to hear about"
+        footnote={silent ? "Notifications are off on this device. These still apply to your others." : showLocalPush ? "These apply to every device that has notifications on." : undefined}
         action={
           showLocalPush && multiDevice ? (
             <ScopeBadge
@@ -126,6 +132,7 @@ export function NotificationsSection() {
           ) : undefined
         }
       >
+        <div className={cn(silent && "opacity-60")}>
         {rows.map((row) => {
           const checked = settingFlag(settings, row.key, true);
           return (
@@ -144,6 +151,7 @@ export function NotificationsSection() {
             />
           );
         })}
+        </div>
       </SettingsSection>
     </div>
   );

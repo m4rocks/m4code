@@ -1,5 +1,6 @@
+import { LoadingRows } from "@/ui/loading-rows";
 import { ArrowLeft, Check, ChevronDown, Download, LogIn, LogOut, RefreshCw, X } from "lucide-react";
-import { keepPreviousData, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -61,6 +62,7 @@ function RowAction({
   action,
   label,
   aria,
+  title,
   icon: Icon,
   onAction,
   disabled,
@@ -68,12 +70,14 @@ function RowAction({
   action: HarnessTerminalAction;
   label: string;
   aria: string;
+  /** The command it runs, on hover. */
+  title?: string;
   icon: typeof Download;
   onAction: (action: HarnessTerminalAction) => void;
   disabled?: boolean;
 }) {
   return (
-    <Button variant="outline" size="xs" aria-label={aria} disabled={disabled} onClick={() => onAction(action)} className="gap-1">
+    <Button variant="outline" size="xs" aria-label={aria} title={title} disabled={disabled} onClick={() => onAction(action)} className="gap-1">
       <Icon aria-hidden className="size-3" />
       {label}
     </Button>
@@ -112,10 +116,7 @@ function HarnessRow({
           error ? (
             <span className="text-warning">Couldn't read settings: {messageOf(error)}</span>
           ) : (
-            <span className="inline-flex items-center gap-1.5">
-              <Spinner className="size-[13px]" />
-              Loading…
-            </span>
+            <LoadingRows label={`Loading ${name}…`} rows={1} />
           )
         }
         control={
@@ -129,9 +130,17 @@ function HarnessRow({
       />
     );
   }
+  if (!config.enabled) {
+    return (
+      <SettingRow
+        label={<HarnessName harness={harness} name={name} enabled={false} />}
+        control={<Switch aria-label={`Enable ${name}`} checked={false} onCheckedChange={onToggle} />}
+      />
+    );
+  }
   const status = statusLine(config);
   const names = pickedNames(config);
-  const showPicked = config.enabled && config.delegation.on && names.length > 0;
+  const showPicked = config.delegation.on && names.length > 0;
   // Older paired hosts may not include `setup` on `HarnessConfig`.
   const setup = config.setup as HarnessConfig["setup"] | undefined;
   const accountSummary =
@@ -166,9 +175,6 @@ function HarnessRow({
           {setup?.installed !== false && version.status !== null ? (
             <span className="block truncate tabular-nums text-subtle-foreground">{version.status}</span>
           ) : null}
-          {version.update?.command ? (
-            <code className="block text-xs break-all text-muted-foreground">{version.update.command}</code>
-          ) : null}
         </>
       }
       control={
@@ -178,15 +184,15 @@ function HarnessRow({
           ) : setup?.installed && setup.authenticated === false ? (
             <RowAction action={{ harness, name, kind: "signIn" }} label="Sign in" aria={`Sign in to ${name}`} icon={LogIn} onAction={onAction} />
           ) : version.update?.command ? (
-            <RowAction action={{ harness, name, kind: "update" }} label="Update" aria={`Update ${name}`} icon={Download} onAction={onAction} disabled={version.checking} />
+            <RowAction action={{ harness, name, kind: "update" }} label="Update" aria={`Update ${name}`} title={`Runs ${version.update.command}`} icon={Download} onAction={onAction} disabled={version.checking} />
           ) : null}
           <Button variant="outline" size="xs" aria-label={`Configure ${name}`} onClick={onOpen}>
             Configure
           </Button>
           <Switch
-            aria-label={`${config.enabled ? "Disable" : "Enable"} ${name}`}
+            aria-label={`Disable ${name}`}
             checked={config.enabled}
-            disabled={config.enabled && !canDisable}
+            disabled={!canDisable}
             onCheckedChange={onToggle}
           />
         </>
@@ -284,7 +290,7 @@ function FeatureRow({ feature }: { feature: HarnessConfig["features"][number] })
           </>
         ) : undefined
       }
-      control={<span className="text-[12.5px] text-subtle-foreground">{feature.status}</span>}
+      control={<span className="text-[13px] text-subtle-foreground">{feature.status}</span>}
     />
   );
 }
@@ -357,9 +363,9 @@ function HarnessDetail({
           <Button
             variant="ghost"
             size="xs"
-            aria-label="Back to Harnesses"
+            aria-label="Back to Agents"
             onClick={onBack}
-            className="gap-1 px-2 text-[12.5px] font-medium text-subtle-foreground"
+            className="gap-1 px-2 text-[13px] font-medium text-subtle-foreground"
           >
             <ArrowLeft aria-hidden />
             Harnesses
@@ -376,14 +382,14 @@ function HarnessDetail({
       <SettingsSection title="Connection">
         <SettingRow
           label={`Enable ${name}`}
-          description="Make this harness available for new sessions."
+          description="Offer it for new sessions."
           control={
             <Switch
               aria-label={`Enable ${name}`}
               checked={config.enabled}
               disabled={config.enabled && enabled.length === 1}
               onCheckedChange={() =>
-                write("enabled_harnesses", toggledHarnesses(enabled, harness), "That harness was not changed")
+                write("enabled_harnesses", toggledHarnesses(enabled, harness), "That agent was not changed")
               }
             />
           }
@@ -406,7 +412,7 @@ function HarnessDetail({
                 <>
                   <span className="block">Not installed globally on this machine.</span>
                   {setup.installCommand !== null ? (
-                    <span className="block truncate font-mono text-[11.5px]">{setup.installCommand}</span>
+                    <span className="block truncate font-mono text-[12px]">{setup.installCommand}</span>
                   ) : null}
                 </>
               )
@@ -520,11 +526,11 @@ function HarnessDetail({
 
       <SettingsSection title="Delegation">
         <SettingRow
-          label="Allow cross-harness subagents"
+          label="Start other agents"
           description={delegation.detail}
           control={
             <Switch
-              aria-label="Allow cross-harness subagents"
+              aria-label="Start other agents"
               checked={delegation.on}
               disabled={delegation.disabled}
               onCheckedChange={() => write(delegationPath(harness), !delegation.on)}
@@ -608,8 +614,8 @@ function HarnessDetail({
       )}
 
       <SettingsSection
-        title="Adapter features"
-        footnote="Reported by the adapter. Availability can also depend on session commands, authentication and your settings."
+        title="What it supports"
+        footnote="Some of these also depend on your account and settings."
       >
         {config.features.map((feature) => (
           <FeatureRow key={feature.label} feature={feature} />
@@ -666,7 +672,6 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
         queryFn: () => readHarness(harness, hostId),
         enabled: targetReady,
         gcTime: Infinity,
-        placeholderData: keepPreviousData,
       };
     }),
   });
@@ -706,7 +711,7 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
     void req
       .then(reload)
       .catch((error: unknown) => {
-        toast.error("That harness was not changed", { description: String(error) });
+        toast.error("That agent was not changed", { description: String(error) });
       });
   };
 
@@ -727,8 +732,8 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
       ) : (
         <div>
           <SettingsSection
-            title="Connected harnesses"
-            footnote="Install or update a coding agent globally, sign in or switch accounts, and configure its models. For custom paths or other package managers, update with the original installer."
+            title="Your agents"
+            footnote="Installed another way? Update it with the same installer."
             action={target !== null && targetOpen ? <CheckUpdatesButton hostId={target} /> : undefined}
           >
             {known.map((harness) => (
@@ -747,11 +752,11 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
             ))}
           </SettingsSection>
           {!targetReady ? (
-            <p className="mt-1.5 px-6 text-[12.5px] text-warning">
+            <p className="mt-1.5 px-6 text-[13px] text-warning">
               {env?.name ?? "This device"} is currently {env?.status === "offline" ? "offline" : "connecting"}. Connect to it to configure its harnesses.
             </p>
           ) : failure === null ? null : (
-            <p className="mt-1.5 px-6 text-[12.5px] text-warning">Couldn't read the harness settings: {String(failure)}</p>
+            <p className="mt-1.5 px-6 text-[13px] text-warning">Couldn't read the harness settings: {String(failure)}</p>
           )}
         </div>
       )}

@@ -1,14 +1,20 @@
-import { Check } from "lucide-react";
+import { Check, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { useGitStatus } from "@/context/useGitStatus";
+import { lastPathSegment } from "@/lib/path";
 import { cn } from "@/lib/utils";
 import type { ElicitationField } from "@/protocol/ElicitationField";
 import type { PendingRequest } from "@/protocol/PendingRequest";
+import { hostForThread } from "@/runtime/api";
+import { useAppStore } from "@/runtime/store";
+import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
 import { ScrollArea } from "@/ui/scroll-area";
 import { Switch } from "@/ui/switch";
 import { Textarea } from "@/ui/textarea";
 
+import { commandEffects } from "./command.logic";
 import { respondApproval, respondQuestion } from "../actions";
 import { collectAnswers, type Answer } from "./question.logic";
 import { Kbd } from "@/ui/kbd";
@@ -40,9 +46,13 @@ function chosenCount(fields: ElicitationField[], answers: Record<string, Answer>
   }, 0);
 }
 
-function Hints({ children }: { children: React.ReactNode }) {
+/** A keycap shows where its key works: in a pane's card only while that card has the focus. */
+const KEYCAP = "in-data-[pending-request=pane]:not-group-focus-within/card:hidden";
+
+/** The card's keys. One in a pane takes them only while focused, so only then does it show them. */
+function Hints({ embedded, children }: { embedded: boolean; children: React.ReactNode }) {
   return (
-    <div className="hidden flex-wrap items-center gap-[6px] text-[12.5px] md:flex text-subtle-foreground">
+    <div className={cn("hidden flex-wrap items-center gap-[6px] text-[13px] text-subtle-foreground", embedded ? "md:group-focus-within/card:flex" : "md:flex")}>
       {children}
     </div>
   );
@@ -77,13 +87,13 @@ function OptionRow({
       )}
     >
       {/* The keycap, the title's first line and the indicator share one 20px line, so they centre on each other. */}
-      <Kbd className={cn("shrink-0", checked && "bg-primary text-primary-foreground")}>
+      <Kbd className={cn("shrink-0", KEYCAP, checked && "bg-primary text-primary-foreground")}>
         {String(index + 1)}
       </Kbd>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="text-[13.5px] leading-5 font-medium text-foreground">{title}</span>
         {description ? (
-          <span className="text-[12.5px] text-muted-foreground">{description}</span>
+          <span className="text-[13px] text-muted-foreground">{description}</span>
         ) : null}
       </span>
       {/* A square that fills for a multi-select; a single choice shows only its check. */}
@@ -102,6 +112,53 @@ function OptionRow({
   );
 }
 
+/** Where a command would run and what it would reach, so an approval is judged on more than its text. */
+function CommandContext({ threadId, command }: { threadId: string; command: string }) {
+  const cwd = useAppStore((state) => state.threads[threadId]?.cwd ?? null);
+  const branch = useGitStatus(cwd, null, hostForThread(threadId)).status?.branch ?? null;
+  const effects = commandEffects(command);
+  if (cwd === null && effects.length === 0) return null;
+  return (
+    <div className="mx-3 mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
+      {effects.map((effect) => (
+        <span key={effect} className="flex items-center gap-1.5 font-medium text-warning">
+          <TriangleAlert aria-hidden className="size-[13px]" />
+          {effect}
+        </span>
+      ))}
+      {cwd === null ? null : <span title={cwd}>Runs in {lastPathSegment(cwd)}{branch === null ? "" : ` on ${branch}`}</span>}
+    </div>
+  );
+}
+
+/** One answer to an approval, with the digit that gives it. A long rule wraps rather than being cut. */
+function ApprovalButton({ index, name, title, tone, onChoose }: {
+  index: number;
+  name: string;
+  /** All of it, when the button says it short. */
+  title?: string;
+  tone: "primary" | "allow" | "reject";
+  onChoose: () => void;
+}) {
+  return (
+    <Button
+      type="button"
+      size="sm"
+      data-option={index}
+      title={title}
+      variant={tone === "primary" ? "default" : tone === "allow" ? "secondary" : "ghost"}
+      onClick={onChoose}
+      className={cn(
+        "h-auto min-h-8 max-w-full py-1.5 text-left text-[13.5px] whitespace-normal max-sm:w-full max-sm:justify-start",
+        tone === "reject" && "text-destructive hover:text-destructive",
+      )}
+    >
+      {name}
+      <Kbd className={cn("shrink-0", KEYCAP, tone === "primary" && "bg-primary-foreground/15 text-primary-foreground")}>{String(index + 1)}</Kbd>
+    </Button>
+  );
+}
+
 function SubmitButton({
   count,
   disabled,
@@ -116,7 +173,7 @@ function SubmitButton({
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="flex h-[26px] shrink-0 items-center gap-[6px] rounded-[6px] bg-primary px-[10px] text-[13px] font-medium text-primary-foreground outline-none hover:bg-primary-hover disabled:pointer-events-none disabled:opacity-50"
+      className="flex h-[26px] shrink-0 items-center gap-[6px] rounded-[6px] bg-primary px-[10px] text-[13px] font-medium text-primary-foreground outline-none hover:bg-primary-hover disabled:pointer-events-none disabled:bg-secondary disabled:text-subtle-foreground"
     >
       <Check className="size-[13px]" aria-hidden />
       {count === 0 ? "Submit" : `Submit (${count})`}
@@ -171,10 +228,13 @@ export function PendingRequestCard({
   threadId,
   requests,
   embedded = false,
+  answeredBelow = false,
 }: {
   threadId: string;
   requests: PendingRequest[];
   embedded?: boolean;
+  /** The message box under the card takes an answer of the user's own, so the card needs no field for one. */
+  answeredBelow?: boolean;
 }) {
   const request = requests[0];
   // Answers belong to one request: when the agent moves on to the next one, the card starts empty again.
@@ -184,6 +244,8 @@ export function PendingRequestCard({
   });
   if (draft.id !== (request?.id ?? null)) setDraft({ id: request?.id ?? null, answers: {} });
   const answers = draft.answers;
+  // A lasting grant is asked for twice: the first press spells out what it covers.
+  const [granting, setGranting] = useState<{ request: string; option: string } | null>(null);
   const setAnswers = (update: (current: Record<string, Answer>) => Record<string, Answer>) =>
     setDraft((current) => ({ id: current.id, answers: update(current.answers) }));
 
@@ -196,6 +258,11 @@ export function PendingRequestCard({
           kind: option.kind,
         }))
       : [];
+  const lasting = granting !== null && granting.request === request?.id ? choices.find((choice) => choice.id === granting.option) : undefined;
+  const answerApproval = (option: { id: string; kind: string }) => {
+    if (option.kind === "allow_always") setGranting({ request: request.id, option: option.id });
+    else void respondApproval(threadId, request.id, option.id);
+  };
   const fields = request.kind === "question" ? request.fields : [];
   const choiceFields = fields.filter(isChoice);
   const plainFields = fields.filter((field) => !isChoice(field));
@@ -211,6 +278,10 @@ export function PendingRequestCard({
   ];
 
   const decline = () => {
+    if (lasting !== undefined) {
+      setGranting(null);
+      return;
+    }
     if (request.kind === "permission") void respondApproval(threadId, request.id, null);
     else void respondQuestion(threadId, request.id, null);
   };
@@ -250,6 +321,9 @@ export function PendingRequestCard({
     decline,
     submit,
     choose,
+    choices,
+    lasting,
+    answerApproval,
   });
   useEffect(() => {
     latestKeyRef.current = {
@@ -261,6 +335,9 @@ export function PendingRequestCard({
       decline,
       submit,
       choose,
+      choices,
+      lasting,
+      answerApproval,
     };
   });
 
@@ -294,7 +371,8 @@ export function PendingRequestCard({
         if (!picked) return;
         event.preventDefault();
         if (picked.field === null) {
-          void respondApproval(current.threadId, current.request.id, picked.value);
+          const option = current.choices.find((choice) => choice.id === picked.value);
+          if (option && current.lasting === undefined) current.answerApproval(option);
           return;
         }
         const field = current.choiceFields.find((entry) => entry.field === picked.field);
@@ -318,6 +396,10 @@ export function PendingRequestCard({
   if (!request) return null;
 
   const selected = chosenCount(choiceFields, response);
+  const digits = numbered.length === 1 ? "1" : `1–${Math.min(9, numbered.length)}`;
+  // A command is read as code, under what the agent says it is for, or a plain question when the title only repeats it.
+  const command =
+    request.kind === "permission" && request.tool?.kind === "execute" ? (request.tool.details?.command ?? null) : null;
 
   // A one-question form often names its field with the question itself (m4code's own ask tools always do); the card's
   // title already says it.
@@ -326,34 +408,50 @@ export function PendingRequestCard({
   return (
     // The title and the actions stay put; only the options scroll, on the app's own scrollbar. A long title scrolls
     // within its own third of the card, so it can never squeeze the options out.
-    <div data-pending-request={embedded ? "pane" : "chat"} ref={cardRef} className="flex max-h-[45dvh] flex-col rounded-t-[14px] border-b border-panel-border break-words">
+    <div data-pending-request={embedded ? "pane" : "chat"} ref={cardRef} className="group/card flex max-h-[45dvh] flex-col rounded-t-[14px] border-b border-panel-border break-words">
       <ScrollArea className="max-h-[15dvh] shrink-0" viewportClassName="overscroll-contain">
         <div className="flex items-baseline gap-[8px] px-3 pt-3 pb-2">
-          <p className="min-w-0 flex-1 text-[14px] font-semibold text-foreground">{request.title}</p>
+          <p className="min-w-0 flex-1 text-[14px] font-semibold text-foreground">
+            {request.title === command ? "Run this command?" : request.title}
+          </p>
           {requests.length > 1 ? (
-            <p className="shrink-0 text-[12.5px] text-muted-foreground">
+            <p className="shrink-0 text-[13px] text-muted-foreground">
               {`${requests.length - 1} more ${requests.length === 2 ? "request" : "requests"}`}
             </p>
           ) : null}
         </div>
+        {command === null ? null : (
+          <pre className="mx-3 mb-3 rounded-[8px] bg-inset px-[10px] py-[8px] font-mono text-[13px] leading-5 whitespace-pre-wrap text-foreground select-text">
+            {command}
+          </pre>
+        )}
+        {command === null ? null : <CommandContext threadId={threadId} command={command} />}
       </ScrollArea>
 
       <ScrollArea className="flex min-h-0 flex-1 flex-col" viewportClassName="overscroll-contain">
         <div className="space-y-3 px-3 pb-3">
-          {choices.length > 0 ? (
-            <div className="min-w-0">
-              <div className="flex flex-col gap-[6px]">
-                {choices.map((choice, index) => (
-                  <OptionRow
-                    key={choice.id}
-                    index={index}
-                    title={choice.name}
-                    checked={false}
-                    multi={false}
-                    onChoose={() => void respondApproval(threadId, request.id, choice.id)}
-                  />
-                ))}
-              </div>
+          {lasting !== undefined ? (
+            <div role="group" aria-label="Confirm a lasting permission" className="flex flex-wrap items-center gap-2 rounded-[8px] bg-inset px-3 py-2.5">
+              <p className="min-w-[16rem] flex-1 text-[13.5px] leading-5 text-foreground">
+                {lasting.name.replace(/[.?]$/, "")}?
+                <span className="block text-[13px] text-muted-foreground">The agent will not ask again for these.</span>
+              </p>
+              <Button type="button" size="sm" variant="ghost" onClick={() => setGranting(null)}>Back</Button>
+              <Button type="button" size="sm" autoFocus onClick={() => void respondApproval(threadId, request.id, lasting.id)}>Always allow</Button>
+            </div>
+          ) : choices.length > 0 ? (
+            // Side by side; the refusal keeps its own colour, so the three do not read as one list of equals.
+            <div className="flex flex-wrap gap-2 max-sm:flex-col">
+              {choices.map((choice, index) => (
+                <ApprovalButton
+                  key={choice.id}
+                  index={index}
+                  name={choice.kind === "allow_always" ? "Always allow…" : choice.name}
+                  title={choice.kind === "allow_always" ? choice.name : undefined}
+                  tone={isReject(choice.kind) ? "reject" : index === 0 ? "primary" : "allow"}
+                  onChoose={() => answerApproval(choice)}
+                />
+              ))}
             </div>
           ) : null}
 
@@ -368,7 +466,7 @@ export function PendingRequestCard({
                   return (
                     <div key={field.field} className="flex flex-col gap-[6px]">
                       {repeatsTitle(field.title) ? null : (
-                        <span className="text-[12.5px] font-medium text-muted-foreground">{field.title}</span>
+                        <span className="text-[13px] font-medium text-muted-foreground">{field.title}</span>
                       )}
                       {field.options.map((option, index) => (
                         <OptionRow
@@ -385,7 +483,7 @@ export function PendingRequestCard({
                           onChoose={() => choose(field, option.value)}
                         />
                       ))}
-                      {note === undefined ? null : (
+                      {note === undefined || answeredBelow ? null : (
                         <Input
                           value={typeof custom === "string" ? custom : ""}
                           onChange={(event) => {
@@ -419,7 +517,7 @@ export function PendingRequestCard({
               {plainFields.map((field) => (
                 <div key={field.field} className="flex flex-col gap-[4px]">
                   {repeatsTitle(field.title) ? null : (
-                    <span className="text-[12.5px] font-medium text-muted-foreground">{field.title}</span>
+                    <span className="text-[13px] font-medium text-muted-foreground">{field.title}</span>
                   )}
                   <FieldControl
                     field={field}
@@ -435,8 +533,8 @@ export function PendingRequestCard({
 
       {request.kind === "question" ? (
         <div className="flex items-center justify-between gap-[8px] border-t border-panel-border px-3 py-2">
-          <Hints>
-            {choiceFields.length > 0 && <><Kbd>1–9</Kbd> to choose</>}
+          <Hints embedded={embedded}>
+            {choiceFields.length > 0 && <><Kbd>{digits}</Kbd> to choose</>}
             <Kbd>Enter</Kbd> to submit
             <Kbd>Esc</Kbd> to decline
           </Hints>
@@ -454,11 +552,11 @@ export function PendingRequestCard({
       ) : (
         // Only the digits and Esc act on an approval; a row is a button, so Tab and Enter work as they would anywhere.
         <div className="flex items-center justify-between px-3 pb-3">
-          <Hints>
-            {embedded && "Focused: "}<Kbd>1–9</Kbd> to choose
-            <Kbd>Esc</Kbd> to decline
+          <Hints embedded={embedded}>
+            <Kbd>{digits}</Kbd> to choose
+            <Kbd>Esc</Kbd> {lasting === undefined ? "to decline" : "to go back"}
           </Hints>
-          {embedded && <button type="button" className="text-[13px] text-muted-foreground hover:text-foreground" onClick={decline}>Decline</button>}
+          {embedded && !choices.some((choice) => isReject(choice.kind)) && <button type="button" className="text-[13px] text-muted-foreground hover:text-foreground" onClick={decline}>Decline</button>}
         </div>
       )}
     </div>

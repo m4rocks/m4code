@@ -82,7 +82,7 @@ function UpdateButton({
 }) {
   const updating = names.some((n) => busyKeys.has(`update:${n}`));
   return (
-    <Button type="button" variant="outline" size="sm" disabled={anyBusy} onClick={() => onUpdate(names)} className="h-6 gap-1.5 px-2 text-[12.5px]">
+    <Button type="button" variant="outline" size="sm" disabled={anyBusy} onClick={() => onUpdate(names)} className="h-6 gap-1.5 px-2 text-[13px]">
       {updating ? (
         <>
           <Spinner className="size-[13px]" />
@@ -117,7 +117,7 @@ function ExpandableSkillRow({
         label={
           <span className="inline-flex flex-wrap items-center gap-x-1.5">
             <span className="wrap-anywhere">{name}</span>
-            {meta && <span className="text-[12px] text-subtle-foreground">· {meta}</span>}
+            {meta && <span className="text-[12.5px] text-subtle-foreground">· {meta}</span>}
           </span>
         }
         control={control}
@@ -142,7 +142,7 @@ function ExpandableSkillRow({
                 className={cn("size-3.5 shrink-0 text-subtle-foreground transition-transform", open && "rotate-180")}
               />
               <span className="wrap-anywhere">{name}</span>
-              {meta && <span className="text-[12px] text-subtle-foreground">· {meta}</span>}
+              {meta && <span className="text-[12.5px] text-subtle-foreground">· {meta}</span>}
             </button>
           </CollapsibleTrigger>
         }
@@ -151,7 +151,7 @@ function ExpandableSkillRow({
       <CollapsibleContent className="overflow-hidden duration-200 data-open:animate-accordion-down data-closed:animate-accordion-up">
         <div className="pr-4 pb-3.5 pl-9 md:pb-3">
           {description && (
-            <p className="text-[12.5px] leading-relaxed wrap-anywhere text-subtle-foreground">{description}</p>
+            <p className="text-[13px] leading-relaxed wrap-anywhere text-subtle-foreground">{description}</p>
           )}
           {actions && (
             <div className={cn("flex flex-wrap items-center gap-2", description && "mt-2.5")}>{actions}</div>
@@ -209,7 +209,7 @@ function SkillRow({
             size="sm"
             disabled={anyBusy}
             onClick={() => onUninstall(skill.name)}
-            className="h-6 px-2 text-[12.5px] text-muted-foreground hover:text-destructive"
+            className="h-6 px-2 text-[13px] text-muted-foreground hover:text-destructive"
           >
             {busyKeys.has(`remove:${skill.name}`) ? (
               <>
@@ -391,12 +391,12 @@ export function SkillsSection() {
             </button>
           ))}
         </div>
-        <span className="text-[12.5px] text-subtle-foreground">Syncs to all harnesses</span>
+        <span className="text-[13px] text-subtle-foreground">Shared with every agent</span>
       </div>
 
       <SettingsSection title="Scope">
         <SettingRow
-          label={tab === "installed" ? "Manage enablement for" : "Enable newly installed skills for"}
+          label={tab === "installed" ? "Turn skills on or off for" : "Turn new skills on for"}
           control={
             <SettingSelect
               label="Skill scope"
@@ -559,7 +559,7 @@ export function SkillsSection() {
                     size="sm"
                     disabled={anyBusy}
                     onClick={() => handleInstallRepo(repo)}
-                    className="h-6 gap-1.5 px-2 text-[12.5px]"
+                    className="h-6 gap-1.5 px-2 text-[13px]"
                   >
                     {busyKeys.has(`repo:${repo}`) ? (
                       <>
@@ -599,7 +599,7 @@ export function SkillsSection() {
                           size="sm"
                           disabled={!actionable || anyBusy}
                           onClick={actionable ? () => handleInstall(entry) : undefined}
-                          className={cn("h-6 px-2 text-[12.5px]", busy && "gap-1.5")}
+                          className={cn("h-6 px-2 text-[13px]", busy && "gap-1.5")}
                         >
                           {busy ? (
                             <>

@@ -189,7 +189,7 @@ describe("SetupWizard", () => {
     fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
 
     // Step 4: Tailscale
-    expect(screen.getByText("Remote access via Tailscale")).toBeTruthy();
+    expect(screen.getByText("Remote access")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Enable HTTPS/i }));
     await waitFor(() => expect(enableSpy).toHaveBeenCalled());
     await waitFor(() => expect(screen.getByText("https://studio-mac.tail1234.ts.net:8734")).toBeTruthy());

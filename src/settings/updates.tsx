@@ -36,10 +36,14 @@ export function useUpdateReport(hostId: string | null | undefined): Report | und
   return useReports((s) => (hostId ? s[hostId] : undefined));
 }
 
-export function upgradeAvailable({ current, latest }: Versions) {
+/** Whether `next` is a later release than `version`; a prerelease on either side is not compared. */
+function newerVersion(version: string, next: string) {
   const stable = /^\d+\.\d+\.\d+$/;
-  return current !== null && latest !== null && stable.test(current) && stable.test(latest)
-    && latest.localeCompare(current, "en", { numeric: true }) > 0;
+  return stable.test(version) && stable.test(next) && next.localeCompare(version, "en", { numeric: true }) > 0;
+}
+
+export function upgradeAvailable({ current, latest }: Versions) {
+  return current !== null && latest !== null && newerVersion(current, latest);
 }
 
 /** An upgrade m4code can act on: a newer version and a command that installs it. */
@@ -89,7 +93,8 @@ export function agentUpdate(report: Report | undefined, harness: Harness) {
   const status = typeof info === "string" ? info : info === null ? null
     : !info ? report?.checking ? "Checking for updates..." : null
     : !info.current || !info.latest ? `${info.current ?? "Unknown version"} · update check failed`
-    : info.current === info.latest ? `${info.current} · up to date`
+    // Neither is newer: the same, or a build ahead of the published one.
+    : info.current === info.latest || newerVersion(info.latest, info.current) ? `${info.current} · up to date`
     : `${info.current} · latest ${info.latest}${info.selfUpdates ? " · updates automatically in the background" : ""}`;
   return { status, update: versions && upgradeAvailable(versions) ? versions : null, checking: report?.checking === true };
 }

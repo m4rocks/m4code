@@ -12,7 +12,7 @@ registerCommands([
   {
     id: "chat.find",
     title: "Find in session",
-    group: "Session",
+    group: "Sessions",
     shortcut: APP_SHORTCUTS.find,
     when: () => useSelection.getState().threadId !== null,
     run: () => useFind.getState().openFind(),

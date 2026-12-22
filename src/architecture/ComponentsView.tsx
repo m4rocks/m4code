@@ -33,6 +33,7 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
   const queryClient = useQueryClient();
   const model = useModelSetting("architecture_model", null);
   // Ids, not indices: a rescan renumbers components but keeps their ids.
+  const [find, setFind] = useState("");
   const [scopeId, setScopeId] = useState<string | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [inspected, setInspected] = useState<string | null>(null);
@@ -67,6 +68,12 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
   const all = index.chains;
   const counts = useMemo(() => fileCounts(map, index), [map, index]);
   const view = useMemo(() => level(map, scope, index), [map, scope, index]);
+  // Files no part claims are not a part: they are named under the map rather than drawn in it.
+  const loose = view.nodes.find((node) => node.key === UNASSIGNED && !node.ghost);
+  const drawn = useMemo(() => loose === undefined || view.nodes.length === 1 ? view : {
+    nodes: view.nodes.filter((node) => node !== loose),
+    links: view.links.filter((l) => l.from !== UNASSIGNED && l.to !== UNASSIGNED),
+  }, [view, loose]);
   const inspect = useCallback((l: LevelLink | null) => setInspected(l && linkKey(l)), []);
   const files = useCallback((node: LevelNode) => node.ghost ? null : node.index === null ? node.files.length : (counts[node.index] ?? 0), [counts]);
   const opens = useCallback((node: LevelNode) => !node.ghost && node.index !== null && hasChildren(map, node.index), [map]);
@@ -182,6 +189,8 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
             </span>
           ))}
         </nav>
+        <Input type="search" value={find} onChange={(event) => setFind(event.target.value)} aria-label="Find a component" placeholder="Find a component"
+          className="h-7 w-40 border-transparent bg-inset text-[13px] shadow-none md:text-[13px]" />
         <Button variant="ghost" size="xs" disabled={running || !model.picked} title={model.picked ? undefined : "Choose an architecture model first"}
           onClick={() => void startMapping(current?.id ?? null)}>
           <RefreshCw className={running ? "animate-spin" : ""} />{current ? "Break down again" : "Map again"}
@@ -208,7 +217,7 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
             <div className="min-w-0 flex-1">
               <h3 className="flex items-center gap-1 text-sm font-semibold">
                 {current.name}
-                {current.pinned && <span className="rounded-full bg-muted px-1.5 text-[10.5px] font-normal text-muted-foreground">named by you</span>}
+                {current.pinned && <span className="rounded-full bg-muted px-1.5 text-[11.5px] font-normal text-muted-foreground">named by you</span>}
                 <Button variant="ghost" size="icon-xs" aria-label="Rename component" onClick={() => setRenaming(current.name)}><Pencil /></Button>
               </h3>
               <p className="text-muted-foreground">{current.purpose}</p>
@@ -217,8 +226,13 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
         </div>
       )}
       {view.nodes.length > 0 && (
-        <ComponentGraph level={view} files={files} opens={opens} selected={inspected}
+        <ComponentGraph level={drawn} files={files} opens={opens} selected={inspected} find={find.trim()}
           onOpen={open} onInspect={inspect} />
+      )}
+      {loose !== undefined && drawn !== view && (
+        <Button variant="ghost" size="xs" className="self-start text-muted-foreground" onClick={() => open(loose)}>
+          {loose.files.length} {loose.files.length === 1 ? "file belongs" : "files belong"} to no component
+        </Button>
       )}
       {link && <Inspector link={link} nodes={view.nodes} root={root} host={host} add={add} onClose={() => setInspected(null)} />}
       {listed && listed.files.length > 0 && (

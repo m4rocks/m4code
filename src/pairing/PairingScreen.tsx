@@ -193,7 +193,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
             ) : mixedContentBlocked ? (
               <p className="text-xs text-warning">
                 Browsers block plain <code className="font-mono">http://</code> from an HTTPS page. Use your
-                desktop&apos;s <code className="font-mono">*.ts.net</code> Tailscale HTTPS name instead.
+                desktop&apos;s <code className="font-mono">*.ts.net</code> HTTPS name instead.
               </p>
             ) : normalized ? (
               <p className="truncate text-xs text-subtle-foreground">
@@ -201,7 +201,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
               </p>
             ) : (
               <p className="text-xs text-subtle-foreground">
-                Its Tailscale name, or paste a pairing link.
+                Enter its name or paste a pairing link.
               </p>
             )}
           </div>
@@ -281,7 +281,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
                 <Monitor aria-hidden className="size-[15px] text-muted-foreground" />
                 <span className="truncate">{host.name}</span>
                 {machineLabel(host.url) === host.name ? null : (
-                  <span className="ml-auto truncate font-mono text-[12px] text-subtle-foreground">
+                  <span className="ml-auto truncate font-mono text-[12.5px] text-subtle-foreground">
                     {machineLabel(host.url)}
                   </span>
                 )}

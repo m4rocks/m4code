@@ -141,18 +141,18 @@ afterEach(() => {
 describe("HarnessSection", () => {
   it("reads each harness's real status line", async () => {
     setup([claude, { ...codex, models: [], problem: "codex is not installed" }]);
-    await screen.findByText("Enabled · 2 models · cross-harness subagents on");
-    expect(screen.getByText("Enabled · couldn't load models (codex is not installed)")).toBeDefined();
+    await screen.findByText("2 models · can start other agents");
+    expect(screen.getByText("Couldn't load models (codex is not installed)")).toBeDefined();
   });
 
   it("asks the harnesses for their models on the first visit only, and reopens on the kept answers", async () => {
     setup([claude, codex]);
-    await screen.findByText("Enabled · 2 models · cross-harness subagents on");
+    await screen.findByText("2 models · can start other agents");
     expect(refreshHarnesses).toHaveBeenCalledTimes(1);
     cleanup();
     vi.mocked(readHarness).mockReturnValue(new Promise(() => {}));
     render(<HarnessSection />);
-    expect(screen.getByText("Enabled · 2 models · cross-harness subagents on")).toBeDefined();
+    expect(screen.getByText("2 models · can start other agents")).toBeDefined();
     expect(screen.queryByText("Loading…")).toBeNull();
     expect(refreshHarnesses).toHaveBeenCalledTimes(1);
   });
@@ -161,7 +161,7 @@ describe("HarnessSection", () => {
     setup([claude, codex]);
     fireEvent.click(await screen.findByRole("button", { name: "Configure Claude Code" }));
 
-    expect(screen.getByRole("button", { name: "Back to Harnesses" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Back to Agents" })).toBeDefined();
     expect(screen.getByRole("heading", { name: "Claude Code", level: 2 })).toBeDefined();
     expect(screen.getByRole("switch", { name: "Enable Claude Code" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByRole("switch", { name: "Claude in Chrome" }).getAttribute("aria-checked")).toBe("true");
@@ -172,11 +172,18 @@ describe("HarnessSection", () => {
     expect(screen.getByText("Usage readings")).toBeDefined();
   });
 
+  it("keeps a disabled agent to its name and enable switch", async () => {
+    setup([claude, { ...codex, enabled: false, models: [], problem: "codex is not installed" }]);
+    expect(await screen.findByRole("switch", { name: "Enable Codex" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Configure Codex" })).toBeNull();
+    expect(screen.queryByText("codex is not installed")).toBeNull();
+  });
+
   it("disables the delegation switch with the adapter's refusal", async () => {
     setup([claude, codex]);
     fireEvent.click(await screen.findByRole("button", { name: "Configure Codex" }));
 
-    const delegation = screen.getByRole("switch", { name: "Allow cross-harness subagents" });
+    const delegation = screen.getByRole("switch", { name: "Start other agents" });
     expect(delegation).toHaveProperty("disabled", true);
     expect(delegation.getAttribute("aria-checked")).toBe("false");
     expect(screen.getByText("Codex cannot run as a subagent here.")).toBeDefined();
@@ -188,7 +195,7 @@ describe("HarnessSection", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Configure Claude Code" }));
     fireEvent.click(screen.getByRole("switch", { name: "Claude in Chrome" }));
     await waitFor(() => expect(writeHarness).toHaveBeenCalledWith("claude", "chrome_default", false));
-    fireEvent.click(screen.getByRole("switch", { name: "Allow cross-harness subagents" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Start other agents" }));
     await waitFor(() =>
       expect(writeHarness).toHaveBeenCalledWith("claude", "claude_subagents.cross_harness", false),
     );
@@ -230,7 +237,7 @@ describe("HarnessSection", () => {
       { ...claude, models: [], picked: ["opus", "sonnet", "haiku"], problem: "Sign in to Claude Code first." },
       { ...codex, models: [], picked: ["gpt"], problem: null },
     ]);
-    await screen.findByText("Enabled · couldn't load models (Sign in to Claude Code first.)");
+    await screen.findByText("Couldn't load models (Sign in to Claude Code first.)");
     expect(screen.queryByText("opus · sonnet · haiku")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Configure Claude Code" }));
@@ -238,7 +245,7 @@ describe("HarnessSection", () => {
     expect(claudePicker).toHaveProperty("disabled", true);
     expect(claudePicker.textContent).toContain("Couldn't load");
 
-    fireEvent.click(screen.getByRole("button", { name: "Back to Harnesses" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back to Agents" }));
     fireEvent.click(screen.getByRole("button", { name: "Configure Codex" }));
     const codexPicker = screen.getByRole("button", { name: "Choose Codex's models" });
     expect(codexPicker).toHaveProperty("disabled", true);
@@ -286,7 +293,7 @@ describe("HarnessSection", () => {
     });
     render(<HarnessSection />);
 
-    expect(await screen.findByText("Enabled · 2 models · cross-harness subagents on")).toBeDefined();
+    expect(await screen.findByText("2 models · can start other agents")).toBeDefined();
     expect(await screen.findByText(/Probe timed out/)).toBeDefined();
     expect(screen.getByRole("switch", { name: "Disable Claude Code" })).toHaveProperty("disabled", true);
   });

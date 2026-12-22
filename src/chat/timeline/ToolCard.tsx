@@ -90,7 +90,7 @@ function LocationChip({
         event.stopPropagation();
         onOpen();
       }}
-      className="h-6 max-w-[240px] shrink-0 overflow-hidden rounded-md px-1.5 font-mono text-[12px] text-ellipsis whitespace-nowrap text-subtle-foreground transition-colors hover:text-foreground"
+      className="h-6 max-w-[240px] shrink-0 overflow-hidden rounded-md px-1.5 font-mono text-[12.5px] text-ellipsis whitespace-nowrap text-subtle-foreground transition-colors hover:text-foreground"
     >
       {label}
     </button>
@@ -196,7 +196,7 @@ export function ToolCard({
               event.stopPropagation();
               useShellLayout.getState().openSplit(subagentTarget);
             }}
-            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[12px] text-subtle-foreground transition-colors hover:text-foreground"
+            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[12.5px] text-subtle-foreground transition-colors hover:text-foreground"
           >
             <PanelRightOpen className="size-[12px]" aria-hidden />
             Inspect

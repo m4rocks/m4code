@@ -4,7 +4,7 @@
 //! itself. Binary files, and files too large to send, carry neither. Paths are relative to the repository root, so a
 //! session working in a subfolder and a client at the root name a file the same way.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -49,12 +49,17 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
                 path: Option<String>,
                 #[serde(default)]
                 staged: bool,
+                #[serde(default)]
+                review: bool,
             }
-            let P { cwd, path, staged } = parse(params)?;
-            let only = path.map(|path| relative(&path)).transpose()?;
+            let P { cwd, path, staged, review } = parse(params)?;
+            let only = path.as_deref().map(|path| if review { review_path(path).map(str::to_owned) } else { relative(path) }).transpose()?;
             let cwd = folder(host, &cwd)?;
             let files = blocking(move || {
                 let tree = root(&cwd)?;
+                if review {
+                    return review_diff(&tree, only.as_deref());
+                }
                 let range = if staged { Range::Staged } else { Range::Unstaged };
                 diffs(&tree, range, only.as_deref())
             })
@@ -99,9 +104,15 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             Ok(serde_json::to_value(files.into_iter().map(|file| file.path).collect::<Vec<_>>())?)
         }
         "git.generateMessage" => {
-            let Cwd { cwd } = parse::<Cwd>(params)?;
+            #[derive(Deserialize)]
+            struct P {
+                cwd: String,
+                paths: Option<Vec<String>>,
+            }
+            let P { cwd, paths } = parse(params)?;
+            let paths = relatives(paths)?;
             let cwd = folder(host, &cwd)?;
-            Ok(Value::String(generate_message(host, cwd).await?))
+            Ok(Value::String(generate_message(host, cwd, paths).await?))
         }
         "git.commit" => {
             #[derive(Deserialize)]
@@ -109,20 +120,51 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
                 cwd: String,
                 message: String,
                 push: bool,
+                /// Only these files, relative to the checkout; everything that changed without it.
+                paths: Option<Vec<String>>,
+                reviewed: Option<Vec<FileDiff>>,
             }
-            let P { cwd, message, push } = parse(params)?;
+            let P { cwd, message, push, paths, reviewed } = parse(params)?;
+            let paths = if let Some(reviewed) = &reviewed {
+                check_review_paths(paths.as_deref(), reviewed)?;
+                paths
+            } else {
+                relatives(paths)?
+            };
             let message = if host.settings().disable_agent_attribution { without_agent_credits(&message) } else { message };
             let message = message.trim().to_string();
             if message.is_empty() {
                 return Err(RpcError::new(ErrorCode::BadRequest, "Write a commit message first."));
             }
             let cwd = folder(host, &cwd)?;
-            let summary = blocking(move || {
-                let tree = root(&cwd)?;
-                commit_all(&tree, &message, push)
-            })
-            .await?;
+            let tree = blocking(move || root(&cwd)).await?;
+            let summary = tokio::task::spawn_blocking(move || {
+                if let Some(reviewed) = &reviewed {
+                    check_review(&tree, reviewed)?;
+                }
+                commit_changes(&tree, &message, push, paths.as_deref(), reviewed.is_some()).map_err(git_failed)
+            }).await.map_err(|error| git_failed(error.to_string()))??;
             Ok(Value::String(summary))
+        }
+        // Puts one file of the checkout in a state a diff showed it in, which is how a review undoes a change and takes
+        // the undo back. `None` on either side is no file there.
+        "git.putFile" => {
+            #[derive(Deserialize)]
+            struct P {
+                cwd: String,
+                path: String,
+                expected: Option<String>,
+                text: Option<String>,
+            }
+            let P { cwd, path, expected, text } = parse(params)?;
+            let path = relative(&path)?;
+            let cwd = folder(host, &cwd)?;
+            let tree = blocking(move || root(&cwd)).await?;
+            let host = host.clone();
+            tokio::task::spawn_blocking(move || put_file(&host, &tree.join(path), expected.as_deref(), text.as_deref()))
+                .await
+                .map_err(|error| RpcError::new(ErrorCode::Failed, error.to_string()))??;
+            Ok(Value::Null)
         }
         "git.push" => {
             let Cwd { cwd } = parse::<Cwd>(params)?;
@@ -253,11 +295,31 @@ fn relative(path: &str) -> Result<String, RpcError> {
 }
 
 /// Blocking git or model work, off the runtime's threads.
+/// The files a commit is limited to, each checked as `relative` checks one.
+fn relatives(paths: Option<Vec<String>>) -> Result<Option<Vec<String>>, RpcError> {
+    paths.map(|paths| paths.iter().map(|path| relative(path)).collect()).transpose()
+}
+
+/// `args`, limited to `paths` when there are any to limit it to. `:(literal)`, so a file named with a `*` is that file
+/// and not a pattern.
+fn limited(args: &[&str], paths: Option<&[String]>) -> Vec<String> {
+    let mut args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    if let Some(paths) = paths {
+        args.push("--".into());
+        args.extend(paths.iter().map(|path| format!(":(literal){path}")));
+    }
+    args
+}
+
+fn git_failed(reason: String) -> RpcError {
+    RpcError::new(ErrorCode::Failed, reason)
+}
+
 async fn blocking<T: Send + 'static>(job: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, RpcError> {
     tokio::task::spawn_blocking(job)
         .await
-        .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
-        .map_err(|e| RpcError::new(ErrorCode::Failed, e))
+        .map_err(|e| git_failed(e.to_string()))?
+        .map_err(git_failed)
 }
 
 // ---- git ----------------------------------------------------------------------------------------------------------
@@ -277,7 +339,11 @@ fn git_input(cwd: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, S
 }
 
 fn git_bytes(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = run(cwd, args, None)?;
+    git_bytes_in_review(cwd, args, None)
+}
+
+fn git_bytes_in_review(cwd: &Path, args: &[&str], scratch: Option<&Path>) -> Result<Vec<u8>, String> {
+    let out = run_in_review(cwd, args, None, scratch)?;
     if out.status.success() {
         return Ok(out.stdout);
     }
@@ -285,8 +351,16 @@ fn git_bytes(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
 }
 
 fn run(cwd: &Path, args: &[&str], stdin: Option<&str>) -> Result<std::process::Output, String> {
+    run_in_review(cwd, args, stdin, None)
+}
+
+fn run_in_review(cwd: &Path, args: &[&str], stdin: Option<&str>, scratch: Option<&Path>) -> Result<std::process::Output, String> {
     let mut cmd = Command::new("git");
     cmd.args(args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(scratch) = scratch {
+        cmd.env("GIT_INDEX_FILE", scratch.join("index"));
+        cmd.env("GIT_OBJECT_DIRECTORY", scratch.join("objects"));
+    }
     // No terminal can answer a credential prompt: fail rather than hang.
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     crate::platform::no_window(&mut cmd);
@@ -470,6 +544,128 @@ fn diffs(root: &Path, range: Range<'_>, only: Option<&str>) -> Result<Vec<FileDi
     Ok(files)
 }
 
+/// Preview what Git would put in a commit, with its normal filters and rename detection. Keep the
+/// user's index intact, including entries for force-added ignored files and sparse checkouts.
+fn review_diff(root: &Path, only: Option<&str>) -> Result<Vec<FileDiff>, String> {
+    let temp = tempfile::tempdir().map_err(|error| format!("Could not create a temporary Git review directory: {error}"))?;
+    let index = temp.path().join("index");
+    let source = git(root, &["rev-parse", "--path-format=absolute", "--git-path", "index"])?;
+    match std::fs::copy(source.trim_end_matches(['\r', '\n']), &index) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Could not copy the Git index: {error}")),
+    }
+    // Read existing objects from the repository, but discard all blobs created during the preview.
+    let objects = git(root, &["rev-parse", "--path-format=absolute", "--git-path", "objects"])?;
+    let objects = objects.trim_end_matches(['\r', '\n']);
+    if objects.contains(['\r', '\n']) {
+        return Err("The Git object directory cannot be used for a review because its path contains a line break.".into());
+    }
+    let info = temp.path().join("objects/info");
+    std::fs::create_dir_all(&info).map_err(|error| error.to_string())?;
+    std::fs::write(info.join("alternates"), format!("{objects}\n")).map_err(|error| error.to_string())?;
+    let run = |args: &[&str]| git_bytes_in_review(root, args, Some(temp.path()));
+    run(&["add", "-A"])?;
+    // With no HEAD, Git compares the index to the empty tree.
+    let listing = run(&["diff", "--cached", "--raw", "-z", "--no-abbrev", "--find-renames", "--no-ext-diff", "--ignore-submodules=none"])?;
+    let listing = std::str::from_utf8(&listing).map_err(|_| "The review contains a path that is not UTF-8.")?;
+    let mut fields = listing.split_terminator('\0');
+    let mut files = Vec::new();
+    while let Some(header) = fields.next() {
+        let invalid = || "Git returned an invalid review entry.".to_string();
+        let header = header.strip_prefix(':').ok_or_else(invalid)?;
+        let parts: Vec<_> = header.split_whitespace().collect();
+        let [old_mode, new_mode, old_id, new_id, status] = parts.as_slice() else {
+            return Err(invalid());
+        };
+        let first = fields.next().ok_or_else(invalid)?;
+        let (old_path, path) = if status.starts_with('R') {
+            (Some(first), fields.next().ok_or_else(invalid)?)
+        } else {
+            (None, first)
+        };
+        if only.is_some_and(|only| {
+            let matches = |name: &str| name == only || name.strip_prefix(only).is_some_and(|tail| tail.starts_with('/'));
+            !matches(path) && !old_path.is_some_and(matches)
+        }) {
+            continue;
+        }
+        // FileDiff describes text and absence, with no way to confirm a type or mode change.
+        let supported = matches!((*old_mode, *new_mode),
+            ("100644", "100644") | ("100755", "100755") | ("000000", "100644") | ("100644", "000000"))
+            && !(old_path.is_some() && root.join(first).symlink_metadata().is_ok())
+            && !(*new_mode == "000000" && root.join(path).symlink_metadata().is_ok());
+        let read = |mode: &str, id: &str| {
+            if mode == "000000" {
+                Ok(Side::Missing)
+            } else {
+                run(&["cat-file", "blob", id]).map(read_text)
+            }
+        };
+        let (old, new) = if supported {
+            (read(old_mode, old_id)?, read(new_mode, new_id)?)
+        } else {
+            (Side::Binary, Side::Binary)
+        };
+        files.push(file_diff(path.into(), old_path.map(str::to_owned), old, new));
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
+}
+
+/// Reviewed paths use Git's exact spelling. Normalizing here could select a different file.
+fn review_path(path: &str) -> Result<&str, RpcError> {
+    if path.contains('\0')
+        || (cfg!(windows) && path.contains('\\'))
+        || path.split('/').any(|part| matches!(part, "" | "." | "..")
+            || !matches!(Path::new(part).components().next(), Some(Component::Normal(_))))
+    {
+        return Err(RpcError::new(ErrorCode::BadRequest, "Use exact file paths relative to the checkout for a review."));
+    }
+    Ok(path)
+}
+
+fn check_review_paths(paths: Option<&[String]>, reviewed: &[FileDiff]) -> Result<(), RpcError> {
+    let invalid = || RpcError::new(ErrorCode::BadRequest, "The commit paths must match the reviewed files, including both names of each rename.");
+    let Some(paths) = paths.filter(|paths| !paths.is_empty()) else {
+        return Err(invalid());
+    };
+    let mut expected = HashSet::new();
+    for file in reviewed {
+        for path in std::iter::once(file.path.as_str()).chain(file.old_path.as_deref()) {
+            if !expected.insert(review_path(path)?) {
+                return Err(invalid());
+            }
+        }
+    }
+    let actual = paths.iter().map(|path| review_path(path)).collect::<Result<HashSet<_>, _>>()?;
+    if actual.len() != paths.len() || actual != expected {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn check_review(root: &Path, reviewed: &[FileDiff]) -> Result<(), RpcError> {
+    let latest = review_diff(root, None).map_err(git_failed)?;
+    let by_path: HashMap<_, _> = latest.iter().map(|file| (file.path.as_str(), file)).collect();
+    let changed_paths: Vec<_> = latest.iter().flat_map(|file| std::iter::once(file.path.as_str()).chain(file.old_path.as_deref())).collect();
+    for file in reviewed {
+        let stale = || RpcError::new(ErrorCode::Conflict, format!("{} changed since the review. Reload it before committing.", file.path));
+        let current = by_path.get(file.path.as_str()).ok_or_else(stale)?;
+        if file.old_path != current.old_path || file.old != current.old || file.new != current.new {
+            return Err(stale());
+        }
+        // Even a literal Git pathspec matches a folder's descendants. This can happen when
+        // replacing a folder with a file or the reverse.
+        let has_descendants = std::iter::once(file.path.as_str()).chain(file.old_path.as_deref()).any(|path|
+            changed_paths.iter().any(|other| other.strip_prefix(path).is_some_and(|tail| tail.starts_with('/'))));
+        if file.binary || current.binary || has_descendants {
+            return Err(RpcError::new(ErrorCode::BadRequest, format!("{} has a change that cannot be verified from a text review.", file.path)));
+        }
+    }
+    Ok(())
+}
+
 /// `git diff --name-status -z`: the status letter, then the path; a rename or copy names the old path first.
 fn parse_name_status(listing: &str) -> Vec<(Option<String>, String)> {
     let mut files = Vec::new();
@@ -592,15 +788,35 @@ fn agent_credit(line: &str) -> bool {
         | "opencode" | "grok" | "antigravity" | "google antigravity" | "vibe" | "mistral vibe")
 }
 
-fn commit_all(root: &Path, message: &str, push: bool) -> Result<String, String> {
+/// Commit everything that changed, or only `paths`, leaving whatever else was staged as it was. Blocking.
+fn commit_changes(root: &Path, message: &str, push: bool, paths: Option<&[String]>, reviewed: bool) -> Result<String, String> {
     // Staging now would commit the conflict markers.
     if !git(root, &["diff", "--name-only", "--diff-filter=U"])?.trim().is_empty() {
         return Err("Resolve the merge conflicts first.".into());
     }
-    git(root, &["add", "-A"])?;
-    let staged = !git(root, &["diff", "--cached", "--name-only"])?.trim().is_empty();
+    let run = |args: &[&str], input: Option<&str>| {
+        git_input(root, &limited(args, paths).iter().map(String::as_str).collect::<Vec<_>>(), input)
+    };
+    let staged = if paths.is_some_and(|paths| paths.is_empty()) {
+        false
+    } else {
+        if let Some(paths) = paths.filter(|_| reviewed) {
+            // Staged deletions (including the old name of a staged rename) no longer
+            // match git add. They still belong in the pathspec passed to git commit.
+            let stageable = run(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"], None)?;
+            let stageable: HashSet<_> = stageable.split_terminator('\0').collect();
+            let to_add: Vec<_> = paths.iter().filter(|path| stageable.contains(path.as_str())).cloned().collect();
+            if !to_add.is_empty() {
+                let args = limited(&["add", "-A"], Some(&to_add));
+                git_input(root, &args.iter().map(String::as_str).collect::<Vec<_>>(), None)?;
+            }
+        } else {
+            run(&["add", "-A"], None)?;
+        }
+        !run(&["diff", "--cached", "--name-only"], None)?.trim().is_empty()
+    };
     if staged {
-        git_input(root, &["commit", "-F", "-"], Some(message))?;
+        run(&["commit", "-F", "-"], Some(message))?;
     }
     let subject = message.lines().next().unwrap_or_default().to_string();
     match (staged, push) {
@@ -614,6 +830,40 @@ fn commit_all(root: &Path, message: &str, push: bool) -> Result<String, String> 
             push_branch(root)?;
             Ok("Nothing to commit; pushed".into())
         }
+    }
+}
+
+/// Blocking.
+fn put_file(host: &Host, path: &Path, expected: Option<&str>, text: Option<&str>) -> Result<(), RpcError> {
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink()) {
+        return Err(RpcError::new(ErrorCode::BadRequest, "Symbolic links cannot be reverted from a text diff."));
+    }
+    // Resolve parent directories before checking what the host may touch.
+    let guarded = super::files::guarded(host, &path.to_string_lossy());
+    let now = match &guarded {
+        Ok(path) if path.is_file() => super::files::read_file(path)?["text"].as_str().map(String::from),
+        _ => None,
+    };
+    if now.as_deref() != expected || (expected.is_none() && path.exists()) {
+        return Err(RpcError::new(ErrorCode::Conflict, "This file has changed since the review was made. Reload it first."));
+    }
+    match (expected, text) {
+        (_, Some(text)) => {
+            if let Some(folder) = path.parent().filter(|folder| !folder.exists()) {
+                // Its folder went with the file; the nearest one still there must be ours to write in.
+                let standing = folder.ancestors().find(|folder| folder.exists()).unwrap_or(folder);
+                super::files::guarded(host, &standing.to_string_lossy())?;
+                std::fs::create_dir_all(folder).map_err(|e| RpcError::new(ErrorCode::Failed, format!("Could not make the folder: {e}")))?;
+            }
+            super::files::guarded(host, &path.to_string_lossy())?;
+            // Replace the named entry, even if it became a link after the check.
+            if expected.is_none() { super::files::create_with(path, text) } else { super::files::write_atomic(path, text) }
+        }
+        (Some(_), None) => {
+            guarded?;
+            std::fs::remove_file(path).map_err(|e| RpcError::new(ErrorCode::Failed, format!("Could not remove the file: {e}")))
+        }
+        (None, None) => Ok(()),
     }
 }
 
@@ -684,11 +934,11 @@ fn base_branch(gh: &cli::Gh, repo: &cli::RepoRef) -> Result<String, String> {
 // ---- the side-job model -------------------------------------------------------------------------------------------
 
 /// A commit message for what changed in `cwd`, written by the side-job model (D48).
-async fn generate_message(host: &Arc<Host>, cwd: PathBuf) -> Result<String, RpcError> {
+async fn generate_message(host: &Arc<Host>, cwd: PathBuf, paths: Option<Vec<String>>) -> Result<String, RpcError> {
     let Some(model) = super::side_job_model(&host.settings()) else {
         return Err(RpcError::new(ErrorCode::Unsupported, "Choose a text generation model in Settings to write commit messages."));
     };
-    let prompt = blocking(move || message_prompt(&cwd)).await?;
+    let prompt = blocking(move || message_prompt(&cwd, paths.as_deref())).await?;
     let reply = crate::harness::text_generation::complete(&model, Vec::new(), SYSTEM, &prompt, tokio::time::sleep(Duration::from_secs(45)))
         .await
         .map_err(|e| RpcError::new(ErrorCode::Failed, e))?;
@@ -697,11 +947,12 @@ async fn generate_message(host: &Arc<Host>, cwd: PathBuf) -> Result<String, RpcE
 }
 
 /// What the model needs for the message: what changed, and how this repository's messages read.
-fn message_prompt(cwd: &Path) -> Result<String, String> {
+fn message_prompt(cwd: &Path, paths: Option<&[String]>) -> Result<String, String> {
     let root = root(cwd)?;
-    let status = git(&root, &["-c", "core.quotePath=false", "status", "--porcelain", "-uall"])?;
+    let run = |args: &[&str]| git(&root, &limited(args, paths).iter().map(String::as_str).collect::<Vec<_>>());
+    let status = run(&["-c", "core.quotePath=false", "status", "--porcelain", "-uall"])?;
     let recent = git(&root, &["log", "-8", "--format=%s"]).unwrap_or_default();
-    let patch = git(&root, &["-c", "core.quotePath=false", "diff", "--no-color", "HEAD"]).unwrap_or_default();
+    let patch = run(&["-c", "core.quotePath=false", "diff", "--no-color", "HEAD"]).unwrap_or_default();
     let cut = shortened(&patch);
     let more = if cut.len() < patch.len() { "\n[The changes are cut here.]" } else { "" };
     Ok(format!(
@@ -814,6 +1065,181 @@ mod tests {
         let staged = diffs(root, Range::Staged, None).unwrap();
         assert_eq!((staged[0].old.as_deref(), staged[0].new.as_deref()), (Some("one\n"), Some("one\ntwo\n")));
         assert!(diffs(root, Range::Unstaged, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_commit_of_chosen_files_leaves_the_others_as_they_were() {
+        let dir = repo();
+        let root = dir.path();
+        for name in ["a.txt", "b.txt", "gone.txt"] {
+            std::fs::write(root.join(name), "one\n").unwrap();
+        }
+        commit_everything(root, "one");
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+        std::fs::write(root.join("b.txt"), "two\n").unwrap();
+        std::fs::write(root.join("new.txt"), "new\n").unwrap();
+        std::fs::remove_file(root.join("gone.txt")).unwrap();
+        git(root, &["add", "b.txt"]).unwrap();
+
+        let paths = ["a.txt", "gone.txt", "new.txt"].map(String::from);
+        let prompt = message_prompt(root, Some(&paths)).unwrap();
+        assert!(prompt.contains("a.txt") && prompt.contains("new.txt") && !prompt.contains("b.txt"));
+        assert_eq!(commit_changes(root, "Chosen", false, Some(&paths), false).unwrap(), "Committed: Chosen");
+        let committed = git(root, &["show", "--name-only", "--format=", "HEAD"]).unwrap();
+        assert_eq!(committed.lines().collect::<Vec<_>>(), ["a.txt", "gone.txt", "new.txt"]);
+        // Staged before and not chosen: still staged, not committed.
+        assert_eq!(git(root, &["status", "--porcelain"]).unwrap(), "M  b.txt\n");
+        assert_eq!(commit_changes(root, "None", false, Some(&[]), false).unwrap(), "Nothing to commit");
+        assert_eq!(commit_changes(root, "Rest", false, None, false).unwrap(), "Committed: Rest");
+        assert!(git(root, &["status", "--porcelain"]).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn review_combines_staged_and_unstaged_edits_and_rejects_stale_sides() {
+        crate::datadir::use_throwaway_folders();
+        let data = tempfile::tempdir().unwrap();
+        let host = Host::open(data.path().into()).unwrap();
+        let dir = repo();
+        let work = dir.path();
+        host.db.add_project(&work.to_string_lossy(), "p", true).unwrap();
+        let file = work.join("a.txt");
+        std::fs::write(&file, "base\n").unwrap();
+        commit_everything(work, "base");
+        std::fs::write(&file, "base\nstaged\n").unwrap();
+        git(work, &["add", "a.txt"]).unwrap();
+        std::fs::write(&file, "base\nstaged\nunstaged\n").unwrap();
+        std::fs::write(work.join("other.txt"), "leave this alone\n").unwrap();
+        git(work, &["add", "other.txt"]).unwrap();
+
+        let objects = git(work, &["count-objects"]).unwrap();
+        let params = json!({ "cwd": work, "path": "a.txt", "review": true });
+        let reviewed = call(&host, "git.diff", params).await.unwrap();
+        assert_eq!(reviewed, json!([{
+            "path": "a.txt", "oldPath": null, "old": "base\n", "new": "base\nstaged\nunstaged\n", "binary": false
+        }]));
+        assert_eq!(git(work, &["count-objects"]).unwrap(), objects);
+        let commit = |reviewed: Value| json!({ "cwd": work, "paths": ["a.txt"], "message": "Review", "push": false, "reviewed": reviewed });
+        let index = || git(work, &["diff", "--cached"]).unwrap();
+        let before = index();
+        for side in ["old", "new"] {
+            let mut stale = reviewed.clone();
+            stale[0][side] = json!("stale\n");
+            let error = call(&host, "git.commit", commit(stale)).await.unwrap_err();
+            assert_eq!(error.code, ErrorCode::Conflict);
+            assert_eq!(index(), before);
+            assert_eq!(git(work, &["log", "-1", "--format=%s"]).unwrap(), "base\n");
+        }
+        std::fs::write(&file, "changed after review\n").unwrap();
+        assert_eq!(call(&host, "git.commit", commit(reviewed.clone())).await.unwrap_err().code, ErrorCode::Conflict);
+        assert_eq!(index(), before);
+
+        std::fs::write(&file, "base\nstaged\nunstaged\n").unwrap();
+        call(&host, "git.commit", commit(reviewed)).await.unwrap();
+        assert_eq!(git(work, &["show", "HEAD:a.txt"]).unwrap(), "base\nstaged\nunstaged\n");
+        assert_eq!(git(work, &["status", "--porcelain"]).unwrap(), "A  other.txt\n");
+    }
+
+    #[test]
+    fn an_unborn_review_lists_both_staged_and_untracked_files() {
+        let dir = repo();
+        let work = dir.path();
+        std::fs::write(work.join("staged.txt"), "staged\n").unwrap();
+        git(work, &["add", "staged.txt"]).unwrap();
+        std::fs::write(work.join("untracked.txt"), "untracked\n").unwrap();
+        let files = review_diff(work, None).unwrap();
+        let sides: Vec<_> = files.iter().map(|file| (file.path.as_str(), file.old.as_deref(), file.new.as_deref())).collect();
+        assert_eq!(sides, [("staged.txt", None, Some("staged\n")), ("untracked.txt", None, Some("untracked\n"))]);
+        assert_eq!(git(work, &["status", "--porcelain"]).unwrap(), "A  staged.txt\n?? untracked.txt\n");
+        let paths = ["untracked.txt".into()];
+        check_review_paths(Some(&paths), &files[1..]).unwrap();
+        check_review(work, &files[1..]).unwrap();
+        commit_changes(work, "First", false, Some(&paths), true).unwrap();
+        assert_eq!(git(work, &["show", "HEAD:untracked.txt"]).unwrap(), "untracked\n");
+        assert_eq!(git(work, &["status", "--porcelain"]).unwrap(), "A  staged.txt\n");
+    }
+
+    #[test]
+    fn reviewed_renames_require_both_names_and_binary_changes_are_refused() {
+        let dir = repo();
+        let work = dir.path();
+        std::fs::write(work.join("old.txt"), "text\n").unwrap();
+        commit_everything(work, "base");
+        git(work, &["mv", "old.txt", "new.txt"]).unwrap();
+        std::fs::write(work.join("binary.dat"), [0u8, 1]).unwrap();
+        let files = review_diff(work, None).unwrap();
+        assert!(files[0].binary);
+        assert_eq!(check_review(work, &files[..1]).unwrap_err().code, ErrorCode::BadRequest);
+        let renamed = &files[1..];
+        assert_eq!(renamed[0].old_path.as_deref(), Some("old.txt"));
+        let paths = ["new.txt".into(), "old.txt".into()];
+        assert!(check_review_paths(None, renamed).is_err());
+        assert!(check_review_paths(Some(&paths[..1]), renamed).is_err());
+        assert!(check_review_paths(Some(&["new.txt".into(), "old.txt".into(), "binary.dat".into()]), renamed).is_err());
+        assert!(check_review_paths(Some(&["new.txt".into(), "old.txt".into(), "old.txt".into()]), renamed).is_err());
+        check_review_paths(Some(&paths), renamed).unwrap();
+        check_review(work, renamed).unwrap();
+        commit_changes(work, "Rename", false, Some(&paths), true).unwrap();
+        assert_eq!(git(work, &["show", "--format=", "--name-status", "HEAD"]).unwrap(), "R100\told.txt\tnew.txt\n");
+        assert_eq!(git(work, &["status", "--porcelain"]).unwrap(), "?? binary.dat\n");
+    }
+
+    #[test]
+    fn a_reviewed_file_path_cannot_capture_changes_inside_a_directory() {
+        let dir = repo();
+        let work = dir.path();
+        let path = work.join("name");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("child"), "child\n").unwrap();
+        commit_everything(work, "directory");
+        std::fs::remove_file(path.join("child")).unwrap();
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, "file\n").unwrap();
+
+        let files = review_diff(work, Some("name")).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].path, "name");
+        assert_eq!(files[1].path, "name/child");
+        let selected = &files[..1];
+        check_review_paths(Some(&["name".into()]), selected).unwrap();
+        assert_eq!(check_review(work, selected).unwrap_err().code, ErrorCode::BadRequest);
+        assert!(git(work, &["diff", "--cached"]).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn putting_a_file_back_refuses_one_that_changed_since() {
+        crate::datadir::use_throwaway_folders();
+        let data = tempfile::tempdir().unwrap();
+        let host = Host::open(data.path().to_path_buf()).unwrap();
+        let dir = repo();
+        let root = dir.path();
+        host.db.add_project(&root.to_string_lossy(), "p", true).unwrap();
+        let file = root.join("src/a.txt");
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(&file, "after\n").unwrap();
+        assert!(put_file(&host, &file, Some("other\n"), Some("before\n")).is_err());
+        assert!(put_file(&host, &file, None, Some("before\n")).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "after\n");
+        put_file(&host, &file, Some("after\n"), Some("before\n")).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "before\n");
+        // A file the change added goes, and comes back with its folder.
+        put_file(&host, &file, Some("before\n"), None).unwrap();
+        assert!(!file.exists());
+        std::fs::remove_dir(root.join("src")).unwrap();
+        put_file(&host, &file, None, Some("after\n")).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "after\n");
+        #[cfg(unix)]
+        {
+            let link = root.join("alias.txt");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            for text in [None, Some("overwritten\n")] {
+                let error = put_file(&host, &link, Some("after\n"), text).unwrap_err();
+                assert_eq!(error.code, ErrorCode::BadRequest);
+                assert!(link.is_symlink());
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), "after\n");
+            }
+            std::os::unix::fs::symlink("/etc", root.join("out")).unwrap();
+            assert!(put_file(&host, &root.join("out/m4code-test"), None, Some("x")).is_err());
+        }
     }
 
     #[test]

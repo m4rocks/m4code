@@ -1,10 +1,4 @@
-//! Starting m4code with the computer, the two machine-local switches under Settings → General → System:
-//! - at sign-in, the app starts with `--hidden`: the host runs and the window waits behind the tray icon;
-//! - before sign-in, the system starts `m4code --host` at boot, so sessions and paired devices keep working
-//!   unattended. A window opened later attaches to that host (lifetime rule 5).
-//!
-//! The setting is what the user chose; this module makes the system match it. A debug build registers under its own
-//! names, so it never replaces what the installed app registered (`datadir::DEV`).
+//! Register the tray app at sign-in, separately for dev and release builds.
 
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
 use std::path::Path;
@@ -13,37 +7,12 @@ use std::path::PathBuf;
 /// The flag the sign-in entry starts the app with: no window, only the tray.
 pub const HIDDEN_FLAG: &str = "--hidden";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Start {
-    /// The app, in the tray, when the user signs in.
-    Login,
-    /// The host alone, at boot, before anyone signs in.
-    Boot,
-}
-
-impl Start {
-    /// The settings key that holds this switch.
-    pub fn from_setting(path: &str) -> Option<Self> {
-        match path {
-            "start_on_login" => Some(Self::Login),
-            "start_before_login" => Some(Self::Boot),
-            _ => None,
-        }
-    }
-}
-
-/// The name each registration goes by.
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(not(target_os = "macos"))]
 const NAME: &str = if crate::datadir::DEV { "m4code Dev" } else { "m4code" };
 
-/// Register or remove `start`. Idempotent: turning on rewrites the entry with this binary's current path. Starting
-/// before sign-in can ask for administrator rights on Windows, so this can block until the user answers.
-pub fn set(start: Start, on: bool) -> Result<(), String> {
+pub fn set(on: bool) -> Result<(), String> {
     let exe = exe().map_err(|e| format!("Could not find m4code's own program: {e}"))?;
-    match start {
-        Start::Login => os::login(on, &exe),
-        Start::Boot => os::boot(on, &exe),
-    }
+    os::login(on, &exe)
 }
 
 /// What to register: the AppImage itself rather than the copy it mounted, which is gone after the next boot.
@@ -55,39 +24,7 @@ fn exe() -> std::io::Result<PathBuf> {
     crate::platform::own_exe()
 }
 
-#[cfg(test)]
-fn xml_escape(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
-
-/// Kept under `#[cfg(test)]` until Windows boot startup can unlock user credentials.
-#[cfg(test)]
-fn boot_task_xml(user: &str, exe: &Path) -> String {
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>Starts the {name} host when the computer starts, before anyone signs in.</Description></RegistrationInfo>
-  <Triggers><BootTrigger><Enabled>true</Enabled></BootTrigger></Triggers>
-  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>S4U</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>5</Priority>
-    <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>
-  </Settings>
-  <Actions Context="Author"><Exec><Command>{exe}</Command><Arguments>--host</Arguments></Exec></Actions>
-</Task>
-"#,
-        name = xml_escape(NAME),
-        user = xml_escape(user),
-        exe = xml_escape(&exe.to_string_lossy()),
-    )
-}
-
-/// The program path quoted for a desktop entry's `Exec` line and a systemd `ExecStart`. The two escape `$`, `%`, `\\`
-/// and quotes differently, so a path holding one of those is refused rather than escaped for one and broken for the other.
+/// Quote the program path for the desktop entry, refusing special characters.
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn exec_quote(exe: &Path) -> Result<String, String> {
     let path = exe.to_string_lossy();
@@ -100,12 +37,9 @@ fn exec_quote(exe: &Path) -> Result<String, String> {
 #[cfg(windows)]
 mod os {
     use std::path::Path;
-    use std::process::Command;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, GetLastError};
+    use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW};
-    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
-    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 
     use super::{HIDDEN_FLAG, NAME};
 
@@ -134,59 +68,6 @@ mod os {
             }
         };
         if status == 0 { Ok(()) } else { Err(os_error(status)) }
-    }
-
-    /// Before sign-in, Windows S4U logon sessions cannot unlock DPAPI or Credential Manager, where agents store
-    /// their sign-ins, so a host started that way cannot authenticate sessions. Turning it off still removes any
-    /// previously registered boot task.
-    pub fn boot(on: bool, _exe: &Path) -> Result<(), String> {
-        let task = format!("{NAME} host");
-        if !on {
-            if !task_exists(&task) {
-                return Ok(());
-            }
-            return schtasks(&["/delete", "/tn", &task, "/f"]);
-        }
-        Err("Windows cannot unlock the agents' sign-ins until you sign in, so m4code cannot start before that. Use Start on sign-in instead.".into())
-    }
-
-    fn task_exists(task: &str) -> bool {
-        let mut query = Command::new("schtasks");
-        query.args(["/query", "/tn", task]);
-        crate::platform::no_window(&mut query);
-        query.output().is_ok_and(|out| out.status.success())
-    }
-
-    /// Run `schtasks`, and again as administrator if Windows refuses it.
-    fn schtasks(args: &[&str]) -> Result<(), String> {
-        let mut plain = Command::new("schtasks");
-        plain.args(args);
-        crate::platform::no_window(&mut plain);
-        if plain.output().is_ok_and(|out| out.status.success()) {
-            return Ok(());
-        }
-        let params = args.iter().map(|a| format!("\"{a}\"")).collect::<Vec<_>>().join(" ");
-        let (verb, file, params) = (wide("runas"), wide("schtasks.exe"), wide(&params));
-        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
-        info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
-        info.fMask = SEE_MASK_NOCLOSEPROCESS;
-        info.lpVerb = verb.as_ptr();
-        info.lpFile = file.as_ptr();
-        info.lpParameters = params.as_ptr();
-        info.nShow = 0; // SW_HIDE
-        if unsafe { ShellExecuteExW(&mut info) } == 0 {
-            return Err(match unsafe { GetLastError() } {
-                ERROR_CANCELLED => "Windows needs administrator approval for this, and it was declined.".into(),
-                code => os_error(code),
-            });
-        }
-        let mut code = 1u32;
-        unsafe {
-            WaitForSingleObject(info.hProcess, INFINITE);
-            GetExitCodeProcess(info.hProcess, &mut code);
-            CloseHandle(info.hProcess);
-        }
-        if code == 0 { Ok(()) } else { Err(format!("The Task Scheduler refused the change (schtasks exited with {code}).")) }
     }
 }
 
@@ -222,21 +103,11 @@ mod os {
         );
         crate::datadir::write_atomic(&path, &plist).map_err(|e| e.to_string())
     }
-
-    /// Before sign-in the login keychain is still locked, and the agents' own sign-ins live in it, so a host started
-    /// then could run no session.
-    pub fn boot(on: bool, _exe: &Path) -> Result<(), String> {
-        if on {
-            return Err("macOS keeps the agents' sign-ins locked until you sign in, so m4code cannot start before that.".into());
-        }
-        Ok(())
-    }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod os {
     use std::path::{Path, PathBuf};
-    use std::process::Command;
 
     use super::{HIDDEN_FLAG, exec_quote};
 
@@ -253,15 +124,6 @@ mod os {
         }
     }
 
-    fn run(program: &str, args: &[&str]) -> Result<(), String> {
-        let out = Command::new(program).args(args).output().map_err(|e| format!("{program}: {e}"))?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(format!("{program} {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
-        }
-    }
-
     /// An XDG autostart entry, which every desktop that follows the spec starts at sign-in.
     pub fn login(on: bool, exe: &Path) -> Result<(), String> {
         let path = config_dir()?.join("autostart").join(format!("{SLUG}.desktop"));
@@ -275,29 +137,6 @@ mod os {
         );
         crate::datadir::write_atomic(&path, &entry).map_err(|e| e.to_string())
     }
-
-    /// A systemd user service, with lingering on so the user's manager starts it at boot instead of at sign-in.
-    /// Lingering stays on when this is turned off: other services may rely on it.
-    pub fn boot(on: bool, exe: &Path) -> Result<(), String> {
-        let unit = format!("{SLUG}-host.service");
-        let path = config_dir()?.join("systemd/user").join(&unit);
-        if !on {
-            if path.exists() {
-                let _ = run("systemctl", &["--user", "disable", &unit]);
-            }
-            remove(&path)?;
-            return run("systemctl", &["--user", "daemon-reload"]);
-        }
-        let service = format!(
-            "[Unit]\nDescription={name} host\n\n[Service]\nExecStart={exe} --host\n\n[Install]\nWantedBy=default.target\n",
-            name = super::NAME,
-            exe = exec_quote(exe)?,
-        );
-        crate::datadir::write_atomic(&path, &service).map_err(|e| e.to_string())?;
-        run("systemctl", &["--user", "daemon-reload"])?;
-        run("systemctl", &["--user", "enable", &unit])?;
-        run("loginctl", &["enable-linger"])
-    }
 }
 
 #[cfg(test)]
@@ -305,21 +144,6 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-
-    #[test]
-    fn the_two_switches_are_named_by_their_settings_keys() {
-        assert_eq!(Start::from_setting("start_on_login"), Some(Start::Login));
-        assert_eq!(Start::from_setting("start_before_login"), Some(Start::Boot));
-        assert_eq!(Start::from_setting("close_to_tray"), None);
-    }
-
-    #[test]
-    fn the_boot_task_escapes_the_user_and_path() {
-        let xml = boot_task_xml("R&D\\ana", Path::new(r"C:\Apps <x>\m4code.exe"));
-        assert!(xml.contains("<UserId>R&amp;D\\ana</UserId>"));
-        assert!(xml.contains(r"<Command>C:\Apps &lt;x&gt;\m4code.exe</Command><Arguments>--host</Arguments>"));
-        assert!(xml.contains("<LogonType>S4U</LogonType>"));
-    }
 
     #[test]
     fn exec_paths_are_quoted_and_ones_with_specials_refused() {

@@ -253,7 +253,7 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
       permission: readSetting(env ? env.settings : store.settings, "new_session.permission_mode"),
     });
     if (target.harness === null) {
-      return void toast.error("No harness can run", { description: "Enable one in Settings, or sign it in." });
+      return void toast.error("No agent can run", { description: "Enable one in Settings, or sign it in." });
     }
     try {
       const created = await api.createThread({
@@ -321,6 +321,7 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
           />
           <Button
             size="sm"
+            variant="secondary"
             onClick={newItem}
             disabled={!repoQuery.data}
             title={kind === "issues" ? "New issue on GitHub" : "New pull request on GitHub"}

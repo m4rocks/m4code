@@ -14,7 +14,9 @@ import { useSelection } from "@/runtime/selection";
 // to happens to be in the tree.
 import "@/chat/find/commands";
 import "@/editor/editorCommands";
+import { useEditor } from "@/editor/editorStore";
 import "@/sessions/sessionCommands";
+import { SessionRail } from "@/sessions/SessionRail";
 import { SessionsPanel } from "@/sessions/SessionsPanel";
 import { SettingsDialog } from "@/settings/SettingsDialog";
 import { chooseTheme } from "@/settings/writer";
@@ -29,13 +31,16 @@ import { CHAT_MIN_WIDTH, hidesLeft, loadWidth, splitMinWidth, useShellLayout } f
 import { PaneLayout } from "./PaneLayout";
 import { RightOverlay } from "./RightOverlay";
 import { SplitPaneRoot } from "./SplitPane";
-import { TopBar } from "./TopBar";
+import { TopBar, WindowButtons } from "./TopBar";
 import { useMobileNavigation, type MobilePage } from "./useMobileNavigation";
 
 const TerminalPane = lazyWarm(() => import("@/terminal/TerminalPane").then((m) => m.TerminalPane));
 // Loaded after the first paint rather than before it: it is not on screen when the app opens, and its open state lives
 // here, so a shortcut pressed before it arrives still opens it. (Settings stays: its commands register as it mounts.)
 const CommandPalette = lazy(() => import("./commands/CommandPalette").then((m) => ({ default: m.CommandPalette })));
+
+/** The session rail's width (`SessionRail`). */
+const RAIL_WIDTH = 112;
 
 /**
  * The window: top bar, connection state, the desktop panes, the palette, and on mobile a two-page flow (`sessions` →
@@ -78,13 +83,20 @@ export function Shell() {
   // session's shells.
   const terminalOpen = useTerminalOpen();
   const hasTerminalTabs = useTerminals((state) => allTabs(state).length > 0);
-  const leftWidth = !narrow && leftOpen && !hidesLeft(split) ? loadWidth("left") : 0;
+  const railShown = !narrow && leftOpen && hidesLeft(split);
+  const leftWidth = railShown ? RAIL_WIDTH : !narrow && leftOpen ? loadWidth("left") : 0;
   // The right column never coexists with `split`, so measure it against the left sidebar's unhidden width.
   const rightMinWidth = (!narrow && leftOpen ? loadWidth("left") : 0) + loadWidth("cards") + CHAT_MIN_WIDTH;
   const rightFits = useWindowMinWidth(rightMinWidth) && !narrow;
   const splitFits = useWindowMinWidth(leftWidth + splitMinWidth(split) + CHAT_MIN_WIDTH) && !narrow;
-  // The code editor is hidden on mobile viewports; keep GitHub and subagent overlays available.
-  const splitActive = split !== null && !(narrow && split.kind === "editor");
+  const rightOpen = useShellLayout((state) => state.rightOpen);
+  const rightShown = rightFits && rightOpen && split === null;
+  // A review can open from the timeline even on a phone. Keep Monaco desktop-only.
+  const reviewing = useEditor((state) => {
+    const tab = state.tabs[state.active];
+    return tab?.kind === "diff" || tab?.kind === "checkpoint";
+  });
+  const splitActive = split !== null && !(narrow && split.kind === "editor" && !reviewing);
 
   // Mount the terminal lazily on first open and keep it alive afterward so shells persist.
   const [terminalMounted, setTerminalMounted] = useState(terminalOpen || hasTerminalTabs);
@@ -249,8 +261,8 @@ export function Shell() {
   return (
     <div
       className={cn(
-        "flex h-full min-h-0 flex-col bg-background",
-        narrow ? "fixed inset-x-0 top-0" : "relative",
+        "flex h-full min-h-0 flex-col",
+        narrow ? "fixed inset-x-0 top-0 bg-background" : "relative bg-sidebar",
       )}
       // The bottom inset is `[data-shell]` in theme.css: it gives way while the keyboard is up.
       data-shell=""
@@ -290,6 +302,7 @@ export function Shell() {
               <>
                 <TopBar
                   narrow={narrow}
+                  windowButtons={!rightShown}
                   onOpenLeft={() => {
                     if (!narrow) {
                       useShellLayout.getState().toggleLeft();
@@ -304,7 +317,11 @@ export function Shell() {
                 <ConnectionBanner />
               </>
             }
+            rightTop={
+              <div data-tauri-drag-region className="flex min-h-[var(--panel-gap)] shrink-0 justify-end [&>div]:h-8"><WindowButtons /></div>
+            }
             left={<SessionsPanel />}
+            rail={railShown ? <SessionRail /> : null}
             main={threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}
             right={rightFits ? <ContextPanel /> : null}
             split={splitFits ? splitNode : null}

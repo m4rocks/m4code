@@ -41,6 +41,7 @@ gui = [
 ]
 
 [dependencies]
+tempfile = "3.27.0"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22.1"
 directories = "6.0.0"
@@ -77,9 +78,6 @@ tauri-plugin-dialog = { version = "2", optional = true }
 tauri-plugin-os = { version = "2", optional = true }
 tauri-plugin-clipboard-manager = { version = "2", optional = true }
 tauri-plugin-updater = { version = "2", optional = true }
-
-[dev-dependencies]
-tempfile = "3.27.0"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [], optional = true }

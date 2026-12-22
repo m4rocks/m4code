@@ -20,6 +20,8 @@ const host = vi.hoisted(() => ({
   gitStatus: vi.fn((_cwd: string, _hostId?: string | null) =>
     Promise.resolve({ branch: "main", upstream: "origin/main" as string | null, ahead: 0, behind: 0, files: [] }),
   ),
+  generateCommitMessage: vi.fn((..._args: unknown[]) => Promise.resolve("")),
+  commit: vi.fn((..._args: unknown[]) => Promise.resolve("")),
   pull: vi.fn((_cwd: string, _hostId?: string | null) => Promise.resolve("Already up to date.")),
   callForSession: vi.fn((method: string): Promise<unknown> =>
     Promise.resolve(method === "intelligence.session" ? { advisor: null } : null),
@@ -38,6 +40,8 @@ vi.mock("@/runtime/api", async (importOriginal) => {
       editors: host.editors,
       gitStatus: host.gitStatus,
       pull: host.pull,
+      commit: host.commit,
+      generateCommitMessage: host.generateCommitMessage,
     },
   };
 });
@@ -170,16 +174,62 @@ function draw() {
 }
 
 describe("ContextPanelBody", () => {
-  it("draws only the actions and status with nothing selected", () => {
+  it("draws only the actions that need no session with nothing selected", () => {
     draw();
-    expect(screen.getByText("Actions")).toBeTruthy();
-    expect(screen.getByText("Editor mode")).toBeTruthy();
+    expect(screen.getByRole("toolbar", { name: "Tools" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Editor" })).toBeTruthy();
     expect(screen.getByText("GitHub")).toBeTruthy();
     expect(screen.queryByText("Show shell")).toBeNull();
     expect(screen.queryByText("Subagents")).toBeNull();
-    // No session: the context card still stands, and says so.
-    expect(screen.getByText("Context")).toBeTruthy();
-    expect(screen.getByText("no session")).toBeTruthy();
+    expect(screen.queryByText("Context")).toBeNull();
+        expect(screen.queryByText("Changes")).toBeNull();
+  });
+
+  it("commits only this session's files when others changed the folder too", async () => {
+    useSelection.setState({ threadId: "t1" });
+    const edit = { Tool: { id: "e", title: "Edit", kind: "edit", status: "Done", content: [], locations: [["/work/shared/src/mine.ts", null]], subagent: null } };
+    useAppStore.setState({ threads: { t1: thread({ cwd: "/work/shared" }) }, details: { t1: { entries: [edit as never], state: state() } } });
+    const files = ["src/mine.ts", "src/theirs.ts"].map((path) => ({ path, status: " M", added: 1, removed: 0 }));
+    host.gitStatus.mockResolvedValue({ branch: "main", upstream: "origin/main", ahead: 0, behind: 0, files } as never);
+    host.generateCommitMessage.mockResolvedValue("Mine");
+    host.commit.mockResolvedValue("Committed");
+    draw();
+    await waitFor(() => expect(screen.getByText("Changed in this session")).toBeTruthy());
+    expect(screen.queryByText("theirs.ts")).toBeNull();
+    expect(screen.getByText("1 from outside this session")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Commit & Push" }));
+    await waitFor(() => expect(host.commit).toHaveBeenCalledWith("/work/shared", "Mine", true, null, ["src/mine.ts"]));
+    expect(host.generateCommitMessage).toHaveBeenCalledWith("/work/shared", null, ["src/mine.ts"]);
+  });
+
+  it("offers no commit of files only others changed", async () => {
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({ threads: { t1: thread({ cwd: "/work/others" }) }, details: { t1: { entries: [], state: state() } } });
+    host.gitStatus.mockResolvedValue({ branch: "main", upstream: "origin/main", ahead: 0, behind: 0, files: [{ path: "a.ts", status: " M", added: 1, removed: 0 }] } as never);
+    draw();
+    await waitFor(() => expect(screen.getByText("1 other change here")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: /Commit/ })).toBeNull();
+  });
+
+  it.each([["feature", true], ["main", false]])("offers a pull request for %s once it is pushed: %s", async (branch, offered) => {
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({ threads: { t1: thread({ cwd: `/work/${branch}-pushed` }) }, details: { t1: { entries: [], state: state() } } });
+    host.gitStatus.mockResolvedValue({ branch, upstream: `origin/${branch}`, ahead: 0, behind: 0, files: [] });
+    draw();
+    await waitFor(() => expect(screen.getByText(offered ? "Everything is pushed" : "Nothing to commit or push")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Create pull request" }) !== null).toBe(offered);
+  });
+
+  it("lists the first changed files and counts the rest", async () => {
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({ threads: { t1: thread({ cwd: "/work/changed" }) }, details: { t1: { entries: Array.from({ length: 8 }, (_, at) => ({ Tool: { id: `${at}`, title: "", kind: "edit", status: "Done", content: [], locations: [[`src/f${at}.ts`, null]], subagent: null } })) as never, state: state() } } });
+    const files = Array.from({ length: 8 }, (_, at) => ({ path: `src/f${at}.ts`, status: " M", added: at, removed: 0 }));
+    host.gitStatus.mockResolvedValue({ branch: "main", upstream: "origin/main", ahead: 0, behind: 2, files } as never);
+    draw();
+    await waitFor(() => expect(screen.getByText("f0.ts")).toBeTruthy());
+    expect(screen.queryByText("f6.ts")).toBeNull();
+    expect(screen.getByText("and 2 more")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Pull" }).textContent).toBe("2");
   });
 
   it("shows the status for the selected session", () => {
@@ -540,7 +590,7 @@ describe("ContextPanelBody", () => {
     expect(screen.queryByText("Related session")).toBeNull();
   });
 
-  it("keeps Pull and Commit & Push visible for the selected new-session host and project when another host has newer threads", async () => {
+  it("keeps Pull and Push visible for the selected new-session host and project when another host has newer threads", async () => {
     const macProject = { id: "p-mac", name: "m4code", path: "/Users/dev/m4code", branch: null, remote: null, trusted: true, addedAt: 1 };
     const winProject = { id: "p-win", name: "m4code-win", path: "C:\\dev\\m4code", branch: null, remote: null, trusted: true, addedAt: 2 };
     const macThread = thread({ id: "t-mac", projectId: "p-mac", cwd: macProject.path, lastActivity: 10 });
@@ -597,14 +647,14 @@ describe("ContextPanelBody", () => {
     draw();
 
     await waitFor(() => expect(host.gitStatus).toHaveBeenCalledWith(macProject.path, "mac"));
-    expect(screen.getByRole("button", { name: "Commit & Push" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Push" })).toBeTruthy();
     const pullBtn = screen.getByRole("button", { name: "Pull" });
     expect((pullBtn as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(pullBtn);
     await waitFor(() => expect(host.pull).toHaveBeenCalledWith(macProject.path, "mac"));
   });
 
-  it("offers Commit & Push on a clean branch with no upstream, which the host can publish", async () => {
+  it("offers to publish a clean branch with no upstream, which the host can publish", async () => {
     useSelection.setState({ threadId: "t1" });
     useAppStore.setState({
       threads: { t1: thread({ cwd: "/work/unpublished" }) },
@@ -615,9 +665,9 @@ describe("ContextPanelBody", () => {
     draw();
 
     await waitFor(() => expect(host.gitStatus).toHaveBeenCalledWith("/work/unpublished", null));
-    const button = screen.getByRole("button", { name: "Commit & Push" });
+    const button = screen.getByRole("button", { name: "Publish branch" });
     expect((button as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.queryByText(/nothing to commit or push/)).toBeNull();
+    expect(screen.queryByText(/nothing to commit or push/i)).toBeNull();
   });
 
   it("still shows nothing to push on a clean tracked branch that is not ahead", async () => {
@@ -629,7 +679,7 @@ describe("ContextPanelBody", () => {
     host.gitStatus.mockResolvedValue({ branch: "main", upstream: "origin/main", ahead: 0, behind: 0, files: [] });
     draw();
 
-    await waitFor(() => expect(screen.getByText(/nothing to commit or push/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/nothing to commit or push/i)).toBeTruthy());
     const button = screen.getByRole("button", { name: /Commit & Push/ });
     expect((button as HTMLButtonElement).disabled).toBe(true);
   });

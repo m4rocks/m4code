@@ -14,7 +14,7 @@ import { loadThread, useLoadFailures } from "@/runtime/details";
 import { useAppStore } from "@/runtime/store";
 import { registerCommands } from "@/shell/commands/registry";
 import { Button } from "@/ui/button";
-import { Spinner } from "@/ui/spinner";
+import { LoadingRows } from "@/ui/loading-rows";
 
 import { focusComposer, interruptThread } from "../actions";
 import { matchesForFolded } from "../find/find.logic";
@@ -39,6 +39,7 @@ import {
   UserMessageRow,
 } from "./TimelineRows";
 import { buildTimeline, type TimelineRow } from "./timeline.logic";
+import { TurnChanges } from "./TurnChanges";
 import { StartingRow } from "./TurnHeader";
 
 /**
@@ -65,7 +66,8 @@ type TimelineItem =
   | { kind: "row"; key: string; row: TimelineRow; streaming?: boolean }
   | { kind: "activity"; key: string; block: ActivityBlockData }
   | { kind: "subagents"; key: string; group: SubagentGroupData }
-  | { kind: "starting"; key: string };
+  | { kind: "starting"; key: string }
+  | { kind: "changes"; key: string; ordinal: number };
 
 /**
  * How tall a row is likely to be before it is drawn. Close enough that opening a conversation draws a screenful of long
@@ -177,6 +179,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   // A turn waiting on the user is still running: only the host clearing its start says it is over.
   const busy = turnIsRunning(thread?.status, state?.turnStartedAt);
   const cwd = thread?.cwd ?? null;
+  const waiting = state?.pending[0]?.kind ?? null;
 
   const [expand, dispatch] = useReducer(expandReducer, INITIAL_EXPAND);
   const spans = state?.turns ?? EMPTY_SPANS;
@@ -194,6 +197,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const [atEnd, setAtEnd] = useState(true);
+  const [atStart, setAtStart] = useState(true);
 
   // What the user sent that the host has not shown yet goes at the end, as their own messages.
   const pending = usePendingSends(pendingFor(threadId));
@@ -237,22 +241,31 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   const findCursor = useFind((state) => state.cursor);
   const finding = findOpen && findQuery.trim().length > 0;
 
+  const ended = thread?.status === "failed" || thread?.status === "limited" ? thread.status : null;
   const items = useMemo(() => {
     const folded: TimelineItem[] = foldTurns(rows, {
       spans,
       timestamps: entryTimestamps,
       running: busy,
+      ended,
       turnStartedAt,
       isOpen: (key) => isExpanded(expand, key),
       unfoldAll: finding,
     });
+    // Only a turn that used a tool able to write is worth asking the host about.
+    const checkpoint = checkpoints[checkpoints.length - 1];
+    if (!readOnly && !busy && pendingRows.length === 0 && checkpoint !== undefined && folded.some((item) =>
+      item.kind === "activity" && item.block.steps.some((step) =>
+        step.kind === "tool" && step.index >= checkpoint.entryIndex && (step.call.kind === "edit" || step.call.kind === "execute")))) {
+      folded.push({ kind: "changes", key: `changes-${checkpoint.ordinal}`, ordinal: checkpoint.ordinal });
+    }
     for (const row of pendingRows) folded.push({ kind: "row", key: row.key, row });
     // Until the host starts the turn (which can take seconds while the agent's CLI loads), say that something is
     // happening; the turn's live Activity Block takes over at the exact same key once it starts.
     const lastPending = pendingRows[pendingRows.length - 1];
     if (lastPending !== undefined && !lastPending.origin && turnStartedAt === null) folded.push({ kind: "starting", key: `turn-${lastPending.index}` });
     return folded;
-  }, [rows, pendingRows, spans, entryTimestamps, busy, turnStartedAt, expand, finding]);
+  }, [rows, pendingRows, spans, entryTimestamps, busy, ended, turnStartedAt, expand, finding, checkpoints, readOnly]);
 
   // Matches are counted across both rows and activity blocks so Find in Session highlights and scrolls to either.
   const matchedRows = useMemo(
@@ -421,9 +434,6 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   }, [height, loaded]);
 
   const onToggleFold = useCallback((key: string) => dispatch({ type: "toggle", key }), []);
-  const onStopTurn = useCallback(() => {
-    void interruptThread(threadId);
-  }, [threadId]);
   const isStepOpen = useCallback((key: string) => isExpanded(expand, key), [expand]);
 
   // Ctrl+O opens every step (and every folded output); Esc stops the turn, as the old app's chat scope did.
@@ -467,6 +477,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
             const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
             if (userScrolling.current) follow.current = distance <= 1 ? "latest" : "idle";
             setAtEnd(distance <= 1);
+            setAtStart(scroller.scrollTop <= 1);
           }}
           onScrollEnd={() => { userScrolling.current = false; }}
           onWheel={(event) => {
@@ -529,7 +540,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                   onAnimationEnd={virtual.index === latestUserIndex ? (event) => {
                     if (event.animationName === "sent-message") setAnimated(turn.count);
                   } : undefined}
-                  className={`px-6 ${lastEntryRow ? "pb-8" : "pb-4"}`}
+                  className={`px-6 ${lastEntryRow ? "pb-8" : item.kind === "row" && (item.row.kind === "user" || items[virtual.index + 1]?.kind === "changes") ? "pb-0" : "pb-4"}`}
                 >
                   <div
                     className={
@@ -548,10 +559,12 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                         stepOpen={isStepOpen}
                         onToggleBlock={onToggleFold}
                         onToggleStep={onToggleFold}
-                        onStop={readOnly ? undefined : onStopTurn}
+                        waiting={item.block.live ? waiting : null}
                       />
                     ) : item.kind === "subagents" ? (
                       <SubagentNoticeGroup threadId={threadId} group={item.group} forceOpen={finding} />
+                    ) : item.kind === "changes" ? (
+                      <TurnChanges threadId={threadId} ordinal={item.ordinal} />
                     ) : item.kind === "starting" ? (
                       thread ? (
                         <StartingRow
@@ -580,6 +593,14 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
         <LoadState threadId={threadId} />
 
         {readOnly ? null : <SelectionQuote threadId={threadId} container={scrollRef} />}
+
+        {atStart ? null : (
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-x-0 top-0 h-[18px]"
+            style={{ backgroundImage: "linear-gradient(to top, transparent, var(--background))" }}
+          />
+        )}
 
         {/* The old app's 18px fade: content dissolves into the strip above the message box. */}
         <div
@@ -619,10 +640,8 @@ function LoadState({ threadId }: { threadId: string }) {
   if (held) return null;
   if (failure === undefined) {
     return (
-      // A fetch that answers quickly never shows it.
-      <div role="status" className="pointer-events-none absolute inset-0 flex animate-in items-center justify-center gap-2 text-xs text-subtle-foreground delay-500 fill-mode-backwards fade-in">
-        <Spinner className="size-3.5" />
-        Loading the conversation…
+      <div className="pointer-events-none absolute inset-0 mx-auto max-w-3xl">
+        <LoadingRows label="Loading the conversation…" rows={5} />
       </div>
     );
   }

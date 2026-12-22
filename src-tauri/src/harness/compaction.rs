@@ -27,7 +27,7 @@ pub fn tool_update(update: &mut Value) {
     };
 }
 
-pub const DEFAULT_COMPACT_K: u64 = 100;
+pub const DEFAULT_COMPACT_K: u64 = 400;
 
 /// Below this many context tokens an uncached re-read costs little, and the system prompt and tools, which a summary
 /// cannot shrink, make up most of it. Idle compaction would trade detail for almost nothing.

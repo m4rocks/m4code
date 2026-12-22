@@ -1,14 +1,20 @@
-import { CircleAlert, Clock, Gauge, RefreshCw, X } from "lucide-react";
+import { ChevronDown, CircleAlert, Clock, Gauge, RefreshCw, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { toast } from "sonner";
 
 import { continueFreshThread, retryTurn } from "@/chat/actions";
 import { userPrompt } from "@/chat/timeline/timeline.logic";
+import { useNow } from "@/hooks/useNow";
+import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import type { LimitPolicy } from "@/protocol/LimitPolicy";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
+import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
+import { wakeTimeLabel } from "@/sessions/sessionList.logic";
 import { readSetting } from "@/settings/settings.logic";
 import { Button } from "@/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 
 import { statusNotice } from "./notices.logic";
 
@@ -37,18 +43,18 @@ export function ComposerNotice({
   action?: ReactNode;
   onDismiss?: () => void;
   dismissLabel?: string;
-  /** The whole line, for when it does not fit. */
+  /** More than the line says, on hover. */
   title?: string;
 }) {
   return (
     <div
       role="status"
-      className="flex items-center gap-2 rounded-t-[14px] bg-card-header/70 px-3.5 py-1.5 text-[12.5px] text-muted-foreground"
+      className="flex items-center gap-2 rounded-t-[14px] bg-card-header/70 px-3.5 py-2 text-[13px] text-muted-foreground"
     >
       <span aria-hidden className={cn("flex shrink-0 items-center [&_svg]:size-3.5", TONE_ICON[tone])}>
         {icon}
       </span>
-      <span className="min-w-0 flex-1 break-words sm:truncate" title={title}>
+      <span className="min-w-0 flex-1 text-pretty break-words" title={title}>
         {children}
       </span>
       {action}
@@ -64,19 +70,6 @@ export function ComposerNotice({
         </button>
       ) : null}
     </div>
-  );
-}
-
-/** A small text button for a notice's one action. */
-function NoticeAction({ onClick, children }: { onClick: () => void; children: ReactNode }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="flex h-5 shrink-0 items-center gap-1 rounded-md px-1.5 text-[12px] text-foreground transition-colors hover:bg-row-hover [&_svg]:size-3"
-    >
-      {children}
-    </button>
   );
 }
 
@@ -103,7 +96,7 @@ export function CacheExpiredNotice({
       action={showFresh ? (
         <Button
           type="button"
-          variant="outline"
+          variant="secondary"
           size="xs"
           disabled={continuing}
           onClick={() => {
@@ -126,10 +119,17 @@ export function CacheExpiredNotice({
  * Why a failed or limited session is not answering and, for a limit, what m4code does about it under the Usage
  * limits setting. The conversation keeps the provider's message as a notice; this says what happens next.
  */
-export function SessionStatusNotice({ thread }: { thread: ThreadSummary | undefined }) {
+export function SessionStatusNotice({ thread, offer = null, others = [] }: {
+  thread: ThreadSummary | undefined;
+  /** Another agent with room left, for a session stopped at its limit: one notice holds the problem and the way on. */
+  offer?: { name: string; room: string | null; reason: string; onSwitch: () => void } | null;
+  /** Every other agent the session can go to, with how full its tightest window is. */
+  others?: { name: string; room: string | null; onSwitch: () => void }[];
+}) {
   const entries = useAppStore((store) => (thread ? store.details[thread.id]?.entries : undefined));
   const settings = useAppStore((store) => store.settings);
   const harnesses = useAppStore((store) => store.harnesses);
+  const now = useNow();
   const policy = (readSetting(settings, "limit_policy") as LimitPolicy | null) ?? { kind: "pause" };
   const notice = statusNotice(
     thread,
@@ -141,10 +141,10 @@ export function SessionStatusNotice({ thread }: { thread: ThreadSummary | undefi
   const prompt = entries && entries.length > 0 ? userPrompt(entries, entries.length - 1) : null;
   const retry =
     prompt !== null ? (
-      <NoticeAction onClick={() => void retryTurn(thread.id, prompt.index, prompt.text)}>
+      <Button type="button" size="xs" variant="secondary" onClick={() => void retryTurn(thread.id, prompt.index, prompt.text)}>
         <RefreshCw aria-hidden />
         Retry
-      </NoticeAction>
+      </Button>
     ) : undefined;
 
   if (notice.kind === "limited") {
@@ -152,11 +152,51 @@ export function SessionStatusNotice({ thread }: { thread: ThreadSummary | undefi
       <ComposerNotice
         icon={<Gauge />}
         tone="warning"
-        action={retry}
-        title={`${notice.reason} · ${notice.behavior}`}
+        action={
+          <>
+            {thread.limitResetsAt !== undefined && policy.kind !== "autoResume" && (
+              <Button type="button" size="xs" variant="secondary" onClick={() => {
+                void api.resumeAtReset(thread.id, !thread.resumes).catch((cause: unknown) => toast.error("Could not change that", { description: messageOf(cause) }));
+              }}>
+                {thread.resumes ? "Don't carry on" : `Carry on at ${wakeTimeLabel(thread.limitResetsAt, now)}`}
+              </Button>
+            )}
+            {offer !== null && <Button type="button" size="xs" onClick={offer.onSwitch}>Switch to {offer.name}</Button>}
+            {(others.length > 0 || prompt !== null) && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button type="button" size="xs" variant="secondary" aria-label="More ways to continue">
+                    More
+                    <ChevronDown aria-hidden />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-56">
+                  {prompt !== null && (
+                    <DropdownMenuItem onSelect={() => void retryTurn(thread.id, prompt.index, prompt.text)}>
+                      <RefreshCw aria-hidden />
+                      Retry now
+                    </DropdownMenuItem>
+                  )}
+                  {others.length > 0 && <p className="px-2 pt-1.5 pb-1 text-[12.5px] text-subtle-foreground">Switch to</p>}
+                  {others.map((other) => (
+                    <DropdownMenuItem key={other.name} onSelect={other.onSwitch}>
+                      <span className="flex-1">{other.name}</span>
+                      {other.room !== null && <span className="text-[12.5px] text-subtle-foreground tabular-nums">{other.room}</span>}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </>
+        }
+        title={offer?.reason}
       >
-        <span className="font-medium text-foreground">{notice.reason}</span>
-        <span className="text-subtle-foreground"> · {notice.behavior}</span>
+        <span className="block font-medium text-foreground">{notice.reason}</span>
+        <span className="block">
+          {thread.resumes && thread.limitResetsAt !== undefined
+            ? `The turn carries on by itself at ${wakeTimeLabel(thread.limitResetsAt, now)}.`
+            : offer !== null ? `${offer.name}${offer.room === null ? " can take over" : ` has room: ${offer.room}`}.` : `${notice.behavior}.`}
+        </span>
       </ComposerNotice>
     );
   }

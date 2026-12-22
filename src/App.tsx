@@ -140,10 +140,10 @@ export function App() {
               position={narrow ? "top-center" : "bottom-right"}
               mobileOffset={{ top: "calc(env(safe-area-inset-top) + var(--topbar-h))" }}
             />
-            {/* iOS tints the status bar from a fixed opaque element above overlays, and blurs it otherwise; zero tall elsewhere. */}
+            {/* In the colour under it: the page on a phone, the ground on a tablet. iOS tints the status bar from a fixed opaque element above overlays, and blurs it otherwise; zero tall elsewhere. */}
             <div
               aria-hidden
-              className="pointer-events-none fixed inset-x-0 top-0 z-[60] h-[env(safe-area-inset-top)] bg-background"
+              className="pointer-events-none fixed inset-x-0 top-0 z-[60] h-[env(safe-area-inset-top)] bg-background md:bg-sidebar"
               style={{ transform: "translate3d(0, var(--vv-top, 0px), 0)" }}
             />
           </TooltipProvider>
