@@ -23,7 +23,7 @@ use crate::store::db::{StoredPeer, now_ms};
 /// How often the request folder is read. The helper waits up to `bridge::PATIENCE` for the answer.
 const TICK: Duration = Duration::from_millis(200);
 /// Longest prompt a session may pass to another session or a newly started session.
-const MAX_PROMPT: usize = 20_000;
+pub(super) const MAX_PROMPT: usize = 20_000;
 /// Default timeout for fast peer-bridge HTTP calls (listing, searching, starting, closing).
 const PEER_BRIDGE_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -42,6 +42,11 @@ pub struct PeerBridgeRequest {
     pub from_host: Option<String>,
     #[serde(default)]
     pub deadline: Option<i64>,
+}
+
+/// Seconds left to answer in before a tool's `deadline`, which the MCP helper does not wait past.
+pub(super) fn seconds_left(deadline: i64) -> u64 {
+    u64::try_from(deadline.saturating_sub(crate::store::now()).saturating_sub(2)).unwrap_or(0)
 }
 
 /// Snapshot transferred when moving a session to another device.
@@ -150,7 +155,7 @@ pub async fn handle_peer(host: &Arc<Host>, req: PeerBridgeRequest) -> Result<Str
         "start_code_session" => start_session_local(host, "", req.origin, req.from_harness, args).await,
         "send_session_message" => send_session_message_local(host, "", req.origin, req.from_harness, args, deadline).await,
         "set_model" => set_model_local(host, "", args).await,
-        "close_session" => close_session_local(host, "", args),
+        "close_session" => close_session_local(host, args),
         "export_session" => export_session_local(host, args),
         "receive_session" => receive_moved_session(host, args, req.from_host.as_deref()).await,
         other => Err(format!("m4code peer bridge does not handle {other}.")),
@@ -162,11 +167,11 @@ fn requester(from: &str) -> &str {
     from.split_once(':').map_or(from, |(_, id)| id)
 }
 
-fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
-    args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+pub(super) fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args[key].as_str().map(str::trim).filter(|s| !s.is_empty())
 }
 
-fn sender_origin(host: &Host, asking: &str) -> Option<EntryOrigin> {
+pub(super) fn sender_origin(host: &Host, asking: &str) -> Option<EntryOrigin> {
     host.db.thread(asking).map(|from| EntryOrigin::Session { id: from.id, title: from.title })
 }
 
@@ -187,25 +192,27 @@ fn resolve_session_target(host: &Host, id: &str, device: Option<&str>) -> Result
     Ok(named)
 }
 
-async fn forward_to_peer(
-    host: &Host,
-    peer: &StoredPeer,
-    tool: &str,
-    args: Value,
-    asking: &str,
-    deadline: Option<i64>,
-    timeout: Duration,
-) -> Result<String, String> {
-    let payload = PeerBridgeRequest {
-        tool: tool.to_string(),
-        args,
-        origin: sender_origin(host, asking),
-        from_harness: sender_harness(host, asking),
-        from_host: Some(host.host_name.clone()),
-        deadline,
-    };
-    let body = serde_json::to_value(payload).map_err(|e| e.to_string())?;
-    peers::call_peer_bridge(peer, body, timeout).await
+impl PeerBridgeRequest {
+    fn new(host: &Host, asking: &str, tool: &str, args: Value) -> Self {
+        Self {
+            tool: tool.to_string(),
+            args,
+            origin: sender_origin(host, asking),
+            from_harness: sender_harness(host, asking),
+            from_host: Some(host.host_name.clone()),
+            deadline: None,
+        }
+    }
+
+    async fn send(self, peer: &StoredPeer, timeout: Duration) -> Result<String, String> {
+        let body = serde_json::to_value(self).map_err(|e| e.to_string())?;
+        peers::call_peer_bridge(peer, body, timeout).await
+    }
+}
+
+/// Ask a linked peer for what it answers at once.
+async fn forward(host: &Host, peer: &StoredPeer, tool: &str, args: Value, asking: &str) -> Result<String, String> {
+    PeerBridgeRequest::new(host, asking, tool, args).send(peer, PEER_BRIDGE_TIMEOUT).await
 }
 
 // ---- devices ----------------------------------------------------------------------------------------------------
@@ -274,7 +281,7 @@ fn format_session_line(
         parts.push(format!("device {device}"));
     }
     parts.push(stamps(thread.created_at, thread.last_activity));
-    if !asking.is_empty() && thread.id == asking {
+    if device.is_none() && thread.id == asking {
         parts.push("this session".into());
     }
     let line = format!("- {}", parts.join(" · "));
@@ -284,94 +291,71 @@ fn format_session_line(
     }
 }
 
-fn matches_filters(
-    thread: &ThreadSummary,
-    folder_name: &str,
+/// Which sessions a listing or search asked for.
+struct Filters<'a> {
     include_closed: bool,
-    project_filter: Option<&str>,
-    harness_filter: Option<&str>,
-    status_filter: Option<&str>,
-) -> bool {
-    if !include_closed && thread.closed_at.is_some() {
-        return false;
-    }
-    if let Some(pf) = project_filter {
-        let pf = pf.to_lowercase();
-        if !folder_name.to_lowercase().contains(&pf) && !thread.cwd.to_lowercase().contains(&pf) {
-            return false;
+    project: Option<String>,
+    harness: Option<&'a str>,
+    status: Option<String>,
+}
+
+impl<'a> Filters<'a> {
+    fn new(args: &'a Value, include_closed: bool) -> Self {
+        Self {
+            include_closed: args["include_closed"].as_bool().unwrap_or(include_closed),
+            project: opt_str(args, "project").map(str::to_lowercase),
+            harness: opt_str(args, "harness"),
+            status: opt_str(args, "status").map(str::to_lowercase),
         }
     }
-    if let Some(hf) = harness_filter
-        && !thread.harness.key().eq_ignore_ascii_case(hf)
-        && !thread.harness.name().eq_ignore_ascii_case(hf)
-    {
-        return false;
-    }
-    if let Some(sf) = status_filter {
-        let sf = sf.to_lowercase();
-        let ok = match sf.as_str() {
+
+    fn allow(&self, thread: &ThreadSummary, folder_name: &str) -> bool {
+        let project = |wanted: &String| folder_name.to_lowercase().contains(wanted) || thread.cwd.to_lowercase().contains(wanted);
+        let harness = |wanted: &str| thread.harness.key().eq_ignore_ascii_case(wanted) || thread.harness.name().eq_ignore_ascii_case(wanted);
+        let status = |wanted: &String| match wanted.as_str() {
             "active" | "open" => thread.closed_at.is_none(),
             "closed" => thread.closed_at.is_some(),
             "running" => thread.status.busy() || thread.status == ThreadStatus::Idle,
             other => status_label(thread.status) == other,
         };
-        if !ok {
-            return false;
+        (self.include_closed || thread.closed_at.is_none())
+            && self.project.as_ref().is_none_or(project)
+            && self.harness.is_none_or(harness)
+            && self.status.as_ref().is_none_or(status)
+    }
+}
+
+/// The top-level sessions `filters` lets through, here and then on linked devices with `include_peers`, each with its
+/// folder's name and, on another device, that device's.
+fn sessions(host: &Host, filters: &Filters, include_peers: bool) -> Vec<(ThreadSummary, String, Option<String>)> {
+    let projects = host.db.projects();
+    let mut found: Vec<_> = host.db.threads().into_iter().map(|thread| (folder(&thread, &projects), thread, None)).collect();
+    if include_peers {
+        for peer in peers::list_peers(host) {
+            found.extend(peer.threads.into_iter().map(|thread| (path_label(&thread.cwd), thread, Some(peer.host_name.clone()))));
         }
     }
-    true
+    found.retain(|(name, thread, _)| thread.parent_id.is_none() && filters.allow(thread, name));
+    found.into_iter().map(|(name, thread, device)| (thread, name, device)).collect()
 }
 
 async fn list_sessions(host: &Host, asking: &str, args: &Value) -> Result<String, String> {
     let device = opt_str(args, "device");
     match peers::resolve_device(host, device)? {
         DeviceTarget::Local => Ok(list_sessions_local(host, asking, args, device.is_none())),
-        DeviceTarget::Peer(peer) => forward_to_peer(host, &peer, "list_code_sessions", args.clone(), asking, None, PEER_BRIDGE_TIMEOUT).await,
+        DeviceTarget::Peer(peer) => forward(host, &peer, "list_code_sessions", args.clone(), asking).await,
     }
 }
 
 fn list_sessions_local(host: &Host, asking: &str, args: &Value, include_peers: bool) -> String {
-    let include_closed = args.get("include_closed").and_then(Value::as_bool).unwrap_or(false);
-    let project_filter = opt_str(args, "project");
-    let harness_filter = opt_str(args, "harness");
-    let status_filter = opt_str(args, "status");
-    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, 100) as usize;
-    let projects = host.db.projects();
-
-    let mut rows: Vec<(i64, String)> = host
-        .db
-        .threads()
+    let limit = args["limit"].as_u64().unwrap_or(50).clamp(1, 100) as usize;
+    let mut rows = sessions(host, &Filters::new(args, false), include_peers);
+    rows.sort_by_key(|(thread, ..)| std::cmp::Reverse(thread.last_activity));
+    let lines: Vec<String> = rows
         .into_iter()
-        .filter(|t| t.parent_id.is_none())
-        .filter_map(|thread| {
-            let name = folder(&thread, &projects);
-            if !matches_filters(&thread, &name, include_closed, project_filter, harness_filter, status_filter) {
-                return None;
-            }
-            Some((thread.last_activity, format_session_line(&thread, &name, asking, None, None)))
-        })
+        .take(limit)
+        .map(|(thread, name, device)| format_session_line(&thread, &name, asking, device.as_deref(), None))
         .collect();
-
-    if include_peers {
-        for peer in peers::list_peers(host) {
-            for thread in peer.threads {
-                if thread.parent_id.is_some() {
-                    continue;
-                }
-                let name = path_label(&thread.cwd);
-                if !matches_filters(&thread, &name, include_closed, project_filter, harness_filter, status_filter) {
-                    continue;
-                }
-                rows.push((
-                    thread.last_activity,
-                    format_session_line(&thread, &name, "", Some(&peer.host_name), None),
-                ));
-            }
-        }
-    }
-
-    rows.sort_by_key(|(activity, _)| std::cmp::Reverse(*activity));
-    let lines: Vec<String> = rows.into_iter().take(limit).map(|(_, line)| line).collect();
     if lines.is_empty() { "No coding sessions.".into() } else { lines.join("\n") }
 }
 
@@ -379,80 +363,38 @@ async fn search_sessions(host: &Host, asking: &str, args: &Value) -> Result<Stri
     let device = opt_str(args, "device");
     match peers::resolve_device(host, device)? {
         DeviceTarget::Local => Ok(search_sessions_local(host, asking, args, device.is_none())),
-        DeviceTarget::Peer(peer) => forward_to_peer(host, &peer, "search_sessions", args.clone(), asking, None, PEER_BRIDGE_TIMEOUT).await,
+        DeviceTarget::Peer(peer) => forward(host, &peer, "search_sessions", args.clone(), asking).await,
     }
 }
 
 fn search_sessions_local(host: &Host, asking: &str, args: &Value, include_peers: bool) -> String {
     let words = words(args);
-    let include_closed = args.get("include_closed").and_then(Value::as_bool).unwrap_or(true);
-    let project_filter = opt_str(args, "project");
-    let harness_filter = opt_str(args, "harness");
-    let status_filter = opt_str(args, "status");
-    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 50) as usize;
-    let projects = host.db.projects();
+    let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 50) as usize;
     let snippets = host.db.search_thread_snippets(&words);
 
-    // Sort key: (metadata match first, then newest activity).
-    let mut found: Vec<(bool, i64, String)> = host
-        .db
-        .threads()
-        .into_iter()
-        .filter(|thread| thread.parent_id.is_none())
-        .filter_map(|thread| {
-            let name = folder(&thread, &projects);
-            if !matches_filters(&thread, &name, include_closed, project_filter, harness_filter, status_filter) {
-                return None;
-            }
-            let meta_haystack = format!(
-                "{} {name} {} {} {} {}",
-                thread.title,
-                thread.cwd,
-                thread.worktree.as_deref().unwrap_or(""),
-                thread.harness.key(),
-                thread.model.as_deref().unwrap_or("")
-            )
-            .to_lowercase();
-            let meta_hit = words.iter().all(|word| meta_haystack.contains(word));
-            let snippet = snippets.get(&thread.id).map(String::as_str);
-            if !words.is_empty() && !meta_hit && snippet.is_none() {
-                return None;
-            }
-            let line = format_session_line(&thread, &name, asking, None, snippet);
-            Some((meta_hit, thread.last_activity, line))
-        })
-        .collect();
-
-    if include_peers {
-        for peer in peers::list_peers(host) {
-            for thread in peer.threads {
-                if thread.parent_id.is_some() {
-                    continue;
-                }
-                let name = path_label(&thread.cwd);
-                if !matches_filters(&thread, &name, include_closed, project_filter, harness_filter, status_filter) {
-                    continue;
-                }
-                let meta_haystack = format!(
-                    "{} {name} {} {} {} {} {}",
-                    thread.title,
-                    thread.cwd,
-                    thread.worktree.as_deref().unwrap_or(""),
-                    thread.harness.key(),
-                    thread.model.as_deref().unwrap_or(""),
-                    peer.host_name
-                )
-                .to_lowercase();
-                if !words.iter().all(|word| meta_haystack.contains(word)) {
-                    continue;
-                }
-                let line = format_session_line(&thread, &name, "", Some(&peer.host_name), None);
-                found.push((true, thread.last_activity, line));
-            }
+    let mut found = Vec::new();
+    for (thread, name, device) in sessions(host, &Filters::new(args, true), include_peers) {
+        let details = [
+            thread.title.as_str(),
+            &name,
+            &thread.cwd,
+            thread.worktree.as_deref().unwrap_or(""),
+            thread.harness.key(),
+            thread.model.as_deref().unwrap_or(""),
+            device.as_deref().unwrap_or(""),
+        ];
+        let details = details.join(" ").to_lowercase();
+        let in_details = words.iter().all(|word| details.contains(word));
+        // Only this device's conversations can be read here.
+        let snippet = snippets.get(&thread.id).filter(|_| device.is_none());
+        if in_details || snippet.is_some() {
+            let line = format_session_line(&thread, &name, asking, device.as_deref(), snippet.map(String::as_str));
+            found.push((in_details, thread.last_activity, line));
         }
     }
 
-    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    // Matching details first, then the newest activity.
+    found.sort_by_key(|(in_details, activity, _)| std::cmp::Reverse((*in_details, *activity)));
     let lines: Vec<String> = found.into_iter().take(limit).map(|(_, _, line)| line).collect();
     if lines.is_empty() { "Nothing matches.".into() } else { lines.join("\n") }
 }
@@ -460,7 +402,7 @@ fn search_sessions_local(host: &Host, asking: &str, args: &Value, include_peers:
 async fn search_projects(host: &Host, args: &Value) -> Result<String, String> {
     match peers::resolve_device(host, opt_str(args, "device"))? {
         DeviceTarget::Local => Ok(search_projects_local(host, args)),
-        DeviceTarget::Peer(peer) => forward_to_peer(host, &peer, "search_projects", args.clone(), "", None, PEER_BRIDGE_TIMEOUT).await,
+        DeviceTarget::Peer(peer) => forward(host, &peer, "search_projects", args.clone(), "").await,
     }
 }
 
@@ -480,14 +422,14 @@ async fn read_session(host: &Host, args: &Value) -> Result<String, String> {
     let id = opt_str(args, "id").ok_or("Give the id of a session, from list_code_sessions or search_sessions.")?;
     match resolve_session_target(host, id, opt_str(args, "device"))? {
         DeviceTarget::Local => read_session_local(host, args),
-        DeviceTarget::Peer(peer) => forward_to_peer(host, &peer, "read_code_session", args.clone(), "", None, PEER_BRIDGE_TIMEOUT).await,
+        DeviceTarget::Peer(peer) => forward(host, &peer, "read_code_session", args.clone(), "").await,
     }
 }
 
 fn read_session_local(host: &Host, args: &Value) -> Result<String, String> {
     let id = opt_str(args, "id").ok_or("Give the id of a session, from list_code_sessions or search_sessions.")?;
     let thread = host.db.thread(id).ok_or("No session has that id. Find one with list_code_sessions or search_sessions.")?;
-    let count = args.get("lines").and_then(Value::as_u64).unwrap_or(120).clamp(1, 400) as usize;
+    let count = args["lines"].as_u64().unwrap_or(120).clamp(1, 400) as usize;
     let lines = transcript(&host.db.entries(id));
     let projects = host.db.projects();
     let linked = host.db.linked_sessions(id);
@@ -510,24 +452,12 @@ fn read_session_local(host: &Host, args: &Value) -> Result<String, String> {
         return Ok(format!("{header}\n\nNo conversation yet."));
     }
     let total = lines.len();
-    let (start_idx, end_idx) = match args.get("start").and_then(Value::as_u64) {
-        Some(one_based) => {
-            let start = (one_based.saturating_sub(1) as usize).min(total);
-            let end = (start + count).min(total);
-            (start, end)
-        }
-        None => {
-            let start = total.saturating_sub(count);
-            (start, total)
-        }
+    let start = match args["start"].as_u64() {
+        Some(one_based) => (one_based.saturating_sub(1) as usize).min(total),
+        None => total.saturating_sub(count),
     };
-    let slice = &lines[start_idx..end_idx];
-    Ok(format!(
-        "{header}\nShowing lines {}–{} of {total}:\n\n{}",
-        start_idx + 1,
-        end_idx,
-        slice.join("\n")
-    ))
+    let end = (start + count).min(total);
+    Ok(format!("{header}\nShowing lines {}–{end} of {total}:\n\n{}", start + 1, lines[start..end].join("\n")))
 }
 
 /// The conversation as plain lines, so a model reads it the way a person would.
@@ -582,7 +512,7 @@ fn ago(time: i64, now: i64) -> String {
 async fn list_models(host: &Host, asking: &str, args: &Value) -> Result<String, String> {
     match peers::resolve_device(host, opt_str(args, "device"))? {
         DeviceTarget::Local => Ok(model_lines(host, asking)),
-        DeviceTarget::Peer(peer) => forward_to_peer(host, &peer, "list_models", args.clone(), asking, None, PEER_BRIDGE_TIMEOUT).await,
+        DeviceTarget::Peer(peer) => forward(host, &peer, "list_models", args.clone(), asking).await,
     }
 }
 
@@ -630,7 +560,7 @@ async fn set_model(host: &Arc<Host>, asking: &str, args: &Value) -> Result<Strin
                 obj.insert("id".into(), json!(target_id));
                 obj.remove("device");
             }
-            forward_to_peer(host, &peer, "set_model", remote_args, asking, None, PEER_BRIDGE_TIMEOUT).await
+            forward(host, &peer, "set_model", remote_args, asking).await
         }
     }
 }
@@ -726,7 +656,7 @@ async fn start_session(host: &Arc<Host>, asking: &str, args: &Value) -> Result<S
     match peers::resolve_device(host, opt_str(args, "device"))? {
         DeviceTarget::Local => start_session_local(host, asking, sender_origin(host, asking), sender_harness(host, asking), args).await,
         DeviceTarget::Peer(peer) => {
-            let reply = forward_to_peer(host, &peer, "start_code_session", args.clone(), asking, None, PEER_BRIDGE_TIMEOUT).await?;
+            let reply = forward(host, &peer, "start_code_session", args.clone(), asking).await?;
             Ok(format!("{reply} (on device {})", peer.host_name))
         }
     }
@@ -746,10 +676,7 @@ async fn start_session_local(
         .ok_or_else(|| format!("Say which project or folder to open it in (the folder argument). Projects: {names}."))?;
     let path = resolve_folder(host, asking, folder, &projects, &names)?;
     let available = host.available_models();
-    let chosen = match opt_str(args, "model") {
-        Some(wanted) => Some(find_model(&available, wanted)?),
-        None => None,
-    };
+    let chosen = opt_str(args, "model").map(|wanted| find_model(&available, wanted)).transpose()?;
     let harness = chosen.as_ref().map(|model| model.harness).unwrap_or_else(|| {
         available
             .iter()
@@ -820,15 +747,15 @@ async fn send_session_message(host: &Arc<Host>, asking: &str, args: &Value, dead
     match resolve_session_target(host, id, device)? {
         DeviceTarget::Local => send_session_message_local(host, asking, sender_origin(host, asking), sender_harness(host, asking), args, deadline).await,
         DeviceTarget::Peer(peer) => {
-            let wait = args.get("wait").and_then(Value::as_bool).unwrap_or(false);
+            let wait = args["wait"].as_bool().unwrap_or(false);
             let timeout = if wait {
-                let asked = args.get("timeout_seconds").and_then(Value::as_u64).unwrap_or(120).clamp(1, 240);
+                let asked = args["timeout_seconds"].as_u64().unwrap_or(120).clamp(1, 240);
                 let left = u64::try_from(deadline - crate::store::now() - 2).unwrap_or(15);
                 Duration::from_secs(asked.min(left).max(1) + 5)
             } else {
                 PEER_BRIDGE_TIMEOUT
             };
-            forward_to_peer(host, &peer, "send_session_message", args.clone(), asking, Some(deadline), timeout).await
+            PeerBridgeRequest { deadline: Some(deadline), ..PeerBridgeRequest::new(host, asking, "send_session_message", args.clone()) }.send(&peer, timeout).await
         }
     }
 }
@@ -860,7 +787,7 @@ async fn send_session_message_local(
         return Err(refusal.into());
     }
     let busy = target.status.busy();
-    let steer = args.get("steer").and_then(Value::as_bool).unwrap_or(false) && !text.trim_start().starts_with('/');
+    let steer = args["steer"].as_bool().unwrap_or(false) && !text.trim_start().starts_with('/');
     if busy && steer
         && let super::session::SteerPlan::Refuse(reason) = super::session::decide_steer(target.harness.adapter(), false)
     {
@@ -869,7 +796,7 @@ async fn send_session_message_local(
     let since = host.db.entries(&target.id).len();
     let message = QueuedMessage::new(text, origin);
     let message_id = message.id.clone();
-    let wait = args.get("wait").and_then(Value::as_bool).unwrap_or(false);
+    let wait = args["wait"].as_bool().unwrap_or(false);
     // A message that waits in the queue gets the reply to its own turn, not whichever turn ends next.
     let watched = wait && !(busy && steer);
     if watched {
@@ -884,9 +811,8 @@ async fn send_session_message_local(
             target.title, target.id
         ));
     }
-    let asked = args.get("timeout_seconds").and_then(Value::as_u64).unwrap_or(120).clamp(1, 240);
-    let left = u64::try_from(deadline - crate::store::now() - 2).unwrap_or(0);
-    let patience = Duration::from_secs(asked.min(left).max(1));
+    let asked = args["timeout_seconds"].as_u64().unwrap_or(120).clamp(1, 240);
+    let patience = Duration::from_secs(asked.min(seconds_left(deadline)).max(1));
     if watched {
         let reply = super::subagents::reply_to(host, &target.id, &message_id, patience).await;
         host.unwatch_send(&message_id);
@@ -952,17 +878,10 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
 
     // 1. Export the session snapshot from its source device without mutating it yet.
     let (transfer, from_host_name) = match &source_target {
-        DeviceTarget::Local => {
-            let raw = export_session_local(host, &json!({ "id": target_id }))?;
-            let snap: SessionTransfer = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            (snap, host.host_name.clone())
-        }
-        DeviceTarget::Peer(peer) => {
-            let raw = forward_to_peer(host, peer, "export_session", json!({ "id": target_id }), asking, None, PEER_BRIDGE_TIMEOUT).await?;
-            let snap: SessionTransfer = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            (snap, peer.host_name.clone())
-        }
+        DeviceTarget::Local => (export_session_local(host, &json!({ "id": target_id }))?, host.host_name.clone()),
+        DeviceTarget::Peer(peer) => (forward(host, peer, "export_session", json!({ "id": target_id }), asking).await?, peer.host_name.clone()),
     };
+    let transfer: SessionTransfer = serde_json::from_str(&transfer).map_err(|e| e.to_string())?;
 
     // 2. Import the session on the destination device (with history seeded via `seedHistory`).
     let mut receive_args = json!({
@@ -976,21 +895,10 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
         obj.retain(|_, v| !v.is_null());
     }
     let (created_raw, dest_label) = match &dest_target {
-        DeviceTarget::Local => {
-            let raw = receive_moved_session(host, &receive_args, Some(&from_host_name)).await?;
-            (raw, host.host_name.clone())
-        }
+        DeviceTarget::Local => (receive_moved_session(host, &receive_args, Some(&from_host_name)).await?, host.host_name.clone()),
         DeviceTarget::Peer(peer) => {
-            let payload = PeerBridgeRequest {
-                tool: "receive_session".into(),
-                args: receive_args,
-                origin: sender_origin(host, asking),
-                from_harness: sender_harness(host, asking),
-                from_host: Some(from_host_name),
-                deadline: None,
-            };
-            let body = serde_json::to_value(payload).map_err(|e| e.to_string())?;
-            let raw = peers::call_peer_bridge(peer, body, PEER_BRIDGE_TIMEOUT).await?;
+            let request = PeerBridgeRequest::new(host, asking, "receive_session", receive_args);
+            let raw = PeerBridgeRequest { from_host: Some(from_host_name), ..request }.send(peer, PEER_BRIDGE_TIMEOUT).await?;
             (raw, peer.host_name.clone())
         }
     };
@@ -1005,11 +913,10 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
     let partial = |why: String| format!("Created session {new_id} on {dest_label}, but could not close {target_id}: {why}");
 
     // 3. Close the old copy on the source device and leave a clear notice where it went.
-    let is_self = moving_self;
     match &source_target {
         DeviceTarget::Local => {
             host.add_notice(target_id, format!("Moved to {dest_label} (session {new_id})."));
-            if is_self {
+            if moving_self {
                 let host = host.clone();
                 let target = target_id.to_string();
                 tokio::spawn(async move {
@@ -1025,11 +932,11 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
             }
         }
         DeviceTarget::Peer(peer) => {
-            forward_to_peer(host, peer, "close_session", json!({ "id": target_id, "closed": true }), asking, None, PEER_BRIDGE_TIMEOUT).await.map_err(partial)?;
+            forward(host, peer, "close_session", json!({ "id": target_id, "closed": true }), asking).await.map_err(partial)?;
         }
     }
 
-    if is_self {
+    if moving_self {
         Ok(format!(
             "Moved “{new_title}” to {dest_label} (new id {new_id} in {new_folder}). End your turn now: reply in one line and make no more tool calls."
         ))
@@ -1089,13 +996,9 @@ async fn receive_moved_session(host: &Arc<Host>, args: &Value, from_host: Option
     } else {
         (settings.harness, settings.new_session.model.clone())
     };
-    let effort = match opt_str(args, "effort") {
-        Some(e) => {
-            check_effort(e)?;
-            Some(e.to_string())
-        }
-        None => transfer.effort.clone(),
-    };
+    let effort = opt_str(args, "effort");
+    effort.map(check_effort).transpose()?;
+    let effort = effort.map(String::from).or_else(|| transfer.effort.clone());
     let prompt = opt_str(args, "prompt").map(String::from);
     if let Some(p) = &prompt
         && p.chars().count() > MAX_PROMPT
@@ -1150,21 +1053,17 @@ async fn receive_moved_session(host: &Arc<Host>, args: &Value, from_host: Option
 async fn close_session(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
     let id = opt_str(args, "id").ok_or("Pass the session's `id`, from list_code_sessions or search_sessions.")?;
     match resolve_session_target(host, id, opt_str(args, "device"))? {
-        DeviceTarget::Local => close_session_local(host, asking, args),
-        DeviceTarget::Peer(peer) => forward_to_peer(host, &peer, "close_session", args.clone(), asking, None, PEER_BRIDGE_TIMEOUT).await,
+        DeviceTarget::Local => close_session_local(host, args),
+        DeviceTarget::Peer(peer) => forward(host, &peer, "close_session", args.clone(), asking).await,
     }
 }
 
-fn close_session_local(host: &Arc<Host>, _asking: &str, args: &Value) -> Result<String, String> {
+fn close_session_local(host: &Arc<Host>, args: &Value) -> Result<String, String> {
     let id = opt_str(args, "id").ok_or("Pass the session's `id`, from list_code_sessions or search_sessions.")?;
-    let closed = args.get("closed").and_then(Value::as_bool).unwrap_or(true);
+    let closed = args["closed"].as_bool().unwrap_or(true);
     let thread = host.db.thread(id).ok_or("No session has that id.")?;
     super::rpc::set_closed(host, id, closed).map_err(|e| e.message)?;
-    Ok(if closed {
-        format!("Closed “{}” (id {}).", thread.title, thread.id)
-    } else {
-        format!("Reopened “{}” (id {}).", thread.title, thread.id)
-    })
+    Ok(format!("{} “{}” (id {}).", if closed { "Closed" } else { "Reopened" }, thread.title, thread.id))
 }
 
 // ---- questions --------------------------------------------------------------------------------------------------
@@ -1237,8 +1136,7 @@ fn question(args: &Value, id: String) -> Result<PendingRequest, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::ThreadStatus;
-    use serde_json::json;
+    use crate::host::listed_harness;
 
     fn host() -> (tempfile::TempDir, Arc<Host>) {
         let dir = tempfile::tempdir().unwrap();
@@ -1369,15 +1267,7 @@ mod tests {
     #[tokio::test]
     async fn a_session_is_found_on_a_computer_that_shares_this_ones_name() {
         let (_dir, host) = host();
-        host.db.upsert_peer(&StoredPeer {
-            host_id: "twin".into(),
-            host_name: host.host_name.clone(),
-            address: "http://127.0.0.1:9".into(),
-            token: "t".into(),
-            return_device_id: None,
-            last_reached_at: None,
-            last_error: None,
-        });
+        host.db.upsert_peer(&StoredPeer { host_name: host.host_name.clone(), ..peers::test_peer("twin") });
         host.record_peer_threads("twin", vec![ThreadSummary { id: "there".into(), ..Default::default() }]);
         host.db.insert_thread(&ThreadSummary { id: "here".into(), cwd: "/w".into(), ..Default::default() }).unwrap();
         for device in [None, Some(host.host_name.as_str())] {
@@ -1405,13 +1295,11 @@ mod tests {
         });
         let (_dev_id, token_b) = host_b.auth.mint_device(&host_b.db, "Peer A");
         host_a.db.upsert_peer(&StoredPeer {
-            host_id: host_b.environment_id.clone(),
             host_name: "Studio Mac".into(),
             address: format!("http://{addr_b}"),
             token: token_b,
-            return_device_id: None,
             last_reached_at: Some(now_ms()),
-            last_error: None,
+            ..peers::test_peer(&host_b.environment_id)
         });
 
         // Create a source session on host A with conversation history.
@@ -1466,20 +1354,9 @@ mod tests {
 
     #[tokio::test]
     async fn list_models_includes_fresh_usage_and_pace_when_present() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
-        let harnesses: Vec<crate::protocol::HarnessInfo> = serde_json::from_value(json!([
-            {
-                "harness": "claude", "name": "Claude Code", "enabled": true, "problem": null,
-                "models": [{ "id": "claude-opus-4-6", "name": "Opus" }],
-                "efforts": [], "permissions": [], "capabilities": [], "commands": []
-            },
-            {
-                "harness": "codex", "name": "Codex", "enabled": true, "problem": null,
-                "models": [{ "id": "gpt-6", "name": "GPT-6" }],
-                "efforts": [], "permissions": [], "capabilities": [], "commands": []
-            }
-        ])).unwrap();
+        let (_dir, host) = crate::host::test_host();
+        let harnesses =
+            vec![listed_harness("claude", "Claude Code", &[("claude-opus-4-6", "Opus")]), listed_harness("codex", "Codex", &[("gpt-6", "GPT-6")])];
         *host.harnesses.lock().unwrap() = harnesses;
         host.set_settings(&[(
             "claude_models".into(),
@@ -1500,19 +1377,9 @@ mod tests {
 
     #[tokio::test]
     async fn list_models_shows_the_efforts_each_model_supports() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
-        let harnesses: Vec<crate::protocol::HarnessInfo> = serde_json::from_value(json!([
-            {
-                "harness": "claude", "name": "Claude Code", "enabled": true, "problem": null,
-                "models": [
-                    { "id": "claude-opus-4-6", "name": "Opus" },
-                    { "id": "claude-haiku-4-5", "name": "Haiku" },
-                    { "id": "claude-mystery", "name": "Mystery" }
-                ],
-                "efforts": [], "permissions": [], "capabilities": [], "commands": []
-            }
-        ])).unwrap();
+        let (_dir, host) = crate::host::test_host();
+        let models = [("claude-opus-4-6", "Opus"), ("claude-haiku-4-5", "Haiku"), ("claude-mystery", "Mystery")];
+        let harnesses = vec![listed_harness("claude", "Claude Code", &models)];
         *host.harnesses.lock().unwrap() = harnesses;
         host.set_settings(&[(
             "claude_models".into(),

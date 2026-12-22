@@ -3742,6 +3742,7 @@ fn current_step_of(entries: &[Entry], cwd: &str, working: bool) -> Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::listed_harness;
     use crate::harness::Harness;
     use crate::harness::compaction::MIN_IDLE_TOKENS;
 
@@ -5093,29 +5094,10 @@ mod tests {
         assert_eq!(prompt["params"]["prompt"][0]["text"], "pivot now");
     }
 
-    /// A harness that is on, with one model.
-    fn listed(harness: &str, name: &str, model: &str, model_name: &str) -> crate::protocol::HarnessInfo {
-        serde_json::from_value(json!({
-            "harness": harness,
-            "name": name,
-            "enabled": true,
-            "problem": null,
-            "models": [{ "id": model, "name": model_name }],
-            "efforts": ["low", "medium", "high"],
-            "permissions": ["read-only", "auto", "full-access"],
-            "capabilities": [],
-            "steering": "active",
-            "steeringInterruptsTools": false,
-            "steeringAcceptsAttachments": true,
-            "commands": []
-        }))
-        .unwrap()
-    }
-
     #[tokio::test]
     async fn repeated_failures_and_loops_nudge_advisor_invisibly() {
         let (_dir, host) = host();
-        *host.harnesses.lock().unwrap() = vec![listed("claude", "Claude Code", "claude-opus-4-6", "Opus")];
+        *host.harnesses.lock().unwrap() = vec![listed_harness("claude", "Claude Code", &[("claude-opus-4-6", "Opus")])];
         let summary = session_thread(&host, Harness::Claude);
         let mut a1 = actor(&host, &summary);
         let agent = connect(&mut a1);
@@ -5206,7 +5188,7 @@ mod tests {
     async fn usage_pace_nudge_steers_with_visible_timeline_notice_and_peer_headroom() {
         let (_dir, host) = host();
         *host.harnesses.lock().unwrap() =
-            vec![listed("claude", "Claude Code", "claude-opus-4-6", "Opus"), listed("codex", "Codex", "gpt-6", "GPT-6")];
+            vec![listed_harness("claude", "Claude Code", &[("claude-opus-4-6", "Opus")]), listed_harness("codex", "Codex", &[("gpt-6", "GPT-6")])];
         let now = now_ms();
         let min = 60_000_i64;
         // Claude: 60m elapsed of 300m (20%) with 42% used -> +22 pts ahead.

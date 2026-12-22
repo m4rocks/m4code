@@ -29,9 +29,10 @@ const POLL: Duration = Duration::from_secs(15);
 /// How long the harnesses get to answer before the stored readings are used instead.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// The two windows these harnesses report, in minutes.
 const FIVE_HOUR_MINS: u32 = 5 * 60;
-const WEEK_MINS: u32 = 7 * 24 * 60;
+
+/// The two windows these harnesses report: id, label and length in minutes.
+const WINDOWS: [(&str, &str, u32); 2] = [("five_hour", "5-hour", FIVE_HOUR_MINS), ("seven_day", "7-day", 7 * 24 * 60)];
 
 /// One adapter's reading of its provider's limits.
 type Reader = fn(Option<&Path>) -> Result<Vec<Pool>, String>;
@@ -221,15 +222,12 @@ pub(crate) fn peer_subagent_usage(host: &Host, parent: Harness, now: i64) -> Vec
         // Evaluate headroom per model using `model_windows` so one exhausted pool on a split-pool harness
         // (e.g. Antigravity's Claude/GPT pool) does not hide a healthy sibling pool (e.g. Gemini).
         let fresh_owned: Vec<crate::store::db::StoredWindow> = rows.iter().map(|r| (*r).clone()).collect();
-        let any_model_matched = info.models.iter().any(|m| !model_windows(&fresh_owned, harness, Some(&m.id)).is_empty());
-        let has_headroom = if any_model_matched {
-            info.models.iter().any(|m| {
-                let mw = model_windows(&fresh_owned, harness, Some(&m.id));
-                !mw.is_empty() && mw.iter().all(|row| window_has_headroom(row, now))
-            })
-        } else {
-            rows.iter().all(|row| window_has_headroom(row, now))
-        };
+        let mut by_model: Vec<_> = info.models.iter().map(|m| model_windows(&fresh_owned, harness, Some(&m.id))).collect();
+        by_model.retain(|windows| !windows.is_empty());
+        if by_model.is_empty() {
+            by_model.push(rows.clone());
+        }
+        let has_headroom = by_model.iter().any(|windows| windows.iter().all(|row| window_has_headroom(row, now)));
         peers.push(PeerHarnessUsage {
             harness_key: harness.key().into(),
             harness_name: harness.name().into(),
@@ -365,9 +363,7 @@ async fn refresh(host: &Arc<Host>, harnesses: Vec<Harness>) {
         let Ok((harness, result)) = joined else { continue };
         match result {
             Ok(Some(pools)) => {
-                if store(host, harness, pools) {
-                    any = true;
-                }
+                any |= store(host, harness, pools);
             }
             Ok(None) => {
                 tracing::debug!(harness = harness.key(), "skipped usage refresh while another probe holds the harness");
@@ -384,11 +380,7 @@ async fn refresh(host: &Arc<Host>, harnesses: Vec<Harness>) {
 
 /// Record a single rate-limit window pushed live by an adapter (such as Claude's `rate_limit_event`) and notify clients.
 pub fn record_rate_limit(host: &Host, harness: Harness, kind: &str, utilization: f32, resets_at_secs: Option<i64>) {
-    let (label, duration_mins) = match kind {
-        "five_hour" => ("5-hour", FIVE_HOUR_MINS),
-        "seven_day" => ("7-day", WEEK_MINS),
-        _ => return,
-    };
+    let Some((_, label, duration_mins)) = WINDOWS.into_iter().find(|(id, ..)| *id == kind) else { return };
     let used_pct = (utilization * 100.0).clamp(0.0, 100.0);
     let before = host.db.usage_windows();
     host.db.save_usage_window(
@@ -410,8 +402,7 @@ fn store(host: &Host, harness: Harness, pools: Vec<Pool>) -> bool {
     let mut rows = Vec::new();
     let poll_at = now_ms();
     for pool in pools {
-        let windows = [("five_hour", "5-hour", pool.usage.five_hour, FIVE_HOUR_MINS), ("seven_day", "7-day", pool.usage.seven_day, WEEK_MINS)];
-        for (key, label, limit, duration_mins) in windows {
+        for ((key, label, duration_mins), limit) in WINDOWS.into_iter().zip([pool.usage.five_hour, pool.usage.seven_day]) {
             let Some(limit) = limit else { continue };
             let Some(utilization) = limit.utilization else { continue };
             // An adapter that splits its limits by model group needs a row per group.
@@ -544,43 +535,20 @@ mod tests {
         let now_secs = now / 1000;
         let min = 60_000_i64;
         // Real Antigravity pool names: "Gemini Models" and joint "Claude and GPT models".
+        let pool = |name: &str, used: f32, resets_in: i64, seen_at: i64| Pool {
+            name: name.into(),
+            usage: crate::store::UsageLimits {
+                five_hour: Some(crate::store::RateLimit { utilization: Some(used), resets_at: Some(now_secs + resets_in), seen_at }),
+                seven_day: None,
+            },
+        };
         let agy_pools = vec![
-            Pool {
-                name: "Gemini Models".into(),
-                usage: crate::store::UsageLimits {
-                    five_hour: Some(crate::store::RateLimit {
-                        utilization: Some(0.12),
-                        resets_at: Some(now_secs + 120 * 60),
-                        seen_at: now_secs,
-                    }),
-                    seven_day: None,
-                },
-            },
-            Pool {
-                name: "Claude and GPT models".into(),
-                usage: crate::store::UsageLimits {
-                    five_hour: Some(crate::store::RateLimit {
-                        utilization: Some(0.91),
-                        resets_at: Some(now_secs + 120 * 60),
-                        seen_at: now_secs,
-                    }),
-                    seven_day: None,
-                },
-            },
+            pool("Gemini Models", 0.12, 120 * 60, now_secs),
+            pool("Claude and GPT models", 0.91, 120 * 60, now_secs),
         ];
         assert!(store(&host, Harness::Antigravity, agy_pools));
         // Codex stale rollout-log fallback (observed 2h ago) must stay stale even if stored just now.
-        assert!(store(&host, Harness::Codex, vec![Pool {
-            name: "Codex".into(),
-            usage: crate::store::UsageLimits {
-                five_hour: Some(crate::store::RateLimit {
-                    utilization: Some(0.15),
-                    resets_at: Some(now_secs + 240 * 60),
-                    seen_at: now_secs - 2 * 3600,
-                }),
-                seven_day: None,
-            },
-        }]));
+        assert!(store(&host, Harness::Codex, vec![pool("Codex", 0.15, 240 * 60, now_secs - 2 * 3600)]));
         // Expired window must not appear in overview.
         host.db.save_usage_window("claude", "five_hour", "5-hour", Some(88.0), Some(now - 60_000), Some(FIVE_HOUR_MINS));
 
@@ -594,16 +562,8 @@ mod tests {
         assert!((gpt_pool_limits.five_hour.unwrap().utilization.unwrap() - 0.91).abs() < 0.001);
 
         // Split-pool peer headroom: Antigravity has headroom via Gemini even while its Claude/GPT pool is at 91%.
-        *host.harnesses.lock().unwrap() = serde_json::from_value(json!([
-            {
-                "harness": "antigravity", "name": "Antigravity", "enabled": true, "problem": null,
-                "models": [
-                    { "id": "gemini-4-neon", "name": "Gemini Neon" },
-                    { "id": "claude-sonnet-5-5", "name": "Claude Sonnet" }
-                ],
-                "efforts": [], "permissions": [], "capabilities": [], "commands": []
-            }
-        ])).unwrap();
+        let models = [("gemini-4-neon", "Gemini Neon"), ("claude-sonnet-5-5", "Claude Sonnet")];
+        *host.harnesses.lock().unwrap() = vec![crate::host::listed_harness("antigravity", "Antigravity", &models)];
         let peers = peer_subagent_usage(&host, Harness::Claude, now);
         let agy = peers.iter().find(|p| p.harness_key == "antigravity").expect("antigravity peer");
         assert!(agy.has_headroom && agy.known_usage, "{agy:?}");

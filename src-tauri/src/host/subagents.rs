@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::Host;
+use super::bridge::{MAX_PROMPT, opt_str, seconds_left};
 use super::rpc::{HANDOFF_PATIENCE, HANDOFF_POLL, turn_ends};
 use super::session::Command;
 use crate::harness::thread::Entry;
@@ -17,7 +18,6 @@ use crate::harness::permission::Permission;
 use crate::protocol::{CreateThread, EntryOrigin, PendingRequest, QueuedMessage, ThreadStatus, ThreadSummary};
 use crate::store::db::now_ms;
 
-const MAX_PROMPT: usize = 20_000;
 /// How long a child may take to start its turn before its silence counts as the end of it.
 const START_PATIENCE: Duration = Duration::from_secs(60);
 
@@ -156,7 +156,7 @@ pub async fn handle(host: &Arc<Host>, asking: &str, tool: &str, args: &Value, de
 }
 
 fn prompt_of(args: &Value) -> Result<String, String> {
-    let prompt = args["prompt"].as_str().map(str::trim).filter(|p| !p.is_empty()).ok_or("Write the task in `prompt`.")?;
+    let prompt = opt_str(args, "prompt").ok_or("Write the task in `prompt`.")?;
     if prompt.chars().count() > MAX_PROMPT {
         return Err(format!("The prompt is too long ({MAX_PROMPT} characters at most). Write the details to a file and point to it."));
     }
@@ -165,7 +165,7 @@ fn prompt_of(args: &Value) -> Result<String, String> {
 
 /// A child of `asking`, by the id `spawn_subagent` returned.
 fn child(host: &Host, asking: &str, args: &Value) -> Result<ThreadSummary, String> {
-    let id = args["id"].as_str().map(str::trim).filter(|id| !id.is_empty()).ok_or("Pass the subagent's `id`.")?;
+    let id = opt_str(args, "id").ok_or("Pass the subagent's `id`.")?;
     host.db.thread(id).filter(|t| t.parent_id.as_deref() == Some(asking)).ok_or_else(|| format!("This session has no subagent {id}; list_subagents shows them."))
 }
 
@@ -210,7 +210,7 @@ async fn spawn(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, S
         return Err(why.into());
     }
     let prompt = prompt_of(args)?;
-    let effort = args["effort"].as_str().map(str::trim).filter(|e| !e.is_empty()).map(String::from);
+    let effort = opt_str(args, "effort").map(String::from);
     if let Some(effort) = &effort {
         super::bridge::check_effort(effort)?;
     }
@@ -349,7 +349,7 @@ async fn send(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
         return Err("That subagent is managed natively by its harness and cannot receive follow-up messages.".into());
     }
     let prompt = prompt_of(args)?;
-    let origin = host.db.thread(asking).map(|p| EntryOrigin::Session { id: p.id, title: p.title });
+    let origin = super::bridge::sender_origin(host, asking);
     // Models often send null or "" for an optional field. Treat both as a plain follow-up.
     let decline = args.get("decline_request_id").filter(|v| !v.is_null() && v.as_str() != Some(""));
     if let Some(request) = decline {
@@ -363,7 +363,7 @@ async fn send(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
         let stale = "That request is no longer pending. Nothing was sent.";
         let session = host.running_session(&target.id).ok_or(stale)?;
         let (accepted, reply) = tokio::sync::oneshot::channel();
-        let left = u64::try_from(deadline - crate::store::now() - 2).unwrap_or(0);
+        let left = seconds_left(deadline);
         if left == 0 || !session.send(Command::RedirectChild { request_id, message, accepted }) {
             return Err(stale.into());
         }
@@ -376,7 +376,7 @@ async fn send(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
         return Ok(format!("Declined the request and sent guidance to {}. Its report arrives as a message when its turn ends.", target.id));
     }
     // Do not acknowledge a follow-up until the actor accepts it. Leave time to return a useful error to MCP.
-    let left = u64::try_from(deadline - crate::store::now() - 2).unwrap_or(0);
+    let left = seconds_left(deadline);
     let status = || host.db.thread(&target.id).map(|t| t.status);
     if !turn_ends(Duration::from_secs(left).min(HANDOFF_PATIENCE), HANDOFF_POLL, status).await {
         return Err("The subagent is still busy. The message was not sent. Retry after its turn ends.".into());
@@ -394,7 +394,7 @@ async fn wait(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
     let child = child(host, asking, args)?;
     let asked = args["timeout_seconds"].as_u64().unwrap_or(240).clamp(1, 240);
     // The MCP helper stops waiting at its deadline; answer a little before it.
-    let left = u64::try_from(deadline - crate::store::now() - 2).unwrap_or(0);
+    let left = seconds_left(deadline);
     let patience = Duration::from_secs(asked.min(left).max(1));
     let since = with_turns(|turns| turns.get(&child.id).map_or(0, |t| t.since));
     if !wait_for_turn(host, &child.id, since, patience, true).await {
@@ -756,14 +756,7 @@ mod tests {
     #[tokio::test]
     async fn spawn_refuses_an_effort_the_childs_model_does_not_offer() {
         let (_dir, host) = crate::host::test_host();
-        let harnesses: Vec<crate::protocol::HarnessInfo> = serde_json::from_value(serde_json::json!([
-            {
-                "harness": "claude", "name": "Claude Code", "enabled": true, "problem": null,
-                "models": [{ "id": "opus", "name": "Opus" }, { "id": "flash", "name": "Flash" }],
-                "efforts": [], "permissions": [], "capabilities": [], "commands": []
-            }
-        ])).unwrap();
-        *host.harnesses.lock().unwrap() = harnesses;
+        *host.harnesses.lock().unwrap() = vec![crate::host::listed_harness("claude", "Claude Code", &[("opus", "Opus"), ("flash", "Flash")])];
         host.set_settings(&[
             ("claude_models".into(), serde_json::json!([
                 { "id": "opus", "name": "Opus", "efforts": ["low", "high"] },

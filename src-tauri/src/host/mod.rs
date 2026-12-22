@@ -1613,6 +1613,18 @@ pub(crate) fn path_under_home(path: &Path) -> bool {
     home_folder().is_some_and(|home| crate::platform::is_same_or_under(&resolved, &home))
 }
 
+/// A harness that is on and has no problem, with these models by id and name.
+#[cfg(test)]
+pub(crate) fn listed_harness(key: &str, name: &str, models: &[(&str, &str)]) -> HarnessInfo {
+    let models: Vec<Value> = models.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect();
+    serde_json::from_value(json!({
+        "harness": key, "name": name, "enabled": true, "problem": null, "models": models,
+        "efforts": ["low", "medium", "high"], "permissions": ["read-only", "auto", "full-access"], "capabilities": [],
+        "steering": "active", "steeringInterruptsTools": false, "steeringAcceptsAttachments": true, "commands": []
+    }))
+    .unwrap()
+}
+
 /// A host on a throwaway data folder, which goes with the first value.
 #[cfg(test)]
 pub(crate) fn test_host() -> (tempfile::TempDir, Arc<Host>) {

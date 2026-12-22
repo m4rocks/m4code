@@ -809,7 +809,7 @@ pub(super) async fn create_profiled_thread(
     let path = host.workspace(&p.cwd, anywhere).map_err(|(code, why)| RpcError::new(code, why))?;
     let settings = host.settings();
     let harness = p.harness.unwrap_or(settings.harness);
-    let mut cwd = path.to_string_lossy().into_owned();
+    let cwd = path.to_string_lossy().into_owned();
     let in_project = |folder: &std::path::Path| {
         host.db
             .projects()
@@ -832,14 +832,13 @@ pub(super) async fn create_profiled_thread(
     let project_id = in_project(&path).or_else(|| linked.as_deref().and_then(in_project));
     let in_linked_worktree = linked.is_some() && project_id.is_some();
     let project_id = match project_id {
-        Some(id) => Some(id),
         None if p.parent_id.is_none() => {
             let name = path.file_name().map_or_else(|| cwd.clone(), |n| n.to_string_lossy().into_owned());
             let id = host.db.add_project(&cwd, &name, true).ok();
             publish_projects(host);
             id
         }
-        None => None,
+        known => known,
     };
     let mut thread = prepare_thread(
         &settings,
@@ -848,18 +847,18 @@ pub(super) async fn create_profiled_thread(
         ThreadOptions { harness, model: p.model, effort: p.effort, permission: p.permission, in_linked_worktree, parented: p.parent_id.is_some() },
     );
     thread.effort = super::intelligence::fit_effort(host, harness, thread.model.as_deref(), thread.effort.take());
-    if let Some(name) = p.worktree_name.as_deref().map(str::trim).filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("main")) {
-        let (main, name, base) = (path.clone(), name.to_string(), super::worktrees::base_of(p.worktree_base.unwrap_or_default()));
-        let folder = tokio::task::spawn_blocking(move || super::worktrees::start_in(&main, &name, base))
-            .await??;
-        cwd = folder.to_string_lossy().into_owned();
-        thread.cwd = cwd.clone();
-        thread.worktree = Some(cwd.clone());
+    let named = p.worktree_name.map(|name| name.trim().to_string()).filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("main"));
+    let made = if let Some(name) = named {
+        let base = super::worktrees::base_of(p.worktree_base.unwrap_or_default());
+        Some(tokio::task::spawn_blocking(move || super::worktrees::start_in(&path, &name, base)).await??)
     } else if p.worktree {
-        let created = super::workers::create_worktree(&path, &thread.id).await?;
-        cwd = created.to_string_lossy().into_owned();
-        thread.cwd = cwd.clone();
-        thread.worktree = Some(cwd.clone());
+        Some(super::workers::create_worktree(&path, &thread.id).await?)
+    } else {
+        None
+    };
+    if let Some(folder) = made {
+        thread.cwd = folder.to_string_lossy().into_owned();
+        thread.worktree = Some(thread.cwd.clone());
     }
     thread.parent_id = p.parent_id;
     thread.side = p.side;

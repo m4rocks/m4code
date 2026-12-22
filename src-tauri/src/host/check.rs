@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::Host;
+use super::bridge::{opt_str, seconds_left};
 use super::session::{Asker, Command};
 use crate::harness::acp::{ElicitationField, ElicitationKind, ElicitationOption};
 use crate::harness::permission::Permission;
@@ -28,11 +29,7 @@ const MAX_RAW_BYTES: usize = 2 * 1024 * 1024;
 const MAX_LOG_FILES: usize = 80;
 
 pub async fn run_check(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Result<String, String> {
-    let command = args["command"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or("Pass a non-empty `command` to run.")?;
+    let command = opt_str(args, "command").ok_or("Pass a non-empty `command` to run.")?;
     let thread = host.db.thread(asking).ok_or("m4code doesn't know this session.")?;
     let settings = host.settings();
     // Match `subagents::spawn`: a missing permission never escalates past the configured default or ReadOnly.
@@ -48,7 +45,7 @@ pub async fn run_check(host: &Arc<Host>, asking: &str, args: &Value, deadline: i
     }
 
     let root = super::workers::files::guarded(host, &thread.cwd).map_err(|e| e.message)?;
-    let cwd = match args["cwd"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+    let cwd = match opt_str(args, "cwd") {
         Some(sub) => {
             let candidate = Path::new(sub);
             let joined = if candidate.is_absolute() { candidate.to_path_buf() } else { root.join(candidate) };
@@ -62,7 +59,7 @@ pub async fn run_check(host: &Arc<Host>, asking: &str, args: &Value, deadline: i
     };
 
     let requested_secs = args["timeout_seconds"].as_u64().unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(5, MAX_TIMEOUT_SECS);
-    let remaining_secs = u64::try_from(deadline.saturating_sub(crate::store::now()).saturating_sub(2)).unwrap_or(0);
+    let remaining_secs = seconds_left(deadline);
     if remaining_secs == 0 {
         return Err("No time remaining before the tool deadline.".into());
     }
@@ -73,7 +70,7 @@ pub async fn run_check(host: &Arc<Host>, asking: &str, args: &Value, deadline: i
     let elapsed_ms = started.elapsed().as_millis();
 
     let log_path = write_log(&host.data, command, &cwd, &raw);
-    let runner = args["runner"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let runner = opt_str(args, "runner");
     let mut summary = distill(command, runner, &raw, exit_code, elapsed_ms, log_path.as_deref(), timed_out);
 
     // Track consecutive check failures for Auto's mechanical-fixer boundary hint.
@@ -135,7 +132,7 @@ async fn approve_command(host: &Arc<Host>, asking: &str, command: &str, cwd: &st
     if !session.send(Command::Ask { shown, asker: Asker::Tool(reply) }) {
         return Err("This session stopped before command approval could be requested.".into());
     }
-    let wait_secs = u64::try_from(deadline.saturating_sub(crate::store::now()).saturating_sub(2)).unwrap_or(0);
+    let wait_secs = seconds_left(deadline);
     if wait_secs == 0 {
         return Err("Timed out before command approval could be answered.".into());
     }
@@ -150,7 +147,7 @@ async fn approve_command(host: &Arc<Host>, asking: &str, command: &str, cwd: &st
     }
 }
 
-async fn read_capped<R: tokio::io::AsyncRead + Unpin>(mut reader: R, limit: usize) -> Vec<u8> {
+async fn read_capped<R: tokio::io::AsyncRead + Unpin>(mut reader: R) -> Vec<u8> {
     use tokio::io::AsyncReadExt;
     let mut out = Vec::new();
     let mut buf = [0u8; 8192];
@@ -158,10 +155,8 @@ async fn read_capped<R: tokio::io::AsyncRead + Unpin>(mut reader: R, limit: usiz
         match reader.read(&mut buf).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                if out.len() < limit {
-                    let take = n.min(limit - out.len());
-                    out.extend_from_slice(&buf[..take]);
-                }
+                let take = n.min(MAX_RAW_BYTES - out.len());
+                out.extend_from_slice(&buf[..take]);
             }
         }
     }
@@ -188,16 +183,10 @@ fn kill_tree_by_pid(pid: Option<u32>) {
 }
 
 async fn execute_shell(command: &str, cwd: &Path, timeout: Duration) -> Result<(i32, String, bool), String> {
-    let mut cmd = if cfg!(windows) {
-        let mut c = std::process::Command::new("powershell");
-        c.args(["-NoProfile", "-NonInteractive", "-Command", command]);
-        c
-    } else {
-        let mut c = std::process::Command::new("sh");
-        c.args(["-c", command]);
-        c
-    };
-    cmd.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (shell, flags): (_, &[&str]) =
+        if cfg!(windows) { ("powershell", &["-NoProfile", "-NonInteractive", "-Command"]) } else { ("sh", &["-c"]) };
+    let mut cmd = std::process::Command::new(shell);
+    cmd.args(flags).arg(command).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     crate::platform::no_window(&mut cmd);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
@@ -205,8 +194,8 @@ async fn execute_shell(command: &str, cwd: &Path, timeout: Duration) -> Result<(
     cmd.kill_on_drop(true);
     let mut child = cmd.spawn().map_err(|e| format!("Could not start command: {e}"))?;
     let pid = child.id();
-    let out_task = child.stdout.take().map(|r| tokio::spawn(read_capped(r, MAX_RAW_BYTES)));
-    let err_task = child.stderr.take().map(|r| tokio::spawn(read_capped(r, MAX_RAW_BYTES)));
+    let out_task = child.stdout.take().map(|r| tokio::spawn(read_capped(r)));
+    let err_task = child.stderr.take().map(|r| tokio::spawn(read_capped(r)));
 
     let (exit_code, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
         Ok(Ok(status)) => (status.code().unwrap_or(-1), false),
@@ -219,28 +208,24 @@ async fn execute_shell(command: &str, cwd: &Path, timeout: Duration) -> Result<(
         }
     };
 
-    let stdout = match out_task {
-        Some(h) => tokio::time::timeout(Duration::from_secs(2), h).await.ok().and_then(Result::ok).unwrap_or_default(),
-        None => Vec::new(),
-    };
-    let stderr = match err_task {
-        Some(h) => tokio::time::timeout(Duration::from_secs(2), h).await.ok().and_then(Result::ok).unwrap_or_default(),
-        None => Vec::new(),
-    };
-    let mut combined = String::from_utf8_lossy(&stdout).into_owned();
-    if !stderr.is_empty() {
-        if !combined.is_empty() && !combined.ends_with('\n') {
-            combined.push('\n');
-        }
-        combined.push_str(&String::from_utf8_lossy(&stderr));
+    let mut combined = String::new();
+    for task in [out_task, err_task].into_iter().flatten() {
+        // What it started in the background can hold a pipe open past its own end.
+        let output = tokio::time::timeout(Duration::from_secs(2), task).await.ok().and_then(Result::ok).unwrap_or_default();
+        append_block(&mut combined, &String::from_utf8_lossy(&output));
     }
     if timed_out {
-        if !combined.is_empty() && !combined.ends_with('\n') {
-            combined.push('\n');
-        }
-        combined.push_str(&format!("Command timed out after {}s.", timeout.as_secs()));
+        append_block(&mut combined, &format!("Command timed out after {}s.", timeout.as_secs()));
     }
     Ok((exit_code, combined, timed_out))
+}
+
+/// Add `more` to `text`, on a line of its own.
+fn append_block(text: &mut String, more: &str) {
+    if !more.is_empty() && !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(more);
 }
 
 fn write_log(data_dir: &Path, command: &str, cwd: &Path, raw: &str) -> Option<PathBuf> {
@@ -256,9 +241,6 @@ fn write_log(data_dir: &Path, command: &str, cwd: &Path, raw: &str) -> Option<Pa
 fn prune_old_logs(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
-    if files.len() <= MAX_LOG_FILES {
-        return;
-    }
     files.sort();
     let excess = files.len().saturating_sub(MAX_LOG_FILES);
     for old in files.into_iter().take(excess) {
@@ -298,37 +280,24 @@ pub fn strip_ansi(input: &str) -> String {
     out
 }
 
-fn detect_runner<'a>(command: &str, explicit: Option<&'a str>) -> &'a str {
-    if let Some(r) = explicit {
-        return match r.to_ascii_lowercase().as_str() {
-            "cargo" | "rust" => "cargo",
-            "vitest" | "vp" => "vitest",
-            "tsc" | "typescript" => "tsc",
-            "pytest" => "pytest",
-            "go" => "go",
-            "jest" => "jest",
-            "lint" | "oxlint" | "eslint" => "lint",
-            _ => "generic",
-        };
-    }
-    let lower = command.to_ascii_lowercase();
-    if lower.contains("cargo ") {
-        "cargo"
-    } else if lower.contains("vitest") || lower.contains("vp test") || lower.contains("vp run test") {
-        "vitest"
-    } else if lower.contains("tsc") || lower.contains("typecheck") {
-        "tsc"
-    } else if lower.contains("pytest") {
-        "pytest"
-    } else if lower.contains("go test") {
-        "go"
-    } else if lower.contains("jest") {
-        "jest"
-    } else if lower.contains("oxlint") || lower.contains("eslint") {
-        "lint"
-    } else {
-        "generic"
-    }
+/// Each parser, the `runner` names that ask for it and the words in a command that give it away, checked in order.
+const RUNNERS: &[(&str, &[&str], &[&str])] = &[
+    ("cargo", &["cargo", "rust"], &["cargo "]),
+    ("vitest", &["vitest", "vp"], &["vitest", "vp test", "vp run test"]),
+    ("tsc", &["tsc", "typescript"], &["tsc", "typecheck"]),
+    ("pytest", &["pytest"], &["pytest"]),
+    ("go", &["go"], &["go test"]),
+    ("jest", &["jest"], &["jest"]),
+    ("lint", &["lint", "oxlint", "eslint"], &["oxlint", "eslint"]),
+];
+
+fn detect_runner(command: &str, explicit: Option<&str>) -> &'static str {
+    let command = command.to_ascii_lowercase();
+    let found = match explicit.map(str::to_ascii_lowercase) {
+        Some(named) => RUNNERS.iter().find(|(_, names, _)| names.contains(&named.as_str())),
+        None => RUNNERS.iter().find(|(_, _, words)| words.iter().any(|word| command.contains(word))),
+    };
+    found.map_or("generic", |(kind, ..)| kind)
 }
 
 /// Deterministically distill raw verification output into a compact, failure-focused report.
@@ -343,9 +312,10 @@ pub fn distill(
 ) -> String {
     let clean = strip_ansi(raw);
     let kind = detect_runner(command, runner);
+    let passed = exit_code == 0;
     let status = if timed_out {
         "TIMED OUT"
-    } else if exit_code == 0 {
+    } else if passed {
         "PASSED"
     } else {
         "FAILED"
@@ -353,13 +323,13 @@ pub fn distill(
     let header = format!("{status} (exit {exit_code}, {elapsed_ms}ms, parser={kind}): `{command}`");
 
     let body = match kind {
-        "cargo" => distill_cargo(&clean, exit_code == 0),
-        "vitest" | "jest" => distill_js_tests(&clean, exit_code == 0),
-        "tsc" => distill_tsc(&clean, exit_code == 0),
-        "pytest" => distill_pytest(&clean, exit_code == 0),
-        "go" => distill_go(&clean, exit_code == 0),
-        "lint" => distill_lint(&clean, exit_code == 0),
-        _ => distill_generic(&clean, exit_code == 0),
+        "cargo" => distill_cargo(&clean, passed),
+        "vitest" | "jest" => distill_js_tests(&clean, passed),
+        "tsc" => distill_tsc(&clean, passed),
+        "pytest" => distill_pytest(&clean, passed),
+        "go" => distill_go(&clean, passed),
+        "lint" => distill_lint(&clean, passed),
+        _ => distill_generic(&clean, passed),
     };
 
     let mut out = if body.is_empty() { header } else { format!("{header}\n{body}") };
@@ -388,46 +358,26 @@ fn distill_cargo(text: &str, passed: bool) -> String {
         return summary.join("\n");
     }
 
+    let is_error = |line: &str| line.starts_with("error[") || line.starts_with("error:");
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
-        if line.starts_with("error[") || line.starts_with("error:") {
-            let mut block = vec![line.to_owned()];
-            let mut j = i + 1;
-            while j < lines.len() && j < i + 7 {
-                let next = lines[j];
-                if next.starts_with("error[") || next.starts_with("error:") || next.starts_with("warning") {
-                    break;
-                }
-                if !next.trim().is_empty() {
-                    block.push(next.to_owned());
-                }
-                j += 1;
+        if is_error(line) {
+            let (block, end) = take_block(&lines, i, line, 7, |next| is_error(next) || next.starts_with("warning"));
+            if seen.insert(block.clone()) {
+                out.push(block);
             }
-            let joined = block.join("\n");
-            if seen.insert(joined.clone()) {
-                out.push(joined);
-            }
-            i = j;
+            i = end;
             continue;
         }
         if line.trim_start().starts_with("---- ") && line.trim_end().ends_with(" stdout ----") {
-            let mut block = vec![line.trim().to_owned()];
-            let mut j = i + 1;
-            while j < lines.len() && j < i + 12 {
-                let next = lines[j];
-                if next.trim_start().starts_with("---- ") || next.trim() == "failures:" || next.starts_with("test result:") {
-                    break;
-                }
-                if !next.trim().is_empty() {
-                    block.push(next.to_owned());
-                }
-                j += 1;
-            }
-            out.push(block.join("\n"));
-            i = j;
+            let (block, end) = take_block(&lines, i, line.trim(), 12, |next| {
+                next.trim_start().starts_with("---- ") || next.trim() == "failures:" || next.starts_with("test result:")
+            });
+            out.push(block);
+            i = end;
             continue;
         }
         i += 1;
@@ -437,6 +387,20 @@ fn distill_cargo(text: &str, passed: bool) -> String {
     }
     out.extend(summary);
     out.join("\n")
+}
+
+/// The block that line `start` opens, as `head`: at most `most` lines, up to one that `ends` it, blank ones left out.
+/// With it, where it ended.
+fn take_block(lines: &[&str], start: usize, head: &str, most: usize, ends: impl Fn(&str) -> bool) -> (String, usize) {
+    let limit = lines.len().min(start + most);
+    let end = (start + 1..limit).find(|&at| ends(lines[at])).unwrap_or(limit);
+    let rest = lines[start + 1..end].iter().copied().filter(|line| !line.trim().is_empty());
+    (std::iter::once(head).chain(rest).collect::<Vec<_>>().join("\n"), end)
+}
+
+/// The failures a parser found, or what the generic one makes of the output when it found none.
+fn or_generic(failures: Vec<String>, text: &str) -> String {
+    if failures.is_empty() { distill_generic(text, false) } else { failures.join("\n") }
 }
 
 fn distill_js_tests(text: &str, passed: bool) -> String {
@@ -535,7 +499,7 @@ fn distill_go(text: &str, passed: bool) -> String {
         .take(50)
         .map(|s| s.trim_end().to_owned())
         .collect();
-    if out.is_empty() { distill_generic(text, false) } else { out.join("\n") }
+    or_generic(out, text)
 }
 
 fn distill_lint(text: &str, passed: bool) -> String {
@@ -553,7 +517,7 @@ fn distill_lint(text: &str, passed: bool) -> String {
         .filter(|s| seen.insert(s.clone()))
         .take(50)
         .collect();
-    if out.is_empty() { distill_generic(text, false) } else { out.join("\n") }
+    or_generic(out, text)
 }
 
 fn distill_generic(text: &str, passed: bool) -> String {
@@ -651,28 +615,29 @@ test result: FAILED. 119 passed; 1 failed; 0 ignored
         assert!(!gout.contains("pkg/a"), "{gout}");
     }
 
+    /// A session in a project folder, which the host may work in.
+    fn session(permission: Permission) -> (tempfile::TempDir, Arc<Host>, crate::protocol::ThreadSummary) {
+        let (dir, host) = crate::host::test_host();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let repo = repo.to_string_lossy();
+        let project = host.db.add_project(&repo, "repo", true).unwrap();
+        let mut thread = crate::host::new_thread(&repo, Some(project), crate::harness::Harness::Claude);
+        thread.permission = Some(permission);
+        host.db.insert_thread(&thread).unwrap();
+        (dir, host, thread)
+    }
+
     #[tokio::test]
     async fn read_only_session_cannot_run_check() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().join("data")).unwrap();
-        let mut thread = super::super::new_thread(dir.path().to_str().unwrap(), None, crate::harness::Harness::Claude);
-        thread.permission = Some(Permission::ReadOnly);
-        host.db.insert_thread(&thread).unwrap();
+        let (_dir, host, thread) = session(Permission::ReadOnly);
         let err = run_check(&host, &thread.id, &json!({"command": "echo hi"}), crate::store::now() + 60).await.unwrap_err();
         assert!(err.contains("ReadOnly"), "{err}");
     }
 
     #[tokio::test]
     async fn full_access_session_runs_check_and_saves_log() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let host = Host::open(dir.path().join("data")).unwrap();
-        let repo_str = repo.to_string_lossy().into_owned();
-        let project_id = host.db.add_project(&repo_str, "repo", true).unwrap();
-        let mut thread = super::super::new_thread(&repo_str, Some(project_id), crate::harness::Harness::Claude);
-        thread.permission = Some(Permission::FullAccess);
-        host.db.insert_thread(&thread).unwrap();
+        let (_dir, host, thread) = session(Permission::FullAccess);
         let out = run_check(&host, &thread.id, &json!({"command": "echo ok"}), crate::store::now() + 60).await.unwrap();
         assert!(out.contains("PASSED (exit 0"), "{out}");
         assert!(out.contains("Full log:"), "{out}");
@@ -680,32 +645,8 @@ test result: FAILED. 119 passed; 1 failed; 0 ignored
 
     #[tokio::test]
     async fn consecutive_check_failures_tip_advisor_and_reset_on_pass() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let host = Host::open(dir.path().join("data")).unwrap();
-        *host.harnesses.lock().unwrap() = serde_json::from_value(json!([
-            {
-                "harness": "claude",
-                "name": "Claude Code",
-                "enabled": true,
-                "problem": null,
-                "models": [{ "id": "claude-opus-4-6", "name": "Opus" }],
-                "efforts": ["low", "medium", "high"],
-                "permissions": ["read-only", "auto", "full-access"],
-                "capabilities": [],
-                "steering": "active",
-                "steeringInterruptsTools": false,
-                "steeringAcceptsAttachments": true,
-                "commands": []
-            }
-        ]))
-        .unwrap();
-        let repo_str = repo.to_string_lossy().into_owned();
-        let project_id = host.db.add_project(&repo_str, "repo", true).unwrap();
-        let mut thread = super::super::new_thread(&repo_str, Some(project_id), crate::harness::Harness::Claude);
-        thread.permission = Some(Permission::FullAccess);
-        host.db.insert_thread(&thread).unwrap();
+        let (_dir, host, thread) = session(Permission::FullAccess);
+        *host.harnesses.lock().unwrap() = vec![crate::host::listed_harness("claude", "Claude Code", &[("claude-opus-4-6", "Opus")])];
 
         let fail_cmd = if cfg!(windows) { "exit 1" } else { "false" };
         let f1 = run_check(&host, &thread.id, &json!({"command": fail_cmd}), crate::store::now() + 60).await.unwrap();
