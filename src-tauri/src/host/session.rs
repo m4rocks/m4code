@@ -3777,14 +3777,22 @@ mod tests {
         thread
     }
 
+    fn child_of(host: &Host, parent: &ThreadSummary) -> ThreadSummary {
+        let mut child = crate::host::new_thread(&parent.cwd, parent.project_id.clone(), parent.harness);
+        child.parent_id = Some(parent.id.clone());
+        host.db.insert_thread(&child).unwrap();
+        child
+    }
+
+    /// Stands in for a session's actor: commands meant for it land in the returned channel.
+    fn stand_in(host: &Host, id: &str) -> mpsc::UnboundedReceiver<Command> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        host.sessions.lock().unwrap().insert(id.into(), Handle { tx, waiters: Default::default() });
+        rx
+    }
+
     fn message(text: &str) -> QueuedMessage {
-        QueuedMessage {
-            id: uuid::Uuid::now_v7().to_string(),
-            text: text.into(),
-            attachments: vec![],
-            created_at: now_ms(),
-            origin: None,
-        }
+        QueuedMessage::new(text, None)
     }
 
     #[test]
@@ -3840,10 +3848,7 @@ mod tests {
     #[tokio::test]
     async fn a_hidden_worktree_continuation_refreshes_the_cache_on_every_adapter() {
         for harness in Harness::registered() {
-            let (_dir, host) = host();
-            let summary = session_thread(&host, harness);
-            let mut actor = actor(&host, &summary);
-            let _agent = connect(&mut actor);
+            let (_dir, host, _, mut actor, _agent) = live(harness);
             actor.started_adapter = true;
             host.set_setting("auto_compact", json!(false)).unwrap();
             actor.queue.push_back(message("[m4code notice] Continue the task where you left off."));
@@ -3863,10 +3868,7 @@ mod tests {
     #[tokio::test]
     async fn token_compaction_uses_fresh_context_and_runs_once_on_every_adapter() {
         for harness in Harness::registered() {
-            let (_dir, host) = host();
-            let summary = session_thread(&host, harness);
-            let mut actor = actor(&host, &summary);
-            let _agent = connect(&mut actor);
+            let (_dir, host, _, mut actor, _agent) = live(harness);
             host.set_setting("auto_compact_k", json!(70)).unwrap();
             for used in [69_999, 70_000] {
                 actor.queue.push_back(message("continue"));
@@ -3890,10 +3892,7 @@ mod tests {
 
     #[tokio::test]
     async fn token_compaction_respects_disabled_settings_and_queued_work() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, _, mut actor, _agent) = live(Harness::Antigravity);
         for enabled in [false, true] {
             host.set_setting("auto_compact", json!(enabled)).unwrap();
             actor.queue.push_back(message("work"));
@@ -4087,10 +4086,7 @@ mod tests {
 
     #[tokio::test]
     async fn snoozed_codex_compacts_before_its_thirty_minute_cache_expires() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Codex);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Codex);
         host.set_setting("idle_compact", json!(true)).unwrap();
         actor.thread.context = Some((253_428, 475_000));
         actor.queue.push_back(message("hello"));
@@ -4114,10 +4110,7 @@ mod tests {
 
     #[tokio::test]
     async fn idle_compaction_runs_once_inside_the_cache_window() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::OpenCode);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, _, mut actor, _agent) = live(Harness::OpenCode);
         host.set_setting("idle_compact", json!(false)).unwrap();
         actor.queue.push_back(message("hello"));
         actor.send_next().await;
@@ -4150,10 +4143,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_compaction_without_cache_counts_keeps_the_known_lifetime() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Claude);
         // What Claude reports for `/compact`: every count zero, though its cache writes last an hour.
         let nothing = json!({"inputTokens": 0, "outputTokens": 0, "cachedReadTokens": 0, "cachedWriteTokens": 0,
             "cacheCreation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 0}});
@@ -4179,10 +4169,7 @@ mod tests {
 
     #[tokio::test]
     async fn idle_compaction_limit_does_not_fail_the_user_turn() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Codex);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Codex);
         host.set_setting("idle_compact", json!(true)).unwrap();
         actor.set_status(ThreadStatus::Idle, None);
         actor.thread.context = Some((MIN_IDLE_TOKENS, 200_000));
@@ -4201,20 +4188,13 @@ mod tests {
     async fn blocked_child_notifies_parent_and_only_redirects_a_live_request() {
         let (_dir, host) = host();
         let parent = session_thread(&host, Harness::Codex);
-        let mut child = crate::host::new_thread(&parent.cwd, None, Harness::Codex);
-        child.parent_id = Some(parent.id.clone());
-        host.db.insert_thread(&child).unwrap();
+        let child = child_of(&host, &parent);
         let mut actor = actor(&host, &child);
         let _agent = connect(&mut actor);
         actor.queue.push_back(message("review"));
         actor.send_next().await;
-        let register = |id: &str| {
-            let (tx, rx) = mpsc::unbounded_channel();
-            host.sessions.lock().unwrap().insert(id.into(), Handle { tx, waiters: Default::default() });
-            rx
-        };
-        let mut notices = register(&parent.id);
-        let mut commands = register(&child.id);
+        let mut notices = stand_in(&host, &parent.id);
+        let mut commands = stand_in(&host, &child.id);
         actor.wait_on(PendingRequest::Permission {
             id: "request-1".into(), title: "Count files".into(), tool: None, options: vec![],
         }, json!(12), vec![], Asker::Agent);
@@ -4239,35 +4219,36 @@ mod tests {
         }
         assert_eq!(actor.queue.len(), 1);
         assert_eq!(actor.queue[0].text, "Use the available file list.");
-        use std::io::BufRead;
-        let mut reader = std::io::BufReader::new(_agent);
-        reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let mut line = String::new();
-        loop {
-            line.clear();
-            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
-            let response: Value = serde_json::from_str(&line).unwrap();
-            if response["id"] == 12 {
-                assert_eq!(response["result"]["outcome"]["outcome"], "cancelled");
-                break;
-            }
-        }
+        assert_eq!(acp_response(_agent, 12)["result"]["outcome"]["outcome"], "cancelled");
     }
 
-    /// The ACP response the child's agent received for request `id`, read from the fake agent's side of the pipe.
-    fn acp_response(agent: std::net::TcpStream, id: i64) -> Value {
+    /// What the agent hears, one message at a time, read from the fake agent's side of the pipe.
+    fn hearing(agent: std::net::TcpStream) -> impl FnMut() -> Value {
         use std::io::BufRead;
-        let mut reader = std::io::BufReader::new(agent);
-        reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let mut line = String::new();
+        agent.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut lines = std::io::BufReader::new(agent).lines();
+        move || serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap()
+    }
+
+    /// The ACP response the agent received for request `id`.
+    fn acp_response(agent: std::net::TcpStream, id: i64) -> Value {
+        let mut hear = hearing(agent);
         loop {
-            line.clear();
-            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
-            let response: Value = serde_json::from_str(&line).unwrap();
+            let response = hear();
             if response["id"] == id {
                 return response;
             }
         }
+    }
+
+    /// Answers the next request the agent hears with `outcome`, and returns that request.
+    fn answer_with(mut agent: std::net::TcpStream, outcome: &'static str) -> tokio::task::JoinHandle<Value> {
+        tokio::task::spawn_blocking(move || {
+            use std::io::Write;
+            let request = hearing(agent.try_clone().unwrap())();
+            writeln!(agent, "{}", json!({ "jsonrpc": "2.0", "id": request["id"], "result": { "outcome": outcome } })).unwrap();
+            request
+        })
     }
 
     /// Block a child on `request`, then redirect it from the parent with `args`. Returns the tool result, the
@@ -4275,21 +4256,13 @@ mod tests {
     async fn redirect_child(request: PendingRequest, decline: Value) -> (Result<String, String>, Actor, std::net::TcpStream) {
         let (_dir, host) = host();
         let parent = session_thread(&host, Harness::Codex);
-        let mut child = crate::host::new_thread(&parent.cwd, None, Harness::Codex);
-        child.parent_id = Some(parent.id.clone());
-        host.db.insert_thread(&child).unwrap();
+        let child = child_of(&host, &parent);
         let mut actor = actor(&host, &child);
         let agent = connect(&mut actor);
         actor.queue.push_back(message("review"));
         actor.send_next().await;
-        // Stand-in handles: commands meant for the parent and child land in these channels instead of real actors.
-        let register = |id: &str| {
-            let (tx, rx) = mpsc::unbounded_channel();
-            host.sessions.lock().unwrap().insert(id.into(), Handle { tx, waiters: Default::default() });
-            rx
-        };
-        let _notices = register(&parent.id);
-        let mut commands = register(&child.id);
+        let _notices = stand_in(&host, &parent.id);
+        let mut commands = stand_in(&host, &child.id);
         actor.wait_on(request, json!(12), vec![], Asker::Agent);
         actor.publish_state();
         let args = json!({"id": child.id, "decline_request_id": decline, "prompt": "Use the available file list."});
@@ -4336,9 +4309,7 @@ mod tests {
     async fn a_null_decline_id_is_a_plain_follow_up_and_a_stale_notice_is_dropped() {
         let (_dir, host) = host();
         let parent = session_thread(&host, Harness::Codex);
-        let mut child = crate::host::new_thread(&parent.cwd, None, Harness::Codex);
-        child.parent_id = Some(parent.id.clone());
-        host.db.insert_thread(&child).unwrap();
+        let child = child_of(&host, &parent);
         // The child has no pending request, so a notice about one is stale and never reaches the parent's agent.
         let mut actor = actor(&host, &parent);
         let _agent = connect(&mut actor);
@@ -4355,8 +4326,7 @@ mod tests {
         assert!(actor.queue.is_empty());
         assert!(!format!("{:?}", actor.thread.entries).contains("stale"));
 
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        host.sessions.lock().unwrap().insert(child.id.clone(), Handle { tx, waiters: Default::default() });
+        let mut rx = stand_in(&host, &child.id);
         for decline in [json!(null), json!("")] {
             let args = json!({"id": child.id, "decline_request_id": decline, "prompt": "Carry on."});
             let result = crate::host::subagents::handle(&host, &parent.id, "send_subagent_message", &args, crate::store::now() + 10).await;
@@ -4388,9 +4358,7 @@ mod tests {
     async fn finished_subagents_are_not_compacted_while_idle() {
         let (_dir, host) = host();
         let parent = session_thread(&host, Harness::OpenCode);
-        let mut child = crate::host::new_thread(&parent.cwd, None, Harness::OpenCode);
-        child.parent_id = Some(parent.id.clone());
-        host.db.insert_thread(&child).unwrap();
+        let child = child_of(&host, &parent);
         let mut actor = actor(&host, &child);
         let _agent = connect(&mut actor);
         host.set_setting("idle_compact", json!(true)).unwrap();
@@ -4403,10 +4371,7 @@ mod tests {
 
     #[tokio::test]
     async fn read_only_commands_pause_the_idle_timer_and_resets_clear_it() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Claude);
         actor.queue.push_back(message("hello"));
         actor.send_next().await;
         actor.finish_turn(Ok(json!({"stopReason":"end_turn","usage":{"cacheCreation":{"ephemeral_5m_input_tokens":1}}}))).await;
@@ -4425,10 +4390,7 @@ mod tests {
 
     #[tokio::test]
     async fn native_compaction_shows_progress_and_keeps_the_reply() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Claude);
         actor.queue.push_back(message("keep going"));
         actor.send_next().await;
         actor.on_event(update(json!({"sessionUpdate":"_m4code/compacting"}))).await;
@@ -4447,10 +4409,7 @@ mod tests {
 
     #[tokio::test]
     async fn codex_compaction_tool_calls_become_the_notice() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Codex);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Codex);
         actor.queue.push_back(message("keep going"));
         actor.send_next().await;
         actor.on_event(update(json!({"sessionUpdate":"tool_call","toolCallId":"c","title":"Compact conversation","kind":"think","status":"in_progress"}))).await;
@@ -4465,10 +4424,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_native_compaction_the_turn_outlived_is_not_a_success() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Claude);
         actor.queue.push_back(message("keep going"));
         actor.send_next().await;
         actor.on_event(update(json!({"sessionUpdate":"_m4code/compacting"}))).await;
@@ -4480,10 +4436,7 @@ mod tests {
 
     #[tokio::test]
     async fn compaction_failures_say_why() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Claude);
         actor.on_command(Command::Compact).await;
         actor.on_event(update(json!({"sessionUpdate":"_m4code/compacted","error":"Not enough messages to compact."}))).await;
         actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
@@ -4510,10 +4463,7 @@ mod tests {
                 "status":"failed","error":{"message":"Too little history"}
             }}}),
         ] {
-            let (_dir, host) = host();
-            let summary = session_thread(&host, Harness::OpenCode);
-            let mut actor = actor(&host, &summary);
-            let _agent = connect(&mut actor);
+            let (_dir, _, _, mut actor, _agent) = live(Harness::OpenCode);
             actor.on_command(Command::Compact).await;
             actor.on_event(update(update_value)).await;
             actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
@@ -4525,10 +4475,7 @@ mod tests {
     #[tokio::test]
     async fn compaction_is_one_notice_across_adapters() {
         for harness in Harness::registered() {
-            let (_dir, host) = host();
-            let summary = session_thread(&host, harness);
-            let mut actor = actor(&host, &summary);
-            let _agent = connect(&mut actor);
+            let (_dir, _, _, mut actor, _agent) = live(harness);
             actor.on_command(Command::Compact).await;
             assert!(actor.checkpoints.is_empty());
             if harness == Harness::Claude {
@@ -4631,10 +4578,7 @@ mod tests {
 
     #[tokio::test]
     async fn what_waited_when_the_user_pressed_stop_stays_held_until_they_send() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Claude);
         actor.on_command(Command::Send(message("first"), false)).await;
         actor.on_command(Command::Send(message("second"), false)).await;
         assert!(!queue_stopped(&host, &summary.id));
@@ -4650,20 +4594,8 @@ mod tests {
         let (_dir, host) = host();
         let summary = session_thread(&host, Harness::Claude);
         let mut actor = actor(&host, &summary);
-        let run = host
-            .db
-            .start_run(&summary.id, "claude", None, None, None, Some(0));
-        actor.generation = 7;
-        actor.turn = Some(Turn {
-            run,
-            ordinal: 1,
-            generation: 7,
-            from: 0,
-            hold: None,
-            prompted: false,
-            context_updated: false,
-            paused_idle: None,
-        });
+        actor.generation = 6;
+        actor.begin_turn(0, 1);
         actor.turn_ended(6, Err("the agent stopped".into())).await;
         assert!(
             actor.turn.is_some(),
@@ -4749,6 +4681,15 @@ mod tests {
         theirs
     }
 
+    /// A session on `harness` whose agent hears everything and never answers.
+    fn live(harness: Harness) -> (tempfile::TempDir, Arc<Host>, ThreadSummary, Actor, std::net::TcpStream) {
+        let (dir, host) = host();
+        let summary = session_thread(&host, harness);
+        let mut actor = actor(&host, &summary);
+        let agent = connect(&mut actor);
+        (dir, host, summary, actor, agent)
+    }
+
     /// The statuses the row went out with, in order.
     fn published_statuses(
         rx: &mut tokio::sync::broadcast::Receiver<super::super::Published>,
@@ -4794,10 +4735,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_held_queue_waits_and_its_release_goes_first() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Claude);
         actor.queue.push_back(message("first"));
         actor.send_next().await;
         // A worktree switch or a queued handoff waits for this turn; the queued message must not start before it.
@@ -4817,10 +4755,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_queued_message_follows_its_turn_without_the_session_reading_idle() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Claude);
         actor.queue.push_back(message("first"));
         actor.send_next().await;
         assert!(actor.turn.is_some() && actor.turn_started_at.is_some());
@@ -4854,10 +4789,7 @@ mod tests {
         // when the detail is lost, or the limit text itself once the error's data.message comes through. The plain
         // error-only case is what the fake agent sends.
         for (reply, reason) in [(true, "Internal error"), (true, limit), (false, limit)] {
-            let (_dir, host) = host();
-            let summary = session_thread(&host, Harness::Codex);
-            let mut actor = actor(&host, &summary);
-            let _agent = connect(&mut actor);
+            let (_dir, host, summary, mut actor, _agent) = live(Harness::Codex);
             actor.queue.push_back(message("fix the tests"));
             actor.send_next().await;
             let generation = actor.generation;
@@ -4882,10 +4814,7 @@ mod tests {
 
     #[tokio::test]
     async fn starting_the_adapter_is_kept_as_the_turns_first_tool_call() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Claude);
         actor.started_adapter = true;
         actor.queue.push_back(message("hello"));
         actor.send_next().await;
@@ -4901,10 +4830,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn claude_hold_without_tools_waits_for_silence_or_a_closed_step() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Claude);
         actor.on_event(update(json!({
             "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "resumed"}
         }))).await;
@@ -4920,10 +4846,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn claude_hold_times_out_only_after_thirty_minutes_without_activity_while_a_tool_runs() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Claude);
         actor.on_event(update(json!({
             "sessionUpdate": "tool_call", "toolCallId": "build", "kind": "execute", "status": "in_progress"
         }))).await;
@@ -4949,10 +4872,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_steered_message_during_a_hold_is_sent_at_once() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Antigravity);
         actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "resumed"}}))).await;
         assert!(actor.holding());
         let generation = actor.generation;
@@ -4970,10 +4890,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_steer_sent_before_the_prompt_answers_is_not_held_behind_background_work() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Antigravity);
         actor.queue.push_back(message("run the tests"));
         actor.send_next().await;
         actor.on_event(update(json!({
@@ -4992,11 +4909,8 @@ mod tests {
 
     #[tokio::test]
     async fn slash_command_always_queues_even_when_steer_is_requested() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
-        actor.turn = Some(Turn { run: 1, ordinal: 1, generation: 1, from: 0, hold: None, prompted: false, context_updated: false, paused_idle: None });
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Claude);
+        actor.begin_turn(0, 1);
 
         actor.on_command(Command::Send(message("/compact"), true)).await;
 
@@ -5007,10 +4921,7 @@ mod tests {
 
     #[tokio::test]
     async fn stopping_keeps_a_deferred_steer_in_the_queue() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Antigravity);
         actor.on_command(Command::Send(message("first"), false)).await;
         actor.on_command(Command::Send(message("second"), true)).await;
         actor.on_command(Command::Interrupt).await;
@@ -5029,13 +4940,8 @@ mod tests {
 
     #[tokio::test]
     async fn steers_wait_in_order_without_cancelling_the_running_prompt() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let agent = connect(&mut actor);
-        let run = host.db.start_run(&summary.id, "antigravity", None, None, None, Some(0));
-        actor.generation = 1;
-        actor.turn = Some(Turn { run, ordinal: 1, generation: 1, from: 0, hold: None, prompted: false, context_updated: false, paused_idle: None });
+        let (_dir, host, summary, mut actor, agent) = live(Harness::Antigravity);
+        actor.begin_turn(0, 1);
         // An already-queued message waits behind the promoted steer.
         let earlier = message("later");
         host.db.enqueue(&summary.id, &earlier);
@@ -5060,15 +4966,9 @@ mod tests {
 
     #[tokio::test]
     async fn antigravity_steers_with_concurrent_prompt_and_defers_while_waiting() {
-        use std::io::BufRead;
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, agent) = live(Harness::Antigravity);
         actor.live_steering = LiveSteering::Prompt;
-        let run = host.db.start_run(&summary.id, "antigravity", None, None, None, Some(0));
-        actor.generation = 1;
-        actor.turn = Some(Turn { run, ordinal: 1, generation: 1, from: 0, hold: None, prompted: false, context_updated: false, paused_idle: None });
+        actor.begin_turn(0, 1);
 
         // Steer mid-turn: sends a concurrent session/prompt and supersedes generation 1.
         actor.on_command(Command::Send(message("focus on tests"), true)).await;
@@ -5076,11 +4976,8 @@ mod tests {
         assert_eq!(actor.generation, 2);
         assert_eq!(actor.turn.as_ref().map(|t| t.generation), Some(2));
         assert_eq!(actor.origins.get(&0), Some(&EntryOrigin::Steer));
-        let mut reader = std::io::BufReader::new(agent);
-        reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        let sent: Value = serde_json::from_str(&line).unwrap();
+        let mut hear = hearing(agent);
+        let sent = hear();
         assert_eq!(sent["method"], "session/prompt");
         assert_eq!(sent["params"]["prompt"][0]["text"], "focus on tests");
 
@@ -5106,13 +5003,9 @@ mod tests {
         assert!(actor.waiting.is_empty());
         assert!(actor.queue.is_empty());
         assert_eq!(actor.generation, 3);
-        line.clear();
-        reader.read_line(&mut line).unwrap();
-        let approval_reply: Value = serde_json::from_str(&line).unwrap();
+        let approval_reply = hear();
         assert_eq!(approval_reply["id"], json!(99));
-        line.clear();
-        reader.read_line(&mut line).unwrap();
-        let flushed: Value = serde_json::from_str(&line).unwrap();
+        let flushed = hear();
         assert_eq!(flushed["method"], "session/prompt");
         assert_eq!(flushed["params"]["prompt"][0]["text"], "wait for approval");
     }
@@ -5150,15 +5043,9 @@ mod tests {
 
     #[tokio::test]
     async fn interrupt_restart_steer_cancels_and_dispatches_immediately_without_stopped_notice() {
-        use std::io::BufRead;
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::OpenCode);
-        let mut actor = actor(&host, &summary);
-        let agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, agent) = live(Harness::OpenCode);
         actor.live_steering = LiveSteering::InterruptRestart;
-        let run = host.db.start_run(&summary.id, "opencode", None, None, None, Some(0));
-        actor.generation = 1;
-        actor.turn = Some(Turn { run, ordinal: 1, generation: 1, from: 0, hold: None, prompted: false, context_updated: false, paused_idle: None });
+        actor.begin_turn(0, 1);
 
         // Steer mid-turn: enqueues at front and sends session/cancel immediately.
         actor.on_command(Command::Send(message("change direction"), true)).await;
@@ -5166,11 +5053,8 @@ mod tests {
         assert_eq!(actor.queue.len(), 1);
         assert_eq!(actor.queue[0].text, "change direction");
 
-        let mut reader = std::io::BufReader::new(agent);
-        reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        let cancel: Value = serde_json::from_str(&line).unwrap();
+        let mut hear = hearing(agent);
+        let cancel = hear();
         assert_eq!(cancel["method"], "session/cancel");
 
         // When the cancelled turn settles, no "Stopped." notice is emitted and the steered prompt starts at once.
@@ -5182,42 +5066,22 @@ mod tests {
         assert!(!actor.thread.entries.iter().any(|e| matches!(e, Entry::Notice { text, .. } if text == "Stopped.")));
         assert_eq!(actor.origins.get(&0), Some(&EntryOrigin::Steer));
 
-        line.clear();
-        reader.read_line(&mut line).unwrap();
-        let prompt: Value = serde_json::from_str(&line).unwrap();
+        let prompt = hear();
         assert_eq!(prompt["method"], "session/prompt");
         assert_eq!(prompt["params"]["prompt"][0]["text"], "change direction");
     }
 
     #[tokio::test]
     async fn interrupt_restart_steer_dispatches_even_when_cancel_returns_rpc_error() {
-        use std::io::BufRead;
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::OpenCode);
-        let mut actor = actor(&host, &summary);
-        let agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, agent) = live(Harness::OpenCode);
         actor.live_steering = LiveSteering::InterruptRestart;
-        let run = host.db.start_run(&summary.id, "opencode", None, None, None, Some(0));
-        actor.generation = 1;
-        actor.turn = Some(Turn {
-            run,
-            ordinal: 1,
-            generation: 1,
-            from: 0,
-            hold: None,
-            prompted: false,
-            context_updated: false,
-            paused_idle: None,
-        });
+        actor.begin_turn(0, 1);
 
         actor.on_command(Command::Send(message("pivot now"), true)).await;
         assert!(actor.steer_restarting);
 
-        let mut reader = std::io::BufReader::new(agent);
-        reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        let cancel: Value = serde_json::from_str(&line).unwrap();
+        let mut hear = hearing(agent);
+        let cancel = hear();
         assert_eq!(cancel["method"], "session/cancel");
 
         // Some ACP adapters reject the cancelled session/prompt with an RPC error instead of stopReason=cancelled.
@@ -5229,57 +5093,41 @@ mod tests {
         assert!(!actor.thread.entries.iter().any(|e| matches!(e, Entry::Notice { error: true, .. })));
         assert_eq!(actor.origins.get(&0), Some(&EntryOrigin::Steer));
 
-        line.clear();
-        reader.read_line(&mut line).unwrap();
-        let prompt: Value = serde_json::from_str(&line).unwrap();
+        let prompt = hear();
         assert_eq!(prompt["method"], "session/prompt");
         assert_eq!(prompt["params"]["prompt"][0]["text"], "pivot now");
     }
 
+    /// A harness that is on, with one model.
+    fn listed(harness: &str, name: &str, model: &str, model_name: &str) -> crate::protocol::HarnessInfo {
+        serde_json::from_value(json!({
+            "harness": harness,
+            "name": name,
+            "enabled": true,
+            "problem": null,
+            "models": [{ "id": model, "name": model_name }],
+            "efforts": ["low", "medium", "high"],
+            "permissions": ["read-only", "auto", "full-access"],
+            "capabilities": [],
+            "steering": "active",
+            "steeringInterruptsTools": false,
+            "steeringAcceptsAttachments": true,
+            "commands": []
+        }))
+        .unwrap()
+    }
+
     #[tokio::test]
     async fn repeated_failures_and_loops_nudge_advisor_invisibly() {
-        use std::io::BufRead;
         let (_dir, host) = host();
-        let harnesses: Vec<crate::protocol::HarnessInfo> = serde_json::from_value(json!([
-            {
-                "harness": "claude",
-                "name": "Claude Code",
-                "enabled": true,
-                "problem": null,
-                "models": [{ "id": "claude-opus-4-6", "name": "Opus" }],
-                "efforts": ["low", "medium", "high"],
-                "permissions": ["read-only", "auto", "full-access"],
-                "capabilities": [],
-                "steering": "active",
-                "steeringInterruptsTools": false,
-                "steeringAcceptsAttachments": true,
-                "commands": []
-            }
-        ]))
-        .unwrap();
-        *host.harnesses.lock().unwrap() = harnesses;
+        *host.harnesses.lock().unwrap() = vec![listed("claude", "Claude Code", "claude-opus-4-6", "Opus")];
         let summary = session_thread(&host, Harness::Claude);
         let mut a1 = actor(&host, &summary);
         let agent = connect(&mut a1);
         a1.live_steering = LiveSteering::SessionSteering;
-        let run = host.db.start_run(&summary.id, "claude", None, None, None, Some(0));
-        a1.generation = 1;
-        a1.turn = Some(Turn {
-            run, ordinal: 1, generation: 1, from: 0, prompted: true, context_updated: false,
-            hold: None, paused_idle: None,
-        });
+        a1.begin_turn(0, 1).prompted = true;
 
-        let responder = tokio::task::spawn_blocking(move || {
-            use std::io::Write;
-            let mut reader = std::io::BufReader::new(agent);
-            reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let steered: Value = serde_json::from_str(&line).unwrap();
-            let reply = json!({ "jsonrpc": "2.0", "id": steered["id"], "result": { "outcome": "injected" } });
-            writeln!(reader.get_mut(), "{reply}").unwrap();
-            steered
-        });
+        let responder = answer_with(agent, "injected");
 
         let event = |update| AcpEvent::Update { session_id: None, update };
         for i in 1..=3 {
@@ -5323,12 +5171,7 @@ mod tests {
         let mut a2 = actor(&host, &summary2);
         let _agent2 = connect(&mut a2);
         a2.live_steering = LiveSteering::Prompt;
-        let run2 = host.db.start_run(&summary2.id, "antigravity", None, None, None, Some(0));
-        a2.generation = 1;
-        a2.turn = Some(Turn {
-            run: run2, ordinal: 1, generation: 1, from: 0, prompted: true, context_updated: false,
-            hold: None, paused_idle: None,
-        });
+        a2.begin_turn(0, 1).prompted = true;
         // A failing [edit, execute] cycle: successful edits keep the failure streak below 3, so the
         // loop detector (which now requires a failure in the window) is what nudges. A cycle of
         // only successful calls would not nudge at all.
@@ -5366,40 +5209,9 @@ mod tests {
 
     #[tokio::test]
     async fn usage_pace_nudge_steers_with_visible_timeline_notice_and_peer_headroom() {
-        use std::io::BufRead;
         let (_dir, host) = host();
-        let harnesses: Vec<crate::protocol::HarnessInfo> = serde_json::from_value(json!([
-            {
-                "harness": "claude",
-                "name": "Claude Code",
-                "enabled": true,
-                "problem": null,
-                "models": [{ "id": "claude-opus-4-6", "name": "Opus" }],
-                "efforts": ["low", "medium", "high"],
-                "permissions": ["read-only", "auto", "full-access"],
-                "capabilities": [],
-                "steering": "active",
-                "steeringInterruptsTools": false,
-                "steeringAcceptsAttachments": true,
-                "commands": []
-            },
-            {
-                "harness": "codex",
-                "name": "Codex",
-                "enabled": true,
-                "problem": null,
-                "models": [{ "id": "gpt-6", "name": "GPT-6" }],
-                "efforts": ["low", "medium", "high"],
-                "permissions": ["read-only", "auto", "full-access"],
-                "capabilities": [],
-                "steering": "active",
-                "steeringInterruptsTools": false,
-                "steeringAcceptsAttachments": true,
-                "commands": []
-            }
-        ]))
-        .unwrap();
-        *host.harnesses.lock().unwrap() = harnesses;
+        *host.harnesses.lock().unwrap() =
+            vec![listed("claude", "Claude Code", "claude-opus-4-6", "Opus"), listed("codex", "Codex", "gpt-6", "GPT-6")];
         let now = now_ms();
         let min = 60_000_i64;
         // Claude: 60m elapsed of 300m (20%) with 42% used -> +22 pts ahead.
@@ -5411,24 +5223,9 @@ mod tests {
         let mut a1 = actor(&host, &summary);
         let agent = connect(&mut a1);
         a1.live_steering = LiveSteering::SessionSteering;
-        let run = host.db.start_run(&summary.id, "claude", None, None, None, Some(0));
-        a1.generation = 1;
-        a1.turn = Some(Turn {
-            run, ordinal: 1, generation: 1, from: 0, prompted: true, context_updated: false,
-            hold: None, paused_idle: None,
-        });
+        a1.begin_turn(0, 1).prompted = true;
 
-        let responder = tokio::task::spawn_blocking(move || {
-            use std::io::Write;
-            let mut reader = std::io::BufReader::new(agent);
-            reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let steered: Value = serde_json::from_str(&line).unwrap();
-            let reply = json!({ "jsonrpc": "2.0", "id": steered["id"], "result": { "outcome": "injected" } });
-            writeln!(reader.get_mut(), "{reply}").unwrap();
-            steered
-        });
+        let responder = answer_with(agent, "injected");
 
         a1.nudge_usage().await;
 
@@ -5451,22 +5248,8 @@ mod tests {
         let mut a2 = actor(&host, &summary2);
         let agent2 = connect(&mut a2);
         a2.live_steering = LiveSteering::SessionSteering;
-        let run2 = host.db.start_run(&summary2.id, "claude", None, None, None, Some(0));
-        a2.generation = 1;
-        a2.turn = Some(Turn {
-            run: run2, ordinal: 1, generation: 1, from: 0, prompted: true, context_updated: false,
-            hold: None, paused_idle: None,
-        });
-        let rejecter = tokio::task::spawn_blocking(move || {
-            use std::io::Write;
-            let mut reader = std::io::BufReader::new(agent2);
-            reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let steered: Value = serde_json::from_str(&line).unwrap();
-            let reply = json!({ "jsonrpc": "2.0", "id": steered["id"], "result": { "outcome": "promptRequired" } });
-            writeln!(reader.get_mut(), "{reply}").unwrap();
-        });
+        a2.begin_turn(0, 1).prompted = true;
+        let rejecter = answer_with(agent2, "promptRequired");
         a2.nudge_usage().await;
         rejecter.await.unwrap();
         assert!(!a2.thread.entries.iter().any(|e| matches!(e, Entry::Notice { .. })));
@@ -5491,21 +5274,14 @@ mod tests {
         let mut a3 = actor(&host, &summary3);
         let _agent3 = connect(&mut a3);
         a3.live_steering = LiveSteering::Prompt;
-        let run3 = host.db.start_run(&summary3.id, "claude", None, None, None, Some(0));
-        a3.generation = 1;
-        a3.turn = Some(Turn {
-            run: run3, ordinal: 1, generation: 1, from: 0, prompted: true, context_updated: false,
-            hold: None, paused_idle: None,
-        });
+        a3.begin_turn(0, 1).prompted = true;
         a3.nudge_usage().await;
         assert_eq!(a3.generation, 1);
         assert_eq!(a3.turn.as_ref().unwrap().generation, 1);
         assert!(!a3.thread.entries.iter().any(|e| matches!(e, Entry::Notice { .. })));
 
         // Subagents never receive pace nudges even when the setting is enabled.
-        let mut child = crate::host::new_thread(&summary.cwd, summary.project_id.clone(), Harness::Claude);
-        child.parent_id = Some(summary.id.clone());
-        host.db.insert_thread(&child).unwrap();
+        let child = child_of(&host, &summary);
         let mut a4 = actor(&host, &child);
         assert!(a4.evaluate_usage_pace().is_none());
     }
@@ -5535,10 +5311,7 @@ mod tests {
 
     #[tokio::test]
     async fn agent_mentions_attach_after_streaming() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Antigravity);
         for text in ["[PR #123 details](https://github.com/org/repo/pull/1", "23) fixes issue #42."] {
             actor.on_event(update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}))).await;
         }
@@ -5608,27 +5381,22 @@ mod tests {
         let (_dir, host) = host();
         let summary = session_thread(&host, Harness::Claude);
         let mut actor = actor(&host, &summary);
-        actor.session_id = Some("s1".into());
+        actor.session_id = Some("s".into());
 
         // 1. Parent launches a native Agent subagent.
-        actor
-            .on_event(AcpEvent::Update {
-                session_id: Some("s1".into()),
-                update: json!({
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": "call_sub_1",
-                    "title": "Audit MCP wiring",
-                    "kind": "think",
-                    "status": "in_progress",
-                    "rawInput": {
-                        "subagent_type": "Explore",
-                        "description": "Audit MCP wiring",
-                        "prompt": "Find where MCP tools are configured."
-                    },
-                    "_meta": { "m4code": { "subagent": "Explore" } }
-                }),
-            })
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_sub_1",
+            "title": "Audit MCP wiring",
+            "kind": "think",
+            "status": "in_progress",
+            "rawInput": {
+                "subagent_type": "Explore",
+                "description": "Audit MCP wiring",
+                "prompt": "Find where MCP tools are configured."
+            },
+            "_meta": { "m4code": { "subagent": "Explore" } }
+        }))).await;
 
         let child_id = match actor.thread.entries.first() {
             Some(Entry::Tool(call)) => call.child_thread_id.clone().expect("parent call links to child thread"),
@@ -5642,41 +5410,26 @@ mod tests {
         assert_eq!(child_row.status, ThreadStatus::Working);
 
         // 2. Child streams an internal tool call and assistant reply routed via `_meta.m4code.subagentCallId`.
-        actor
-            .on_event(AcpEvent::Update {
-                session_id: Some("s1".into()),
-                update: json!({
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": "child_read_1",
-                    "title": "Read src/mcp/mod.rs",
-                    "kind": "read",
-                    "status": "completed",
-                    "_meta": { "m4code": { "subagentCallId": "call_sub_1" } }
-                }),
-            })
-            .await;
-        actor
-            .on_event(AcpEvent::Update {
-                session_id: Some("s1".into()),
-                update: json!({
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": { "type": "text", "text": "MCP tools are configured in session.rs." },
-                    "_meta": { "m4code": { "subagentCallId": "call_sub_1" } }
-                }),
-            })
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "child_read_1",
+            "title": "Read src/mcp/mod.rs",
+            "kind": "read",
+            "status": "completed",
+            "_meta": { "m4code": { "subagentCallId": "call_sub_1" } }
+        }))).await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "MCP tools are configured in session.rs." },
+            "_meta": { "m4code": { "subagentCallId": "call_sub_1" } }
+        }))).await;
 
         // 3. Parent tool call completes.
-        actor
-            .on_event(AcpEvent::Update {
-                session_id: Some("s1".into()),
-                update: json!({
-                    "sessionUpdate": "tool_call_update",
-                    "toolCallId": "call_sub_1",
-                    "status": "completed"
-                }),
-            })
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_sub_1",
+            "status": "completed"
+        }))).await;
         actor.flush_publish();
         actor.save();
 
@@ -5694,36 +5447,29 @@ mod tests {
 
     #[tokio::test]
     async fn antigravity_native_subagent_stays_working_until_it_reports_back() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, _, mut actor, _agent) = live(Harness::Antigravity);
 
         // 1. Antigravity invokes a native subagent and the tool call returns immediately with conversationId.
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "tool_call",
-                "toolCallId": "agy_sub_1",
-                "title": "invoke_subagent",
-                "kind": "other",
-                "status": "in_progress",
-                "rawInput": { "Role": "Layout Researcher", "Prompt": "Find the layout bug.", "TypeName": "research" }
-            })))
-            .await;
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": "agy_sub_1",
-                "status": "completed",
-                "content": [{
-                    "type": "content",
-                    "content": {
-                        "type": "text",
-                        "text": "Created the following subagent:\n{\n  \"conversationId\": \"conv-agy-123\"\n}\nThe subagent will send you a message when it has completed its task."
-                    }
-                }]
-            })))
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "agy_sub_1",
+            "title": "invoke_subagent",
+            "kind": "other",
+            "status": "in_progress",
+            "rawInput": { "Role": "Layout Researcher", "Prompt": "Find the layout bug.", "TypeName": "research" }
+        }))).await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "agy_sub_1",
+            "status": "completed",
+            "content": [{
+                "type": "content",
+                "content": {
+                    "type": "text",
+                    "text": "Created the following subagent:\n{\n  \"conversationId\": \"conv-agy-123\"\n}\nThe subagent will send you a message when it has completed its task."
+                }
+            }]
+        }))).await;
         actor.flush_publish();
         actor.save();
 
@@ -5761,44 +5507,34 @@ mod tests {
         assert_eq!(host.db.thread(&child_id).unwrap().status, ThreadStatus::Working);
 
         // 3. When Antigravity delivers a message from sender=conv-agy-123, the subagent settles to Idle.
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "user_message_chunk",
-                "content": {
-                    "type": "text",
-                    "text": "[Message] timestamp=2026-12-14T17:00:00Z sender=conv-agy-123 content=Found the bug."
-                }
-            })))
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": {
+                "type": "text",
+                "text": "[Message] timestamp=2026-12-14T17:00:00Z sender=conv-agy-123 content=Found the bug."
+            }
+        }))).await;
         assert_eq!(host.db.thread(&child_id).unwrap().status, ThreadStatus::Idle);
     }
 
     #[tokio::test]
     async fn codex_acp_standard_subagent_sessions_project_into_live_child_threads() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
-        let summary = session_thread(&host, Harness::Codex);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Codex);
 
         let child_sid = "acp-session:subagent:worker";
         // 1. Codex announces a subagent via ACP `subagent_update` on the parent session.
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "subagent_update",
-                "sessionId": child_sid,
-                "title": "Explorer",
-                "description": "explorer",
-                "capabilities": {}
-            })))
-            .await;
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "subagent_update",
-                "sessionId": child_sid,
-                "state": { "state": "running" }
-            })))
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": child_sid,
+            "title": "Explorer",
+            "description": "explorer",
+            "capabilities": {}
+        }))).await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": child_sid,
+            "state": { "state": "running" }
+        }))).await;
 
         let child_row = host
             .db
@@ -5816,41 +5552,33 @@ mod tests {
             session_id: Some(child_sid.into()),
             update: payload,
         };
-        actor
-            .on_event(child_update(json!({
-                "sessionUpdate": "session_message",
-                "messageId": "m-1",
-                "senderSessionId": "acp-session",
-                "recipientSessionId": child_sid,
-                "content": [{ "type": "text", "text": "Inspect the sidebar code" }]
-            })))
-            .await;
-        actor
-            .on_event(child_update(json!({
-                "sessionUpdate": "config_option_update",
-                "configOptions": [{
-                    "id": "model",
-                    "category": "model",
-                    "type": "select",
-                    "currentValue": "gpt-5.3-codex"
-                }]
-            })))
-            .await;
-        actor
-            .on_event(child_update(json!({
-                "sessionUpdate": "tool_call",
-                "toolCallId": "c-tool-1",
-                "title": "Read session.rs",
-                "kind": "read",
-                "status": "in_progress"
-            })))
-            .await;
-        actor
-            .on_event(child_update(json!({
-                "sessionUpdate": "agent_message_chunk",
-                "content": { "type": "text", "text": "Found the root cause." }
-            })))
-            .await;
+        actor.on_event(child_update(json!({
+            "sessionUpdate": "session_message",
+            "messageId": "m-1",
+            "senderSessionId": "acp-session",
+            "recipientSessionId": child_sid,
+            "content": [{ "type": "text", "text": "Inspect the sidebar code" }]
+        }))).await;
+        actor.on_event(child_update(json!({
+            "sessionUpdate": "config_option_update",
+            "configOptions": [{
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "gpt-5.3-codex"
+            }]
+        }))).await;
+        actor.on_event(child_update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "c-tool-1",
+            "title": "Read session.rs",
+            "kind": "read",
+            "status": "in_progress"
+        }))).await;
+        actor.on_event(child_update(json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "Found the root cause." }
+        }))).await;
         actor.flush_publish();
         actor.save();
 
@@ -5866,31 +5594,25 @@ mod tests {
         assert_eq!(host.db.thread(&child_row.id).unwrap().status, ThreadStatus::Working);
 
         // 4. Child completes, then runs a follow-up turn that fails.
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "subagent_update",
-                "sessionId": child_sid,
-                "state": { "state": "idle", "stopReason": "end_turn" }
-            })))
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": child_sid,
+            "state": { "state": "idle", "stopReason": "end_turn" }
+        }))).await;
         assert_eq!(host.db.thread(&child_row.id).unwrap().status, ThreadStatus::Idle);
 
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "subagent_update",
-                "sessionId": child_sid,
-                "state": { "state": "running" }
-            })))
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": child_sid,
+            "state": { "state": "running" }
+        }))).await;
         assert_eq!(host.db.thread(&child_row.id).unwrap().status, ThreadStatus::Working);
 
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "subagent_update",
-                "sessionId": child_sid,
-                "state": { "state": "idle", "stopReason": "error", "error": { "message": "Timed out" } }
-            })))
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": child_sid,
+            "state": { "state": "idle", "stopReason": "error", "error": { "message": "Timed out" } }
+        }))).await;
         let failed = host.db.thread(&child_row.id).unwrap();
         assert_eq!(failed.status, ThreadStatus::Failed);
         assert_eq!(failed.status_reason.as_deref(), Some("Timed out"));
@@ -5898,43 +5620,33 @@ mod tests {
 
     #[tokio::test]
     async fn antigravity_prefixed_titles_and_forwarded_child_tools_project_cleanly() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Antigravity);
 
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "tool_call",
-                "toolCallId": "agy_sub_2",
-                "title": "Run invoke_subagent",
-                "kind": "other",
-                "status": "in_progress",
-                "rawInput": { "Role": "Diff Reviewer", "Prompt": "Review changes." }
-            })))
-            .await;
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": "agy_sub_2",
-                "status": "completed",
-                "content": [{
-                    "type": "content",
-                    "content": { "type": "text", "text": "Created the following subagent:\n{\"conversationId\":\"conv-agy-999\"}" }
-                }]
-            })))
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "agy_sub_2",
+            "title": "Run invoke_subagent",
+            "kind": "other",
+            "status": "in_progress",
+            "rawInput": { "Role": "Diff Reviewer", "Prompt": "Review changes." }
+        }))).await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "agy_sub_2",
+            "status": "completed",
+            "content": [{
+                "type": "content",
+                "content": { "type": "text", "text": "Created the following subagent:\n{\"conversationId\":\"conv-agy-999\"}" }
+            }]
+        }))).await;
         // Forwarded child tool call arrives on root with `<conversationId>:<toolCallId>`.
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "tool_call",
-                "toolCallId": "conv-agy-999:read-1",
-                "title": "Read lib.rs",
-                "kind": "read",
-                "status": "in_progress"
-            })))
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "conv-agy-999:read-1",
+            "title": "Read lib.rs",
+            "kind": "read",
+            "status": "in_progress"
+        }))).await;
         actor.flush_publish();
         actor.save();
 
@@ -5949,22 +5661,18 @@ mod tests {
         assert!(!actor.thread.entries.iter().any(|e| matches!(e, Entry::Tool(c) if c.id == "conv-agy-999:read-1")));
 
         // Prefixed `Run manage_subagents` settles the child.
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "tool_call",
-                "toolCallId": "kill-1",
-                "title": "Run manage_subagents",
-                "status": "in_progress",
-                "rawInput": { "Action": "kill", "ConversationIds": ["conv-agy-999"] }
-            })))
-            .await;
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": "kill-1",
-                "status": "completed"
-            })))
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "kill-1",
+            "title": "Run manage_subagents",
+            "status": "in_progress",
+            "rawInput": { "Action": "kill", "ConversationIds": ["conv-agy-999"] }
+        }))).await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "kill-1",
+            "status": "completed"
+        }))).await;
         let killed = host.db.thread(&child.id).unwrap();
         assert_eq!(killed.status, ThreadStatus::Stopped);
         assert_eq!(killed.status_reason.as_deref(), Some("Stopped"));
