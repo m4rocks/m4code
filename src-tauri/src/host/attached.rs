@@ -78,7 +78,7 @@ pub fn start(host: Arc<Host>) {
             if !due && !cleanup_finished && recheck.is_empty() {
                 continue;
             }
-            // Only a lookup started after cleanup can authorize archiving.
+            // Only a lookup started after cleanup can authorize closing.
             let ready: Vec<_> = asks.iter()
                 .filter(|(id, _, _)| host.db.github_cleanup(id).as_deref() == Some("ready"))
                 .map(|(id, _, _)| id.clone()).collect();
@@ -101,7 +101,7 @@ pub fn start(host: Arc<Host>) {
 }
 
 const CLEANUP: &str = "All GitHub issues and pull requests attached to this session are closed or merged. \
-    m4code will archive this session after your turn. Clean up temporary files and processes you created for this task. \
+    m4code will close this session after your turn. Clean up temporary files and processes you created for this task. \
     Preserve user work and uncommitted changes. Do not push, delete branches or remove worktrees. Summarize any leftovers.";
 
 fn apply_answers(host: &Arc<Host>, answers: Vec<Answer>, ready: &[String]) {
@@ -112,7 +112,7 @@ fn apply_answers(host: &Arc<Host>, answers: Vec<Answer>, ready: &[String]) {
             settled.entry(id).or_default().push((repo, pull, number));
         }
     }
-    if !host.settings().auto_archive_github {
+    if !host.settings().auto_close_github {
         return;
     }
     for (id, checked) in settled {
@@ -131,7 +131,7 @@ fn apply_answers(host: &Arc<Host>, answers: Vec<Answer>, ready: &[String]) {
                 super::workers::send_prompt(host, &id, CLEANUP, crate::protocol::EntryOrigin::GithubCleanup);
             }
             Some("ready") if ready.contains(&id) && host.db.advance_cleanup(&id, Some("ready"), "done") => {
-                super::rpc::publish_archive(host, &id, true);
+                super::rpc::publish_close(host, &id, true);
             }
             _ => {}
         }
@@ -197,7 +197,7 @@ mod tests {
     use crate::protocol::ThreadSummary;
 
     #[tokio::test]
-    async fn archive_needs_open_then_closed_and_a_fresh_check_after_cleanup() {
+    async fn close_needs_open_then_closed_and_a_fresh_check_after_cleanup() {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::open(dir.path().to_path_buf()).unwrap();
         let id = "linked";
@@ -210,7 +210,7 @@ mod tests {
         let pr = (id.to_string(), None, true, 1, "Fix".into(), GithubState::Merged);
         let issue = (id.to_string(), None, false, 2, "Bug".into(), GithubState::Closed);
         let ready = [id.to_string()];
-        // Attached already closed: never seen open, so neither cleanup nor archive starts.
+        // Attached already closed: never seen open, so neither cleanup nor close starts.
         apply_answers(&host, vec![pr.clone(), issue.clone()], &[]);
         assert_eq!(host.db.github_cleanup(id), None);
         assert!(!host.db.advance_cleanup(id, None, "ready"));
@@ -222,19 +222,19 @@ mod tests {
         assert!(host.db.advance_cleanup(id, None, "ready"));
         apply_answers(&host, vec![pr.clone()], &ready);
         apply_answers(&host, vec![pr.clone(), issue.clone()], &[]);
-        assert!(host.db.thread(id).unwrap().archived_at.is_none());
+        assert!(host.db.thread(id).unwrap().closed_at.is_none());
         host.set_github_status(id, None, false, 2, "Bug", GithubState::Open);
         assert!(host.db.github_cleanup(id).is_none());
         host.set_github_status(id, None, false, 2, "Bug", GithubState::Closed);
         assert!(host.db.advance_cleanup(id, None, "ready"));
         apply_answers(&host, vec![pr, issue], &ready);
-        assert!(host.db.thread(id).unwrap().archived_at.is_some());
-        super::super::rpc::set_archived(&host, id, false).unwrap();
+        assert!(host.db.thread(id).unwrap().closed_at.is_some());
+        super::super::rpc::set_closed(&host, id, false).unwrap();
         assert!(!host.db.advance_cleanup(id, None, "pending"));
     }
 
     #[tokio::test]
-    async fn automatic_archive_waits_until_viewers_leave_the_session() {
+    async fn automatic_close_waits_until_viewers_leave_the_session() {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::open(dir.path().to_path_buf()).unwrap();
         let id = "watched";
@@ -251,12 +251,12 @@ mod tests {
         assert_eq!(host.db.github_cleanup(id), None);
         assert!(host.take_github_recheck().is_empty());
 
-        // After cleanup, a fresh check still waits for every viewer to leave before archiving.
+        // After cleanup, a fresh check still waits for every viewer to leave before closing.
         assert!(host.db.advance_cleanup(id, None, "ready"));
         let ready = [id.to_string()];
         host.set_thread_viewing("laptop", id, false);
         apply_answers(&host, vec![pr.clone()], &ready);
-        assert!(host.db.thread(id).unwrap().archived_at.is_none());
+        assert!(host.db.thread(id).unwrap().closed_at.is_none());
         assert!(host.thread_is_viewed(id));
         assert!(host.take_github_recheck().is_empty());
 
@@ -264,7 +264,7 @@ mod tests {
         assert!(!host.thread_is_viewed(id));
         assert!(host.take_github_recheck().contains(id));
         apply_answers(&host, vec![pr], &ready);
-        assert!(host.db.thread(id).unwrap().archived_at.is_some());
+        assert!(host.db.thread(id).unwrap().closed_at.is_some());
     }
 
     #[tokio::test]

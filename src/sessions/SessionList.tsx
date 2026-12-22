@@ -138,7 +138,7 @@ function ShelfSessions({ rows, draw }: { rows: SessionThreadRow[]; draw: (row: R
 
 /**
  * The session list: every session in one list that keeps its order, pinned first and then newest started, each row
- * naming its project. Done, snoozed and archived sessions sit on folded shelves pinned to the foot of the list, one
+ * naming its project. Done, snoozed and closed sessions sit on folded shelves pinned to the foot of the list, one
  * open at a time.
  */
 export function SessionList({
@@ -171,7 +171,7 @@ export function SessionList({
   const [childrenOpen, setChildrenOpen] = useState<Record<string, boolean>>({});
   const [shelves, setShelves] = useState<Record<SessionShelf, boolean>>({
     snoozed: false,
-    archived: false,
+    closed: false,
   });
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
@@ -291,9 +291,9 @@ export function SessionList({
   };
 
   const toggleChildren = useCallback((id: string) => {
-    // A parent with no explicit state follows the default: open while active, folded once archived.
-    const archived = useAppStore.getState().threads[id]?.archivedAt != null;
-    setChildrenOpen((previous) => ({ ...previous, [id]: !(previous[id] ?? !archived) }));
+    // A parent with no explicit state follows the default: open while active, folded once closed.
+    const closed = useAppStore.getState().threads[id]?.closedAt != null;
+    setChildrenOpen((previous) => ({ ...previous, [id]: !(previous[id] ?? !closed) }));
   }, []);
 
   const handleStartRename = useCallback((thread: SessionThread) => setRenamingThreadId(thread.id), []);
@@ -304,7 +304,7 @@ export function SessionList({
   );
   const handleToggleShelf = useCallback(
     (shelf: SessionShelf) =>
-      setShelves((previous) => ({ snoozed: false, archived: false, [shelf]: !previous[shelf] })),
+      setShelves((previous) => ({ snoozed: false, closed: false, [shelf]: !previous[shelf] })),
     [],
   );
 

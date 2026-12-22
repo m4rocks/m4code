@@ -1,5 +1,5 @@
 import type { Architecture } from "@/protocol/Architecture";
-import type { ArchiveChange } from "@/protocol/ArchiveChange";
+import type { CloseChange } from "@/protocol/CloseChange";
 import type { CodeSymbol } from "@/protocol/CodeSymbol";
 import type { ConversationCheckpoint } from "@/protocol/ConversationCheckpoint";
 import type { CreateThread } from "@/protocol/CreateThread";
@@ -33,7 +33,7 @@ import type { WorktreeLeftovers } from "@/protocol/WorktreeLeftovers";
 import type { WorktreeList } from "@/protocol/WorktreeList";
 import type { WorktreeSwitch } from "@/protocol/WorktreeSwitch";
 
-import { RpcError, type Connection } from "./rpc";
+import { PROTOCOL_VERSION, ProtocolMismatchError, RpcError, type Connection } from "./rpc";
 import { useAppStore } from "./store";
 import { downloadAttachment, downloadImageFile, uploadAttachment } from "./upload";
 
@@ -225,8 +225,8 @@ export interface ClientIdentity {
 export type TriageAction =
   | "pin"
   | "unpin"
-  | "archive"
-  | "unarchive"
+  | "close"
+  | "reopen"
   | "snooze"
   | "unsnooze"
   | "read"
@@ -243,8 +243,11 @@ export function registerTerminalHost(id: string, hostId?: string | null): void {
 }
 
 export const api = {
-  hello: (identity: ClientIdentity, hostId?: string | null) =>
-    call<Welcome>("host.hello", { ...identity, appends: true }, hostId),
+  hello: async (identity: ClientIdentity, hostId?: string | null) => {
+    const welcome = await call<Welcome>("host.hello", { ...identity, appends: true, protocolVersion: PROTOCOL_VERSION }, hostId);
+    if (welcome.host.protocolVersion !== PROTOCOL_VERSION) throw new ProtocolMismatchError(welcome.host.protocolVersion);
+    return welcome;
+  },
   setVisibility: (visible: boolean, hostId?: string | null) =>
     call<null>("host.visibility", { visible }, hostId),
 
@@ -460,7 +463,7 @@ export const api = {
     call<PeerInvite>("peers.invite", { hostId: peerHostId }, hostId),
 
   replicasList: (known: Record<string, Record<string, [number, number]>>, hostId: string) =>
-    call<{ heads: Record<string, Record<string, [number, number]>>; rows: Replica[]; changes: ArchiveChange[] }>(
+    call<{ heads: Record<string, Record<string, [number, number]>>; rows: Replica[]; changes: CloseChange[] }>(
       "replicas.list",
       { known },
       hostId,
@@ -471,7 +474,7 @@ export const api = {
   replicasMissing: (blocks: string[], hostId: string) => call<string[]>("replicas.missing", { blocks }, hostId),
   replicasUpload: (hash: string, data: string, hostId: string) =>
     call<null>("replicas.upload", { hash, data }, hostId),
-  replicasApply: (rows: Replica[], changes: ArchiveChange[], hostId: string) =>
+  replicasApply: (rows: Replica[], changes: CloseChange[], hostId: string) =>
     call<{ stale: string[]; unlinked: string[] }>("replicas.apply", { rows, changes }, hostId),
   replicasContinue: (
     params: { hostId: string; id: string; version: number; projectId: string; confirmed?: boolean },

@@ -22,6 +22,6 @@ missing: boolean,
  */
 createdByM4code: boolean, 
 /**
- * The sessions (not archived) whose folder is this tree.
+ * The sessions (not closed) whose folder is this tree.
  */
 sessions: Array<WorktreeSession>, };

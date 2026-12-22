@@ -24,7 +24,7 @@ function mkThread(overrides: Partial<ThreadSummary> & { id: string; title: strin
     lastVisitedAt: null,
     snoozedUntil: null,
     pinnedAt: null,
-    archivedAt: null,
+    closedAt: null,
     parentId: "parent",
     side: false,
     worktree: null,

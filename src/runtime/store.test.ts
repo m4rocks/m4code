@@ -6,9 +6,9 @@ import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { Welcome } from "@/protocol/Welcome";
 
-import { setArchived } from "@/sessions/sessionActions";
+import { setClosed } from "@/sessions/sessionActions";
 
-import { forgetHost, pendingArchives, queueArchive, rememberHost, syncArchives } from "./sessionCache";
+import { forgetHost, pendingCloses, queueClose, rememberHost, syncCloses } from "./sessionCache";
 import { createAppStore, placeEntry, useAppStore } from "./store";
 
 function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
@@ -28,7 +28,7 @@ function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     lastVisitedAt: null,
     snoozedUntil: null,
     pinnedAt: null,
-    archivedAt: null,
+    closedAt: null,
     position: null,
     parentId: null,
     side: false,
@@ -85,7 +85,7 @@ function welcome(): Welcome {
       environmentId: "env-1",
       hostName: "studio",
       address: null,
-      protocolVersion: 1,
+      protocolVersion: 2,
       version: "1.0.0",
       capabilities: [],
       pairingOpen: false,
@@ -216,46 +216,46 @@ describe("workspace store", () => {
     expect(store.getState().threadHosts).toEqual({ tA: "env-a" });
   });
 
-  it("keeps a relayed archive over a disconnected desktop's last welcome", () => {
+  it("keeps a relayed close over a disconnected desktop's last welcome", () => {
     const store = createAppStore();
     const buzzard = welcome();
     buzzard.host.environmentId = "buzzard";
     buzzard.threads = [thread({ id: "away-thread" })];
     store.getState().applyEnvironmentWelcome("buzzard", buzzard);
     store.getState().setEnvironmentStatus("buzzard", "offline");
-    queueArchive("buzzard", buzzard.threads[0]!, 100);
+    queueClose("buzzard", buzzard.threads[0]!, 100);
     store.getState().applyEnvironmentWelcome("viglen", { ...welcome(), host: { ...welcome().host, environmentId: "viglen" } });
-    expect(store.getState().threads["away-thread"]?.archivedAt).toBe(100);
+    expect(store.getState().threads["away-thread"]?.closedAt).toBe(100);
     forgetHost("buzzard");
   });
 
-  it("keeps an offline archive across fresh session lists until undone", async () => {
+  it("keeps an offline close across fresh session lists until undone", async () => {
     rememberHost("away", "Away", [thread({ id: "offline" })]);
     useAppStore.getState().applyEnvironmentWelcome("env-a", welcome());
-    setArchived("offline", true);
+    setClosed("offline", true);
     const fresh = createAppStore();
     fresh.getState().applyEnvironmentWelcome("env-a", welcome());
-    expect(fresh.getState().threads.offline?.archivedAt).toEqual(expect.any(Number));
-    setArchived("offline", false);
+    expect(fresh.getState().threads.offline?.closedAt).toEqual(expect.any(Number));
+    setClosed("offline", false);
     fresh.getState().applyEnvironmentWelcome("env-a", welcome());
-    expect(fresh.getState().threads.offline?.archivedAt).toBeNull();
+    expect(fresh.getState().threads.offline?.closedAt).toBeNull();
     const triage = vi.fn(async () => null);
-    await syncArchives("away", [thread({ id: "offline" })], triage);
+    await syncCloses("away", [thread({ id: "offline" })], triage);
     expect(triage).not.toHaveBeenCalled();
-    expect(pendingArchives("away")).toEqual([]);
+    expect(pendingCloses("away")).toEqual([]);
     forgetHost("away");
   });
 
-  it("retries an offline archive on reconnect but leaves newer work alone", async () => {
+  it("retries an offline close on reconnect but leaves newer work alone", async () => {
     const rows = [thread(), thread({ id: "busy" })];
-    for (const row of rows) queueArchive("away", row, 100);
+    for (const row of rows) queueClose("away", row, 100);
     const triage = vi.fn(async () => null).mockRejectedValueOnce(new Error("disconnected"));
     const updated = [thread(), thread({ id: "busy", lastActivity: 3 })];
-    await syncArchives("away", updated, triage);
-    expect(triage.mock.calls).toEqual([["t1", "archive"]]);
-    await syncArchives("away", updated, triage);
+    await syncCloses("away", updated, triage);
+    expect(triage.mock.calls).toEqual([["t1", "close"]]);
+    await syncCloses("away", updated, triage);
     expect(triage).toHaveBeenCalledTimes(2);
-    expect(pendingArchives("away")).toEqual([]);
+    expect(pendingCloses("away")).toEqual([]);
   });
 
   it("lists the sessions of a desktop it is not connected to, as a peer passed them on or as remembered", () => {
@@ -272,27 +272,27 @@ describe("workspace store", () => {
       clients: [],
       threads: [
         thread({ id: "tC", title: "On Gamma", status: "working" }),
-        thread({ id: "tC-arch", title: "Archived on Gamma", archivedAt: 100 }),
+        thread({ id: "tC-closed", title: "Closed on Gamma", closedAt: 100 }),
       ],
     };
     const wA = welcome();
     wA.host.environmentId = "env-a";
     wA.threads = [thread({ id: "tA" })];
     wA.peers = [peer];
-    rememberHost("env-d", "Delta", [thread({ id: "tD" }), thread({ id: "tD-arch", archivedAt: 200 })]);
+    rememberHost("env-d", "Delta", [thread({ id: "tD" }), thread({ id: "tD-closed", closedAt: 200 })]);
     store.getState().applyEnvironmentWelcome("env-a", wA, { isLocal: false });
 
     expect(store.getState().threadHosts).toEqual({
       tA: "env-a",
       tC: "env-c",
-      "tC-arch": "env-c",
+      "tC-closed": "env-c",
       tD: "env-d",
-      "tD-arch": "env-d",
+      "tD-closed": "env-d",
     });
-    expect(store.getState().threads["tC-arch"]?.archivedAt).toBe(100);
-    expect(store.getState().threads["tD-arch"]?.archivedAt).toBe(200);
+    expect(store.getState().threads["tC-closed"]?.closedAt).toBe(100);
+    expect(store.getState().threads["tD-closed"]?.closedAt).toBe(200);
     // A turn its desktop was in when last heard of is not running for all this client knows.
-    expect(store.getState().threads.tC?.status).toBe("closed");
+    expect(store.getState().threads.tC?.status).toBe("stopped");
     expect(store.getState().remoteHosts).toEqual({
       "env-c": { name: "Gamma", away: "offline" },
       "env-d": { name: "Delta", away: "offline" },
@@ -303,7 +303,7 @@ describe("workspace store", () => {
     wC.host.environmentId = "env-c";
     wC.threads = [thread({ id: "tC2" })];
     store.getState().applyEnvironmentWelcome("env-c", wC, { isLocal: false });
-    expect(store.getState().threadHosts).toEqual({ tA: "env-a", tC2: "env-c", tD: "env-d", "tD-arch": "env-d" });
+    expect(store.getState().threadHosts).toEqual({ tA: "env-a", tC2: "env-c", tD: "env-d", "tD-closed": "env-d" });
     expect(store.getState().remoteHosts).toEqual({ "env-d": { name: "Delta", away: "offline" } });
     forgetHost("env-d");
   });

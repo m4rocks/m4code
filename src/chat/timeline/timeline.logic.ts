@@ -92,7 +92,6 @@ const KNOWN_M4CODE_TOOLS = new Set([
   "workspace_context",
   "link_session",
   "unlink_session",
-  "suggest_effort",
   "list_models",
   "set_model",
   "ask_user",
@@ -117,6 +116,8 @@ const KNOWN_M4CODE_TOOLS = new Set([
   "start_code_session",
   "send_session_message",
   "set_session_device",
+  "close_session",
+  // Kept for transcripts recorded before the tool was renamed.
   "archive_session",
   "list_worktrees",
   "switch_worktree",

@@ -1,6 +1,7 @@
 # Host ↔ client contract (v1)
 
-Transport: one WebSocket at `GET /ws`, JSON-RPC 2.0. Auth: `?token=<token>` on the upgrade URL, or the
+Transport: one WebSocket at `GET /ws?protocol=2`, JSON-RPC 2.0. The upgrade requires the current `protocol` version;
+a mismatch gets HTTP 426 with `Update m4code`. Auth: `?token=<token>` on the upgrade URL, or the
 `m4code_token` HttpOnly cookie. The desktop window gets `{ url, token }` from the Tauri command `host_connection`;
 a browser served by the host uses same-origin `/ws` with the cookie (visiting `/?token=<t>` once sets it).
 
@@ -12,26 +13,26 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `host.hello` | `{ clientKind: ClientKind, clientId: string, deviceName: string, appends?: boolean }` | `Welcome`. With `appends`, this socket gets the text added to a growing message as `append` events rather than the whole `entry` each time. The paired device keeps `clientKind` and `clientId`, the id the client gives every host it pairs with |
+| `host.hello` | `{ clientKind: ClientKind, clientId: string, deviceName: string, protocolVersion: 2, appends?: boolean }` | `Welcome`. With `appends`, growing messages arrive as `append` events. The paired device keeps `clientKind` and `clientId`, the id the client gives every host it pairs with. A missing or different version is rejected with `Update m4code`; clients also reject a `Welcome` whose `host.protocolVersion` differs |
 | `host.visibility` | `{ visible: boolean }` | `null` |
-| `replicas.list` | `{ known: { [hostId]: { [threadId]: [version, checkpointVersion] } } }` | `{ heads, rows: Replica[], changes: ArchiveChange[] }`. Heads have the same shape as known. Zero means no checkpoint. A null summary records a deletion. |
+| `replicas.list` | `{ known: { [hostId]: { [threadId]: [version, checkpointVersion] } } }` | `{ heads, rows: Replica[], changes: CloseChange[] }`. Heads have the same shape as known. Zero means no checkpoint. A null summary records a deletion. |
 | `replicas.snapshot` | `{ id, version }` | `ConversationCheckpoint` for a settled local thread at this content revision. |
 | `replicas.block` | `{ hash }` | UTF-8 string for a SHA-256 digest. Join blocks in order and decode the JSON array of `[Entry, timestamp or null, EntryOrigin or null]` tuples. |
 | `replicas.missing` | `{ blocks: string[] }` | Missing digests to upload. |
 | `replicas.upload` | `{ hash, data }` | `null`. Stage a verified block of at most 256 KiB. |
-| `replicas.apply` | `{ rows?: Replica[], changes?: ArchiveChange[] }` | `{ stale: string[], unlinked: string[] }`. Commit manifests and triage decisions atomically. Stale operation IDs and unlinked host IDs are skipped. A missing block aborts the transaction. |
+| `replicas.apply` | `{ rows?: Replica[], changes?: CloseChange[] }` | `{ stale: string[], unlinked: string[] }`. Commit manifests and triage decisions atomically. Stale operation IDs and unlinked host IDs are skipped. A missing block aborts the transaction. |
 | `replicas.continue` | `{ hostId, id, version, projectId, confirmed? }` | `{ warning: string }` to confirm a checkout mismatch, or `{ thread: ThreadSummary }`. A retry for the same source checkpoint and project returns the same local continuation. |
 | `threads.warm` | `{ id }` | `null`. Starts a closed session's agent because a message is being written to it; it stops again if none is sent |
 | `threads.get` | `{ id }` | `ThreadDetail`; also subscribes this socket to the thread's `entry`/`truncate`/`state` events |
 | `threads.unsubscribe` | `{ id }` | `null` |
-| `threads.create` | `CreateThread`, plus optional `autoEffort: true` to let the first message set the effort, and later messages adjust it | `ThreadSummary`. `worktreeName` starts it in an existing worktree of the project, or makes a new one from `worktreeBase` |
+| `threads.create` | `CreateThread` | `ThreadSummary`. `worktreeName` starts it in an existing worktree of the project, or makes a new one from `worktreeBase` |
 | `threads.rename` | `{ id, title }` | `null` |
 | `threads.regenerateTitle` | `{ id }` | `string` (the generated title) |
 | `threads.delete` | `{ id }` | `null` |
 | `threads.setOption` | `{ id, category, value }` (category from `ConfigOption.category`: `model`, `thought_level`, …) | `null` |
 | `threads.setPermission` | `{ id, permission: Permission }` | `null` |
 | `threads.setHarness` | `{ id, harness, model?, effort? }` hands the conversation to another harness | `null` |
-| `threads.triage` | `{ id, action: "pin"\|"unpin"\|"archive"\|"unarchive"\|"snooze"\|"unsnooze"\|"read"\|"unread"\|"move", until?: number, position?: number }`; `move` sets where the session sorts in the list, on the ms scale of `createdAt` | `null` |
+| `threads.triage` | `{ id, action: "pin"\|"unpin"\|"close"\|"reopen"\|"snooze"\|"unsnooze"\|"read"\|"unread"\|"move", until?: number, position?: number }`; `move` sets where the session sorts in the list, on the ms scale of `createdAt` | `null` |
 | `threads.interrupt` | `{ id }` stops the running turn | `null` |
 | `threads.compact` | `{ id }` | `null` |
 | `threads.attachGithub` | `{ id, repo?, pull: boolean, number: number, title?, state? }` attaches a GitHub issue or pull request to the session | `null` |
@@ -89,8 +90,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `lsp.send` | `{ id, messages }` | `null`; writes JSON-RPC messages to the server in order. Calls on a socket run concurrently, so a client sends its next batch only after the last one answered. The host fills in `initialize`'s `rootUri` and `workspaceFolders` with `root` |
 | `lsp.stop` | `{ id }` | `null` |
 | `usage.windows` | `{}` | `UsageWindow[]` |
-| `intelligence.session` | `{ id }` | `{ autoEffort, level, hint }`: whether Auto effort runs for the session, the task level it last set (`Light`, `Normal` or `Hard`), and the agent's pending `suggest_effort` hint, and `advisor`, the session's own advisor model (`{ harness, id }` or `null`) |
-| `intelligence.autoEffort` | `{ id, on }` | `true`. Turns Auto effort on or off for one session. Picking an effort with `threads.setOption` turns it off |
+| `intelligence.session` | `{ id }` | `{ advisor }`: the session's own advisor model (`{ harness, id }` or `null`) |
 | `intelligence.advisor` | `{ id, model }`, `model` being `{ harness, id }` or `null` | `true`. Sets the model `ask_advisor` consults for one session; `null` follows the `advisor_model` setting, and with none set m4code picks. A model that is no longer usable falls back to that choice |
 | `intelligence.nudge` | `{ id }` for a session, or `{ harness }` for a new one | `null`, or `{ kind, text, harness, model }`: one suggestion to use another agent. `kind` is `limit`, `cache`, `pace` or `unused` |
 | `settings.get` | `{}` | the environment settings object |
@@ -145,13 +145,13 @@ HTTP besides `/ws`:
   by design: the code is the credential. If `peer` is included, this host automatically links back to it. The device that
   `replaces` (or the `m4code_token` cookie) names is revoked, so a client pairing again is listed once. Several codes can
   be open at once; a wrong guess spends an attempt from each.
-- `POST /session-sync` requires a linked peer's orchestrate token. The request names a read method (`list`, `snapshot` or `block`) and its parameters. The list returns the server's own rows and only archive changes addressed to the authenticated caller, and `block` serves only blocks referenced by the server's own checkpoints. The WebSocket `replicas.*` methods require the `orchestrate` scope and are advertised by the `session-replication` capability. A trusted paired client can forward records for directly linked desktops. Only a session's owner applies its archive decision. Activity, rewinds and local triage advance the guard. For a common guard, the larger `(order, op)` wins. Clients retain a pending change until a decision or a newer guard supersedes it.
-- `POST /sync` (orchestrate bearer auth) with `SyncPayload` → `SyncPayload`. Bi-directional LWW merge of shared settings, managed skills, and peer discovery.
+- `POST /session-sync/v2` requires a linked peer's orchestrate token and `protocolVersion: 2`. The request names a read method (`list`, `snapshot` or `block`) and its parameters. The unversioned `/session-sync` route rejects missing or different versions before reading any records. The list returns the server's own rows and only close changes addressed to the authenticated caller, and `block` serves only blocks referenced by the server's own checkpoints. The WebSocket `replicas.*` methods require the `orchestrate` scope and are advertised by the `session-replication-v2` capability. A trusted paired client can forward records for directly linked desktops. Only a session's owner applies its close decision. Activity, rewinds and local triage advance the guard. For a common guard, the larger `(order, op)` wins. Clients retain a pending change until a decision or a newer guard supersedes it.
+- `POST /sync/v2` (orchestrate bearer auth) with `SyncPayload` containing `protocolVersion: 2` → `SyncPayload`. Bi-directional LWW merge of shared settings, managed skills, and peer discovery. The unversioned `/sync` route rejects missing or different versions before deserializing the payload, and v2 clients call only `/sync/v2`, which older hosts do not have.
   Each host advertises only the peers it links to itself, and a host a sender stops naming is dropped.
 - `POST /peer-code` (orchestrate bearer auth) → `PeerInvite`. Issues a fresh pairing code for this host to an already-linked peer.
 - `POST /peer-invite` (orchestrate bearer auth) with `{ "hostId", "hops" }` → `PeerInvite`. Transitive peer invite relay (up to 3 hops).
 - `POST /peer-unlink` (orchestrate bearer auth) with `{ "environmentId" }` → `{ "ok": true }`. Revokes the caller's token, and removes the peer link when that token is the one the link gave the caller.
-- `POST /peer-bridge` (orchestrate bearer auth) with `{ "tool", "args", "origin"?, "fromHarness"?, "fromHost"?, "deadline"? }` → `{ "ok": boolean, "text": string }`. Runs a cross-session MCP bridge action on a linked peer host (listing, searching, reading, starting, messaging, model switching, archiving, or transferring a session across devices).
+- `POST /peer-bridge` (orchestrate bearer auth) with `{ "tool", "args", "origin"?, "fromHarness"?, "fromHost"?, "deadline"? }` → `{ "ok": boolean, "text": string }`. Runs a cross-session MCP bridge action on a linked peer host (listing, searching, reading, starting, messaging, model switching, closing, or transferring a session across devices).
 - `POST /attachments` with the file as the raw body, headers `Content-Type` and `X-File-Name` → `Attachment` JSON. Auth as above.
 - `GET /attachments/<id>` → the bytes, with the file name form-encoded in `X-File-Name`.
 - `GET /files/image?path=<path>` → an image file under a guarded host path, with `Content-Type` and `Content-Security-Policy: sandbox`.

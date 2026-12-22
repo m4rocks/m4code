@@ -6,7 +6,7 @@ import { useAppStore } from "./store";
 export function waitingCount(threads: Record<string, ThreadSummary>): number {
   let count = 0;
   for (const thread of Object.values(threads)) {
-    if (thread.status === "needsYou" && thread.parentId === null && thread.archivedAt === null) count += 1;
+    if (thread.status === "needsYou" && thread.parentId === null && thread.closedAt === null) count += 1;
   }
   return count;
 }

@@ -5,7 +5,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::json;
 
 use crate::harness::thread::{Entry, transcript_of};
 use crate::protocol::{CreateThread, ErrorCode, QueuedMessage, RpcError, ThreadSummary, ThreadStatus};
@@ -116,21 +115,12 @@ pub async fn continue_fresh(host: &Arc<Host>, id: &str) -> Result<ThreadSummary,
             worktree: false,
             worktree_name: None,
             worktree_base: None,
-            // The source's Auto effort carries over below, without reading the summary as a first message.
-            auto_effort: None,
             origin: None,
         },
         false,
     )
     .await?;
     let title = title_for(&source.title);
-    let source_meta = host.db.thread_meta(id);
-    if source_meta["autoEffort"] == true {
-        host.db.update_thread_meta(&created.id, |meta| {
-            meta["autoEffort"] = json!(true);
-            meta["autoLevel"] = source_meta["autoLevel"].clone();
-        });
-    }
     host.db.set_title(&created.id, &title);
     let notice = Entry::notice(started_notice(&source.title), false);
     host.db.save_entries(&created.id, &[(0, &notice)], 1);

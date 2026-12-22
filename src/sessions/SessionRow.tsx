@@ -1,7 +1,7 @@
 import {
   AlarmClock,
-  Archive,
-  ArchiveRestore,
+  MessageSquareX,
+  MessageSquareReply,
   ChevronRight,
   CircleAlert,
   CircleDashed,
@@ -34,7 +34,7 @@ import type { HostAway } from "@/runtime/store";
 import { Button } from "@/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 
-import { renameSession, setArchived, setSnoozed } from "./sessionActions";
+import { renameSession, setClosed, setSnoozed } from "./sessionActions";
 import {
   isSnoozed,
   relativeTime,
@@ -69,7 +69,7 @@ const STATUS_LABEL: Record<SessionStatus, string> = {
   failed: "failed",
   limited: "limited",
   idle: "idle",
-  closed: "closed",
+  stopped: "stopped",
 };
 
 /**
@@ -284,10 +284,10 @@ export const SessionRow = memo(function SessionRow({
         onSelect?.();
       }}
       onAuxClick={(event) => {
-        if (event.button !== 1 || thread.archivedAt !== null) return;
+        if (event.button !== 1 || thread.closedAt !== null) return;
         event.preventDefault();
         event.stopPropagation();
-        setArchived(thread.id, true);
+        setClosed(thread.id, true);
       }}
       onKeyDown={(event) => {
         // Keys pressed in what the row holds (the name being edited, the toggle) are theirs.
@@ -344,11 +344,11 @@ export const SessionRow = memo(function SessionRow({
           >
             <SnoozeButton thread={thread} snoozed={snoozed} />
             <RowAction
-              label={thread.archivedAt === null ? "Archive" : "Unarchive"}
-              pressed={thread.archivedAt !== null}
-              onClick={() => setArchived(thread.id, thread.archivedAt === null)}
+              label={thread.closedAt === null ? "Close" : "Reopen"}
+              pressed={thread.closedAt !== null}
+              onClick={() => setClosed(thread.id, thread.closedAt === null)}
             >
-              {thread.archivedAt === null ? <Archive aria-hidden /> : <ArchiveRestore aria-hidden />}
+              {thread.closedAt === null ? <MessageSquareX aria-hidden /> : <MessageSquareReply aria-hidden />}
             </RowAction>
           </span>
         )}

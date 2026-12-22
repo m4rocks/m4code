@@ -17,15 +17,15 @@ pub use crate::harness::permission::Permission;
 pub use crate::harness::thread::{CacheUsage, Command, ConfigOption, Entry, PlanItem, ToolCall, ToolContent, ToolDetails, ToolStatus, TurnUsage};
 
 /// Bumped only for a breaking wire change. Additive changes add a capability flag instead.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// What this host can do. A client hides what a host lacks rather than failing on it.
 pub const CAPABILITIES: &[&str] = &[
     "threads", "turn-steering", "turn-steer-follow-up", "turn-queue", "approvals", "questions", "plans", "attachments", "compaction",
-    "thread.snooze", "thread.pin", "thread.archive", "usage.windows", "usage.pace",
+    "thread.snooze", "thread.pin", "thread.close", "usage.windows", "usage.pace",
     "git.status", "git.diff", "git.commit", "git.push", "git.checkpoints", "git.worktrees", "worktrees.switch", "files.read",
     "files.write", "files.search", "terminal", "skills", "github", "platform", "devices.pair", "peers", "handoff", "side-chat",
-    "cards", "lsp", "session-replication",
+    "cards", "lsp", "session-replication-v2",
 ];
 
 /// `GET /.well-known/m4code/host`, unauthenticated.
@@ -86,7 +86,7 @@ pub struct Project {
 pub enum ThreadStatus {
     /// No agent process; opening the thread or sending starts one.
     #[default]
-    Closed,
+    Stopped,
     Starting,
     Idle,
     Working,
@@ -116,7 +116,7 @@ pub struct ThreadSummary {
     pub last_visited_at: Option<i64>,
     pub snoozed_until: Option<i64>,
     pub pinned_at: Option<i64>,
-    pub archived_at: Option<i64>,
+    pub closed_at: Option<i64>,
     /// A child session (a subagent or one an agent started) shows as a card in this thread, never in the list (D46).
     pub parent_id: Option<String>,
     /// A side chat is a second conversation beside `parent_id`, outside the inbox.
@@ -486,6 +486,17 @@ impl<E: std::fmt::Display> From<E> for RpcError {
     }
 }
 
+/// Missing versions predate negotiation and are therefore protocol 1. Check the raw JSON before deserializing
+/// versioned payload types, whose shapes may be incompatible across versions.
+pub fn ensure_protocol_version(value: &Value) -> Result<(), RpcError> {
+    let version = value.get("protocolVersion").and_then(Value::as_u64).unwrap_or(1);
+    if version == u64::from(PROTOCOL_VERSION) {
+        Ok(())
+    } else {
+        Err(RpcError::new(ErrorCode::Unsupported, "Update m4code"))
+    }
+}
+
 /// `threads.create`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -508,10 +519,6 @@ pub struct CreateThread {
     #[serde(default)]
     #[ts(optional)]
     pub worktree_base: Option<WorktreeBase>,
-    /// Auto effort: the first message sets the effort, and later messages may adjust it.
-    #[serde(default)]
-    #[ts(optional)]
-    pub auto_effort: Option<bool>,
     /// Set by the host for a session another session's agent started; never read from the wire.
     #[serde(skip)]
     #[ts(skip)]
@@ -702,7 +709,7 @@ pub struct WorktreeInfo {
     pub missing: bool,
     /// m4code made it, so removing it may delete its merged branch too.
     pub created_by_m4code: bool,
-    /// The sessions (not archived) whose folder is this tree.
+    /// The sessions (not closed) whose folder is this tree.
     pub sessions: Vec<WorktreeSession>,
 }
 

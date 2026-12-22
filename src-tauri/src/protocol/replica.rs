@@ -22,7 +22,7 @@ pub struct Replica {
     pub summary: Option<ThreadSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub decision: Option<ArchiveChange>,
+    pub decision: Option<CloseChange>,
     pub project_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -47,13 +47,13 @@ pub struct ConversationCheckpoint {
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-pub struct ArchiveChange {
+pub struct CloseChange {
     pub host_id: String,
     pub id: String,
     pub guard: i64,
     pub order: i64,
     pub op: String,
-    pub archived_at: Option<i64>,
+    pub closed_at: Option<i64>,
     pub last_activity: i64,
 }
 

@@ -25,9 +25,9 @@ import {
 } from "./hosts";
 import { clearRemoteCheckpoints, startRelay } from "./relay";
 import { deleteReplicas } from "./replicaDb";
-import { Connection } from "./rpc";
+import { Connection, PROTOCOL_VERSION, ProtocolMismatchError } from "./rpc";
 import { tryRestoreSelection, useSelection } from "./selection";
-import { forgetHost, rememberedHosts, rememberHost, replicas, syncArchives } from "./sessionCache";
+import { forgetHost, rememberedHosts, rememberHost, replicas, syncCloses } from "./sessionCache";
 import { installAppBadge } from "./appBadge";
 import { pushEnabled, registerPush } from "./push";
 import { useAppStore } from "./store";
@@ -75,6 +75,32 @@ let running: Runtime | null = null;
 const hostEvents = createEventBatcher((hostId, event) => {
   if (runtimePlatform !== null) receiveForHost(runtimePlatform, hostId, event);
 });
+
+function helloFailed(connection: Connection, error: unknown, context: string, entry?: MountedHost): void {
+  if (error instanceof ProtocolMismatchError) {
+    connection.close();
+    const store = useAppStore.getState();
+    if (entry) {
+      hostEvents.drop(entry.realId);
+      if (entry.slotId !== entry.realId) hostEvents.drop(entry.slotId);
+      store.removeEnvironment(entry.realId);
+      store.upsertEnvironment({
+        id: entry.realId,
+        name: entry.name,
+        url: entry.url,
+        isLocal: entry.isLocal,
+        status: "offline",
+      });
+    } else {
+      store.removeEnvironment(store.primaryHostId ?? "local");
+      store.setStatus("offline");
+    }
+    toast.error("Update m4code", {
+      description: `This client uses protocol ${PROTOCOL_VERSION}, but the host uses ${error.hostVersion}.`,
+    });
+  }
+  console.error(`${context} failed`, error);
+}
 
 let starting: Promise<Runtime> | null = null;
 let runtimePlatform: Platform | null = null;
@@ -191,7 +217,7 @@ async function reloadHost(entry: MountedHost, platform: Platform): Promise<void>
   // The welcome may have renamed the environment id; keep the new-session target on the same host.
   if (entry.slotId !== entry.realId) useNewSessionTarget.getState().remapHost(entry.slotId, entry.realId);
   entry.slotId = entry.realId;
-  void syncArchives(entry.realId, welcome.threads, api.triageThread);
+  void syncCloses(entry.realId, welcome.threads, api.triageThread);
   tryRestoreSelection();
 
   // Re-fetch any open conversations owned by this host (subscriptions are per-socket).
@@ -385,7 +411,7 @@ function mountHost(
         // After the hello, which settles the host's real id: each paired host learns where this browser hears notices.
         .then(() => (entry.isLocal ? undefined : registerPush(entry.realId)))
         .catch((error: unknown) => {
-          console.error("host.hello failed", error);
+          helloFailed(entry.connection, error, "host.hello", entry);
         });
       return;
     }
@@ -415,7 +441,7 @@ function mountHost(
       // What came before the resync lands first, so the fresh snapshot is what stays.
       hostEvents.flush();
       resyncHost(entry, platform).catch((error: unknown) => {
-        console.error("resync failed", error);
+        helloFailed(entry.connection, error, "resync", entry);
       });
       return;
     }
@@ -514,7 +540,7 @@ function rememberSessions(): () => void {
     }
     // A desktop nothing names any more (removed, or back under a new id) would stay listed as offline for good.
     // Wait until every mounted host has reported its peers before pruning, so an offline or slow startup cannot
-    // discard cached peer sessions or pending archive decisions.
+    // discard cached peer sessions or pending close decisions.
     if (environments.length === 0 || environments.some((env) => env.welcome === null)) return;
     const known = new Set([
       ...useHosts.getState().hosts.map((host) => host.id),
@@ -627,7 +653,7 @@ async function start(): Promise<Runtime> {
       // A socket that is not open reloads on its own once it opens again.
       if (wasAway && entry.connection.getStatus() === "open") {
         resyncHost(entry, platform).catch((error: unknown) => {
-          console.error("resync on resume failed", error);
+          helloFailed(entry.connection, error, "resync on resume", entry);
         });
       }
     }
@@ -700,14 +726,14 @@ export function attachRuntime(platform: Platform, connection: Connection): () =>
     useAppStore.getState().setStatus(status);
     if (status !== "open") return;
     doResync().catch((error: unknown) => {
-      console.error("host.hello failed", error);
+      helloFailed(connection, error, "host.hello");
     });
   });
 
   const detachEvents = connection.onEvent((method, params) => {
     if (method === "resync") {
       doResync().catch((error: unknown) => {
-        console.error("resync failed", error);
+        helloFailed(connection, error, "resync");
       });
       return;
     }

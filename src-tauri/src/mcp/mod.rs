@@ -136,7 +136,7 @@ pub fn tools_off(features: &[Feature], extra_off: &[&'static str]) -> Vec<&'stat
 fn feature_of(tool: &str) -> Option<&'static str> {
     match tool {
         "link_session" | "unlink_session" => Some("sessions"),
-        "set_model" | "list_models" | "suggest_effort" => Some("model"),
+        "set_model" | "list_models" => Some("model"),
         "ask_user" | "ask_user_async" => Some("ask_user"),
         _ if ARCHITECTURE_TOOLS.contains(&tool) => Some("architecture"),
         _ if LSP_TOOLS.contains(&tool) => Some("lsp"),
@@ -161,7 +161,7 @@ fn is_available(off: &[&str], profile: McpProfile, tool: &str, has_targets: bool
 const OWN_TOOLS: [&str; 2] = ["link_session", "unlink_session"];
 
 /// Tools that change this session's model; m4code answers them (`app/cross.rs`), whatever the harness.
-const MODEL_TOOLS: [&str; 3] = ["list_models", "set_model", "suggest_effort"];
+const MODEL_TOOLS: [&str; 2] = ["list_models", "set_model"];
 
 /// Tools that reach other sessions (`mcp/bridge.rs`).
 pub(crate) const SUBAGENT_TOOLS: [&str; 5] = ["spawn_subagent", "list_subagents", "send_subagent_message", "wait_subagent", "stop_subagent"];
@@ -185,7 +185,7 @@ const BRIDGE_TOOLS: [&str; 11] = [
     "start_code_session",
     "send_session_message",
     "set_session_device",
-    "archive_session",
+    "close_session",
     "list_worktrees",
     "switch_worktree",
 ];
@@ -297,7 +297,7 @@ send_session_message sends a message to another session (local or on a linked de
 start_code_session creates a conversation for the user (not a worker for the model), optionally on another linked device, with a project, model and effort; \
 only create a session when the user wants a new one, name a model, effort or device only when the user did, and never ask the user to confirm a session they already requested. \
 set_session_device moves this session or another session to a linked device with its conversation history; call it only when the user asks to move a session to another device (and end your turn if moving this session). \
-archive_session archives or unarchives a session; call it only when the user asks.";
+close_session closes or reopens a session; call it only when the user asks.";
 
 /// Some clients defer MCP tool discovery until the model asks for a tool by name.
 const MODEL_ROUTING: &str = "Never invoke another model through a CLI, script or direct API for advice or delegated work. \
@@ -738,13 +738,6 @@ fn own_tools() -> Vec<Value> {
 fn model_tools() -> Vec<Value> {
     vec![
         json!({
-            "name": "suggest_effort",
-            "description": "When this session runs with Auto effort, suggest how much thinking the next step needs: light for small edits, hard for planning, debugging or review. m4code applies it at the user's next message when that does not lose the prompt cache. It never changes the model.",
-            "inputSchema": {"type":"object", "properties":{
-                "level":{"type":"string", "enum":["light","normal","hard"]}
-            }, "required":["level"]},
-        }),
-        json!({
             "name": "list_models",
             "description": "List the models available to switch to with set_model or start_code_session, across every coding agent enabled in m4code, along with current subscription usage and pace when available. One per line, as harness:model-id, then its name; the current one is marked. Pass `device` to inspect a linked peer device.",
             "inputSchema": {
@@ -807,12 +800,12 @@ fn bridge_tools() -> Vec<Value> {
         ),
         tool(
             "list_code_sessions",
-            "List the user's coding-agent sessions across this device and linked devices (id, title, folder, harness/model, status, archived/pinned, device, created/updated). Read-only.",
+            "List the user's coding-agent sessions across this device and linked devices (id, title, folder, harness/model, status, closed/pinned, device, created/updated). Read-only.",
             json!({
-                "include_archived": { "type": "boolean", "description": "Include archived sessions (default false)" },
+                "include_closed": { "type": "boolean", "description": "Include closed sessions (default false)" },
                 "project": { "type": "string", "description": "Filter by project name or folder substring" },
                 "harness": harness,
-                "status": { "type": "string", "description": "Filter by status (working, idle, needs_you, closed, failed, limited, active, archived)" },
+                "status": { "type": "string", "description": "Filter by status (working, idle, needs_you, stopped, failed, limited, active, closed)" },
                 "device": device,
                 "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Max sessions to return (default 50)" },
             }),
@@ -831,13 +824,13 @@ fn bridge_tools() -> Vec<Value> {
         ),
         tool(
             "search_sessions",
-            "Search the user's coding-agent sessions by words across titles, projects, folders, worktrees, models and message transcripts (returns matching snippets). Supports filtering by project, harness, status, archived state and device. Read-only.",
+            "Search the user's coding-agent sessions by words across titles, projects, folders, worktrees, models and message transcripts (returns matching snippets). Supports filtering by project, harness, status, closed state and device. Read-only.",
             json!({
                 "query": { "type": "string", "description": "Words to look for across metadata and conversation messages (optional)" },
                 "project": { "type": "string", "description": "Filter by project name or folder substring" },
                 "harness": harness,
-                "status": { "type": "string", "description": "Filter by status (working, idle, needs_you, closed, failed, limited, active, archived)" },
-                "include_archived": { "type": "boolean", "description": "Include archived sessions (default true)" },
+                "status": { "type": "string", "description": "Filter by status (working, idle, needs_you, stopped, failed, limited, active, closed)" },
+                "include_closed": { "type": "boolean", "description": "Include closed sessions (default true)" },
                 "device": device,
                 "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Max results to return (default 20)" },
             }),
@@ -879,7 +872,7 @@ fn bridge_tools() -> Vec<Value> {
         ),
         tool(
             "set_session_device",
-            "Move this session (or another session named by `id`) to another linked device, carrying its conversation history and archiving the old copy. Only call when the user asks to move a session to another device. If moving this session, end your turn right after.",
+            "Move this session (or another session named by `id`) to another linked device, carrying its conversation history and closing the old copy. Only call when the user asks to move a session to another device. If moving this session, end your turn right after.",
             json!({
                 "device": { "type": "string", "description": "Target device name or host id from list_devices" },
                 "id": { "type": "string", "description": "Optional session id to move (defaults to this session)" },
@@ -892,11 +885,11 @@ fn bridge_tools() -> Vec<Value> {
             json!(["device"]),
         ),
         tool(
-            "archive_session",
-            "Archive or unarchive a session (local or on a linked device). Only call when the user asks to archive or unarchive sessions.",
+            "close_session",
+            "Close or reopen a session (local or on a linked device). Only call when the user asks to close or reopen sessions.",
             json!({
                 "id": { "type": "string", "description": "The session id from list_code_sessions or search_sessions" },
-                "archived": { "type": "boolean", "description": "true to archive (default), false to unarchive" },
+                "closed": { "type": "boolean", "description": "true to close (default), false to reopen" },
                 "device": device,
             }),
             json!(["id"]),
@@ -1390,7 +1383,7 @@ mod tests {
         assert!(sub_bytes < main_bytes / 2, "subagent payload ({sub_bytes}) should be less than half of main ({main_bytes})");
         assert!(!sub_inst.contains("Generative UI:"));
         assert!(sub_tools.contains(&"lsp_diagnostics".to_string()) && sub_tools.contains(&"run_check".to_string()));
-        for forbidden in ["start_code_session", "set_session_device", "archive_session", "list_devices", "ask_user", "spawn_subagent", "scout_context", "ask_advisor", "offload_fix"] {
+        for forbidden in ["start_code_session", "set_session_device", "close_session", "list_devices", "ask_user", "spawn_subagent", "scout_context", "ask_advisor", "offload_fix"] {
             assert!(!sub_tools.contains(&forbidden.to_string()), "subagent should omit {forbidden}");
         }
 

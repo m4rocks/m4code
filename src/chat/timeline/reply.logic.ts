@@ -25,7 +25,7 @@ const LIST_ITEM_RE = /^\s*(?:[-*+]|\d+\.)\s+\S/gm;
 const QUESTION_TOOL_RE = /ask_user|askuserquestion|ask_question/i;
 // Tools an agent calls to wait or tidy up after it has already answered.
 const HOUSEKEEPING_TOOL_RE =
-  /wait_subagent|list_subagents|update_steps|manage_task|link_session|taskstop|todowrite|archive_session/i;
+  /wait_subagent|list_subagents|update_steps|manage_task|link_session|taskstop|todowrite|archive_session|close_session/i;
 const MAX_HOUSEKEEPING_TOOLS = 4;
 // A long answer stays visible across one real tool call before the sign-off, e.g. a notes edit.
 const MAX_WORK_AFTER_LONG_ANSWER = 1;

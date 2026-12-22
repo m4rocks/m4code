@@ -147,20 +147,10 @@ export function Composer({
   const [focused, setFocused] = useState(false);
   const picked = useNewSessionTarget((s) => s.picked);
   const auto = intelligenceConfig(settings);
-  // Auto effort: on for a new session while it is on in Settings; a session's own choice comes from the host.
-  const [newAutoEffort, setNewAutoEffort] = useState(true);
-  const [sessionAuto, setSessionAuto] = useState<{ id: string; on: boolean } | null>(null);
   type Nudge = { kind: string; text: string; harness: string; model: string | null };
   const [nudge, setNudge] = useState<(Nudge & { key: string }) | null>(null);
   const [dismissed, setDismissed] = useState<string[]>([]);
   const usageWindows = useAppStore((s) => s.usage);
-  useEffect(() => {
-    if (!threadId) return;
-    let active = true;
-    void callForSession<{ autoEffort: boolean }>("intelligence.session", { id: threadId }, targetHostId)
-      .then((r) => { if (active) setSessionAuto({ id: threadId, on: r.autoEffort }); }).catch(() => undefined);
-    return () => { active = false; };
-  }, [threadId, targetHostId, summary?.effort]);
   const narrow = useNarrow();
 
   const editorRef = useRef<MessageEditorHandle>(null);
@@ -217,7 +207,7 @@ export function Composer({
   const startedAhead = useRef(false);
   const startAhead = () => {
     if (startedAhead.current || threadId === null || staged !== null) return;
-    if (summary?.status !== "closed" || targetEnv?.status !== "open") return;
+    if (summary?.status !== "stopped" || targetEnv?.status !== "open") return;
     startedAhead.current = true;
     // A host from before this has no such method.
     void api.warmThread(threadId).catch(() => undefined);
@@ -433,7 +423,6 @@ export function Composer({
         model: newSession.model,
         effort: newSession.effort,
         permission: newSession.permission,
-        ...(auto.autoEffort && newAutoEffort && { autoEffort: true }),
         prompt,
         attachments: attachmentIds,
         parentId: null,
@@ -795,16 +784,7 @@ export function Composer({
               }}
               className="flex flex-wrap items-center gap-2 px-2.5 py-1.5 md:px-3 md:py-2.5"
             >
-              <ModelPicker picker={picker} appearance="composer"
-                autoEffort={!auto.autoEffort ? undefined : threadId === null
-                  ? { on: newAutoEffort, onChange: setNewAutoEffort }
-                  : sessionAuto?.id === threadId ? { on: sessionAuto.on, onChange: (on) => {
-                    setSessionAuto({ id: threadId, on });
-                    void callForSession("intelligence.autoEffort", { id: threadId, on }, targetHostId).catch((error: unknown) => {
-                      setSessionAuto((current) => (current?.id === threadId ? { id: threadId, on: !on } : current));
-                      toast.error(on ? "Could not turn Auto effort on" : "Could not turn Auto effort off", { description: messageOf(error) });
-                    });
-                  } } : undefined} />
+              <ModelPicker picker={picker} appearance="composer" />
               <PermissionChip
                 value={threadId === null ? newSession.permission : (summary?.permission ?? null)}
                 allowed={activeHarnessInfo?.permissions}

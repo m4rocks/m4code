@@ -60,6 +60,16 @@ describe("createEventBatcher", () => {
     expect(seen.map(([host]) => host)).toEqual(["a", "b"]);
   });
 
+  it("drops only the rejected host's queued events", () => {
+    const { seen, batcher } = collect();
+    batcher.push("old", entry("t", 0, "incompatible"));
+    batcher.push("healthy", entry("t", 0, "still streaming"));
+    batcher.drop("old");
+    batcher.push("healthy", entry("t", 0, "updated"));
+    batcher.flush();
+    expect(seen).toEqual([["healthy", entry("t", 0, "updated")]]);
+  });
+
   it("goes out on its own within the wait when no frame comes", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
     const { seen, batcher } = collect();

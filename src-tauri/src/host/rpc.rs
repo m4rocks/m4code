@@ -12,7 +12,7 @@ use tokio::time::Instant;
 
 use crate::harness::capabilities::{self, Initiator};
 use crate::harness::permission::Permission;
-use crate::protocol::{CreateThread, ErrorCode, Event, Project, QueuedMessage, RpcError, SendMessage, ThreadDetail, ThreadStatus, Welcome};
+use crate::protocol::{CreateThread, ErrorCode, Event, Project, QueuedMessage, RpcError, SendMessage, ThreadDetail, ThreadStatus, Welcome, ensure_protocol_version};
 use crate::store::db::{Stamp, now_ms};
 
 /// How often a deferred handoff checks whether the running turn has ended.
@@ -192,6 +192,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             tokio::task::spawn_blocking(move || super::replication::call(&host, &name, params)).await?
         }
         "host.hello" => {
+            ensure_protocol_version(&params)?;
             if let Some(device_id) = client.identity.device.as_deref() {
                 let kind = params.get("clientKind").and_then(|k| serde_json::from_value::<crate::protocol::ClientKind>(k.clone()).ok());
                 // Bounded, since it is stored and passed on to every peer.
@@ -314,12 +315,9 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 "thought_level" => host.db.set_options(&id, None, Some(&value), None),
                 _ => {}
             }
-            // Picking an effort by hand turns Auto effort off for the session; either change rereads the conversation.
+            // Either change rereads the conversation.
             if matches!(category.as_str(), "model" | "thought_level") {
                 super::intelligence::bust(host, &id, "settings");
-                if category == "thought_level" {
-                    host.db.update_thread_meta(&id, |meta| if meta["autoEffort"] == true { meta["autoEffort"] = json!(false) });
-                }
             }
             host.publish_row(&id);
             if let Some(session) = host.running_session(&id) {
@@ -358,12 +356,12 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             #[derive(Deserialize)]
             struct P { id: String, action: String, until: Option<i64>, position: Option<i64> }
             let P { id, action, until, position } = parse(params)?;
-            if action == "archive" {
-                set_archived(host, &id, true)?;
+            if action == "close" {
+                set_closed(host, &id, true)?;
                 return ok();
             }
-            if action == "unarchive" {
-                set_archived(host, &id, false)?;
+            if action == "reopen" {
+                set_closed(host, &id, false)?;
                 return ok();
             }
             if host.db.thread(&id).is_none() {
@@ -381,9 +379,9 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 other => return Err(RpcError::new(ErrorCode::BadRequest, format!("Unknown triage action {other}."))),
             };
             host.db.set_stamp(&id, stamp.0, stamp.1);
-            // Archived and snoozed are mutually exclusive tucked-away states.
+            // Closed and snoozed are mutually exclusive tucked-away states.
             if action == "snooze" {
-                host.db.set_stamp(&id, Stamp::Archived, None);
+                host.db.set_stamp(&id, Stamp::Closed, None);
             }
             // A pin moves the session between the pinned and the rest, so a place dragged to in the other group goes.
             if matches!(action.as_str(), "pin" | "unpin") {
@@ -554,16 +552,6 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             }
             host.check_attachments(&p.attachments)?;
             let busy = matches!(thread.status, ThreadStatus::Working | ThreadStatus::NeedsYou | ThreadStatus::Starting);
-            // Auto effort moves before the message goes, while nothing is running.
-            if !busy && p.handoff.is_none()
-                && let Some(effort) = super::intelligence::next_effort(host, &thread, &p.text)
-            {
-                host.db.set_options(&thread.id, None, Some(&effort), None);
-                host.publish_row(&thread.id);
-                if let Some(session) = host.running_session(&thread.id) {
-                    session.send(Command::SetOption { category: "thought_level".into(), value: effort });
-                }
-            }
             // A slash command is never steered into a running turn: it queues behind it for every harness.
             let steer = p.steer && !p.text.trim_start().starts_with('/');
             let origin = p.origin.filter(crate::protocol::EntryOrigin::from_client);
@@ -937,12 +925,6 @@ pub(super) async fn create_profiled_thread(
         thread.cwd = cwd.clone();
         thread.worktree = Some(cwd.clone());
     }
-    // Auto effort: the first message decides how hard the session starts thinking.
-    let auto = (p.auto_effort == Some(true) && super::intelligence::config(host)["autoEffort"] == true).then(|| {
-        let (level, effort) = super::intelligence::first_effort(host, harness, thread.model.as_deref(), p.prompt.as_deref().unwrap_or_default());
-        if effort.is_some() { thread.effort = effort; }
-        level
-    });
     thread.parent_id = p.parent_id;
     thread.side = p.side;
     host.db.insert_thread(&thread).map_err(RpcError::from)?;
@@ -952,19 +934,11 @@ pub(super) async fn create_profiled_thread(
         host.db.set_title(&thread.id, title);
         thread.title = title.to_owned();
     }
-    // Saved before the session is announced, so a client asking about it right away sees Auto effort on.
-    if let Some(level) = auto { super::intelligence::start_auto(host, &thread.id, level); }
     host.publish(Event::Thread { seq: host.next_seq(), thread: thread.clone() });
     host.session(&thread.id);
     if let Some(prompt) = p.prompt.filter(|t| !t.trim().is_empty()) {
-        if auto == Some(super::intelligence::Level::Hard)
-            && let Some(plan) = super::intelligence::asymmetric::plan_turn0_scout(host, &thread, &prompt, p.attachments.clone(), p.origin.clone(), super::intelligence::Level::Hard)
-        {
-            super::intelligence::asymmetric::spawn_turn0_scout(host.clone(), plan);
-        } else {
-            let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: p.attachments, created_at: now_ms(), origin: p.origin };
-            host.deliver(&thread.id, message, false);
-        }
+        let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: p.attachments, created_at: now_ms(), origin: p.origin };
+        host.deliver(&thread.id, message, false);
     }
     Ok(thread)
 }
@@ -1111,25 +1085,25 @@ async fn delete_thread(host: &Arc<Host>, id: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// Archive or unarchive a thread, publishing the updated row and cleaning up a merged worktree when archiving.
-pub(super) fn set_archived(host: &Arc<Host>, id: &str, archived: bool) -> Result<(), RpcError> {
+/// Close or reopen a thread, publishing the updated row and cleaning up a merged worktree when closing.
+pub(super) fn set_closed(host: &Arc<Host>, id: &str, closed: bool) -> Result<(), RpcError> {
     if host.db.thread(id).is_none() {
         return Err(not_found("thread"));
     }
-    if archived {
-        host.db.set_stamp(id, Stamp::Archived, Some(now_ms()));
+    if closed {
+        host.db.set_stamp(id, Stamp::Closed, Some(now_ms()));
         host.db.set_stamp(id, Stamp::Snoozed, None);
     } else {
-        host.db.set_stamp(id, Stamp::Archived, None);
+        host.db.set_stamp(id, Stamp::Closed, None);
     }
-    publish_archive(host, id, archived);
+    publish_close(host, id, closed);
     Ok(())
 }
 
-pub(super) fn publish_archive(host: &Arc<Host>, id: &str, archived: bool) {
+pub(super) fn publish_close(host: &Arc<Host>, id: &str, closed: bool) {
     host.publish_row(id);
     super::peers::schedule_push(host.clone());
-    if archived {
+    if closed {
         let (host, id) = (host.clone(), id.to_string());
         tokio::spawn(async move { super::worktrees::remove_if_merged(&host, &id).await });
     }
@@ -1182,6 +1156,24 @@ mod tests {
 
     fn client(scopes: &[&str]) -> Client {
         Client { connection: String::new(), identity: Identity { device: None, scopes: scopes.iter().map(|s| s.to_string()).collect() }, subscriptions: Default::default(), appends: false }
+    }
+
+    #[tokio::test]
+    async fn hello_rejects_missing_and_mismatched_protocol_versions() {
+        let (host, _data) = host();
+        let mut client = client(&["read", "write", "orchestrate"]);
+        for params in [json!({}), json!({"protocolVersion": 1}), json!({"protocolVersion": 3})] {
+            let error = dispatch(&host, &mut client, "host.hello", params).await.unwrap_err();
+            assert_eq!(error.code, ErrorCode::Unsupported);
+            assert_eq!(error.message, "Update m4code");
+        }
+        let welcome = dispatch(
+            &host,
+            &mut client,
+            "host.hello",
+            json!({"protocolVersion": crate::protocol::PROTOCOL_VERSION}),
+        ).await.unwrap();
+        assert_eq!(welcome["host"]["protocolVersion"], json!(crate::protocol::PROTOCOL_VERSION));
     }
 
     fn thread(host: &Host, id: &str, parent: Option<&str>) {

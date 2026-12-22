@@ -3,7 +3,7 @@ import { useSelection } from "@/runtime/selection";
 import { registerCommands } from "@/shell/commands/registry";
 
 import { startNewSession } from "./newSession";
-import { orderedSessionIds, regenerateSessionTitle, setArchived, setSnoozed } from "./sessionActions";
+import { orderedSessionIds, regenerateSessionTitle, setClosed, setSnoozed } from "./sessionActions";
 import { stepSessionId } from "./sessionList.logic";
 
 /**
@@ -48,10 +48,10 @@ registerCommands([
     run: () => stepSession(-1),
   },
   {
-    id: "threads.archive",
-    title: "Archive the open session",
+    id: "threads.close",
+    title: "Close the open session",
     group: "Sessions",
-    run: () => withOpenSession((id) => setArchived(id, true)),
+    run: () => withOpenSession((id) => setClosed(id, true)),
   },
   {
     id: "threads.snooze",

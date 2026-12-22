@@ -73,7 +73,7 @@ function summary(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     lastVisitedAt: null,
     snoozedUntil: null,
     pinnedAt: null,
-    archivedAt: null,
+    closedAt: null,
     position: null,
     parentId: null,
     side: false,
@@ -193,7 +193,7 @@ describe("Composer", () => {
     }));
     callForSession.mockImplementation((method: unknown) => Promise.resolve(method === "intelligence.nudge"
       ? { kind: "limit", text: "Claude Code has 8% of its 5-hour limit left. Codex has 70%.", harness: "codex", model: "gpt" }
-      : { autoEffort: true }));
+      : null));
     renderComposer();
     fireEvent.click(await screen.findByRole("button", { name: "Switch to Codex" }));
     expect(useComposerDraft.getState().handoff.t1?.harness).toBe("codex");
@@ -475,14 +475,14 @@ describe("Composer", () => {
     afterEach(() => useAppStore.setState({ environments: {}, threadHosts: {}, primaryHostId: null }));
 
     it("asks once, on the first thing typed", () => {
-      const box = connect("open", "closed");
+      const box = connect("open", "stopped");
       expect(warmThread).not.toHaveBeenCalled();
       type(box, "h");
       type(box, "he");
       expect(warmThread.mock.calls).toEqual([["t1"]]);
     });
 
-    it.each([["open", "idle"], ["reconnecting", "closed"]] as const)("leaves it alone with the host %s and the session %s", (host, status) => {
+    it.each([["open", "idle"], ["reconnecting", "stopped"]] as const)("leaves it alone with the host %s and the session %s", (host, status) => {
       type(connect(host, status), `to ${host} ${status}`);
       expect(warmThread).not.toHaveBeenCalled();
     });
@@ -577,8 +577,6 @@ describe("Composer", () => {
     for (const name of ["Low", "High", "Max"]) expect(screen.getByRole("button", { name })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Medium" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Extra high" })).toBeNull();
-    // A new session starts with Auto effort on, which locks the slider until it is switched off.
-    fireEvent.click(screen.getByRole("switch", { name: "Auto effort" }));
     fireEvent.click(screen.getByRole("button", { name: "Max" }));
     expect(screen.getByRole("button", { name: "Model: DeepSeek V4.1 Flash 1214 Free, Max thinking" })).toBeTruthy();
     fireEvent.click(screen.getByRole("option", { name: "Plain" }));
@@ -756,7 +754,7 @@ describe("Composer", () => {
           lastVisitedAt: null,
           snoozedUntil: null,
           pinnedAt: null,
-          archivedAt: null,
+          closedAt: null,
           parentId: null,
           side: false,
           worktree: null,
@@ -804,7 +802,7 @@ describe("Composer", () => {
     });
     callForSession.mockImplementation((method: unknown) => Promise.resolve(method === "intelligence.nudge"
       ? { kind: "cache", text: "Switch agents", harness: "codex", model: "gpt" }
-      : { autoEffort: true }));
+      : null));
     render(<Composer threadId="cold-1" />);
     await waitFor(() => expect(callForSession).toHaveBeenCalled());
     expect(screen.getByText(/Prompt cache expired \(~85k tokens\)/)).toBeTruthy();

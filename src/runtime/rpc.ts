@@ -7,6 +7,18 @@ import type { ErrorCode } from "@/protocol/ErrorCode";
  * methods carry a `commandId`, so the host replays the first result instead of running the command twice.
  */
 
+export const PROTOCOL_VERSION = 2;
+
+export class ProtocolMismatchError extends Error {
+  readonly hostVersion: number;
+
+  constructor(hostVersion: number) {
+    super("Update m4code");
+    this.name = "ProtocolMismatchError";
+    this.hostVersion = hostVersion;
+  }
+}
+
 /** The socket surface `Connection` needs, so tests can hand it a fake. */
 export interface SocketLike {
   readyState: number;
@@ -110,10 +122,11 @@ interface InFlight {
   answer?: Promise<unknown>;
 }
 
-function withToken(url: string, token: string | null | undefined): string {
-  if (!token) return url;
+function withConnectionParams(url: string, token: string | null | undefined): string {
+  if (!url) return url;
   const separator = url.includes("?") ? "&" : "?";
-  return `${url}${separator}token=${encodeURIComponent(token)}`;
+  const versioned = `${url}${separator}protocol=${PROTOCOL_VERSION}`;
+  return token ? `${versioned}&token=${encodeURIComponent(token)}` : versioned;
 }
 
 function backoffMs(attempt: number): number {
@@ -166,7 +179,7 @@ export class Connection {
   private readonly eventListeners = new Set<(method: string, params: unknown) => void>();
 
   constructor(options: ConnectionOptions) {
-    this.url = withToken(options.url, options.token);
+    this.url = withConnectionParams(options.url, options.token);
     this.createSocket =
       options.createSocket ??
       ((url) => {

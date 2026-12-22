@@ -7,7 +7,7 @@ it("previews supported image extensions without matching directories or unrelate
     expect(isImagePath(`assets/Icon.${ext}`)).toBe(true);
   }
   expect(isImagePath("logo.svg/index.ts")).toBe(false);
-  expect(isImagePath("archive.zip")).toBe(false);
+  expect(isImagePath("close.zip")).toBe(false);
 });
 
 describe("tabKey", () => {
