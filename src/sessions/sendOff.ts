@@ -1,6 +1,6 @@
 /**
- * The send-off a session gets when it is marked done or snoozed from the live list. A copy of the row takes a mark
- * (a check for done, a clock for snooze), then drops into its shelf at the foot of the list and fades; meanwhile the
+ * The send-off a session gets when it is closed or snoozed from the live list. A copy of the row takes a mark
+ * (a close icon for closed, a clock for snooze), then drops into its shelf at the foot of the list and fades; meanwhile the
  * row's own place folds shut, so the sessions below slide up instead of jumping. The shelf header nods when the copy
  * lands. The write itself waits for the end, so the list rearranges once, under the animation.
  *
@@ -8,18 +8,18 @@
  * happens at once.
  */
 
-export type SendOffKind = "archived" | "snoozed";
+export type SendOffKind = "closed" | "snoozed";
 
 /** Sessions mid-flight; a second click on the same row does nothing until it lands. */
 const flying = new Set<string>();
 
-const ARCHIVE =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>';
+const CLOSE =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/><path d="m14.5 8.5-5 5"/><path d="m9.5 8.5 5 5"/></svg>';
 const CLOCK =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
 
 const LOOK: Record<SendOffKind, { wash: string; ink: string; icon: string }> = {
-  archived: { wash: "color-mix(in oklab, var(--warning) 14%, transparent)", ink: "var(--warning)", icon: ARCHIVE },
+  closed: { wash: "color-mix(in oklab, var(--warning) 14%, transparent)", ink: "var(--warning)", icon: CLOSE },
   snoozed: { wash: "color-mix(in oklab, var(--info) 14%, transparent)", ink: "var(--info)", icon: CLOCK },
 };
 
@@ -158,9 +158,9 @@ export function sendOff(id: string, kind: SendOffKind, commit: () => void): void
     ],
     { duration: total, fill: "forwards" },
   );
-  // Archive drops briskly with a small tilt; snooze lifts a little, then drifts down and blurs, as if dozing off.
+  // Close drops briskly with a small tilt; snooze lifts a little, then drifts down and blurs, as if dozing off.
   const flight: Keyframe[] =
-    kind === "archived"
+    kind === "closed"
       ? [
           { transform: "translate(0, 0) scale(1) rotate(0deg)", opacity: 1, offset: 0 },
           { transform: "translate(0, 0) scale(1.02) rotate(0deg)", opacity: 1, offset: marked },
@@ -174,7 +174,7 @@ export function sendOff(id: string, kind: SendOffKind, commit: () => void): void
         ];
   const drop = ghost.animate(flight, {
     duration: total,
-    easing: kind === "archived" ? "cubic-bezier(0.45, 0, 0.7, 0.2)" : "cubic-bezier(0.4, 0, 0.6, 1)",
+    easing: kind === "closed" ? "cubic-bezier(0.45, 0, 0.7, 0.2)" : "cubic-bezier(0.4, 0, 0.6, 1)",
     fill: "forwards",
   });
 

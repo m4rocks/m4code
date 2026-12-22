@@ -38,8 +38,8 @@ export function subagentPhaseOfStatus(status: ThreadStatus, statusReason?: strin
       return "limited";
     case "idle":
       return "done";
-    case "closed":
-      // `closed` means no live agent process; without a stop reason it is a finished thread whose process closed.
+    case "stopped":
+      // `stopped` means no live agent process; without a stop reason it is a finished thread whose process stopped.
       return statusReason && statusReason.trim().length > 0 ? "stopped" : "done";
   }
 }

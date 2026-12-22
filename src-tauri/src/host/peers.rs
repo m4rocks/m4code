@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::protocol::{Device, ErrorCode, Event, HostDescriptor, PeerInvite, PeerSummary, RpcError, ThreadSummary};
+use crate::protocol::{Device, ErrorCode, Event, HostDescriptor, PeerInvite, PeerSummary, RpcError, ThreadSummary, PROTOCOL_VERSION, ensure_protocol_version};
 use crate::skills::{self, InstalledSkill, registry};
 use crate::store::db::{StoredPeer, now_ms};
 
@@ -52,7 +52,7 @@ pub const SHARED_SETTINGS: &[&str] = &[
     "notify_limited",
     "notify_model_on_limit",
     "remove_merged_worktrees",
-    "auto_archive_github",
+    "auto_close_github",
     "scale",
     "chrome_default",
 ];
@@ -123,9 +123,15 @@ pub struct PeerBacklink {
     pub token: String,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+fn legacy_protocol_version() -> u32 {
+    1
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncPayload {
+    #[serde(default = "legacy_protocol_version")]
+    pub protocol_version: u32,
     #[serde(default)]
     pub observations: Vec<Value>,
     pub from_environment_id: String,
@@ -143,6 +149,23 @@ pub struct SyncPayload {
     /// The sender's own recent sessions (`shared_threads`).
     #[serde(default)]
     pub threads: Vec<ThreadSummary>,
+}
+
+impl Default for SyncPayload {
+    fn default() -> Self {
+        Self {
+            protocol_version: PROTOCOL_VERSION,
+            observations: Vec::new(),
+            from_environment_id: String::new(),
+            from_host_name: String::new(),
+            from_address: None,
+            settings: BTreeMap::new(),
+            skills: BTreeMap::new(),
+            peers: Vec::new(),
+            devices: Vec::new(),
+            threads: Vec::new(),
+        }
+    }
 }
 
 /// How many of its sessions a host hands its peers: the most recent ones a sidebar shows, not its whole history.
@@ -393,6 +416,7 @@ pub fn build_sync_payload(host: &Host) -> SyncPayload {
         })
         .collect();
     SyncPayload {
+        protocol_version: PROTOCOL_VERSION,
         observations: super::intelligence::changed(host, super::intelligence::SYNC_ROWS),
         from_environment_id: host.environment_id.clone(),
         from_host_name: host.host_name.clone(),
@@ -654,6 +678,11 @@ async fn apply_synced_skill(host: &Arc<Host>, entry: &SyncSkillEntry) -> bool {
     serde_json::to_value(&config).is_ok_and(|val| host.apply_synced_setting("skills", val).is_ok())
 }
 
+fn decode_sync_payload(value: Value) -> Result<SyncPayload, String> {
+    ensure_protocol_version(&value).map_err(|err| err.message)?;
+    serde_json::from_value(value).map_err(|err| err.to_string())
+}
+
 /// Accepts an automatic bi-directional backlink sent inside `POST /pair` from another host.
 /// `device_id` is the device the linking peer was just paired as: it becomes the peer's return device, so unlinking from
 /// either side revokes it. Proves possession of the claimed host before storing or replacing any peer row: when a row
@@ -666,11 +695,16 @@ pub async fn accept_backlink(host: &Arc<Host>, backlink: PeerBacklink, device_id
         return;
     };
     let verify_at = host.db.peer(&backlink.environment_id).map(|p| p.address).unwrap_or_else(|| address.clone());
-    let probe_url = format!("{verify_at}/sync");
+    let probe_url = format!("{verify_at}/sync/v2");
     let probe_token = backlink.token.clone();
     let claimed_id = backlink.environment_id.clone();
     let proven = tokio::task::spawn_blocking(move || {
-        post_json::<SyncPayload>(&probe_url, Some(&probe_token), &json!({ "fromEnvironmentId": "", "fromHostName": "" }))
+        post_json::<Value>(&probe_url, Some(&probe_token), &json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "fromEnvironmentId": "",
+            "fromHostName": ""
+        }))
+        .and_then(decode_sync_payload)
     })
     .await
     .map(|r| r.map(|reply| reply.from_environment_id == claimed_id).unwrap_or(false))
@@ -732,12 +766,13 @@ pub async fn sync_peer(host: &Arc<Host>, peer_id: &str) -> Result<(), String> {
         return Err("Peer not found.".into());
     };
     let payload = build_sync_payload(host);
-    let url = format!("{}/sync", peer.address);
+    let url = format!("{}/sync/v2", peer.address);
     let token = peer.token.clone();
     let body = serde_json::to_value(&payload).map_err(|e| e.to_string())?;
-    let result = tokio::task::spawn_blocking(move || post_json::<SyncPayload>(&url, Some(&token), &body))
+    let result = tokio::task::spawn_blocking(move || post_json::<Value>(&url, Some(&token), &body))
         .await
         .map_err(|e| e.to_string())?;
+    let result = result.and_then(decode_sync_payload);
     match result {
         Ok(mut reply) => {
             // Bind the reply's sender to the peer row we actually called, so a malicious peer cannot spoof another peer.
@@ -819,6 +854,9 @@ pub async fn link_peer(host: &Arc<Host>, address: &str, code: &str) -> Result<Pe
         .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
         .map_err(|e| RpcError::new(ErrorCode::Failed, e))?;
 
+    if remote.protocol_version != PROTOCOL_VERSION {
+        return Err(RpcError::new(ErrorCode::BadRequest, "Update m4code on both machines before linking them."));
+    }
     if remote.environment_id == host.environment_id {
         return Err(RpcError::new(ErrorCode::BadRequest, "That address belongs to this machine."));
     }
@@ -1364,11 +1402,11 @@ mod tests {
         assert!(b.db.peer(&c.environment_id).is_some(), "B linked C");
         assert!(c.db.peer(&b.environment_id).is_some(), "C automatically back-linked B");
 
-        // A's sessions (including archived) reach C through B, so a client of C lists them even when it cannot reach A.
+        // A's sessions (including closed) reach C through B, so a client of C lists them even when it cannot reach A.
         a.db.insert_thread(&ThreadSummary { id: "a-1".into(), cwd: "/w".into(), title: "On A".into(), last_activity: 20, ..Default::default() }).unwrap();
-        let archived = ThreadSummary { id: "a-2".into(), cwd: "/w".into(), title: "Archived".into(), last_activity: 10, archived_at: Some(1), ..Default::default() };
-        a.db.insert_thread(&archived).unwrap();
-        a.db.update_thread(&archived);
+        let closed = ThreadSummary { id: "a-2".into(), cwd: "/w".into(), title: "Closed".into(), last_activity: 10, closed_at: Some(1), ..Default::default() };
+        a.db.insert_thread(&closed).unwrap();
+        a.db.update_thread(&closed);
 
         // Changing a shared setting on A propagates A -> B -> C (even though A and C aren't directly linked).
         a.set_setting("client.theme", json!("dark")).unwrap();
@@ -1407,9 +1445,9 @@ mod tests {
         let titles = |peers: Vec<PeerSummary>, id: &str| -> Vec<String> {
             peers.into_iter().find(|p| p.host_id == id).map(|p| p.threads.into_iter().map(|t| t.title).collect()).unwrap_or_default()
         };
-        assert_eq!(titles(list_peers(&b), &a.environment_id), vec!["On A".to_string(), "Archived".to_string()], "B lists A's sessions");
+        assert_eq!(titles(list_peers(&b), &a.environment_id), vec!["On A".to_string(), "Closed".to_string()], "B lists A's sessions");
         push_to_peers(b.clone(), None).await;
-        assert_eq!(titles(list_peers(&c), &a.environment_id), vec!["On A".to_string(), "Archived".to_string()], "C lists A's sessions through B");
+        assert_eq!(titles(list_peers(&c), &a.environment_id), vec!["On A".to_string(), "Closed".to_string()], "C lists A's sessions through B");
 
         // Also check A's address came through properly.
         assert_eq!(b.db.peer(&a.environment_id).unwrap().address, url_a);
@@ -1627,38 +1665,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archived_sessions_sync_with_peers_and_clear_when_unarchived() {
+    async fn closed_sessions_sync_with_peers_and_clear_when_reopened() {
         let (_da, a) = test_host("a");
         let (_db, b) = test_host("b");
         let thread = ThreadSummary {
-            id: "t-archived".into(),
+            id: "t-closed".into(),
             cwd: "/w".into(),
-            title: "Archived before sync".into(),
+            title: "Closed before sync".into(),
             ..Default::default()
         };
         a.db.insert_thread(&thread).unwrap();
-        crate::host::rpc::set_archived(&a, "t-archived", true).unwrap();
+        crate::host::rpc::set_closed(&a, "t-closed", true).unwrap();
 
         let payload = build_sync_payload(&a);
         assert_eq!(payload.threads.len(), 1);
-        assert_eq!(payload.threads[0].id, "t-archived");
-        assert!(payload.threads[0].archived_at.is_some());
+        assert_eq!(payload.threads[0].id, "t-closed");
+        assert!(payload.threads[0].closed_at.is_some());
         apply_sync_payload(&b, payload).await;
         let synced = b.peer_threads_for(&a.environment_id);
         assert_eq!(synced.len(), 1);
-        assert_eq!(synced[0].id, "t-archived");
-        assert!(synced[0].archived_at.is_some());
+        assert_eq!(synced[0].id, "t-closed");
+        assert!(synced[0].closed_at.is_some());
 
-        crate::host::rpc::set_archived(&a, "t-archived", false).unwrap();
+        crate::host::rpc::set_closed(&a, "t-closed", false).unwrap();
         let payload = build_sync_payload(&a);
         assert_eq!(payload.threads.len(), 1);
-        assert_eq!(payload.threads[0].id, "t-archived");
-        assert!(payload.threads[0].archived_at.is_none());
+        assert_eq!(payload.threads[0].id, "t-closed");
+        assert!(payload.threads[0].closed_at.is_none());
         apply_sync_payload(&b, payload).await;
         let synced = b.peer_threads_for(&a.environment_id);
         assert_eq!(synced.len(), 1);
-        assert_eq!(synced[0].id, "t-archived");
-        assert!(synced[0].archived_at.is_none());
+        assert_eq!(synced[0].id, "t-closed");
+        assert!(synced[0].closed_at.is_none());
     }
 
     #[tokio::test]
@@ -1758,9 +1796,10 @@ mod tests {
         let addr_m = format!("http://{}", listener.local_addr().unwrap());
         let evil_server = tokio::spawn(async move {
             let app = axum::Router::new().route(
-                "/sync",
+                "/sync/v2",
                 axum::routing::post(|| async {
                     axum::Json(json!({
+                        "protocolVersion": PROTOCOL_VERSION,
                         "fromEnvironmentId": "c",
                         "fromHostName": "spoofed-c",
                         "fromAddress": "http://127.0.0.1:6666"
@@ -1793,5 +1832,42 @@ mod tests {
         assert_eq!(a.db.peer("c").unwrap().address, "http://127.0.0.1:9", "peer M's reply must not redirect peer C");
         assert_eq!(a.db.peer("c").unwrap().host_name, "Victim C");
         evil_server.abort();
+    }
+
+    #[tokio::test]
+    async fn sync_peer_never_posts_v2_payloads_to_an_old_sync_route() {
+        let (_da, a) = test_host("a");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let old_route_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called = old_route_called.clone();
+        let old_server = tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/sync",
+                axum::routing::post(move || {
+                    let called = called.clone();
+                    async move {
+                        called.store(true, std::sync::atomic::Ordering::SeqCst);
+                        axum::Json(json!({"protocolVersion": 1, "fromEnvironmentId": "old", "fromHostName": "Old"}))
+                    }
+                }),
+            );
+            let _ = axum::serve(listener, app).await;
+        });
+        a.db.upsert_peer(&StoredPeer {
+            host_id: "old".into(),
+            host_name: "Old".into(),
+            address,
+            token: "tok-old".into(),
+            return_device_id: None,
+            last_reached_at: None,
+            last_error: None,
+        });
+
+        let error = sync_peer(&a, "old").await.unwrap_err();
+
+        assert!(error.contains("404"), "{error}");
+        assert!(!old_route_called.load(std::sync::atomic::Ordering::SeqCst), "the old route must not receive the v2 payload");
+        old_server.abort();
     }
 }

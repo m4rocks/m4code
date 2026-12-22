@@ -55,9 +55,9 @@ function connect() {
 }
 
 describe("Connection", () => {
-  it("passes the token on the upgrade url", () => {
+  it("passes the protocol version and token on the upgrade url", () => {
     const { connection, sockets } = connect();
-    expect(sockets[0]?.url).toBe("ws://127.0.0.1:8734/ws?token=abc");
+    expect(sockets[0]?.url).toBe("ws://127.0.0.1:8734/ws?protocol=2&token=abc");
     connection.close();
   });
 

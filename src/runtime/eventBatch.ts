@@ -24,6 +24,8 @@ export interface EventBatcher {
   push(hostId: string | undefined, event: Event): void;
   /** Apply everything queued now: before a resync, and in tests. */
   flush(): void;
+  /** Discard one host's pending events without applying them or disturbing other hosts. */
+  drop(hostId: string | undefined): void;
 }
 
 export function createEventBatcher(apply: (hostId: string | undefined, event: Event) => void): EventBatcher {
@@ -61,7 +63,7 @@ export function createEventBatcher(apply: (hostId: string | undefined, event: Ev
     if (typeof requestAnimationFrame === "function") frame = requestAnimationFrame(flush);
   };
 
-  const push = (hostId: string | undefined, event: Event) => {
+  const append = (hostId: string | undefined, event: Event) => {
     if (event.type === "entry") {
       const thread = threadKey(hostId, event.threadId);
       const key = `${thread}\u0000${event.index}`;
@@ -80,9 +82,23 @@ export function createEventBatcher(apply: (hostId: string | undefined, event: Ev
       forgetThread(threadKey(hostId, event.id));
     }
     queue.push({ hostId, event });
+  };
+
+  const drop = (hostId: string | undefined) => {
+    const remaining = queue.filter((item) => item === null || item.hostId !== hostId);
+    queue = [];
+    entries = new Map();
+    byThread = new Map();
+    for (const item of remaining) {
+      if (item !== null) append(item.hostId, item.event);
+    }
+  };
+
+  const push = (hostId: string | undefined, event: Event) => {
+    append(hostId, event);
     if (queue.length >= MAX_BATCH) flush();
     else schedule();
   };
 
-  return { push, flush };
+  return { push, flush, drop };
 }

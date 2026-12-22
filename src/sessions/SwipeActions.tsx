@@ -1,10 +1,10 @@
-import { AlarmClock, AlarmClockOff, Archive, ArchiveRestore } from "lucide-react";
+import { AlarmClock, AlarmClockOff, MessageSquareX, MessageSquareReply } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 
 import { runSessionMenuAction } from "./sessionActions";
-import { isArchived, isSnoozed, snoozePresets, type SessionThread } from "./sessionList.logic";
+import { isClosed, isSnoozed, snoozePresets, type SessionThread } from "./sessionList.logic";
 import { snoozeEntryId } from "./sessionMenu.logic";
 import { clockNow } from "./useClock";
 
@@ -13,15 +13,15 @@ const COMMIT_PX = 88;
 /** Movement that counts as a swipe rather than a tap or a scroll. */
 const START_PX = 10;
 
-/** Swipe right to archive the session (or not), swipe left to snooze it for an hour (or wake it). */
+/** Swipe right to close the session (or not), swipe left to snooze it for an hour (or wake it). */
 function actionsFor(thread: SessionThread) {
   const now = clockNow();
   const snoozed = isSnoozed(thread, now);
   const firstPreset = snoozePresets(now)[0];
   return {
-    right: isArchived(thread)
-      ? { id: "unarchive", label: "Unarchive", icon: ArchiveRestore, tone: "bg-muted text-foreground" }
-      : { id: "archive", label: "Archive", icon: Archive, tone: "bg-warning text-warning-foreground" },
+    right: isClosed(thread)
+      ? { id: "reopen", label: "Reopen", icon: MessageSquareReply, tone: "bg-muted text-foreground" }
+      : { id: "close", label: "Close", icon: MessageSquareX, tone: "bg-warning text-warning-foreground" },
     left: snoozed
       ? { id: "unsnooze", label: "Unsnooze", icon: AlarmClockOff, tone: "bg-muted text-foreground" }
       : {

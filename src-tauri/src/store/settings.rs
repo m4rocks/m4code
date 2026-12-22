@@ -164,12 +164,12 @@ pub struct Settings {
     pub notify_failed: bool,
     #[serde(default = "default_notify")]
     pub notify_limited: bool,
-    /// Archiving a session removes the worktree m4code made for it, without asking, once its changes are merged
+    /// Closing a session removes the worktree m4code made for it, without asking, once its changes are merged
     /// (Settings → Sessions; `host::worktrees::remove_if_merged`).
     #[serde(default = "default_true")]
     pub remove_merged_worktrees: bool,
     #[serde(default = "default_true")]
-    pub auto_archive_github: bool,
+    pub auto_close_github: bool,
     /// Prevent automatic idle sleep while the host is running (machine-local; display may still sleep).
     #[serde(default = "default_true")]
     pub wake_lock: bool,
@@ -230,7 +230,7 @@ impl Default for Settings {
             notify_failed: true,
             notify_limited: true,
             remove_merged_worktrees: true,
-            auto_archive_github: true,
+            auto_close_github: true,
             wake_lock: true,
             close_to_tray: true,
             tailscale_serve: true,

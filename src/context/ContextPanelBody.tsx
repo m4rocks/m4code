@@ -505,7 +505,7 @@ function LinkedSessionsCard() {
               <HarnessLogo harness={item.harness} size={14} className={cn("shrink-0", harnessColorClass(item.harness))} />
               <span className="min-w-0 flex-1 truncate text-foreground">
                 {item.title}
-                {item.archivedAt !== null && <span className="ml-1 text-subtle-foreground">(archived)</span>}
+                {item.closedAt !== null && <span className="ml-1 text-subtle-foreground">(closed)</span>}
               </span>
             </button>
             <button

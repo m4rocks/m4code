@@ -141,7 +141,7 @@ describe("UsageFooter", () => {
         environmentId: id,
         hostName: name,
         address: null,
-        protocolVersion: 1,
+        protocolVersion: 2,
         version: "test",
         capabilities: [],
         pairingOpen: false,

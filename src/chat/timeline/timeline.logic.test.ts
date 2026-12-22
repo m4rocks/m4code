@@ -22,6 +22,7 @@ describe("m4code MCP tool titles", () => {
   it("strips adapter prefixes across harnesses and humanizes the tool name", () => {
     const cases: [string, string][] = [
       ["mcp__m4code__ask_advisor", "Ask advisor"],
+      ["mcp__m4code__archive_session", "Archive session"],
       ["mcp_m4code.ask_advisor", "Ask advisor"],
       ["mcp_m4code_workspace_context", "Workspace context"],
       ["Run mcp_m4code_list_models", "List models"],

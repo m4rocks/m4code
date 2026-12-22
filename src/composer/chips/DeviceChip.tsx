@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { DeviceIcon } from "@/components/DeviceIcon";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
-import { continueOnDevice, hasDestinationCheckpoint, useCheckpoint } from "@/runtime/relay";
+import { continueOnDevice, hasDestinationCheckpoint, SESSION_REPLICATION_CAPABILITY, useCheckpoint } from "@/runtime/relay";
 import type { EnvironmentState } from "@/runtime/store";
 import { runCommand } from "@/shell/commands/registry";
 import {
@@ -76,8 +76,8 @@ export function DeviceChip({
     if (!locked || env.id === value) return null;
     if (working && !offline) return "Session is working";
     if (offline && checkpoint === null && !(threadId && hasDestinationCheckpoint(env.id, threadId))) return "No checkpoint cached";
-    if ((env.welcome && !env.welcome.host.capabilities.includes("session-replication")) ||
-      (!offline && owner?.welcome && !owner.welcome.host.capabilities.includes("session-replication"))) return "Update m4code";
+    if ((env.welcome && !env.welcome.host.capabilities.includes(SESSION_REPLICATION_CAPABILITY)) ||
+      (!offline && owner?.welcome && !owner.welcome.host.capabilities.includes(SESSION_REPLICATION_CAPABILITY))) return "Update m4code";
     if (env.welcome && !env.peers.some((peer) => peer.hostId === value && peer.linked)) return "Link these desktops first";
     return null;
   };

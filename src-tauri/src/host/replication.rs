@@ -8,8 +8,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::protocol::replica::{ArchiveChange, ConversationCheckpoint, Replica};
-use crate::protocol::{Entry, ErrorCode, Event, RpcError, ThreadStatus, ThreadSummary};
+use crate::protocol::replica::{CloseChange, ConversationCheckpoint, Replica};
+use crate::protocol::{Entry, ErrorCode, Event, RpcError, ThreadStatus, ThreadSummary, PROTOCOL_VERSION, ensure_protocol_version};
 use crate::store::db::{Db, Stamp, now_ms};
 use super::Host;
 
@@ -190,9 +190,9 @@ fn inventory(host: &Host, known: Heads, peer: Option<&str>) -> Result<Value, Rpc
     Ok(json!({ "heads": heads, "rows": rows, "changes": changes }))
 }
 
-fn changes(db: &Connection) -> Result<Vec<ArchiveChange>, RpcError> {
+fn changes(db: &Connection) -> Result<Vec<CloseChange>, RpcError> {
     let mut result = Vec::new();
-    for data in db.prepare("SELECT data FROM archive_changes")?.query_map([], |r| r.get::<_, String>(0))? {
+    for data in db.prepare("SELECT data FROM close_changes")?.query_map([], |r| r.get::<_, String>(0))? {
         result.push(serde_json::from_str(&data?)?);
     }
     Ok(result)
@@ -239,19 +239,19 @@ fn store(db: &Connection, mut row: Replica) -> Result<(), RpcError> {
     db.execute("INSERT INTO session_replicas VALUES(?1,?2,?3,?4)
         ON CONFLICT(owner,id) DO UPDATE SET version=excluded.version,data=excluded.data",
         params![row.host_id, row.id, row.version, serde_json::to_string(&row)?])?;
-    let pending: Option<String> = db.query_row("SELECT data FROM archive_changes WHERE owner=?1 AND id=?2",
+    let pending: Option<String> = db.query_row("SELECT data FROM close_changes WHERE owner=?1 AND id=?2",
         params![row.host_id, row.id], |r| r.get(0)).optional()?;
     if let Some(data) = pending && !relevant(&row, &serde_json::from_str(&data)?) {
-        db.execute("DELETE FROM archive_changes WHERE owner=?1 AND id=?2", params![row.host_id, row.id])?;
+        db.execute("DELETE FROM close_changes WHERE owner=?1 AND id=?2", params![row.host_id, row.id])?;
     }
     Ok(())
 }
 
-fn relevant(row: &Replica, edit: &ArchiveChange) -> bool {
+fn relevant(row: &Replica, edit: &CloseChange) -> bool {
     row.summary.is_some() && edit.guard >= row.guard && row.decision.as_ref().is_none_or(|old| newer(edit, old))
 }
 
-fn newer(a: &ArchiveChange, b: &ArchiveChange) -> bool {
+fn newer(a: &CloseChange, b: &CloseChange) -> bool {
     (a.guard, a.order, &a.op) > (b.guard, b.order, &b.op)
 }
 
@@ -259,7 +259,7 @@ fn newer(a: &ArchiveChange, b: &ArchiveChange) -> bool {
 #[serde(default)]
 struct Batch {
     rows: Vec<Replica>,
-    changes: Vec<ArchiveChange>,
+    changes: Vec<CloseChange>,
 }
 
 fn apply(host: &Arc<Host>, batch: Batch) -> Result<Value, RpcError> {
@@ -283,18 +283,18 @@ fn apply(host: &Arc<Host>, batch: Batch) -> Result<Value, RpcError> {
         let data = serde_json::to_string(&edit)?;
         if edit.host_id != host.environment_id {
             if !linked(&tx, &edit.host_id)? { unlinked.push(edit.host_id); continue; }
-            let old: Option<String> = tx.query_row("SELECT data FROM archive_changes WHERE owner=?1 AND id=?2",
+            let old: Option<String> = tx.query_row("SELECT data FROM close_changes WHERE owner=?1 AND id=?2",
                 params![edit.host_id, edit.id], |r| r.get(0)).optional()?;
             if let Some(old) = old && !newer(&edit, &serde_json::from_str(&old)?) { continue; }
             if cached(&tx, &edit.host_id, &edit.id)?.is_some_and(|r| !relevant(&r, &edit)) { stale.push(edit.op); continue; }
-            tx.execute("INSERT OR REPLACE INTO archive_changes VALUES(?1,?2,?3)", params![edit.host_id, edit.id, data])?;
+            tx.execute("INSERT OR REPLACE INTO close_changes VALUES(?1,?2,?3)", params![edit.host_id, edit.id, data])?;
             continue;
         }
         let state: Option<(i64, Option<String>, i64, String)> = tx.query_row(
             "SELECT guard,decision,last_activity,status FROM session_versions JOIN threads USING(id) WHERE id=?1",
             [&edit.id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
         let Some((guard, previous, activity, status)) = state else { stale.push(edit.op); continue };
-        let previous = previous.map(|s| serde_json::from_str::<ArchiveChange>(&s)).transpose()?;
+        let previous = previous.map(|s| serde_json::from_str::<CloseChange>(&s)).transpose()?;
         if previous.as_ref().is_some_and(|p| !newer(&edit,p)) { continue; }
         if guard != edit.guard
             || activity > edit.last_activity || matches!(status.as_str(), "starting" | "working") {
@@ -306,19 +306,19 @@ fn apply(host: &Arc<Host>, batch: Batch) -> Result<Value, RpcError> {
             stale.push(edit.op);
             continue;
         }
-        let archived = edit.archived_at.is_some();
-        Db::set_stamp_in(&tx, &edit.id, Stamp::Archived, archived.then(now_ms))?;
-        if archived {
+        let closed = edit.closed_at.is_some();
+        Db::set_stamp_in(&tx, &edit.id, Stamp::Closed, closed.then(now_ms))?;
+        if closed {
             Db::set_stamp_in(&tx, &edit.id, Stamp::Snoozed, None)?;
         }
         // Keep the decision's base so an offline undo can supersede it even through another relay.
         // A local triage or new activity advances the guard and clears the decision.
         tx.execute("UPDATE session_versions SET decision=?2,guard=?3 WHERE id=?1", params![edit.id, data, guard])?;
-        published.push((edit.id, archived));
+        published.push((edit.id, closed));
     }
     tx.commit()?;
     drop(db);
-    for (id, archived) in published { super::rpc::publish_archive(host, &id, archived); }
+    for (id, closed) in published { super::rpc::publish_close(host, &id, closed); }
     for id in attached { host.publish_attached_state(&id); }
     Ok(json!({ "stale": stale, "unlinked": unlinked }))
 }
@@ -492,6 +492,7 @@ pub(super) fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Valu
 }
 
 pub(super) fn peer_read(host: &Arc<Host>, sender: &str, body: Value) -> Result<Value, RpcError> {
+    ensure_protocol_version(&body)?;
     match body["method"].as_str() {
         Some("list") => inventory(host, serde_json::from_value(body["known"].clone())?, Some(sender)),
         Some("snapshot") => call(host, "replicas.snapshot", body),
@@ -510,7 +511,7 @@ pub(super) fn peer_read(host: &Arc<Host>, sender: &str, body: Value) -> Result<V
     }
 }
 
-/// Runs `pull` in the background with a per-peer in-flight guard so linking and archive pushes never block on transcript transfers.
+/// Runs `pull` in the background with a per-peer in-flight guard so linking and close pushes never block on transcript transfers.
 pub(super) fn schedule_pull(host: &Arc<Host>, peer: crate::store::db::StoredPeer) {
     let peer_id = peer.host_id.clone();
     if !host.replica_pulls.lock().unwrap().insert(peer_id.clone()) {
@@ -535,7 +536,10 @@ pub(super) fn schedule_pull(host: &Arc<Host>, peer: crate::store::db::StoredPeer
 // The same exchange without a browser. Pull only the linked sender's own rows, pinning its
 // identity to the authenticated connection. Discovery continues to work with older peers.
 pub(super) fn pull(host: &Arc<Host>, peer: &crate::store::db::StoredPeer) -> Result<(), RpcError> {
-    let fetch = |body: Value| super::peers::post_json::<Value>(&format!("{}/session-sync", peer.address), Some(&peer.token), &body);
+    let fetch = |mut body: Value| {
+        body["protocolVersion"] = json!(PROTOCOL_VERSION);
+        super::peers::post_json::<Value>(&format!("{}/session-sync/v2", peer.address), Some(&peer.token), &body)
+    };
     let mut known = Heads::new();
     {
         let db = host.db.lock();
@@ -627,9 +631,9 @@ mod tests {
         serde_json::from_value(call(host, "replicas.list", json!({"known":{}})).unwrap()).unwrap()
     }
 
-    fn archive(row: &Replica) -> ArchiveChange {
-        ArchiveChange { host_id: row.host_id.clone(), id: row.id.clone(), guard: row.guard, order: 1,
-            op: "archive".into(), archived_at: Some(12), last_activity: row.summary.as_ref().unwrap().last_activity }
+    fn close(row: &Replica) -> CloseChange {
+        CloseChange { host_id: row.host_id.clone(), id: row.id.clone(), guard: row.guard, order: 1,
+            op: "close".into(), closed_at: Some(12), last_activity: row.summary.as_ref().unwrap().last_activity }
     }
 
     #[tokio::test]
@@ -639,7 +643,7 @@ mod tests {
         link(&b, &a);
         let source = session(&a);
         let row = list(&a).rows.remove(0);
-        let edit = archive(&row);
+        let edit = close(&row);
         drop(a);
         apply(&b, Batch { rows: vec![row], changes: vec![edit.clone()] }).unwrap();
         drop(b);
@@ -651,31 +655,31 @@ mod tests {
             let result = call(&a, "replicas.apply", json!({"changes":phone})).unwrap();
             assert_eq!(result["stale"], json!([]));
         }
-        let archived = list(&a).rows.remove(0);
-        assert!(archived.summary.as_ref().unwrap().archived_at.is_some());
-        let undo = ArchiveChange { order: 2, op: "undo".into(), archived_at: None, ..edit.clone() };
-        apply(&b, Batch { rows: vec![archived], changes: vec![undo] }).unwrap();
+        let closed = list(&a).rows.remove(0);
+        assert!(closed.summary.as_ref().unwrap().closed_at.is_some());
+        let undo = CloseChange { order: 2, op: "undo".into(), closed_at: None, ..edit.clone() };
+        apply(&b, Batch { rows: vec![closed], changes: vec![undo] }).unwrap();
         let phone = list(&b).changes;
         assert_eq!(phone.len(), 1);
         call(&a, "replicas.apply", json!({"changes":phone})).unwrap();
         call(&a, "replicas.apply", json!({"changes":[edit]})).unwrap();
-        assert!(a.db.thread(&source.id).unwrap().archived_at.is_none());
+        assert!(a.db.thread(&source.id).unwrap().closed_at.is_none());
         apply(&b, list(&a)).unwrap();
         assert!(list(&b).changes.is_empty());
     }
 
     #[tokio::test]
-    async fn overwriting_the_same_position_invalidates_an_archive_and_tombstones_win() {
+    async fn overwriting_the_same_position_invalidates_a_close_and_tombstones_win() {
         let (_a_dir, a) = desktop();
         let (_b_dir, b) = desktop();
         link(&b, &a);
         let thread = session(&a);
         let row = list(&a).rows.remove(0);
-        let edit = archive(&row);
+        let edit = close(&row);
         a.db.save_entries(&thread.id, &[(0, &Entry::Agent("replacement".into()))], 1);
         let result = call(&a, "replicas.apply", json!({"changes":[edit]})).unwrap();
-        assert_eq!(result["stale"], json!(["archive"]));
-        assert!(a.db.thread(&thread.id).unwrap().archived_at.is_none());
+        assert_eq!(result["stale"], json!(["close"]));
+        assert!(a.db.thread(&thread.id).unwrap().closed_at.is_none());
         a.db.delete_thread(&thread.id);
         apply(&b, list(&a)).unwrap();
         call(&b, "replicas.apply", json!({"rows":[row]})).unwrap();
@@ -688,7 +692,7 @@ mod tests {
         let (b_dir, b) = desktop();
         link(&b, &a);
         let control = session(&b);
-        let edit = archive(&list(&b).rows[0]);
+        let edit = close(&list(&b).rows[0]);
         let source = session(&a);
         let text = "📱".repeat(BLOCK / 3);
         a.db.save_entries(&source.id, &[(1, &Entry::Agent(text.clone()))], 2);
@@ -697,7 +701,7 @@ mod tests {
         assert!(cp.blocks.len() > 1);
         let batch = json!({"rows":list(&a).rows,"changes":[edit]});
         assert!(call(&b, "replicas.apply", batch.clone()).is_err());
-        assert!(b.db.thread(&control.id).unwrap().archived_at.is_none());
+        assert!(b.db.thread(&control.id).unwrap().closed_at.is_none());
         assert_eq!(list(&b).rows.len(), 1);
         for hash in cp.blocks {
             let data = block(&a.db.lock(), &hash).unwrap();
@@ -715,7 +719,7 @@ mod tests {
         assert_eq!(b.db.threads().len(), 2);
         assert_eq!(b.db.entries(id)[1], Entry::Agent(text));
         assert_eq!(b.db.thread_meta(id)["seedHistory"], true);
-        assert!(b.db.thread(&control.id).unwrap().archived_at.is_some());
+        assert!(b.db.thread(&control.id).unwrap().closed_at.is_some());
         assert_eq!(b.db.linked_sessions(id), vec![source.id]);
         b.db.delete_thread(id);
         let replacement = call(&b, "replicas.continue", request).unwrap();
@@ -758,28 +762,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn needs_you_accepts_offline_archive_and_working_rejection_advances_guard() {
+    async fn needs_you_accepts_offline_close_and_working_rejection_advances_guard() {
         let (_a_dir, a) = desktop();
         let (_b_dir, b) = desktop();
         link(&b, &a);
         let needs_you = session(&a);
         a.db.set_status(&needs_you.id, ThreadStatus::NeedsYou, None, false);
         let row = list(&a).rows.remove(0);
-        let edit = archive(&row);
+        let edit = close(&row);
         let res = call(&a, "replicas.apply", json!({"changes":[edit]})).unwrap();
         assert_eq!(res["stale"], json!([]));
-        assert!(a.db.thread(&needs_you.id).unwrap().archived_at.is_some());
+        assert!(a.db.thread(&needs_you.id).unwrap().closed_at.is_some());
 
         let working = session(&a);
         a.db.set_status(&working.id, ThreadStatus::Working, None, false);
         let row = list(&a).rows.into_iter().find(|r| r.id == working.id).unwrap();
         let old_guard = row.guard;
-        let edit = archive(&row);
+        let edit = close(&row);
         let res = call(&a, "replicas.apply", json!({"changes":[edit]})).unwrap();
-        assert_eq!(res["stale"], json!(["archive"]));
+        assert_eq!(res["stale"], json!(["close"]));
         let updated = list(&a).rows.into_iter().find(|r| r.id == working.id).unwrap();
         assert!(updated.guard > old_guard);
-        assert!(a.db.thread(&working.id).unwrap().archived_at.is_none());
+        assert!(a.db.thread(&working.id).unwrap().closed_at.is_none());
     }
 
     #[tokio::test]
@@ -822,13 +826,21 @@ mod tests {
         let cp = capture(&a, &source.id, v).unwrap();
         let own_hash = &cp.blocks[0];
         let own_data = block(&a.db.lock(), own_hash).unwrap();
-        assert!(peer_read(&a, &b.environment_id, json!({"method":"block","hash":own_hash})).is_ok());
+        assert!(peer_read(&a, &b.environment_id, json!({"protocolVersion":PROTOCOL_VERSION,"method":"block","hash":own_hash})).is_ok());
 
         // Staged upload or replica block on B must NOT be readable by a peer via /session-sync.
         put_block(&b.db.lock(), own_hash, &own_data, true).unwrap();
-        assert!(peer_read(&b, &a.environment_id, json!({"method":"block","hash":own_hash})).is_err());
+        assert!(peer_read(&b, &a.environment_id, json!({"protocolVersion":PROTOCOL_VERSION,"method":"block","hash":own_hash})).is_err());
         apply(&b, list(&a)).unwrap();
-        assert!(peer_read(&b, &a.environment_id, json!({"method":"block","hash":own_hash})).is_err());
+        assert!(peer_read(&b, &a.environment_id, json!({"protocolVersion":PROTOCOL_VERSION,"method":"block","hash":own_hash})).is_err());
+    }
+
+    #[test]
+    fn peer_read_rejects_a_legacy_version_before_reading() {
+        let (_a_dir, a) = desktop();
+        let error = peer_read(&a, "peer", json!({"method":"list","known":{}})).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unsupported);
+        assert_eq!(error.message, "Update m4code");
     }
 
     #[tokio::test]

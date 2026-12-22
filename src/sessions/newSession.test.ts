@@ -14,7 +14,7 @@ function thread(id: string, projectId: string | null, lastActivity: number): Thr
   return {
     id, projectId, cwd: `/work/${projectId ?? "none"}`, title: id, harness: "claude", model: null,
     effort: null, permission: null, status: "idle", statusReason: null, createdAt: 1, lastActivity,
-    lastVisitedAt: null, snoozedUntil: null, pinnedAt: null, archivedAt: null, position: null,
+    lastVisitedAt: null, snoozedUntil: null, pinnedAt: null, closedAt: null, position: null,
     parentId: null, side: false, worktree: null, tokens: 0, costUsd: null, context: null, native: false,
   };
 }

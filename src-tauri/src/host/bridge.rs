@@ -24,7 +24,7 @@ use crate::store::db::{StoredPeer, now_ms};
 const TICK: Duration = Duration::from_millis(200);
 /// Longest prompt a session may pass to another session or a newly started session.
 const MAX_PROMPT: usize = 20_000;
-/// Default timeout for fast peer-bridge HTTP calls (listing, searching, starting, archiving).
+/// Default timeout for fast peer-bridge HTTP calls (listing, searching, starting, closing).
 const PEER_BRIDGE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Payload for `POST /peer-bridge` between linked hosts (orchestrate bearer auth).
@@ -119,7 +119,7 @@ async fn handle(host: &Arc<Host>, request: &crate::mcp::bridge::Request) -> Resu
         "start_code_session" => start_session(host, asking, args).await,
         "send_session_message" => send_session_message(host, asking, args, request.deadline).await,
         "set_session_device" => set_session_device(host, asking, args).await,
-        "archive_session" => archive_session(host, asking, args).await,
+        "close_session" => close_session(host, asking, args).await,
         "set_tab_title" => set_title(host, asking, args),
         "suggest_effort" => super::intelligence::hint(host, asking, args),
         "list_worktrees" => super::worktrees::describe(host, asking).await,
@@ -153,7 +153,7 @@ pub async fn handle_peer(host: &Arc<Host>, req: PeerBridgeRequest) -> Result<Str
         "start_code_session" => start_session_local(host, "", req.origin, req.from_harness, args).await,
         "send_session_message" => send_session_message_local(host, "", req.origin, req.from_harness, args, deadline).await,
         "set_model" => set_model_local(host, "", args).await,
-        "archive_session" => archive_session_local(host, "", args),
+        "close_session" => close_session_local(host, "", args),
         "export_session" => export_session_local(host, args),
         "receive_session" => receive_moved_session(host, args, req.from_host.as_deref()).await,
         other => Err(format!("m4code peer bridge does not handle {other}.")),
@@ -216,7 +216,7 @@ async fn forward_to_peer(
 
 fn list_devices(host: &Host) -> String {
     let projects = host.db.projects().len();
-    let active = host.db.threads().into_iter().filter(|t| t.parent_id.is_none() && t.archived_at.is_none()).count();
+    let active = host.db.threads().into_iter().filter(|t| t.parent_id.is_none() && t.closed_at.is_none()).count();
     let mut lines = vec![format!(
         "- {} · id {} · this device · {} projects · {} active sessions",
         host.host_name, host.environment_id, projects, active
@@ -237,7 +237,7 @@ fn list_devices(host: &Host) -> String {
 
 fn status_label(status: ThreadStatus) -> &'static str {
     match status {
-        ThreadStatus::Closed => "closed",
+        ThreadStatus::Stopped => "stopped",
         ThreadStatus::Starting => "starting",
         ThreadStatus::Idle => "idle",
         ThreadStatus::Working => "working",
@@ -268,8 +268,8 @@ fn format_session_line(
         model_tag(thread),
         status_label(thread.status).to_string(),
     ];
-    if thread.archived_at.is_some() {
-        parts.push("archived".into());
+    if thread.closed_at.is_some() {
+        parts.push("closed".into());
     }
     if thread.pinned_at.is_some() {
         parts.push("pinned".into());
@@ -291,12 +291,12 @@ fn format_session_line(
 fn matches_filters(
     thread: &ThreadSummary,
     folder_name: &str,
-    include_archived: bool,
+    include_closed: bool,
     project_filter: Option<&str>,
     harness_filter: Option<&str>,
     status_filter: Option<&str>,
 ) -> bool {
-    if !include_archived && thread.archived_at.is_some() {
+    if !include_closed && thread.closed_at.is_some() {
         return false;
     }
     if let Some(pf) = project_filter {
@@ -314,8 +314,8 @@ fn matches_filters(
     if let Some(sf) = status_filter {
         let sf = sf.to_lowercase();
         let ok = match sf.as_str() {
-            "active" | "open" => thread.archived_at.is_none(),
-            "archived" => thread.archived_at.is_some(),
+            "active" | "open" => thread.closed_at.is_none(),
+            "closed" => thread.closed_at.is_some(),
             "running" => matches!(thread.status, ThreadStatus::Working | ThreadStatus::Starting | ThreadStatus::NeedsYou | ThreadStatus::Idle),
             other => status_label(thread.status) == other,
         };
@@ -335,7 +335,7 @@ async fn list_sessions(host: &Host, asking: &str, args: &Value) -> Result<String
 }
 
 fn list_sessions_local(host: &Host, asking: &str, args: &Value, include_peers: bool) -> String {
-    let include_archived = args.get("include_archived").and_then(Value::as_bool).unwrap_or(false);
+    let include_closed = args.get("include_closed").and_then(Value::as_bool).unwrap_or(false);
     let project_filter = opt_str(args, "project");
     let harness_filter = opt_str(args, "harness");
     let status_filter = opt_str(args, "status");
@@ -349,7 +349,7 @@ fn list_sessions_local(host: &Host, asking: &str, args: &Value, include_peers: b
         .filter(|t| t.parent_id.is_none())
         .filter_map(|thread| {
             let name = folder(&thread, &projects);
-            if !matches_filters(&thread, &name, include_archived, project_filter, harness_filter, status_filter) {
+            if !matches_filters(&thread, &name, include_closed, project_filter, harness_filter, status_filter) {
                 return None;
             }
             Some((thread.last_activity, format_session_line(&thread, &name, asking, None, None)))
@@ -363,7 +363,7 @@ fn list_sessions_local(host: &Host, asking: &str, args: &Value, include_peers: b
                     continue;
                 }
                 let name = path_label(&thread.cwd);
-                if !matches_filters(&thread, &name, include_archived, project_filter, harness_filter, status_filter) {
+                if !matches_filters(&thread, &name, include_closed, project_filter, harness_filter, status_filter) {
                     continue;
                 }
                 rows.push((
@@ -389,7 +389,7 @@ async fn search_sessions(host: &Host, asking: &str, args: &Value) -> Result<Stri
 
 fn search_sessions_local(host: &Host, asking: &str, args: &Value, include_peers: bool) -> String {
     let words = words(args);
-    let include_archived = args.get("include_archived").and_then(Value::as_bool).unwrap_or(true);
+    let include_closed = args.get("include_closed").and_then(Value::as_bool).unwrap_or(true);
     let project_filter = opt_str(args, "project");
     let harness_filter = opt_str(args, "harness");
     let status_filter = opt_str(args, "status");
@@ -405,7 +405,7 @@ fn search_sessions_local(host: &Host, asking: &str, args: &Value, include_peers:
         .filter(|thread| thread.parent_id.is_none())
         .filter_map(|thread| {
             let name = folder(&thread, &projects);
-            if !matches_filters(&thread, &name, include_archived, project_filter, harness_filter, status_filter) {
+            if !matches_filters(&thread, &name, include_closed, project_filter, harness_filter, status_filter) {
                 return None;
             }
             let meta_haystack = format!(
@@ -434,7 +434,7 @@ fn search_sessions_local(host: &Host, asking: &str, args: &Value, include_peers:
                     continue;
                 }
                 let name = path_label(&thread.cwd);
-                if !matches_filters(&thread, &name, include_archived, project_filter, harness_filter, status_filter) {
+                if !matches_filters(&thread, &name, include_closed, project_filter, harness_filter, status_filter) {
                     continue;
                 }
                 let meta_haystack = format!(
@@ -503,8 +503,8 @@ fn read_session_local(host: &Host, args: &Value) -> Result<String, String> {
     if let Some(wt) = &thread.worktree {
         meta.push(format!("worktree {}", path_label(wt)));
     }
-    if thread.archived_at.is_some() {
-        meta.push("archived".into());
+    if thread.closed_at.is_some() {
+        meta.push("closed".into());
     }
     if !linked.is_empty() {
         meta.push(format!("linked: {}", linked.join(", ")));
@@ -743,7 +743,7 @@ fn set_title(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, Str
     Ok(format!("This session is now named “{title}”."))
 }
 
-// ---- starting, messaging, moving, archiving sessions ------------------------------------------------------------
+// ---- starting, messaging, moving, closing sessions ------------------------------------------------------------
 
 async fn start_session(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
     match peers::resolve_device(host, opt_str(args, "device"))? {
@@ -966,7 +966,7 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
     }
 
     // Another session's turn keeps writing to its history after the export: the move would leave its last words
-    // behind in the archived copy. Its own session may move, since it ends its turn right after.
+    // behind in the closed copy. Its own session may move, since it ends its turn right after.
     let moving_self = matches!(source_target, DeviceTarget::Local) && !asking.is_empty() && target_id == asking;
     let status = match &source_target {
         DeviceTarget::Local => host.db.thread(target_id).map(|t| t.status),
@@ -1031,9 +1031,9 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
     if new_id.is_empty() {
         return Err("The destination did not confirm a new session ID. The original was left in place.".into());
     }
-    let partial = |why: String| format!("Created session {new_id} on {dest_label}, but could not archive {target_id}: {why}");
+    let partial = |why: String| format!("Created session {new_id} on {dest_label}, but could not close {target_id}: {why}");
 
-    // 3. Archive the old copy on the source device and leave a clear notice where it went.
+    // 3. Close the old copy on the source device and leave a clear notice where it went.
     let is_self = moving_self;
     match &source_target {
         DeviceTarget::Local => {
@@ -1041,7 +1041,7 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
             if let Some(session) = host.running_session(target_id) {
                 session.send(Command::Notice(notice));
             } else {
-                append_notice_to_closed(host, target_id, notice);
+                append_notice_to_stopped(host, target_id, notice);
             }
             if is_self {
                 let host = host.clone();
@@ -1050,16 +1050,16 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
                     let status = || host.db.thread(&target).map(|t| t.status);
                     // A message the user queued here after the export is this session's own: it stays open to answer it.
                     if turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await && host.db.queued(&target).is_empty() {
-                        let _ = super::rpc::set_archived(&host, &target, true);
+                        let _ = super::rpc::set_closed(&host, &target, true);
                         host.stop_session(&target, Duration::from_secs(5)).await;
                     }
                 });
             } else {
-                super::rpc::set_archived(host, target_id, true).map_err(|e| partial(e.message))?;
+                super::rpc::set_closed(host, target_id, true).map_err(|e| partial(e.message))?;
             }
         }
         DeviceTarget::Peer(peer) => {
-            forward_to_peer(host, peer, "archive_session", json!({ "id": target_id, "archived": true }), asking, None, PEER_BRIDGE_TIMEOUT).await.map_err(partial)?;
+            forward_to_peer(host, peer, "close_session", json!({ "id": target_id, "closed": true }), asking, None, PEER_BRIDGE_TIMEOUT).await.map_err(partial)?;
         }
     }
 
@@ -1069,7 +1069,7 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
         ))
     } else {
         Ok(format!(
-            "Moved “{new_title}” to {dest_label} (new id {new_id} in {new_folder}) and archived the old copy."
+            "Moved “{new_title}” to {dest_label} (new id {new_id} in {new_folder}) and closed the old copy."
         ))
     }
 }
@@ -1077,7 +1077,7 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
 fn export_session_local(host: &Host, args: &Value) -> Result<String, String> {
     let id = opt_str(args, "id").ok_or("Pass the session's `id`.")?;
     let thread = host.db.thread(id).ok_or("No session has that id.")?;
-    // The queue does not travel, and a message left in an archived copy would be answered there or not at all.
+    // The queue does not travel, and a message left in a closed copy would be answered there or not at all.
     let waiting = host.db.queued(id).len();
     if waiting > 0 {
         let messages = if waiting == 1 { "a queued message".to_string() } else { format!("{waiting} queued messages") };
@@ -1188,7 +1188,7 @@ async fn receive_moved_session(host: &Arc<Host>, args: &Value, from_host: Option
     }).to_string())
 }
 
-fn append_notice_to_closed(host: &Host, id: &str, text: String) {
+fn append_notice_to_stopped(host: &Host, id: &str, text: String) {
     let mut entries = host.db.entries(id);
     entries.push(Entry::notice(text, false));
     let len = entries.len();
@@ -1199,23 +1199,23 @@ fn append_notice_to_closed(host: &Host, id: &str, text: String) {
     );
 }
 
-async fn archive_session(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
+async fn close_session(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
     let id = opt_str(args, "id").ok_or("Pass the session's `id`, from list_code_sessions or search_sessions.")?;
     match resolve_session_target(host, id, opt_str(args, "device"))? {
-        DeviceTarget::Local => archive_session_local(host, asking, args),
-        DeviceTarget::Peer(peer) => forward_to_peer(host, &peer, "archive_session", args.clone(), asking, None, PEER_BRIDGE_TIMEOUT).await,
+        DeviceTarget::Local => close_session_local(host, asking, args),
+        DeviceTarget::Peer(peer) => forward_to_peer(host, &peer, "close_session", args.clone(), asking, None, PEER_BRIDGE_TIMEOUT).await,
     }
 }
 
-fn archive_session_local(host: &Arc<Host>, _asking: &str, args: &Value) -> Result<String, String> {
+fn close_session_local(host: &Arc<Host>, _asking: &str, args: &Value) -> Result<String, String> {
     let id = opt_str(args, "id").ok_or("Pass the session's `id`, from list_code_sessions or search_sessions.")?;
-    let archived = args.get("archived").and_then(Value::as_bool).unwrap_or(true);
+    let closed = args.get("closed").and_then(Value::as_bool).unwrap_or(true);
     let thread = host.db.thread(id).ok_or("No session has that id.")?;
-    super::rpc::set_archived(host, id, archived).map_err(|e| e.message)?;
-    Ok(if archived {
-        format!("Archived “{}” (id {}).", thread.title, thread.id)
+    super::rpc::set_closed(host, id, closed).map_err(|e| e.message)?;
+    Ok(if closed {
+        format!("Closed “{}” (id {}).", thread.title, thread.id)
     } else {
-        format!("Unarchived “{}” (id {}).", thread.title, thread.id)
+        format!("Reopened “{}” (id {}).", thread.title, thread.id)
     })
 }
 
@@ -1347,8 +1347,8 @@ mod tests {
             title: "Misc notes".into(),
             harness: Harness::Codex,
             model: Some("gpt-5".into()),
-            status: ThreadStatus::Closed,
-            archived_at: Some(150),
+            status: ThreadStatus::Stopped,
+            closed_at: Some(150),
             last_activity: 100,
             ..Default::default()
         };
@@ -1368,11 +1368,11 @@ mod tests {
         let res = search_sessions(&host, "t1", &json!({"query": "safari websocket"})).await.unwrap();
         assert!(res.contains("id t2"), "{res}");
         assert!(res.contains("match:"), "{res}");
-        assert!(res.contains("archived"), "{res}");
+        assert!(res.contains("closed"), "{res}");
         assert!(!res.contains("id t1"), "{res}");
 
-        // Excluding archived hides t2.
-        let active_only = search_sessions(&host, "t1", &json!({"query": "safari", "include_archived": false})).await.unwrap();
+        // Excluding closed hides t2.
+        let active_only = search_sessions(&host, "t1", &json!({"query": "safari", "include_closed": false})).await.unwrap();
         assert_eq!(active_only, "Nothing matches.");
 
         // Harness filter narrows to codex.
@@ -1387,10 +1387,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn send_message_archive_and_set_model_on_another_session() {
+    async fn send_message_close_and_set_model_on_another_session() {
         let (_dirs, host) = host();
         let t1 = ThreadSummary { id: "t1".into(), cwd: "/w".into(), title: "Caller".into(), harness: Harness::Claude, status: ThreadStatus::Idle, ..Default::default() };
-        let t2 = ThreadSummary { id: "t2".into(), cwd: "/w".into(), title: "Peer thread".into(), harness: Harness::Claude, status: ThreadStatus::Closed, ..Default::default() };
+        let t2 = ThreadSummary { id: "t2".into(), cwd: "/w".into(), title: "Peer thread".into(), harness: Harness::Claude, status: ThreadStatus::Stopped, ..Default::default() };
         host.db.insert_thread(&t1).unwrap();
         host.db.insert_thread(&t2).unwrap();
 
@@ -1403,13 +1403,13 @@ mod tests {
         assert!(sent.contains("Peer thread"), "{sent}");
         host.stop_session("t2", Duration::from_secs(1)).await;
 
-        // Archiving and unarchiving another session updates archived_at.
-        let archived = archive_session(&host, "t1", &json!({"id": "t2"})).await.unwrap();
-        assert!(archived.contains("Archived"), "{archived}");
-        assert!(host.db.thread("t2").unwrap().archived_at.is_some());
-        let unarchived = archive_session(&host, "t1", &json!({"id": "t2", "archived": false})).await.unwrap();
-        assert!(unarchived.contains("Unarchived"), "{unarchived}");
-        assert!(host.db.thread("t2").unwrap().archived_at.is_none());
+        // Closing and unclosing another session updates closed_at.
+        let closed = close_session(&host, "t1", &json!({"id": "t2"})).await.unwrap();
+        assert!(closed.contains("Closed"), "{closed}");
+        assert!(host.db.thread("t2").unwrap().closed_at.is_some());
+        let reopened = close_session(&host, "t1", &json!({"id": "t2", "closed": false})).await.unwrap();
+        assert!(reopened.contains("Reopened"), "{reopened}");
+        assert!(host.db.thread("t2").unwrap().closed_at.is_none());
 
         // Setting effort on another session updates that session's row, not the caller's.
         let effort = set_model(&host, "t1", &json!({"id": "t2", "effort": "high"})).await.unwrap();
@@ -1469,7 +1469,7 @@ mod tests {
         // Move src-1 from host A to Studio Mac (host B); folder matches by project name "my-app".
         let moved = set_session_device(&host_a, "other", &json!({"id": "src-1", "device": "Studio Mac"})).await.unwrap();
         assert!(moved.contains("Studio Mac"), "{moved}");
-        assert!(host_a.db.thread("src-1").unwrap().archived_at.is_some(), "source session archived after move");
+        assert!(host_a.db.thread("src-1").unwrap().closed_at.is_some(), "source session closed after move");
 
         // Host B now has the moved session with its entries and seedHistory flag set.
         let threads_b = host_b.db.threads();
@@ -1487,10 +1487,10 @@ mod tests {
         let read = read_session(&host_a, &json!({"device": "Studio Mac", "id": moved_b.id})).await.unwrap();
         assert!(read.contains("Drafted the changelog"), "{read}");
 
-        // Host A can archive host B's session over the peer bridge.
-        let archived = archive_session(&host_a, "other", &json!({"device": "Studio Mac", "id": moved_b.id})).await.unwrap();
-        assert!(archived.contains("Archived"), "{archived}");
-        assert!(host_b.db.thread(&moved_b.id).unwrap().archived_at.is_some());
+        // Host A can close host B's session over the peer bridge.
+        let closed = close_session(&host_a, "other", &json!({"device": "Studio Mac", "id": moved_b.id})).await.unwrap();
+        assert!(closed.contains("Closed"), "{closed}");
+        assert!(host_b.db.thread(&moved_b.id).unwrap().closed_at.is_some());
 
         server_b.abort();
     }

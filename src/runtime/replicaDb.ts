@@ -1,5 +1,7 @@
 import type { Replica } from "@/protocol/Replica";
 
+import { isReplicaRow, migrateReplica } from "./sessionMigration";
+
 /**
  * The durable, on-this-client cache of session replicas, one row per [hostId, id] in IndexedDB, so listed sessions
  * and their checkpoints survive a reload while a desktop is away. Every helper rejects on an IndexedDB failure;
@@ -49,15 +51,17 @@ async function transact(mode: IDBTransactionMode, run: (store: IDBObjectStore) =
 
 /** Metadata and history can arrive through different devices. A rewind invalidates old history. */
 export function mergeReplica(existing: Replica | undefined, incoming: Replica): Replica | null {
-  if (existing?.summary === null) return null;
-  const base = !existing || incoming.version > existing.version ? incoming : existing;
+  const current = existing === undefined ? undefined : migrateReplica(existing);
+  const next = migrateReplica(incoming);
+  if (current?.summary === null) return null;
+  const base = !current || next.version > current.version ? next : current;
   if (!base.summary) return { ...base, checkpoint: undefined };
   let checkpoint: Replica["checkpoint"];
-  for (const candidate of [existing?.checkpoint, incoming.checkpoint]) {
+  for (const candidate of [current?.checkpoint, next.checkpoint]) {
     if (candidate?.chunks && candidate.version >= base.floor && candidate.version <= base.contentVersion &&
       candidate.version >= (checkpoint?.version ?? 0)) checkpoint = candidate;
   }
-  if (existing === base && existing.checkpoint === checkpoint) return null;
+  if (current === base && current.checkpoint === checkpoint) return null;
   return { ...base, checkpoint };
 }
 
@@ -66,7 +70,7 @@ export async function readReplicas(): Promise<Replica[]> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE, "readonly");
     const req = tx.objectStore(STORE).getAll();
-    req.onsuccess = () => resolve(req.result as Replica[]);
+    req.onsuccess = () => resolve((req.result as unknown[]).filter(isReplicaRow).map(migrateReplica));
     req.onerror = () => reject(req.error ?? new Error("replica db read failed"));
     tx.onabort = () => reject(tx.error ?? new Error("replica db read aborted"));
   });
@@ -85,7 +89,9 @@ export async function writeReplicas(rows: Replica[]): Promise<void> {
     for (const row of unique.values()) {
       const req = store.get([row.hostId, row.id]);
       req.onsuccess = () => {
-        const merged = mergeReplica(req.result as Replica | undefined, row);
+        const existing: unknown = req.result;
+        const current = existing === undefined || isReplicaRow(existing) ? existing : undefined;
+        const merged = mergeReplica(current, row);
         if (merged !== null) store.put(merged);
       };
     }
@@ -111,8 +117,8 @@ export async function pruneCheckpoints(rows: Replica[]): Promise<void> {
       const req = store.get([row.hostId, row.id]);
       req.onsuccess = () => {
         const current = req.result as Replica | undefined;
-        if (current?.checkpoint && current.checkpoint.version === row.checkpoint?.version) {
-          store.put({ ...current, checkpoint: undefined });
+        if (isReplicaRow(current) && current.checkpoint && current.checkpoint.version === row.checkpoint?.version) {
+          store.put({ ...migrateReplica(current), checkpoint: undefined });
         }
       };
     }

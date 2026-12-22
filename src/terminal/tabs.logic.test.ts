@@ -72,7 +72,7 @@ describe("terminal tabs", () => {
     expect(takeFocus(first)).toBe(false);
   });
 
-  it("closes every terminal for an archived session and keeps other shells alive", () => {
+  it("closes every terminal for a closed session and keeps other shells alive", () => {
     const tabs = createTerminalTabs();
     const { add, follow } = tabs.getState();
     add("session", "/repo");

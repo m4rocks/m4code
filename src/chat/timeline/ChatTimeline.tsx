@@ -546,7 +546,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                         <StartingRow
                           harness={thread.harness}
                           name={harness?.name ?? thread.harness}
-                          starting={thread.status === "closed" || thread.status === "starting"}
+                          starting={thread.status === "stopped" || thread.status === "starting"}
                         />
                       ) : null
                     ) : (

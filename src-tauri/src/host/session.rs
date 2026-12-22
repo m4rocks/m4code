@@ -1201,7 +1201,7 @@ impl Actor {
                     if !self.gone && self.connection.is_some() && self.session_id.is_some()
                         && self.turn.is_none() && self.queue.is_empty() && self.waiting.is_empty()
                         && !self.has_pending_prerecorded()
-                        && self.host.settings().auto_archive_github
+                        && self.host.settings().auto_close_github
                     {
                         if self.host.thread_is_viewed(&self.id) {
                             self.host.defer_github_automation(&self.id);
@@ -1911,7 +1911,7 @@ impl Actor {
             return;
         }
         if self.host.db.thread(&self.id).is_some_and(|row| {
-            row.status == ThreadStatus::Idle && row.archived_at.is_none() && !row.is_subagent()
+            row.status == ThreadStatus::Idle && row.closed_at.is_none() && !row.is_subagent()
         }) {
             self.compact().await;
             if let Some(compaction) = &mut self.compaction {
@@ -2811,7 +2811,7 @@ impl Actor {
                     if value["stopReason"] == "end_turn"
                         && matches!(self.origins.get(&turn.from), Some(EntryOrigin::GithubCleanup))
                         && !self.thread.entries.iter().skip(turn.from + 1).any(|e| matches!(e, Entry::User(_)))
-                        && self.host.settings().auto_archive_github
+                        && self.host.settings().auto_close_github
                         && self.host.db.advance_cleanup(&self.id, Some("running"), "ready")
                     {
                         if self.host.thread_is_viewed(&self.id) {
@@ -3110,8 +3110,8 @@ impl Actor {
                 child.dirty = Some(child.dirty.map_or(at, |d| d.min(at)));
             }
             if matches!(child.status, ThreadStatus::Starting | ThreadStatus::Working) {
-                child.status = ThreadStatus::Closed;
-                self.host.db.set_status(&child.thread_id, ThreadStatus::Closed, Some("Stopped"), false);
+                child.status = ThreadStatus::Stopped;
+                self.host.db.set_status(&child.thread_id, ThreadStatus::Stopped, Some("Stopped"), false);
                 self.host.set_current_step(&child.thread_id, None);
                 self.host.publish_row(&child.thread_id);
             }
@@ -3286,10 +3286,10 @@ impl Actor {
                 Some(r @ ("refusal" | "max_tokens" | "max_turn_requests")) => {
                     (ThreadStatus::Failed, error_msg.or(Some(r)))
                 }
-                Some("cancelled") => (ThreadStatus::Closed, Some("Stopped")),
+                Some("cancelled") => (ThreadStatus::Stopped, Some("Stopped")),
                 _ => (ThreadStatus::Idle, None),
             },
-            "unknown" => (ThreadStatus::Closed, None),
+            "unknown" => (ThreadStatus::Stopped, None),
             _ => return,
         };
         let mut status_changed = false;
@@ -3439,7 +3439,7 @@ impl Actor {
                 ToolStatus::Pending | ToolStatus::Running => ThreadStatus::Working,
                 ToolStatus::Done => ThreadStatus::Idle,
                 ToolStatus::Failed => ThreadStatus::Failed,
-                ToolStatus::Ended => ThreadStatus::Closed,
+                ToolStatus::Ended => ThreadStatus::Stopped,
             }
         };
         let mut status_changed = false;
@@ -3479,7 +3479,7 @@ impl Actor {
             self.schedule_publish();
         }
         if status_changed {
-            let reason = (new_status == ThreadStatus::Closed).then_some("Stopped");
+            let reason = (new_status == ThreadStatus::Stopped).then_some("Stopped");
             self.host.db.set_status(&child_id, new_status, reason, false);
             if !matches!(new_status, ThreadStatus::Starting | ThreadStatus::Working) {
                 self.host.set_current_step(&child_id, None);
@@ -3550,7 +3550,7 @@ impl Actor {
                 continue;
             };
             if stopped_all || killed_ids.contains(&ext_id) {
-                to_settle.push((call_id.clone(), ThreadStatus::Closed, ToolStatus::Ended));
+                to_settle.push((call_id.clone(), ThreadStatus::Stopped, ToolStatus::Ended));
                 continue;
             }
             let needle = format!("sender={ext_id}");
@@ -3564,7 +3564,7 @@ impl Actor {
                 child.status = thread_status;
                 child.background = false;
                 let child_id = child.thread_id.clone();
-                let reason = (thread_status == ThreadStatus::Closed).then_some("Stopped");
+                let reason = (thread_status == ThreadStatus::Stopped).then_some("Stopped");
                 self.host.db.set_status(&child_id, thread_status, reason, false);
                 self.host.set_current_step(&child_id, None);
                 self.host.publish_row(&child_id);
@@ -3618,7 +3618,7 @@ impl Actor {
                 self.changed(at);
                 self.fail(why);
             }
-            None => self.set_status(ThreadStatus::Closed, had_turn.then(|| "Stopped".into())),
+            None => self.set_status(ThreadStatus::Stopped, had_turn.then(|| "Stopped".into())),
         }
         self.save();
     }
@@ -3899,7 +3899,7 @@ impl Actor {
             .is_some_and(|t| matches!(t.status, ThreadStatus::Failed | ThreadStatus::Limited));
         if !kept {
             self.set_status(
-                ThreadStatus::Closed,
+                ThreadStatus::Stopped,
                 stop_reason.or_else(|| had_turn.then(|| "Stopped".into())),
             );
         }
@@ -4391,7 +4391,7 @@ mod tests {
             a.shutdown(Some("Timed out".into()));
         }
         let row = host.db.thread(&active.id).unwrap();
-        assert_eq!(row.status, ThreadStatus::Closed);
+        assert_eq!(row.status, ThreadStatus::Stopped);
         assert_eq!(row.status_reason.as_deref(), Some("Timed out"));
 
         // Explicit reason persists even if the turn finished just before Stop ran (discarded late reply).
@@ -4405,7 +4405,7 @@ mod tests {
             a.shutdown(Some("Timed out".into()));
         }
         let row = host.db.thread(&raced.id).unwrap();
-        assert_eq!(row.status, ThreadStatus::Closed);
+        assert_eq!(row.status, ThreadStatus::Stopped);
         assert_eq!(row.status_reason.as_deref(), Some("Timed out"));
 
         // Plain stop after a completed turn leaves status_reason empty (`done` / "Scouted").
@@ -4419,7 +4419,7 @@ mod tests {
             a.shutdown(None);
         }
         let row = host.db.thread(&finished.id).unwrap();
-        assert_eq!(row.status, ThreadStatus::Closed);
+        assert_eq!(row.status, ThreadStatus::Stopped);
         assert_eq!(row.status_reason, None);
 
         // Plain stop during an active turn records "Stopped".
@@ -4432,7 +4432,7 @@ mod tests {
             a.shutdown(None);
         }
         let row = host.db.thread(&stopped.id).unwrap();
-        assert_eq!(row.status, ThreadStatus::Closed);
+        assert_eq!(row.status, ThreadStatus::Stopped);
         assert_eq!(row.status_reason.as_deref(), Some("Stopped"));
     }
 
@@ -5098,16 +5098,16 @@ mod tests {
             assert!(host.db.advance_cleanup(id, None, "pending"));
             let mut prompt = message("clean up");
             prompt.origin = Some(EntryOrigin::GithubCleanup);
-            host.set_setting("auto_archive_github", json!(false)).unwrap();
+            host.set_setting("auto_close_github", json!(false)).unwrap();
             actor.on_command(Command::Send(prompt.clone(), false)).await;
             assert!(actor.turn.is_none());
-            host.set_setting("auto_archive_github", json!(true)).unwrap();
+            host.set_setting("auto_close_github", json!(true)).unwrap();
             assert!(host.db.advance_cleanup(id, Some("pending"), "pending"));
             actor.on_command(Command::Send(prompt, false)).await;
             assert_eq!(host.db.github_cleanup(id).as_deref(), Some("running"));
             actor.finish_turn(Ok(json!({"stopReason": stop}))).await;
             assert_eq!(host.db.github_cleanup(id).as_deref(), Some(if stop == "end_turn" { "ready" } else { "running" }));
-            assert!(host.db.thread(id).unwrap().archived_at.is_none());
+            assert!(host.db.thread(id).unwrap().closed_at.is_none());
         }
     }
 
@@ -6348,7 +6348,7 @@ mod tests {
             })))
             .await;
         let killed = host.db.thread(&child.id).unwrap();
-        assert_eq!(killed.status, ThreadStatus::Closed);
+        assert_eq!(killed.status, ThreadStatus::Stopped);
         assert_eq!(killed.status_reason.as_deref(), Some("Stopped"));
     }
 }

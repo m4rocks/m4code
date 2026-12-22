@@ -4,14 +4,14 @@ import { compactThread } from "@/chat/actions";
 import { api } from "@/runtime/api";
 import { evictCachedThread } from "@/runtime/details";
 import { useSelection } from "@/runtime/selection";
-import { queueArchive } from "@/runtime/sessionCache";
+import { queueClose } from "@/runtime/sessionCache";
 import { patchThreadOptimistic, useAppStore } from "@/runtime/store";
 
 import { sendOff } from "./sendOff";
 import { buildSessionList, threadRowIds, type SessionThread } from "./sessionList.logic";
 
 /**
- * The writes the session list makes. Triage covers pinning, settling, snoozing, reading and archiving, so one
+ * The writes the session list makes. Triage covers pinning, settling, snoozing, reading and closing, so one
  * helper carries most of the menu; each mutation patches the store optimistically and rolls back on failure.
  */
 
@@ -48,32 +48,32 @@ export function setPinned(id: string, pinned: boolean): void {
   call(api.triageThread(id, pinned ? "pin" : "unpin"), pinned ? "Cannot pin the session" : "Cannot unpin the session", rollback);
 }
 
-export function setArchived(id: string, archived: boolean): void {
-  // An archived session is finished with, so its pane gives way to Home at once.
-  if (archived && useSelection.getState().threadId === id) useSelection.getState().select(null);
+export function setClosed(id: string, closed: boolean): void {
+  // A closed session is finished with, so its pane gives way to Home at once.
+  if (closed && useSelection.getState().threadId === id) useSelection.getState().select(null);
   const write = () => {
     const { threadHosts, environments, threads } = useAppStore.getState();
     const owner = threadHosts[id];
     const thread = threads[id];
-    const archivedAt = archived ? Date.now() : null;
+    const closedAt = closed ? Date.now() : null;
     const offline = owner && (environments[owner]?.status !== "open" || !environments[owner]?.welcome);
     if (owner && thread && offline) {
       try {
-        queueArchive(owner, thread, archivedAt);
+        queueClose(owner, thread, closedAt);
       } catch (error) {
-        report("Cannot save the offline archive choice", error);
+        report("Cannot save the offline close choice", error);
         return;
       }
     }
     const rollback = patchThreadOptimistic(id, {
-      archivedAt,
-      ...(archived ? { snoozedUntil: null } : {}),
+      closedAt,
+      ...(closed ? { snoozedUntil: null } : {}),
     });
     if (offline) return;
-    call(api.triageThread(id, archived ? "archive" : "unarchive"), archived ? "Cannot archive the session" : "Cannot unarchive the session", rollback);
+    call(api.triageThread(id, closed ? "close" : "reopen"), closed ? "Cannot close the session" : "Cannot reopen the session", rollback);
   };
-  // A session leaving the live list drops into the Archived shelf before the list closes over it.
-  if (archived) sendOff(id, "archived", write);
+  // A session leaving the live list drops into the Closed shelf before the list closes over it.
+  if (closed) sendOff(id, "closed", write);
   else write();
 }
 
@@ -81,7 +81,7 @@ export function setSnoozed(id: string, until: number | null): void {
   const write = () => {
     const rollback = patchThreadOptimistic(id, {
       snoozedUntil: until,
-      ...(until !== null ? { archivedAt: null } : {}),
+      ...(until !== null ? { closedAt: null } : {}),
     });
     call(
       until === null ? api.triageThread(id, "unsnooze") : api.triageThread(id, "snooze", until),
@@ -182,10 +182,10 @@ export function runSessionMenuAction(thread: SessionThread, entryId: string): vo
       return setPinned(thread.id, false);
     case "unsnooze":
       return setSnoozed(thread.id, null);
-    case "archive":
-      return setArchived(thread.id, true);
-    case "unarchive":
-      return setArchived(thread.id, false);
+    case "close":
+      return setClosed(thread.id, true);
+    case "reopen":
+      return setClosed(thread.id, false);
     case "fork":
       return forkSession(thread.id);
     case "compact":

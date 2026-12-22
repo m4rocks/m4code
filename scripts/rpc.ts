@@ -13,6 +13,8 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { PROTOCOL_VERSION } from "../src/runtime/rpc.ts";
+
 const root = resolve(import.meta.dirname, "..");
 const debug = join(process.env.CARGO_TARGET_DIR || join(root, "src-tauri/target"), "debug");
 const bin = join(debug, process.platform === "win32" ? "m4code.exe" : "m4code");
@@ -55,7 +57,7 @@ function startHost(server = fake): Promise<{ proc: ChildProcess; url: string; to
     });
     // The host keeps its token off the console; it writes it, with its address, to host.json in its data folder.
     const { token, url } = JSON.parse(readFileSync(join(data, "host.json"), "utf8")) as { token: string; url: string };
-    return { proc, url: `${url}?token=${token}`, token };
+    return { proc, url: `${url}?protocol=${PROTOCOL_VERSION}&token=${token}`, token };
   })();
 }
 
@@ -108,7 +110,12 @@ class Client {
       if (event.threadId === tid || event.thread?.id === tid) during.push(event);
     } : null;
     if (capture) this.listeners.push(capture);
-    this.ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+    this.ws.send(JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      method,
+      params: method === "host.hello" ? { ...params, protocolVersion: PROTOCOL_VERSION } : params,
+    }));
     try {
       const result = await new Promise<Json>((resolve, reject) => this.pending.set(id, { resolve, reject }));
       if (tid && result?.summary) {

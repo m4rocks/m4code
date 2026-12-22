@@ -2,7 +2,7 @@ import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 /**
  * What the session list draws, in order: the sessions, then the shelves the tucked-away sessions live on (done,
- * snoozed, archived). Pure, so ordering, nesting and the snooze clock are testable without a host.
+ * snoozed, closed). Pure, so ordering, nesting and the snooze clock are testable without a host.
  *
  * The list does not reorder itself as sessions work: a session keeps its place (pinned first, then newest started
  * first), as the old app's list did. A session marked done leaves it for the Done shelf.
@@ -22,7 +22,7 @@ export type SessionThread = Pick<
   | "lastVisitedAt"
   | "snoozedUntil"
   | "pinnedAt"
-  | "archivedAt"
+  | "closedAt"
   | "parentId"
   | "side"
   | "worktree"
@@ -30,7 +30,7 @@ export type SessionThread = Pick<
 >;
 
 /** The attention a row's indicator shows. `starting` reads as working: both are a spinner. */
-export type SessionStatus = "working" | "needsYou" | "failed" | "limited" | "idle" | "closed";
+export type SessionStatus = "working" | "needsYou" | "failed" | "limited" | "idle" | "stopped";
 
 export function sessionStatus(thread: Pick<SessionThread, "status">): SessionStatus {
   switch (thread.status) {
@@ -41,17 +41,17 @@ export function sessionStatus(thread: Pick<SessionThread, "status">): SessionSta
     case "failed":
     case "limited":
     case "idle":
-    case "closed":
+    case "stopped":
       return thread.status;
   }
 }
 
 /** Where a session sits: the main list, a shelf, or nowhere (a side chat is a second conversation). */
-export type SessionPlacement = "inbox" | "snoozed" | "archived" | "hidden";
+export type SessionPlacement = "inbox" | "snoozed" | "closed" | "hidden";
 
 export function sessionPlacement(thread: SessionThread, now: number): SessionPlacement {
   if (thread.side) return "hidden";
-  if (thread.archivedAt !== null) return "archived";
+  if (thread.closedAt !== null) return "closed";
   // A snooze that has run out is not a snooze: the session is back in the list by itself.
   if (thread.snoozedUntil !== null && thread.snoozedUntil > now) return "snoozed";
   return "inbox";
@@ -61,8 +61,8 @@ export function isSnoozed(thread: SessionThread, now: number): boolean {
   return sessionPlacement(thread, now) === "snoozed";
 }
 
-export function isArchived(thread: Pick<SessionThread, "archivedAt">): boolean {
-  return thread.archivedAt !== null;
+export function isClosed(thread: Pick<SessionThread, "closedAt">): boolean {
+  return thread.closedAt !== null;
 }
 
 /** Anything that moved after the last visit is unread; a session nobody opened is unread from the start. */
@@ -77,7 +77,7 @@ export function isUnread(thread: Pick<SessionThread, "lastActivity" | "lastVisit
 export function showsUnreadDot(thread: SessionThread, now: number): boolean {
   if (sessionPlacement(thread, now) !== "inbox") return false;
   const status = sessionStatus(thread);
-  return (status === "idle" || status === "closed") && isUnread(thread);
+  return (status === "idle" || status === "stopped") && isUnread(thread);
 }
 
 export interface SessionThreadRow {
@@ -89,7 +89,7 @@ export interface SessionThreadRow {
   childrenOpen: boolean;
 }
 
-export type SessionShelf = "snoozed" | "archived";
+export type SessionShelf = "snoozed" | "closed";
 
 export interface SessionShelfRow {
   kind: "shelf";
@@ -103,7 +103,7 @@ export type SessionRow = SessionThreadRow | SessionShelfRow;
 export interface SessionListOptions {
   /**
    * Parent ids the user opened or closed. A parent with no entry is open while it is active and folded
-   * once it is archived, so an archived session does not keep its subagents on screen.
+   * once it is closed, so a closed session does not keep its subagents on screen.
    */
   childrenOpen?: Readonly<Record<string, boolean>>;
   shelves?: Readonly<Record<SessionShelf, boolean>>;
@@ -130,18 +130,18 @@ export function buildSessionList(
   now: number,
   options: SessionListOptions = {},
 ): SessionRow[] {
-  const shelves = options.shelves ?? { snoozed: false, archived: false };
+  const shelves = options.shelves ?? { snoozed: false, closed: false };
 
   const inbox: SessionThread[] = [];
   const snoozed: SessionThread[] = [];
-  const archived: SessionThread[] = [];
+  const closed: SessionThread[] = [];
 
   for (const thread of threads) {
     // Subagents live in the right sidebar under their parent, not in the left session list.
     if (thread.parentId !== null) continue;
     const placement = sessionPlacement(thread, now);
     if (placement === "hidden") continue;
-    if (placement === "archived") archived.push(thread);
+    if (placement === "closed") closed.push(thread);
     else if (placement === "snoozed") snoozed.push(thread);
     else inbox.push(thread);
   }
@@ -154,7 +154,7 @@ export function buildSessionList(
   snoozed.sort(
     (left, right) => (left.snoozedUntil ?? 0) - (right.snoozedUntil ?? 0) || byActivityDesc(left, right),
   );
-  archived.sort((left, right) => (right.archivedAt ?? 0) - (left.archivedAt ?? 0) || byActivityDesc(left, right));
+  closed.sort((left, right) => (right.closedAt ?? 0) - (left.closedAt ?? 0) || byActivityDesc(left, right));
 
   const pushShelf = (shelf: SessionShelf, threads: readonly SessionThread[]): void => {
     if (threads.length === 0) return;
@@ -166,7 +166,7 @@ export function buildSessionList(
     }
   };
   pushShelf("snoozed", snoozed);
-  pushShelf("archived", archived);
+  pushShelf("closed", closed);
 
   return rows;
 }

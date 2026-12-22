@@ -1,5 +1,5 @@
 import {
-  isArchived,
+  isClosed,
   sessionStatus,
   snoozePresets,
   type SessionThread,
@@ -18,8 +18,8 @@ export type SessionMenuIcon =
   | "unpin"
   | "snooze"
   | "unsnooze"
-  | "archive"
-  | "unarchive"
+  | "close"
+  | "reopen"
   | "fork"
   | "compact"
   | "delete";
@@ -80,9 +80,9 @@ export function buildSessionMenu(thread: SessionThread, now: number): SessionMen
       };
 
   return [
-    isArchived(thread)
-      ? { kind: "action", id: "unarchive", label: "Unarchive", icon: "unarchive" }
-      : { kind: "action", id: "archive", label: "Archive", icon: "archive" },
+    isClosed(thread)
+      ? { kind: "action", id: "reopen", label: "Reopen", icon: "reopen" }
+      : { kind: "action", id: "close", label: "Close", icon: "close" },
     snooze,
     { kind: "separator" },
     { kind: "action", id: "rename", label: "Rename", icon: "rename" },

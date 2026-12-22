@@ -124,7 +124,7 @@ export function TerminalPane() {
   const threadHost = useAppStore((state) => (threadId === null ? null : (state.threadHosts[threadId] ?? null)));
   const activeHost = useAppStore((state) => state.activeSessionHostId);
   const primaryHost = useAppStore((state) => state.primaryHostId);
-  const archived = threadId !== null && threads[threadId]?.archivedAt != null;
+  const closed = threadId !== null && threads[threadId]?.closedAt != null;
   const paneOpen = useTerminalOpen();
 
   // The host a new shell in this scope would run on, resolved the way TerminalView resolves it, so the folder and
@@ -133,7 +133,7 @@ export function TerminalPane() {
   const ownerHostId = (threadId === null ? null : threadHost) ?? activeHost ?? primaryHost;
   const ownerEnv = useAppStore((state) => (ownerHostId !== null ? state.environments[ownerHostId] : undefined));
 
-  const cwd = archived ? null : preferredCwd({
+  const cwd = closed ? null : preferredCwd({
     threadCwd: threadId === null ? null : (threads[threadId]?.cwd ?? null),
     projects: ownerEnv?.projects ?? [],
     home: ownerEnv?.welcome?.home ?? null,
@@ -142,7 +142,7 @@ export function TerminalPane() {
   // A session that moves into a worktree, or back, takes its shells with it.
   useEffect(() => {
     useTerminals.getState().follow(
-      Object.fromEntries(Object.values(threads).map((thread) => [thread.id, thread.archivedAt == null ? thread.cwd : null])),
+      Object.fromEntries(Object.values(threads).map((thread) => [thread.id, thread.closedAt == null ? thread.cwd : null])),
     );
   }, [threads]);
 
@@ -177,7 +177,7 @@ export function TerminalPane() {
           data-touch="off"
           className="shrink-0"
           aria-label="New terminal"
-          title={archived ? "Unarchive this session to open a terminal" : cwd === null ? "No folder to open a shell in yet" : `New shell in ${cwd}`}
+          title={closed ? "Reopen this session to open a terminal" : cwd === null ? "No folder to open a shell in yet" : `New shell in ${cwd}`}
           disabled={cwd === null}
           onClick={openTab}
         >
@@ -187,7 +187,7 @@ export function TerminalPane() {
       <div className="relative min-h-0 flex-1">
         {tabs.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
-            <p>{archived ? "Unarchive this session to open a terminal." : "No shell is open."}</p>
+            <p>{closed ? "Reopen this session to open a terminal." : "No shell is open."}</p>
             <Button size="sm" variant="secondary" disabled={cwd === null} onClick={openTab}>
               Open a terminal
             </Button>

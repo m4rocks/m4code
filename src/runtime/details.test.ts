@@ -67,7 +67,7 @@ function detail(entries: Entry[]): ThreadDetail {
       lastVisitedAt: null,
       snoozedUntil: null,
       pinnedAt: null,
-      archivedAt: null,
+      closedAt: null,
       position: null,
       parentId: null,
       side: false,

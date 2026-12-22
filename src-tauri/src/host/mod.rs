@@ -94,7 +94,7 @@ pub struct Host {
     visible_connections: Mutex<HashSet<String>>,
     /// Threads each live socket currently has open (`threads.get` / `threads.unsubscribe`).
     thread_viewers: Mutex<HashMap<String, HashSet<String>>>,
-    /// Threads whose automatic GitHub cleanup or archive is waiting for those viewers to leave.
+    /// Threads whose automatic GitHub cleanup or close is waiting for those viewers to leave.
     deferred_github: Mutex<HashSet<String>>,
     /// Threads the GitHub watcher must check again now that no client views them.
     github_recheck: Mutex<HashSet<String>>,
@@ -210,11 +210,11 @@ impl Host {
     fn recover(self: &Arc<Self>) {
         for (run, thread_id) in self.db.interrupted_runs() {
             self.db.end_run(run, "interrupted", None, Some(("host_stopped", "The host stopped during this turn.")));
-            self.db.set_status(&thread_id, ThreadStatus::Closed, Some("The host stopped during the last turn. Send a message to continue."), false);
+            self.db.set_status(&thread_id, ThreadStatus::Stopped, Some("The host stopped during the last turn. Send a message to continue."), false);
         }
         for thread in self.db.threads() {
-            if !matches!(thread.status, ThreadStatus::Closed | ThreadStatus::Failed | ThreadStatus::Limited) {
-                self.db.set_status(&thread.id, ThreadStatus::Closed, None, false);
+            if !matches!(thread.status, ThreadStatus::Stopped | ThreadStatus::Failed | ThreadStatus::Limited) {
+                self.db.set_status(&thread.id, ThreadStatus::Stopped, None, false);
             }
         }
     }
@@ -392,7 +392,7 @@ impl Host {
         self.thread_viewers.lock().unwrap().get(thread_id).is_some_and(|connections| !connections.is_empty())
     }
 
-    /// Postpone automatic GitHub cleanup or archiving while a client is viewing the session; leaving will retry.
+    /// Postpone automatic GitHub cleanup or closing while a client is viewing the session; leaving will retry.
     pub fn defer_github_automation(&self, thread_id: &str) {
         self.deferred_github.lock().unwrap().insert(thread_id.to_string());
         // A viewer may have left between the caller's check and this insert.
@@ -1302,7 +1302,7 @@ pub fn new_thread(cwd: &str, project_id: Option<String>, harness: crate::harness
         cwd: cwd.into(),
         title: "New session".into(),
         harness,
-        status: ThreadStatus::Closed,
+        status: ThreadStatus::Stopped,
         created_at: now,
         last_activity: now,
         last_visited_at: Some(now),

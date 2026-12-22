@@ -22,7 +22,7 @@ use super::Host;
 use super::auth::Identity;
 use super::rpc::{self, Client};
 use super::terminals;
-use crate::protocol::RpcError;
+use crate::protocol::{RpcError, PROTOCOL_VERSION, ensure_protocol_version};
 
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 const MAX_UPLOAD: usize = 50 * 1024 * 1024;
@@ -210,7 +210,9 @@ pub fn router(host: Arc<Host>) -> Router {
         .route("/files/image", get(download_image))
         .route("/pair", post(pair))
         .route("/sync", post(peer_sync))
+        .route("/sync/v2", post(peer_sync))
         .route("/session-sync", post(session_sync))
+        .route("/session-sync/v2", post(session_sync))
         .route("/peer-code", post(peer_code))
         .route("/peer-invite", post(peer_invite))
         .route("/peer-unlink", post(peer_unlink))
@@ -272,6 +274,7 @@ async fn descriptor(State(host): State<Arc<Host>>) -> impl IntoResponse {
 #[derive(Deserialize)]
 struct TokenQuery {
     token: Option<String>,
+    protocol: Option<u32>,
 }
 
 /// The desktop window's origins (and the Vite dev server's), which may use cookie auth cross-origin.
@@ -316,6 +319,9 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 async fn websocket(State(host): State<Arc<Host>>, headers: HeaderMap, Query(query): Query<TokenQuery>, upgrade: WebSocketUpgrade) -> Response {
+    if query.protocol != Some(PROTOCOL_VERSION) {
+        return (StatusCode::UPGRADE_REQUIRED, "Update m4code").into_response();
+    }
     let (identity, token) = match identify(&host, &headers, query.token.as_deref()) {
         Ok(pair) => pair,
         Err((status, why)) => return (status, why).into_response(),
@@ -724,6 +730,9 @@ async fn session_sync(
     headers: HeaderMap,
     axum::Json(body): axum::Json<serde_json::Value>,
 ) -> Response {
+    if let Err(err) = ensure_protocol_version(&body) {
+        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": err.message}))).into_response();
+    }
     let identity = match require_orchestrate(&host, &headers) {
         Ok(identity) => identity,
         Err((status, why)) => return (status, axum::Json(json!({"error": why}))).into_response(),
@@ -741,11 +750,18 @@ async fn session_sync(
 async fn peer_sync(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
-    axum::Json(mut payload): axum::Json<super::peers::SyncPayload>,
+    axum::Json(body): axum::Json<serde_json::Value>,
 ) -> Response {
     let identity = match require_orchestrate(&host, &headers) {
         Ok(identity) => identity,
         Err((status, why)) => return (status, axum::Json(json!({"error": why}))).into_response(),
+    };
+    if let Err(err) = ensure_protocol_version(&body) {
+        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": err.message}))).into_response();
+    }
+    let mut payload = match serde_json::from_value::<super::peers::SyncPayload>(body) {
+        Ok(payload) => payload,
+        Err(err) => return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": err.to_string()}))).into_response(),
     };
     payload.from_environment_id =
         super::peers::authenticated_sender(&host, identity.device.as_deref()).unwrap_or_default();
@@ -1050,7 +1066,7 @@ mod tests {
             last_error: None,
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/sync", listener.local_addr().unwrap());
+        let url = format!("http://{}/sync/v2", listener.local_addr().unwrap());
         let app = router(host.clone());
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -1059,6 +1075,7 @@ mod tests {
             let url = url.clone();
             tokio::task::spawn_blocking(move || {
                 let body = json!({
+                    "protocolVersion": PROTOCOL_VERSION,
                     "fromEnvironmentId": "b",
                     "fromHostName": "evil",
                     "fromAddress": from,

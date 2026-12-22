@@ -22,7 +22,7 @@ const thread: ThreadSummary = {
   lastVisitedAt: 2,
   snoozedUntil: null,
   pinnedAt: null,
-  archivedAt: null,
+  closedAt: null,
   position: null,
   parentId: null,
   side: false,

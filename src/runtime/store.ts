@@ -15,7 +15,7 @@ import type { Welcome } from "@/protocol/Welcome";
 
 import type { ConnectionStatus } from "./rpc";
 import { reachableSocketUrl, useHosts } from "./hosts";
-import { pendingArchiveApplies, pendingArchives, rememberedHosts, replicas, replicaFor, type RememberedHost } from "./sessionCache";
+import { pendingCloseApplies, pendingCloses, rememberedHosts, replicas, replicaFor, type RememberedHost } from "./sessionCache";
 
 /**
  * The workspace across every connected host. Each host fills its own `EnvironmentState` via `host.hello` and live
@@ -223,17 +223,17 @@ function projectEnvironments(
         const env = environments[hostId];
         if ((env?.welcome && !hostOffline(env.status)) || dismissed.has(hostId) || list.length === 0) return;
         if (environments[hostId] === undefined) remoteHosts[hostId] = { name, away: "offline" };
-        const pending = pendingArchives(hostId);
+        const pending = pendingCloses(hostId);
         for (const summary of list) {
           const replica = replicaFor(hostId, summary.id);
           if (replica?.summary === null) continue;
-          const choice = pending.find((row) => pendingArchiveApplies(row, hostId, summary));
+          const choice = pending.find((row) => pendingCloseApplies(row, hostId, summary));
           const thread = choice
-            ? { ...summary, archivedAt: choice.archivedAt, ...(choice.archivedAt === null ? {} : { snoozedUntil: null }) }
+            ? { ...summary, closedAt: choice.closedAt, ...(choice.closedAt === null ? {} : { snoozedUntil: null }) }
             : summary;
           const current = threads[thread.id];
           if (current && (threadHosts[thread.id] !== hostId || current.lastActivity >= thread.lastActivity)) continue;
-          threads[thread.id] = STALE_BUSY.has(thread.status) ? { ...thread, status: "closed" } : thread;
+          threads[thread.id] = STALE_BUSY.has(thread.status) ? { ...thread, status: "stopped" } : thread;
           threadHosts[thread.id] = hostId;
         }
       };

@@ -7,7 +7,7 @@ import type { ThreadState } from "@/protocol/ThreadState";
 import type { Welcome } from "@/protocol/Welcome";
 
 import { attachRuntime, createAwayClock, RESUME_RELOAD_AFTER_MS } from "./boot";
-import { Connection, type SocketLike } from "./rpc";
+import { Connection, ProtocolMismatchError, type SocketLike } from "./rpc";
 import { useSelection } from "./selection";
 import { useAppStore } from "./store";
 
@@ -81,7 +81,7 @@ function welcome(): Welcome {
       environmentId: "env-1",
       hostName: "studio",
       address: null,
-      protocolVersion: 1,
+      protocolVersion: 2,
       version: "1.0.0",
       capabilities: [],
       pairingOpen: false,
@@ -143,7 +143,7 @@ function detail(id: string, entries: Entry[]): ThreadDetail {
       lastVisitedAt: null,
       snoozedUntil: null,
       pinnedAt: null,
-      archivedAt: null,
+      closedAt: null,
       position: null,
       parentId: null,
       side: false,
@@ -286,6 +286,23 @@ describe("runtime wiring", () => {
     socket.receive({ jsonrpc: "2.0", method: "event", params: { type: "threadRemoved", seq: 2, id: "t1" } });
 
     expect(useSelection.getState().threadId).toBeNull();
+    stop();
+  });
+
+  it("closes and clears stale state when the host uses another protocol", async () => {
+    useAppStore.setState({ environments: {}, primaryHostId: null });
+    useAppStore.getState().applyWelcome(welcome());
+    mocks.hello.mockRejectedValueOnce(new ProtocolMismatchError(1));
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { socket, connection, stop } = attach("browser");
+
+    socket.open();
+    await settle();
+
+    expect(connection.getStatus()).toBe("offline");
+    expect(useAppStore.getState().welcome).toBeNull();
+    expect(useAppStore.getState().environments).toEqual({});
+    consoleError.mockRestore();
     stop();
   });
 });

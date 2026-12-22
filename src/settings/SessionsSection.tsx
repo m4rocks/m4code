@@ -132,7 +132,7 @@ export function SessionsSection() {
   const threshold = compactThresholdK(settings);
   const followUp = followUpSetting(settings);
   const notifyModelOnLimit = settingFlag(settings, "notify_model_on_limit", true);
-  const autoArchive = settingFlag(settings, "auto_archive_github", true);
+  const autoClose = settingFlag(settings, "auto_close_github", true);
   const removeMerged = settingFlag(settings, "remove_merged_worktrees", true);
   const auto = intelligenceConfig(settings);
   const saveAuto = (patch: Partial<IntelligenceConfig>) => writeSetting(intelligencePath, { ...auto, ...patch });
@@ -255,22 +255,22 @@ export function SessionsSection() {
         />
       </SettingsSection>
 
-      <SettingsSection title="Archiving">
+      <SettingsSection title="Closing">
         <SettingRow
-          label="Archive when all GitHub items close"
-          description="When every attached issue or pull request is closed or merged, give the agent one cleanup turn. Archive only after it finishes successfully."
-          onReset={!autoArchive ? () => writeSetting("auto_archive_github", true) : undefined}
+          label="Close the session when all GitHub items close"
+          description="When every attached issue or pull request is closed or merged, give the agent one cleanup turn. Close the session only after it finishes successfully."
+          onReset={!autoClose ? () => writeSetting("auto_close_github", true) : undefined}
           control={
             <Switch
-              aria-label="Archive when all GitHub items close"
-              checked={autoArchive}
-              onCheckedChange={(next) => writeSetting("auto_archive_github", next)}
+              aria-label="Close the session when all GitHub items close"
+              checked={autoClose}
+              onCheckedChange={(next) => writeSetting("auto_close_github", next)}
             />
           }
         />
         <SettingRow
           label="Remove its worktree once merged"
-          description="Archiving a session deletes the worktree m4code made for it, without asking, when it has no changed files and its commits or its pull request are merged. Worktrees with ignored files that exist nowhere else, such as .env.local, stay, and so do those another open session uses."
+          description="Closing a session deletes the worktree m4code made for it, without asking, when it has no changed files and its commits or its pull request are merged. Worktrees with ignored files that exist nowhere else, such as .env.local, stay, and so do those another open session uses."
           onReset={!removeMerged ? () => writeSetting("remove_merged_worktrees", true) : undefined}
           control={
             <Switch

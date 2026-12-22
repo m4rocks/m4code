@@ -29,7 +29,7 @@ function thread(overrides: Partial<ThreadSummary> & { id: string; title: string 
     lastVisitedAt: null,
     snoozedUntil: null,
     pinnedAt: null,
-    archivedAt: null,
+    closedAt: null,
     parentId: "parent-1",
     side: false,
     worktree: null,
@@ -311,21 +311,21 @@ describe("resolveSubagentNotices & summarizeSubagentGroup", () => {
     });
   });
 
-  it("treats closed subagents without a stop reason as done, and closed ones with a reason as stopped", () => {
+  it("treats stopped subagents without a stop reason as done, and stopped ones with a reason as stopped", () => {
     const threads: Record<string, ThreadSummary> = {
       "parent-1": thread({ id: "parent-1", title: "Parent", parentId: null }),
       "sub-dormant": thread({
         id: "sub-dormant",
         title: "Review plan",
         harness: "antigravity",
-        status: "closed",
+        status: "stopped",
         statusReason: null,
       }),
       "sub-stopped": thread({
         id: "sub-stopped",
         title: "Interrupted review",
         harness: "claude",
-        status: "closed",
+        status: "stopped",
         statusReason: "The host stopped during the last turn.",
       }),
     };
@@ -405,7 +405,7 @@ describe("context scout notices", () => {
         harness: "claude",
         model: "claude-haiku-4-5",
         side: true,
-        status: "closed",
+        status: "stopped",
         statusReason: "Timed out",
       }),
       "scout-done": thread({
@@ -414,7 +414,7 @@ describe("context scout notices", () => {
         harness: "claude",
         model: "claude-haiku-4-5",
         side: true,
-        status: "closed",
+        status: "stopped",
         statusReason: null,
       }),
     };

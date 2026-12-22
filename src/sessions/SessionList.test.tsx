@@ -51,7 +51,7 @@ function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     lastVisitedAt: NOW,
     snoozedUntil: null,
     pinnedAt: null,
-    archivedAt: null,
+    closedAt: null,
     position: null,
     parentId: null,
     side: false,
@@ -144,33 +144,33 @@ describe("the session list", () => {
     expect(listedIds().sort()).toEqual(["done", "waiting", "working"]);
   });
 
-  it("tucks snoozed and archived sessions onto shelves", () => {
+  it("tucks snoozed and closed sessions onto shelves", () => {
     seed([
       thread({ id: "live", title: "Live" }),
       thread({ id: "later", title: "Later", snoozedUntil: NOW + HOUR }),
-      thread({ id: "gone", title: "Gone", archivedAt: NOW - HOUR }),
+      thread({ id: "gone", title: "Gone", closedAt: NOW - HOUR }),
     ]);
     render(<SessionList />);
 
     expect(listedIds()).toEqual(["live"]);
     fireEvent.click(screen.getByRole("button", { name: /Snoozed/ }));
     expect(listedIds()).toEqual(["live", "later"]);
-    // One shelf open at a time: opening Archived folds Snoozed.
-    fireEvent.click(screen.getByRole("button", { name: /Archived/ }));
+    // One shelf open at a time: opening Closed folds Snoozed.
+    fireEvent.click(screen.getByRole("button", { name: /Closed/ }));
     expect(listedIds()).toEqual(["live", "gone"]);
   });
 
-  it("draws only the rows in view of a long Archived shelf", () => {
+  it("draws only the rows in view of a long Closed shelf", () => {
     seed(
       Array.from({ length: 300 }, (_, index) =>
-        thread({ id: `archived${index}`, title: `Archived ${index}`, archivedAt: NOW - index * MINUTE }),
+        thread({ id: `closed${index}`, title: `Closed ${index}`, closedAt: NOW - index * MINUTE }),
       ),
     );
     render(<SessionList />);
 
-    fireEvent.click(screen.getByRole("button", { name: /Archived/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Closed/ }));
     const drawn = listedIds();
-    expect(drawn[0]).toBe("archived0");
+    expect(drawn[0]).toBe("closed0");
     expect(drawn.length).toBeGreaterThan(0);
     expect(drawn.length).toBeLessThan(50);
   });
@@ -183,24 +183,24 @@ describe("the session list", () => {
     expect(useSelection.getState().threadId).toBe("t1");
   });
 
-  it("tucks archived sessions under a folded Archived shelf", () => {
-    seed([thread({ id: "live", title: "Live" }), thread({ id: "finished", title: "Finished", archivedAt: NOW - HOUR })]);
+  it("tucks closed sessions under a folded Closed shelf", () => {
+    seed([thread({ id: "live", title: "Live" }), thread({ id: "finished", title: "Finished", closedAt: NOW - HOUR })]);
     render(<SessionList />);
 
     expect(listedIds()).toEqual(["live"]);
-    fireEvent.click(screen.getByRole("button", { name: /Archived/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Closed/ }));
     expect(listedIds()).toEqual(["live", "finished"]);
   });
 
-  it("archives a session from its row, once its send-off lands", async () => {
+  it("closes a session from its row, once its send-off lands", async () => {
     seed([thread({ id: "live", title: "Live" })]);
     render(<SessionList />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
-    // A second click while it flies (its row hidden under the flying copy) does not archive it twice.
-    fireEvent.click(screen.getByRole("button", { name: "Archive", hidden: true }));
-    // The row drops into the Archived shelf first; the write follows, so the list rearranges once, under the animation.
-    await waitFor(() => expect(host.triageThread).toHaveBeenCalledWith("live", "archive"), { timeout: 3000 });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    // A second click while it flies (its row hidden under the flying copy) does not close it twice.
+    fireEvent.click(screen.getByRole("button", { name: "Close", hidden: true }));
+    // The row drops into the Closed shelf first; the write follows, so the list rearranges once, under the animation.
+    await waitFor(() => expect(host.triageThread).toHaveBeenCalledWith("live", "close"), { timeout: 3000 });
     expect(host.triageThread).toHaveBeenCalledTimes(1);
   });
 
@@ -208,7 +208,7 @@ describe("the session list", () => {
     seed([thread({ id: "live", title: "Live" })]);
     render(<SessionList />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
 
     // The copy is in the air until it lands: tint and mark ride on top of the copied row, the mark centered.
     const ghost = document.body.querySelector<HTMLElement>(":scope > [aria-hidden='true']");
@@ -219,27 +219,27 @@ describe("the session list", () => {
     expect(mark.style.marginLeft).toBe("-9px");
     // The tint comes after the copied row in the copy, so the row's own background cannot bury it.
     expect([...ghost!.children].indexOf(wash)).toBeGreaterThan(0);
-    await waitFor(() => expect(host.triageThread).toHaveBeenCalledWith("live", "archive"), { timeout: 3000 });
+    await waitFor(() => expect(host.triageThread).toHaveBeenCalledWith("live", "close"), { timeout: 3000 });
   });
 
-  it("archives a live session on middle click without opening it", async () => {
+  it("closes a live session on middle click without opening it", async () => {
     seed([thread({ id: "live", title: "Live" })]);
     render(<SessionList />);
 
     const row = document.querySelector<HTMLElement>('[data-session-id="live"]')!;
     fireEvent(row, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
-    await waitFor(() => expect(host.triageThread).toHaveBeenCalledWith("live", "archive"), { timeout: 3000 });
+    await waitFor(() => expect(host.triageThread).toHaveBeenCalledWith("live", "close"), { timeout: 3000 });
     expect(useSelection.getState().threadId).toBeNull();
 
   });
 
-  it("leaves an archived session alone on middle click", () => {
-    seed([thread({ id: "gone", title: "Gone", archivedAt: NOW - HOUR })]);
+  it("leaves a closed session alone on middle click", () => {
+    seed([thread({ id: "gone", title: "Gone", closedAt: NOW - HOUR })]);
     render(<SessionList />);
 
-    fireEvent.click(screen.getByRole("button", { name: /Archived/ }));
-    const archived = document.querySelector<HTMLElement>('[data-session-id="gone"]')!;
-    fireEvent(archived, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    fireEvent.click(screen.getByRole("button", { name: /Closed/ }));
+    const closed = document.querySelector<HTMLElement>('[data-session-id="gone"]')!;
+    fireEvent(closed, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
     expect(host.triageThread).not.toHaveBeenCalled();
   });
 
@@ -259,7 +259,7 @@ describe("the session list", () => {
 
     expect(screen.queryByRole("button", { name: /^Session actions/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Snooze" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Archive" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
   });
 
   it("opens the right-click menu for the row under the pointer", async () => {
@@ -298,7 +298,7 @@ describe("the session list", () => {
           environmentId: "env-1",
           hostName: "workstation-1",
           address: null,
-          protocolVersion: 1,
+          protocolVersion: 2,
           version: "1.0.0",
           capabilities: [],
           pairingOpen: false,
@@ -348,10 +348,10 @@ describe("the session list", () => {
     expect(useAppStore.getState().threads.t2?.position).toBe(100);
   });
 
-  it("groups the session menu with archive and snooze at the top, followed by naming, pin, conversation, and delete", async () => {
+  it("groups the session menu with close and snooze at the top, followed by naming, pin, conversation, and delete", async () => {
     const entries = buildSessionMenu(thread({ id: "t1", title: "Old title" }), NOW);
     expect(entries.map((entry) => (entry.kind === "separator" ? "---" : entry.id))).toEqual([
-      "archive",
+      "close",
       "snooze",
       "---",
       "rename",

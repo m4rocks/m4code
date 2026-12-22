@@ -6,7 +6,7 @@ import type { SessionShelf, SessionShelfRow as ShelfRow } from "./sessionList.lo
 
 const SHELF_LABEL: Record<SessionShelf, string> = {
   snoozed: "Snoozed",
-  archived: "Archived",
+  closed: "Closed",
 };
 
 /** A shelf header for the sessions tucked away at the foot of the list, folded until asked for. */

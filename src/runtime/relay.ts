@@ -2,7 +2,7 @@ import { toast } from "sonner";
 import { create } from "zustand";
 
 import { localDrafts, moveDraft } from "@/composer/composer.logic";
-import type { ArchiveChange } from "@/protocol/ArchiveChange";
+import type { CloseChange } from "@/protocol/CloseChange";
 import type { ConversationCheckpoint } from "@/protocol/ConversationCheckpoint";
 import type { Replica } from "@/protocol/Replica";
 
@@ -14,19 +14,20 @@ import { tryRestoreSelection, useSelection } from "./selection";
 import {
   acceptChange,
   acknowledge,
-  archiveChanges,
+  closeChanges,
   replicaFor,
   replicaKey,
   replicas,
   superseded,
-  upgradePendingArchives,
+  upgradePendingCloses,
 } from "./sessionCache";
 import { refreshReplicas, STALE_BUSY, useAppStore, type EnvironmentState } from "./store";
 
 type Heads = Record<string, Record<string, [number, number]>>;
 const key = (row: Replica) => replicaKey(row.hostId, row.id);
 const active = (row: Replica) => row.summary !== null && STALE_BUSY.has(row.summary.status);
-const supported = (env: EnvironmentState) => env.status === "open" && env.welcome?.host.capabilities.includes("session-replication");
+export const SESSION_REPLICATION_CAPABILITY = "session-replication-v2";
+const supported = (env: EnvironmentState) => env.status === "open" && env.welcome?.host.capabilities.includes(SESSION_REPLICATION_CAPABILITY);
 const linked = (env: EnvironmentState, owner: string) => env.id === owner || env.peers.some((p) => p.hostId === owner && p.linked);
 const dismissed = (owner: string) => useHosts.getState().dismissedPeerIds.includes(owner);
 
@@ -114,7 +115,7 @@ function install(rows: Replica[]) {
     if (merged) {
       if (merged !== prev) changed = true;
       replicas.set(rowKey, merged);
-      if (upgradePendingArchives(merged)) changed = true;
+      if (upgradePendingCloses(merged)) changed = true;
     }
   }
   if (changed) refreshReplicas();
@@ -154,7 +155,7 @@ async function download(via: string, row: Replica, cp: ConversationCheckpoint): 
 }
 
 // Upload only missing blocks. None of them can be opened as a session until apply commits.
-async function send(host: string, rows: Replica[], changes: ArchiveChange[]) {
+async function send(host: string, rows: Replica[], changes: CloseChange[]) {
   const manifests: Replica[] = [];
   for (const row of rows) {
     const cp = row.checkpoint;
@@ -170,7 +171,7 @@ async function send(host: string, rows: Replica[], changes: ArchiveChange[]) {
     // Keep an accepted edit until the matching decision arrives. A quick undo still needs its order.
     if (edit.hostId === host && stale.includes(edit.op)) {
       acknowledge(edit);
-      toast.info("Skipped an offline archive change because the session changed.");
+      toast.info("Skipped an offline close change because the session changed.");
     }
   }
   return unlinked;
@@ -208,15 +209,15 @@ async function sync(id: string, requested?: string) {
       changed = acceptChange(edit) || changed;
     }
   }
-  const edits = owners.flatMap(archiveChanges).filter((edit) => {
+  const edits = owners.flatMap(closeChanges).filter((edit) => {
     if (superseded(edit)) {
       acknowledge(edit);
       changed = true;
       const replica = replicaFor(edit.hostId, edit.id);
       const alreadyApplied = replica?.summary !== null && replica?.summary !== undefined &&
-        (replica.summary.archivedAt !== null) === (edit.archivedAt !== null);
+        (replica.summary.closedAt !== null) === (edit.closedAt !== null);
       if (!alreadyApplied && edit.guard < (replica?.guard ?? 0)) {
-        toast.info("Skipped an offline archive change because the session changed.");
+        toast.info("Skipped an offline close change because the session changed.");
       }
       return false;
     }
@@ -327,7 +328,7 @@ export function startRelay(): () => void {
       schedule();
     }
   });
-  window.addEventListener("m4code:archive", schedule);
+  window.addEventListener("m4code:close", schedule);
   const detachSelection = useSelection.subscribe((state) => {
     if (!state.threadId) return;
     const owner = useAppStore.getState().threadHosts[state.threadId];
@@ -345,7 +346,7 @@ export function startRelay(): () => void {
     stopped = true;
     window.clearTimeout(timer);
     window.clearInterval(poll);
-    window.removeEventListener("m4code:archive", schedule);
+    window.removeEventListener("m4code:close", schedule);
     detachSelection();
     detach();
   };

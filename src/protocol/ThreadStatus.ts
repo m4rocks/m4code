@@ -3,4 +3,4 @@
 /**
  * The attention state the session list shows as an icon. Never a sort key or a group (D42).
  */
-export type ThreadStatus = "closed" | "starting" | "idle" | "working" | "needsYou" | "failed" | "limited";
+export type ThreadStatus = "stopped" | "starting" | "idle" | "working" | "needsYou" | "failed" | "limited";

@@ -345,6 +345,74 @@ const MIGRATIONS: &[(&str, &str)] = &[
             PRIMARY KEY (thread_id, position, ordinal)
         );
     "#),
+    ("0019_close_sessions", r#"
+        DROP TRIGGER github_archived;
+        DROP TRIGGER session_updated;
+        DROP TRIGGER session_guard;
+        DROP TRIGGER forget_replicas;
+
+        ALTER TABLE threads RENAME COLUMN archived_at TO closed_at;
+        ALTER TABLE threads ADD COLUMN status_new TEXT NOT NULL DEFAULT 'stopped';
+        UPDATE threads SET status_new = CASE status WHEN 'closed' THEN 'stopped' ELSE status END;
+        ALTER TABLE threads DROP COLUMN status;
+        ALTER TABLE threads RENAME COLUMN status_new TO status;
+        ALTER TABLE archive_changes RENAME TO close_changes;
+
+        UPDATE settings_kv
+        SET value = json_remove(
+            json_set(value, '$.auto_close_github', value -> '$.auto_archive_github'),
+            '$.auto_archive_github'
+        )
+        WHERE scope = 'environment' AND path = 'settings'
+          AND json_type(value, '$.auto_archive_github') IS NOT NULL;
+        UPDATE OR IGNORE settings_kv SET path = 'auto_close_github' WHERE path = 'auto_archive_github';
+        DELETE FROM settings_kv WHERE path = 'auto_archive_github';
+
+        UPDATE close_changes
+        SET data = json_remove(
+            json_set(data, '$.closedAt', data -> '$.archivedAt'),
+            '$.archivedAt'
+        )
+        WHERE json_type(data, '$.archivedAt') IS NOT NULL;
+        UPDATE session_versions
+        SET decision = json_remove(
+            json_set(decision, '$.closedAt', decision -> '$.archivedAt'),
+            '$.archivedAt'
+        )
+        WHERE json_type(decision, '$.archivedAt') IS NOT NULL;
+        UPDATE session_replicas
+        SET data = json_remove(
+            json_set(data, '$.summary.closedAt', data -> '$.summary.archivedAt'),
+            '$.summary.archivedAt'
+        )
+        WHERE json_type(data, '$.summary.archivedAt') IS NOT NULL;
+        UPDATE session_replicas
+        SET data = json_remove(
+            json_set(data, '$.decision.closedAt', data -> '$.decision.archivedAt'),
+            '$.decision.archivedAt'
+        )
+        WHERE json_type(data, '$.decision.archivedAt') IS NOT NULL;
+        UPDATE session_replicas
+        SET data = json_set(data, '$.summary.status', 'stopped')
+        WHERE json_extract(data, '$.summary.status') = 'closed';
+
+        CREATE TRIGGER github_closed AFTER UPDATE OF closed_at ON threads WHEN NEW.closed_at IS NOT NULL BEGIN
+            UPDATE threads SET github_cleanup = 'done' WHERE id = NEW.id;
+        END;
+        CREATE TRIGGER session_updated AFTER UPDATE OF title,status,status_reason,closed_at,snoozed_until,pinned_at,last_activity,model,effort,harness,cwd,project_id,worktree,permission ON threads BEGIN
+            UPDATE session_versions SET version=version+1 WHERE id=NEW.id;
+        END;
+        CREATE TRIGGER session_guard AFTER UPDATE OF closed_at,snoozed_until,last_activity,status ON threads
+        WHEN OLD.closed_at IS NOT NEW.closed_at OR OLD.snoozed_until IS NOT NEW.snoozed_until
+            OR OLD.last_activity != NEW.last_activity OR (NEW.status IN ('working','starting') AND NEW.status != OLD.status) BEGIN
+            UPDATE session_versions SET guard=guard+1, decision=NULL WHERE id=NEW.id;
+        END;
+        CREATE TRIGGER forget_replicas AFTER DELETE ON peers BEGIN
+            DELETE FROM session_replicas WHERE owner=OLD.host_id;
+            DELETE FROM close_changes WHERE owner=OLD.host_id;
+            DELETE FROM session_blocks WHERE touched=0 AND hash NOT IN (SELECT hash FROM published_blocks);
+        END;
+    "#),
 ];
 
 pub struct Db(Mutex<Connection>);
@@ -384,7 +452,7 @@ pub struct Tokens {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stamp {
     Pinned,
-    Archived,
+    Closed,
     Snoozed,
     Visited,
     /// Where the user dragged a session in the list (`ThreadSummary::position`).
@@ -395,7 +463,7 @@ impl Stamp {
     fn column(self) -> &'static str {
         match self {
             Self::Pinned => "pinned_at",
-            Self::Archived => "archived_at",
+            Self::Closed => "closed_at",
             Self::Snoozed => "snoozed_until",
             Self::Visited => "last_visited_at",
             Self::Position => "position",
@@ -574,7 +642,7 @@ impl Db {
     // ---- threads ------------------------------------------------------------------------------------------------
 
     pub(crate) const THREAD_COLUMNS: &'static str = "id, project_id, cwd, title, harness, model, effort, permission, status, status_reason, created_at, \
-        last_activity, last_visited_at, snoozed_until, pinned_at, archived_at, parent_id, side, worktree, tokens, cost_usd, \
+        last_activity, last_visited_at, snoozed_until, pinned_at, closed_at, parent_id, side, worktree, tokens, cost_usd, \
         context_used, context_size, position, native";
 
     pub(crate) fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadSummary> {
@@ -595,7 +663,7 @@ impl Db {
             last_visited_at: r.get(12)?,
             snoozed_until: r.get(13)?,
             pinned_at: r.get(14)?,
-            archived_at: r.get(15)?,
+            closed_at: r.get(15)?,
             parent_id: r.get(16)?,
             side: r.get::<_, i64>(17)? != 0,
             worktree: r.get(18)?,
@@ -618,7 +686,7 @@ impl Db {
         statement.query_map([], Self::thread_row).unwrap().filter_map(Result::ok).collect()
     }
 
-    /// The most recent top-level sessions (including archived): what a sidebar lists, without the subagents under them.
+    /// The most recent top-level sessions (including closed): what a sidebar lists, without the subagents under them.
     pub fn recent_threads(&self, limit: usize) -> Vec<ThreadSummary> {
         let connection = self.lock();
         let sql = format!(
@@ -664,7 +732,7 @@ impl Db {
         let _ = connection.execute(
             "UPDATE threads SET project_id = ?2, cwd = ?3, title = ?4, harness = ?5, model = ?6, effort = ?7, permission = ?8, status = ?9,
              status_reason = ?10, last_activity = ?11, last_visited_at = ?12, snoozed_until = ?13, pinned_at = ?14,
-             archived_at = ?15, worktree = ?16, tokens = ?17, cost_usd = ?18, context_used = ?19, context_size = ?20
+             closed_at = ?15, worktree = ?16, tokens = ?17, cost_usd = ?18, context_used = ?19, context_size = ?20
              WHERE id = ?1",
             params![
                 thread.id, thread.project_id, thread.cwd, thread.title,
@@ -673,13 +741,13 @@ impl Db {
                 thread.permission.and_then(|p| enum_text(serde_json::to_value(p).unwrap())),
                 enum_text(serde_json::to_value(thread.status).unwrap()),
                 thread.status_reason, thread.last_activity, thread.last_visited_at, thread.snoozed_until,
-                thread.pinned_at, thread.archived_at, thread.worktree, thread.tokens as i64, thread.cost_usd,
+                thread.pinned_at, thread.closed_at, thread.worktree, thread.tokens as i64, thread.cost_usd,
                 thread.context.map(|c| c.used as i64), thread.context.map(|c| c.size as i64),
             ],
         );
     }
 
-    /// A thread's status and why, the columns a session owns. `wake` drops a snooze and an archive too, since a turn
+    /// A thread's status and why, the columns a session owns. `wake` drops a snooze and a closed timestamp too, since a turn
     /// starting is neither.
     pub fn set_status(&self, id: &str, status: ThreadStatus, reason: Option<&str>, wake: bool) -> bool {
         let Some(status) = serde_json::to_value(status).ok().and_then(|value| value.as_str().map(String::from)) else { return false };
@@ -688,7 +756,7 @@ impl Db {
              limit_reset_at = CASE WHEN ?2 = 'limited' THEN limit_reset_at END,
              github_cleanup = CASE WHEN ?4 AND github_cleanup = 'ready' THEN 'done' ELSE github_cleanup END,
              snoozed_until = CASE WHEN ?4 THEN NULL ELSE snoozed_until END,
-             archived_at = CASE WHEN ?4 THEN NULL ELSE archived_at END
+             closed_at = CASE WHEN ?4 THEN NULL ELSE closed_at END
              WHERE id = ?1",
             params![id, status, reason, wake],
         ).map(|rows| rows > 0).unwrap_or(false)
@@ -705,7 +773,7 @@ impl Db {
     pub fn claim_limit_resume(&self, id: &str) -> bool {
         self.lock().execute(
             "UPDATE threads SET status = 'idle', status_reason = NULL, limit_reset_at = NULL
-             WHERE id = ?1 AND status = 'limited' AND archived_at IS NULL AND snoozed_until IS NULL", [id],
+             WHERE id = ?1 AND status = 'limited' AND closed_at IS NULL AND snoozed_until IS NULL", [id],
         ).is_ok_and(|changed| changed == 1)
     }
 
@@ -818,10 +886,10 @@ impl Db {
     pub fn advance_cleanup(&self, id: &str, from: Option<&str>, to: &str) -> bool {
         self.lock().execute(
             "UPDATE threads SET github_cleanup = ?3,
-             archived_at = CASE WHEN ?3 = 'done' THEN ?4 ELSE archived_at END
+             closed_at = CASE WHEN ?3 = 'done' THEN ?4 ELSE closed_at END
              WHERE id = ?1 AND github_cleanup IS ?2
-             AND archived_at IS NULL AND snoozed_until IS NULL AND native = 0 AND (parent_id IS NULL OR side = 1)
-             AND status IN ('idle','closed')
+             AND closed_at IS NULL AND snoozed_until IS NULL AND native = 0 AND (parent_id IS NULL OR side = 1)
+             AND status IN ('idle','stopped')
              AND NOT EXISTS (SELECT 1 FROM queued_messages WHERE thread_id = ?1 AND state = 'queued')
              AND EXISTS (SELECT 1 FROM thread_github WHERE thread_id = ?1)
              AND NOT EXISTS (SELECT 1 FROM thread_github WHERE thread_id = ?1 AND seen_open = 0)
@@ -1751,6 +1819,72 @@ mod tests {
     }
 
     #[test]
+    fn close_migration_preserves_old_rows_and_rewrites_replicas() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        let mut connection = Connection::open(&path).unwrap();
+        connection.execute_batch("CREATE TABLE migrations (ordinal INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)").unwrap();
+        for (index, (name, sql)) in MIGRATIONS.iter().enumerate().take(18) {
+            let tx = connection.transaction().unwrap();
+            tx.execute_batch(sql).unwrap();
+            tx.execute("INSERT INTO migrations (ordinal, name, applied_at) VALUES (?1, ?2, 0)", params![index as i64 + 1, name]).unwrap();
+            tx.commit().unwrap();
+        }
+        connection.execute_batch(r#"
+            INSERT INTO threads (id, cwd, title, harness, status, created_at, last_activity, archived_at)
+            VALUES ('t', '/w', 'Old', 'claude', 'closed', 1, 2, 42);
+            INSERT INTO settings_kv (scope, path, value) VALUES
+                ('environment', 'settings', '{"auto_archive_github":false}'),
+                ('sync', 'auto_archive_github', '{"value":false}');
+            INSERT INTO archive_changes (owner, id, data) VALUES
+                ('peer', 't', '{"hostId":"peer","id":"t","guard":1,"order":1,"op":"old","archivedAt":42,"lastActivity":2}');
+            INSERT INTO session_replicas (owner, id, data) VALUES
+                ('peer', 't', '{"summary":{"id":"t","status":"closed","archivedAt":42},"decision":{"archivedAt":null}}');
+            UPDATE session_versions SET decision = '{"hostId":"peer","id":"t","guard":1,"order":1,"op":"old","archivedAt":42,"lastActivity":2}' WHERE id = 't';
+        "#).unwrap();
+        drop(connection);
+
+        let db = Db::open(&path).unwrap();
+        let thread = db.thread("t").unwrap();
+        assert_eq!(thread.closed_at, Some(42));
+        assert_eq!(thread.status, ThreadStatus::Stopped);
+        let settings = db.setting("environment", "settings").unwrap();
+        assert_eq!(settings["auto_close_github"], serde_json::json!(false));
+        assert!(settings.get("auto_archive_github").is_none());
+        assert!(db.setting("sync", "auto_close_github").is_some());
+        assert!(db.setting("sync", "auto_archive_github").is_none());
+
+        let connection = db.lock();
+        let change: String = connection.query_row("SELECT data FROM close_changes WHERE owner = 'peer' AND id = 't'", [], |r| r.get(0)).unwrap();
+        let change: Value = serde_json::from_str(&change).unwrap();
+        assert_eq!(change["closedAt"], serde_json::json!(42));
+        assert!(change.get("archivedAt").is_none());
+        let decision: String = connection.query_row("SELECT decision FROM session_versions WHERE id = 't'", [], |r| r.get(0)).unwrap();
+        let decision: Value = serde_json::from_str(&decision).unwrap();
+        assert_eq!(decision["closedAt"], serde_json::json!(42));
+        assert!(decision.get("archivedAt").is_none());
+        let replica: String = connection.query_row("SELECT data FROM session_replicas WHERE owner = 'peer' AND id = 't'", [], |r| r.get(0)).unwrap();
+        let replica: Value = serde_json::from_str(&replica).unwrap();
+        assert_eq!(replica["summary"]["closedAt"], serde_json::json!(42));
+        assert_eq!(replica["summary"]["status"], serde_json::json!("stopped"));
+        assert_eq!(replica["decision"]["closedAt"], Value::Null);
+        assert!(replica["summary"].get("archivedAt").is_none());
+        assert!(replica["decision"].get("archivedAt").is_none());
+        let triggers: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name IN ('github_closed','session_updated','session_guard','forget_replicas')",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(triggers, 4);
+        drop(connection);
+
+        db.lock().execute(
+            "INSERT INTO threads (id, cwd, title, harness, created_at, last_activity) VALUES ('new', '/w', 'New', 'claude', 1, 1)",
+            [],
+        ).unwrap();
+        assert_eq!(db.thread("new").unwrap().status, ThreadStatus::Stopped);
+    }
+
+    #[test]
     fn a_command_id_runs_once_and_a_retry_returns_its_result() {
         let db = Db::in_memory();
         assert!(db.claim_command("c1", Some("t1")), "the first call takes the id");
@@ -1853,7 +1987,7 @@ mod tests {
         assert_eq!(row.cost_usd, Some(0.5));
         assert_eq!(row.context, Some(ContextUse { used: 400, size: 800 }));
         assert_eq!(row.last_activity, 99);
-        assert_eq!(row.archived_at, None, "a write of one stamp leaves the others alone");
+        assert_eq!(row.closed_at, None, "a write of one stamp leaves the others alone");
     }
 
     #[test]
@@ -1868,15 +2002,15 @@ mod tests {
     }
 
     #[test]
-    fn starting_a_turn_wakes_a_snoozed_archived_thread() {
+    fn starting_a_turn_wakes_a_snoozed_closed_thread() {
         let db = Db::in_memory();
         let thread = ThreadSummary { id: "t".into(), cwd: "/w".into(), title: "x".into(), ..Default::default() };
         db.insert_thread(&thread).unwrap();
         db.set_stamp("t", Stamp::Snoozed, Some(5_000));
-        db.set_stamp("t", Stamp::Archived, Some(4_000));
+        db.set_stamp("t", Stamp::Closed, Some(4_000));
         db.set_status("t", ThreadStatus::Working, None, true);
         let row = db.thread("t").unwrap();
-        assert_eq!((row.snoozed_until, row.archived_at), (None, None));
+        assert_eq!((row.snoozed_until, row.closed_at), (None, None));
     }
 
     #[test]
@@ -1984,15 +2118,15 @@ mod tests {
     }
 
     #[test]
-    fn recent_threads_includes_archived_top_level_and_excludes_subagents() {
+    fn recent_threads_includes_closed_top_level_and_excludes_subagents() {
         let db = Db::in_memory();
         db.insert_thread(&ThreadSummary { id: "active".into(), cwd: "/w".into(), title: "Active".into(), last_activity: 30, ..Default::default() }).unwrap();
-        db.insert_thread(&ThreadSummary { id: "archived".into(), cwd: "/w".into(), title: "Archived".into(), last_activity: 20, ..Default::default() }).unwrap();
-        db.set_stamp("archived", Stamp::Archived, Some(50));
+        db.insert_thread(&ThreadSummary { id: "closed".into(), cwd: "/w".into(), title: "Closed".into(), last_activity: 20, ..Default::default() }).unwrap();
+        db.set_stamp("closed", Stamp::Closed, Some(50));
         db.insert_thread(&ThreadSummary { id: "child".into(), cwd: "/w".into(), title: "Child".into(), last_activity: 40, parent_id: Some("active".into()), ..Default::default() }).unwrap();
 
         let ids: Vec<String> = db.recent_threads(10).into_iter().map(|t| t.id).collect();
-        assert_eq!(ids, vec!["active", "archived"]);
+        assert_eq!(ids, vec!["active", "closed"]);
     }
 
     #[test]

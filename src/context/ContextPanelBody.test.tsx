@@ -59,7 +59,7 @@ function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     lastVisitedAt: null,
     snoozedUntil: null,
     pinnedAt: null,
-    archivedAt: null,
+    closedAt: null,
     position: null,
     parentId: null,
     side: false,
@@ -344,11 +344,11 @@ describe("ContextPanelBody", () => {
           status: "idle",
           createdAt: 20,
         }),
-        "sub-closed": thread({
-          id: "sub-closed",
+        "sub-dormant": thread({
+          id: "sub-dormant",
           parentId: "t1",
           title: "Dormant finished task",
-          status: "closed",
+          status: "stopped",
           statusReason: null,
           createdAt: 25,
         }),
@@ -373,7 +373,7 @@ describe("ContextPanelBody", () => {
           id: "sub-stopped",
           parentId: "t1",
           title: "Interrupted task",
-          status: "closed",
+          status: "stopped",
           statusReason: "Stopped",
           createdAt: 40,
         }),
@@ -401,7 +401,7 @@ describe("ContextPanelBody", () => {
     expect(screen.getByText("Hit usage limit")).toBeTruthy();
     expect(screen.getByText("Errored task")).toBeTruthy();
     expect(screen.getByText("Interrupted task")).toBeTruthy();
-    // Closed without a stop reason displays as Completed, not Stopped.
+    // Stopped without a stop reason displays as Completed, not Stopped.
     expect(screen.getAllByText("Completed")).toHaveLength(2);
     expect(screen.getAllByText("Stopped")).toHaveLength(1);
     // The stopped row renders an SVG icon instead of a collapsed inline span border.

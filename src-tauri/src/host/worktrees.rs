@@ -165,11 +165,11 @@ fn session_of(thread: &ThreadSummary) -> WorktreeSession {
     WorktreeSession { id: thread.id.clone(), title: thread.title.clone(), status: thread.status }
 }
 
-/// The sessions in the list (no subagents, nothing archived) whose folder is the working tree `folder`.
+/// The sessions in the list (no subagents, nothing closed) whose folder is the working tree `folder`.
 fn sessions_in(threads: &[ThreadSummary], folder: &Path, git: Option<&GitInfo>) -> Vec<WorktreeSession> {
     threads
         .iter()
-        .filter(|t| t.parent_id.is_none() && t.archived_at.is_none())
+        .filter(|t| t.parent_id.is_none() && t.closed_at.is_none())
         .filter(|t| match git {
             Some(git) => same_folder(git, Path::new(&t.cwd), folder),
             None => crate::platform::is_same_or_under(Path::new(&t.cwd), folder),
@@ -526,7 +526,7 @@ async fn remove(host: &Arc<Host>, folder: PathBuf, main_checkout: Option<PathBuf
     Ok(message)
 }
 
-/// A session just archived, with `remove_merged_worktrees` on: the worktree m4code made for it goes, without asking,
+/// A session just closed, with `remove_merged_worktrees` on: the worktree m4code made for it goes, without asking,
 /// once no other open session is in it and nothing in it would be lost. That is: no changed files, no ignored ones that
 /// exist nowhere else (an `.env.local`), and its commits are on the default branch, or a pull request attached to the session merged (a squash merge leaves no commits behind).
 pub async fn remove_if_merged(host: &Arc<Host>, id: &str) {
@@ -537,7 +537,7 @@ pub async fn remove_if_merged(host: &Arc<Host>, id: &str) {
     let cwd = PathBuf::from(&thread.cwd);
     let open_elsewhere = |folder: &Path| {
         host.db.threads().iter().any(|t| {
-            t.id != id && t.parent_id.is_none() && t.archived_at.is_none() && crate::platform::is_same_or_under(Path::new(&t.cwd), folder)
+            t.id != id && t.parent_id.is_none() && t.closed_at.is_none() && crate::platform::is_same_or_under(Path::new(&t.cwd), folder)
         })
     };
     let pull_merged = host.db.attached_github(id).iter().any(|a| a.pull && a.repo.is_none() && a.state == Some(crate::protocol::github::GithubState::Merged));
@@ -552,17 +552,17 @@ pub async fn remove_if_merged(host: &Arc<Host>, id: &str) {
     })
     .await;
     let Ok(Some((main, folder, ignored))) = found else { return };
-    if open_elsewhere(&folder) || host.db.thread(id).is_none_or(|current| current.archived_at.is_none() || current.cwd != thread.cwd) {
+    if open_elsewhere(&folder) || host.db.thread(id).is_none_or(|current| current.closed_at.is_none() || current.cwd != thread.cwd) {
         return;
     }
     if let Some(first) = ignored.first() {
         let more = if ignored.len() > 1 { format!(" and {} more", ignored.len() - 1) } else { String::new() };
-        add_notice(host, id, format!("Archived with its changes merged. Kept the worktree {}: git ignores files in it that exist nowhere else ({first}{more}).", name_of(&folder)));
+        add_notice(host, id, format!("Closed with its changes merged. Kept the worktree {}: git ignores files in it that exist nowhere else ({first}{more}).", name_of(&folder)));
         host.publish_row(id);
         return;
     }
     let text = match remove(host, folder, Some(main), Losing::Nothing { pull_merged }).await {
-        Ok(message) => format!("Archived with its changes merged. {message}"),
+        Ok(message) => format!("Closed with its changes merged. {message}"),
         Err(why) => format!("Couldn't remove the merged worktree: {}", why.message),
     };
     add_notice(host, id, text);
@@ -637,7 +637,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archiving_keeps_a_merged_worktree_whose_ignored_files_exist_nowhere_else() {
+    async fn closing_keeps_a_merged_worktree_whose_ignored_files_exist_nowhere_else() {
         crate::datadir::use_throwaway_folders();
         let dir = repo();
         let root = dunce::canonicalize(dir.path()).unwrap();
@@ -655,7 +655,7 @@ mod tests {
         std::fs::write(folder.join("node_modules/a.js"), "").unwrap();
         std::fs::write(folder.join(".env"), "SHARED=1").unwrap();
         std::fs::write(folder.join(".env.local"), "SECRET=1").unwrap();
-        host.db.set_stamp("t", crate::store::db::Stamp::Archived, Some(1));
+        host.db.set_stamp("t", crate::store::db::Stamp::Closed, Some(1));
 
         remove_if_merged(&host, "t").await;
         assert_eq!(std::fs::read_to_string(folder.join(".env.local")).unwrap(), "SECRET=1");

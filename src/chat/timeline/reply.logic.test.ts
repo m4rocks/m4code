@@ -76,32 +76,35 @@ describe("retained replies in foldTurns", () => {
     ]);
   });
 
-  it("keeps a long answer followed by a short sign-off, but not across real work", () => {
-    const signoff: Entry[] = [
-      { User: "explain" },
-      tool("a"),
-      { Agent: long("The cause is") },
-      tool("t", "update_steps"),
-      { Agent: "Anything else?" },
-    ];
-    expect(shape(foldTurns(buildTimeline(signoff), closed))).toEqual([
-      "user",
-      "activity[tool,tool]",
-      "agent:The cause is",
-      "agent:Anything els",
-    ]);
+  it.each(["update_steps", "archive_session", "close_session"])(
+    "keeps a long answer followed by a short sign-off, but not across real work (%s)",
+    (housekeeping) => {
+      const signoff: Entry[] = [
+        { User: "explain" },
+        tool("a"),
+        { Agent: long("The cause is") },
+        tool("t", housekeeping),
+        { Agent: "Anything else?" },
+      ];
+      expect(shape(foldTurns(buildTimeline(signoff), closed))).toEqual([
+        "user",
+        "activity[tool,tool]",
+        "agent:The cause is",
+        "agent:Anything els",
+      ]);
 
-    const worked: Entry[] = [...signoff.slice(0, 3), tool("b"), tool("c"), { Agent: "Anything else?" }];
-    expect(shape(foldTurns(buildTimeline(worked), closed))).toEqual([
-      "user",
-      "activity[tool,commentary,tool,tool]",
-      "agent:Anything els",
-    ]);
+      const worked: Entry[] = [...signoff.slice(0, 3), tool("b"), tool("c"), { Agent: "Anything else?" }];
+      expect(shape(foldTurns(buildTimeline(worked), closed))).toEqual([
+        "user",
+        "activity[tool,commentary,tool,tool]",
+        "agent:Anything els",
+      ]);
 
-    // While the turn runs, only the latest message is out, so nothing jumps around as it writes.
-    const live = foldTurns(buildTimeline(signoff), { ...closed, running: true, turnStartedAt: 1 });
-    expect(shape(live)).toEqual(["user", "activity[tool,commentary,tool]", "agent:Anything els"]);
-  });
+      // While the turn runs, only the latest message is out, so nothing jumps around as it writes.
+      const live = foldTurns(buildTimeline(signoff), { ...closed, running: true, turnStartedAt: 1 });
+      expect(shape(live)).toEqual(["user", "activity[tool,commentary,tool]", "agent:Anything els"]);
+    },
+  );
 
   it("keeps a long reply a steer cut off, but not a progress note", () => {
     const origins = [null, null, null, { kind: "steer" } as const, null, null];

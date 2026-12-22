@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { api, registerConnection, setConnection } from "./api";
-import type { Connection } from "./rpc";
+import { ProtocolMismatchError, type Connection } from "./rpc";
 import { useAppStore } from "./store";
 
 function fakeConnection() {
@@ -36,5 +36,23 @@ describe("session-level host routing", () => {
     await api.interruptThread("t1");
 
     expect(local.request).toHaveBeenCalledWith("threads.interrupt", { id: "t1" });
+  });
+});
+
+describe("protocol negotiation", () => {
+  it("sends the current version and rejects a host on another version", async () => {
+    const local = fakeConnection();
+    registerConnection("local", local.connection, { url: "", token: null, primary: true });
+    local.request.mockResolvedValue({ host: { protocolVersion: 1 } });
+    const identity = { clientKind: "browser", clientId: "client", deviceName: "Browser" } as const;
+
+    const attempt = api.hello(identity);
+    await expect(attempt).rejects.toBeInstanceOf(ProtocolMismatchError);
+    await expect(attempt).rejects.toThrow("Update m4code");
+    expect(local.request).toHaveBeenCalledWith("host.hello", { ...identity, protocolVersion: 2 });
+
+    const welcome = { host: { protocolVersion: 2 } };
+    local.request.mockResolvedValue(welcome);
+    await expect(api.hello(identity)).resolves.toBe(welcome);
   });
 });
