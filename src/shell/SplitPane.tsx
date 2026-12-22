@@ -2,15 +2,16 @@ import { X } from "lucide-react";
 import { lazy, Suspense, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
+import { lazyWarm } from "@/lib/warm";
 import { Button } from "@/ui/button";
 
 import { useShellLayout } from "./layout";
 
 // Heavy panes code-split out of the initial bundle and mount on first use.
 const ArchitecturePane = lazy(() => import("@/architecture/ArchitecturePane"));
-const EditorPane = lazy(() => import("@/editor/EditorPane").then((m) => ({ default: m.EditorPane })));
-const GithubView = lazy(() => import("@/github/GithubView").then((m) => ({ default: m.GithubView })));
-const SubagentPane = lazy(() => import("@/subagent/SubagentPane").then((m) => ({ default: m.SubagentPane })));
+const EditorPane = lazyWarm(() => import("@/editor/EditorPane").then((m) => m.EditorPane));
+const GithubView = lazyWarm(() => import("@/github/GithubView").then((m) => m.GithubView));
+const SubagentPane = lazyWarm(() => import("@/subagent/SubagentPane").then((m) => m.SubagentPane));
 
 /**
  * The shared outer shell for any pane rendered in the universal splitscreen slot (GitHub, subagents, future side

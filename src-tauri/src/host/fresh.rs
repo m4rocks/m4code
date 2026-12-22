@@ -5,7 +5,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::json;
 
 use crate::harness::thread::{Entry, transcript_of};
 use crate::protocol::{CreateThread, ErrorCode, QueuedMessage, RpcError, ThreadSummary, ThreadStatus};
@@ -219,11 +218,6 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     format!("{}…", text[..end].trim_end())
-}
-
-/// The store's thread meta is where a session's own flags live; `seedHistory` is a fork's, and this is the fresh one's.
-pub fn mark_fresh(host: &Arc<Host>, id: &str, source: &str) {
-    host.db.set_thread_meta(id, &json!({ "continuedFrom": source }));
 }
 
 #[cfg(test)]

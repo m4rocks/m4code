@@ -1,3 +1,4 @@
+import type { Entry } from "@/protocol/Entry";
 import type { Event } from "@/protocol/Event";
 
 /**
@@ -9,6 +10,30 @@ import type { Event } from "@/protocol/Event";
  * other event about that thread came between them: an entry event carries the whole entry, so the later one says
  * everything the earlier did.
  */
+
+type Append = Extract<Event, { type: "append" }>;
+
+/**
+ * The entry an `append` makes of the one held, or null when the text it follows is not here: events were lost, and the
+ * conversation has to be fetched again. Holding more than that is fine (a fetch answered with newer text): the events
+ * still to come say the rest again.
+ */
+export function appendTo(entry: Entry | undefined, event: Append): Entry | null {
+  if (entry === undefined) return null;
+  if ("Agent" in entry && entry.Agent.length >= event.at) return { Agent: entry.Agent.slice(0, event.at) + event.text };
+  if ("Thought" in entry && entry.Thought.length >= event.at) return { Thought: entry.Thought.slice(0, event.at) + event.text };
+  return null;
+}
+
+/** `event` with the later `next` joined to it, when the two are about the same text. */
+function join(event: Event, next: Append): Event | null {
+  if (event.type === "entry") {
+    const entry = appendTo(event.entry, next);
+    return entry === null ? null : { ...event, entry };
+  }
+  if (event.type !== "append" || next.at < event.at || next.at > event.at + event.text.length) return null;
+  return { ...event, text: event.text.slice(0, next.at - event.at) + next.text };
+}
 
 /** How long a batch waits when no frame comes: a hidden window gets no animation frames. */
 const MAX_WAIT_MS = 50;
@@ -64,12 +89,14 @@ export function createEventBatcher(apply: (hostId: string | undefined, event: Ev
   };
 
   const append = (hostId: string | undefined, event: Event) => {
-    if (event.type === "entry") {
+    if (event.type === "entry" || event.type === "append") {
       const thread = threadKey(hostId, event.threadId);
       const key = `${thread}\u0000${event.index}`;
       const at = entries.get(key);
-      if (at !== undefined) {
-        queue[at] = { hostId, event };
+      const held = at === undefined ? null : queue[at];
+      const joined = held && event.type === "append" ? join(held.event, event) : event;
+      if (at !== undefined && joined !== null) {
+        queue[at] = { hostId, event: joined };
         return;
       }
       entries.set(key, queue.length);

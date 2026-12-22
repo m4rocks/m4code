@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useDeferredValue, useMemo } from "react";
 
 import { Composer } from "@/composer/Composer";
 import { useScreenAwake } from "@/hooks/useScreenAwake";
@@ -39,12 +39,15 @@ export function ChatView({ threadId }: { threadId: string }) {
     () => (busy || offline || queued.length > 0 || hasPendingRequest || pendingSends.length > 0 ? [] : suggestionsFromEntries(entries)),
     [busy, offline, queued.length, hasPendingRequest, pendingSends.length, entries],
   );
+  // The pane shows at once and the conversation just after, in a render that yields: building every visible message is
+  // the slowest part of opening a session, and in the tap itself it would hold the whole app still.
+  const showTimeline = useDeferredValue(true, false);
   // A phone stays lit while the open session works, so its turn can be watched through.
   useScreenAwake(status === "working");
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <ChatTimeline threadId={threadId} />
+      {showTimeline ? <ChatTimeline threadId={threadId} /> : <div className="min-h-0 flex-1" />}
       {queued.length > 0 ? (
         <div className="shrink-0 px-6">
           <div className="mx-auto flex w-full max-w-3xl flex-col gap-[6px] pb-[6px]">

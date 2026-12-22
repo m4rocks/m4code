@@ -436,14 +436,16 @@ struct Actor {
     pending_advisor_nudge: Option<PendingAdvisorNudge>,
 }
 
-pub fn spawn(host: Arc<Host>, id: String) -> Handle {
+/// `ahead` starts the agent before there is anything to send it (`Host::warm`): the session goes on reading as closed
+/// until a message comes in or the agent is up, and an agent that cannot start is left for the send to report.
+pub fn spawn(host: Arc<Host>, id: String, ahead: bool) -> Handle {
     let (tx, rx) = mpsc::unbounded_channel();
     let waiters: Arc<Mutex<Vec<oneshot::Sender<()>>>> = Default::default();
     let handle = Handle {
         tx,
         waiters: waiters.clone(),
     };
-    tokio::spawn(run(host, id, rx, waiters));
+    tokio::spawn(run(host, id, rx, waiters, ahead));
     handle
 }
 
@@ -452,6 +454,7 @@ async fn run(
     id: String,
     mut commands: mpsc::UnboundedReceiver<Command>,
     waiters: Arc<Mutex<Vec<oneshot::Sender<()>>>>,
+    mut ahead: bool,
 ) {
     let Some(summary) = host.db.thread(&id) else {
         // A bogus or deleted thread id leaves nothing to own, and a handle kept in the map would swallow every later
@@ -531,6 +534,9 @@ async fn run(
     // Commands that come in while the session opens wait for it, except a stop: starting an agent can take many
     // seconds, and a session being deleted, moved or closed must not finish that and then send its first message.
     let mut early = Vec::new();
+    if !ahead {
+        actor.set_status(ThreadStatus::Starting, None);
+    }
     let opened = {
         let opening = actor.open(&summary);
         tokio::pin!(opening);
@@ -542,7 +548,14 @@ async fn run(
                         stop_reason = reason;
                         break None;
                     }
-                    Some(command) => early.push(command),
+                    Some(command) => {
+                        // Someone is waiting for the agent now, so its start shows, and so does its failure.
+                        if std::mem::take(&mut ahead) {
+                            host.db.set_status(&id, ThreadStatus::Starting, None, false);
+                            host.publish_row(&id);
+                        }
+                        early.push(command);
+                    }
                     None => break None,
                 },
                 opened = &mut opening => break Some(opened),
@@ -593,7 +606,11 @@ async fn run(
             for command in early {
                 actor.keep_command(command);
             }
-            actor.fail(why);
+            if ahead {
+                tracing::info!(thread = %id, %why, "could not start the agent ahead of a message");
+            } else {
+                actor.fail(why);
+            }
             failed = true;
             // A failed session reads no commands, so no `Release` would ever lift a hold on its queue.
             host.clear_queue_holds(&id);
@@ -673,8 +690,9 @@ async fn run(
     }
     fire_waiters(&waiters);
     // A message handed over as the agent died, or as this actor stopped, is in the store's queue: start the actor that
-    // will send it. Not after a stop (the user asked for quiet) and not for a session that cannot start at all.
-    if !failed && !stopping && !queue_stopped(&host, &id) && !host.db.queued(&id).is_empty() && host.db.thread(&id).is_some() {
+    // will send it. Not after a stop (the user asked for quiet) and not for a session that cannot start at all, unless
+    // nobody has been told so yet.
+    if (!failed || ahead) && !stopping && !queue_stopped(&host, &id) && !host.db.queued(&id).is_empty() && host.db.thread(&id).is_some() {
         host.session(&id);
     }
 }
@@ -708,7 +726,6 @@ impl Actor {
     // ---- startup ------------------------------------------------------------------------------------------------
 
     async fn open(&mut self, summary: &crate::protocol::ThreadSummary) -> Result<(), String> {
-        self.set_status(ThreadStatus::Starting, None);
         let settings = self.host.settings();
         let adapter = self.harness.adapter();
         let mut plan = crate::harness::SessionPlan {
@@ -1474,6 +1491,7 @@ impl Actor {
                 self.session_id = None;
                 let seed = self.seed_history;
                 self.host.db.update_thread_meta(&self.id, |meta| meta["seedHistory"] = json!(seed));
+                self.set_status(ThreadStatus::Starting, None);
                 if let Some(summary) = self.host.db.thread(&self.id)
                     && let Err(why) = self.open(&summary).await
                 {

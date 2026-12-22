@@ -422,10 +422,6 @@ fn worktree_state(line: &str) -> Option<WorktreeState> {
     }
 }
 
-pub fn context_limit(window: Option<u64>, compact_at: Option<u64>, auto_compact: Option<bool>) -> Option<u64> {
-    compact_at.filter(|&t| t > 0 && auto_compact != Some(false)).or(window).filter(|&w| w > 0)
-}
-
 pub fn context_fraction(tokens: u64) -> f32 {
     let window: f64 = if tokens > 200_000 { 1_000_000.0 } else { 200_000.0 };
     (tokens as f64 / window).min(1.0) as f32

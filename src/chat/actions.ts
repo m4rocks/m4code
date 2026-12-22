@@ -1,12 +1,14 @@
 import { toast } from "sonner";
+import { create } from "zustand";
 
 import { useEditor } from "@/editor/editorStore";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import { api } from "@/runtime/api";
+import { usePendingSends } from "@/runtime/pendingSends";
 import { useSelection } from "@/runtime/selection";
-import { patchThreadOptimistic, patchThreadStateOptimistic } from "@/runtime/store";
+import { patchThreadOptimistic, patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 
 import { clipQuote, useComposerDraft } from "@/composer/composerDraft";
@@ -92,6 +94,18 @@ export function quoteMessage(threadId: string, text: string): void {
   focusComposer();
 }
 
+/** Draws a message in the conversation before the host has it; the answer takes it back out when the send fails. */
+function showPending(threadId: string, text: string, origin: QueuedMessage["origin"]): () => void {
+  if (text.trim().length === 0) return () => undefined;
+  const id = usePendingSends.getState().add({
+    threadId,
+    text,
+    origin,
+    after: useAppStore.getState().details[threadId]?.entries.length ?? 0,
+  });
+  return () => usePendingSends.getState().remove(threadId, [id]);
+}
+
 /**
  * Sends a retry of the message at `entryIndex` with the files it had, tagged so the chat says it was a retry rather
  * than showing the prefix the agent reads.
@@ -102,21 +116,41 @@ async function sendRetry(
   text: string,
   origin: { model?: string; thinking?: string } = {},
 ): Promise<void> {
-  await api.sendMessage({
-    threadId,
-    text,
-    attachments: await api.entryAttachments(threadId, entryIndex),
-    steer: false,
-    origin: { kind: "retry", model: origin.model ?? null, thinking: origin.thinking ?? null },
-  });
+  const retry = { kind: "retry" as const, model: origin.model ?? null, thinking: origin.thinking ?? null };
+  const takeBack = showPending(threadId, text, retry);
+  try {
+    await api.sendMessage({
+      threadId,
+      text,
+      attachments: await api.entryAttachments(threadId, entryIndex),
+      steer: false,
+      origin: retry,
+    });
+  } catch (error) {
+    takeBack();
+    throw error;
+  }
 }
 
-/** Stops the running turn. The contract's `threads.interrupt`, which the composer's Stop uses too. */
+/** The turn each session was last asked to stop, by when that turn started, so the next turn is not taken for it. */
+const useStops = create<Record<string, number | undefined>>()(() => ({}));
+
+/** Whether the running turn was asked to stop and the agent has not ended it yet, which can take seconds. */
+export function useStopping(threadId: string | null): boolean {
+  const startedAt = useAppStore((store) => (threadId === null ? null : (store.details[threadId]?.state?.turnStartedAt ?? null)));
+  const stopped = useStops((stops) => (threadId === null ? undefined : stops[threadId]));
+  return startedAt !== null && stopped === startedAt;
+}
+
+/** Stops the running turn. The contract's `threads.interrupt`, which every Stop uses. */
 export async function interruptThread(threadId: string): Promise<void> {
+  const startedAt = useAppStore.getState().details[threadId]?.state?.turnStartedAt ?? null;
+  if (startedAt !== null) useStops.setState({ [threadId]: startedAt });
   try {
     // Through `api` so the call routes to the session's owning host, not whichever connection is the default.
     await api.interruptThread(threadId);
   } catch (error) {
+    if (startedAt !== null) useStops.setState({ [threadId]: undefined });
     notifyFailure("Could not stop the turn", error);
   }
 }
@@ -135,9 +169,18 @@ export async function continueFreshThread(threadId: string): Promise<boolean> {
 
 /** Promote by ID so a turn ending during the click cannot send a second copy. */
 export async function sendQueuedNow(threadId: string, message: QueuedMessage): Promise<void> {
+  const running = (useAppStore.getState().details[threadId]?.state?.turnStartedAt ?? null) !== null;
+  // Out of the queue first: a pending message whose words are still queued counts as shown there.
+  const rollback = patchThreadStateOptimistic(threadId, (state) => ({
+    ...state,
+    queued: state.queued.filter((item) => item.id !== message.id),
+  }));
+  const takeBack = showPending(threadId, message.text, message.origin ?? (running ? { kind: "steer" } : undefined));
   try {
     await api.sendQueued(threadId, message.id);
   } catch (error) {
+    takeBack();
+    rollback?.();
     notifyFailure("Could not send the queued message", error);
   }
 }

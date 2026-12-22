@@ -848,7 +848,7 @@ mod tests {
         let (_a_dir, a) = desktop();
         let source = session(&a);
         let fresh = session(&a);
-        // Matches `fresh::mark_fresh`, which stores `continuedFrom` as a plain string id in thread meta.
+        // Older versions stored `continuedFrom` as a plain string id in thread meta.
         a.db.set_thread_meta(&fresh.id, &json!({ "continuedFrom": source.id }));
         let inv = list(&a);
         assert_eq!(inv.rows.len(), 2);

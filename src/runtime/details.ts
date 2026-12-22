@@ -6,7 +6,8 @@ import type { Event } from "@/protocol/Event";
 
 import { replicaFor } from "./sessionCache";
 import { api } from "./api";
-import { useAppStore, type ThreadDetails } from "./store";
+import { appendTo } from "./eventBatch";
+import { STALE_BUSY, useAppStore, type ThreadDetails } from "./store";
 
 /**
  * The conversations this client holds: one fetch per thread, then the thread's own events keep it live, and the
@@ -17,13 +18,15 @@ import { useAppStore, type ThreadDetails } from "./store";
  * overwriting with the answer loses it. Buffering and replaying over the answer keeps both.
  *
  * Released threads keep a bounded LRU snapshot cache so switching back to a recent conversation renders
- * immediately while `threads.get` re-subscribes and refreshes in the background.
+ * immediately while `threads.get` re-subscribes and refreshes in the background. A conversation not opened yet since
+ * launch is drawn from its checkpoint on this device in the same way, when that is still what the host has.
  */
 
 /** Thread id for the events that belong to one conversation; `null` for workspace-wide ones. */
 export function detailThreadId(event: Event): string | null {
   switch (event.type) {
     case "entry":
+    case "append":
     case "truncate":
     case "state":
       return event.threadId;
@@ -112,9 +115,9 @@ export function loadThread(id: string, options: { refresh?: boolean } = {}): Pro
   // conversation, and the cached snapshot still holds the entries it deleted. showCheckpoint's own guard still
   // protects details that are live (a fetch that failed, a checkpoint relayed mid-view).
   if (showCheckpoint(id)) return Promise.resolve();
-  // Seed from LRU cache synchronously so returning to a recent session renders immediately without a blank flash.
+  // Seed synchronously, so a session this device already holds renders at once instead of waiting on the network.
   if (store.details[id] === undefined) {
-    const cached = takeCachedSnapshot(id);
+    const cached = takeCachedSnapshot(id) ?? currentCheckpoint(id);
     if (cached !== undefined) {
       useAppStore.setState((state) => ({
         details: { ...state.details, [id]: cached },
@@ -130,21 +133,41 @@ export function loadThread(id: string, options: { refresh?: boolean } = {}): Pro
   return fetched;
 }
 
-export function showCheckpoint(id: string): boolean {
-  const store = useAppStore.getState();
-  const owner = store.threadHosts[id];
-  if (!owner || store.environments[owner]?.status === "open" || !store.openThreads.includes(id)) return false;
-  const cp = replicaFor(owner, id)?.checkpoint;
-  if (!cp?.chunks) return false;
-  const rows = JSON.parse(cp.chunks.join("")) as [Entry, number | null, EntryOrigin | null][];
-  const existing = store.details[id];
-  if (existing && existing.entries.length >= rows.length) return true;
-  const detail = {
+function checkpointDetails(owner: string, id: string): ThreadDetails | undefined {
+  const chunks = replicaFor(owner, id)?.checkpoint?.chunks;
+  if (!chunks) return undefined;
+  const rows = JSON.parse(chunks.join("")) as [Entry, number | null, EntryOrigin | null][];
+  return {
     entries: rows.map(([entry]) => entry),
     entryTimestamps: rows.map(([, at]) => at),
     entryOrigins: rows.map(([, , origin]) => origin),
     state: null,
   };
+}
+
+/**
+ * The checkpoint of a session whose host is connected, only when nothing has happened since it was taken: an older one
+ * would show an old ending and then jump, and a running turn is never in one.
+ */
+function currentCheckpoint(id: string): ThreadDetails | undefined {
+  const { threads, threadHosts } = useAppStore.getState();
+  const owner = threadHosts[id];
+  const thread = threads[id];
+  if (!owner || !thread || STALE_BUSY.has(thread.status)) return undefined;
+  const replica = replicaFor(owner, id);
+  if (!replica?.summary || !replica.checkpoint) return undefined;
+  if (replica.checkpoint.version < replica.contentVersion || thread.lastActivity > replica.summary.lastActivity) return undefined;
+  return checkpointDetails(owner, id);
+}
+
+export function showCheckpoint(id: string): boolean {
+  const store = useAppStore.getState();
+  const owner = store.threadHosts[id];
+  if (!owner || store.environments[owner]?.status === "open" || !store.openThreads.includes(id)) return false;
+  const detail = checkpointDetails(owner, id);
+  if (detail === undefined) return false;
+  const existing = store.details[id];
+  if (existing && existing.entries.length >= detail.entries.length) return true;
   useAppStore.setState({ details: { ...store.details, [id]: detail } });
   return true;
 }
@@ -188,17 +211,21 @@ async function fetchDetails(id: string, attempt: number): Promise<void> {
   if (missed && useAppStore.getState().openThreads.includes(id)) refetchAfterGap(id);
 }
 
+/** Whether an event builds on something this conversation does not have, so that applying it would file it wrong. */
+function skipsAhead(event: Event, held: ThreadDetails): boolean {
+  if (event.type === "entry") return event.index > held.entries.length;
+  return event.type === "append" && appendTo(held.entries[event.index], event) === null;
+}
+
 /** Applies the buffered events over the fresh snapshot, in arrival order. True when one of them skipped a gap. */
 function replay(id: string): boolean {
   let missed = false;
   for (const event of buffering.get(id) ?? []) {
-    if (event.type === "entry") {
-      const current = useAppStore.getState().details[id];
-      if (current === undefined) break;
-      if (event.index > current.entries.length) {
-        missed = true;
-        continue;
-      }
+    const current = useAppStore.getState().details[id];
+    if (current === undefined) break;
+    if (skipsAhead(event, current)) {
+      missed = true;
+      continue;
     }
     useAppStore.getState().applyEvent(event);
   }
@@ -235,13 +262,11 @@ export function routeEvent(event: Event, hostId?: string): void {
     held.push(event);
     return;
   }
-  if (event.type === "entry") {
-    const current = useAppStore.getState().details[id];
-    if (current !== undefined && event.index > current.entries.length) {
-      // This thread's index names an entry we never received: the conversation is a re-fetch, not a patch.
-      refetchAfterGap(id);
-      return;
-    }
+  const current = useAppStore.getState().details[id];
+  if (current !== undefined && skipsAhead(event, current)) {
+    // It builds on something we never received: the conversation is a re-fetch, not a patch.
+    refetchAfterGap(id);
+    return;
   }
   apply(event);
 }

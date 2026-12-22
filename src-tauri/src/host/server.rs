@@ -22,7 +22,8 @@ use super::Host;
 use super::auth::Identity;
 use super::rpc::{self, Client};
 use super::terminals;
-use crate::protocol::{RpcError, PROTOCOL_VERSION, ensure_protocol_version};
+use crate::harness::thread::Entry;
+use crate::protocol::{Event, RpcError, PROTOCOL_VERSION, ensure_protocol_version};
 
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 const MAX_UPLOAD: usize = 50 * 1024 * 1024;
@@ -359,7 +360,7 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
     }
     let _connection_guard = ConnectionGuard { host: host.clone(), connection: connection.clone() };
     let scopes = identity.scopes.clone();
-    let client = Arc::new(tokio::sync::Mutex::new(Client { connection: connection.clone(), identity, subscriptions: Default::default() }));
+    let client = Arc::new(tokio::sync::Mutex::new(Client { connection: connection.clone(), identity, subscriptions: Default::default(), appends: false }));
     let mut events = host.subscribe();
     let forward = {
         let client = client.clone();
@@ -368,20 +369,26 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
         tokio::spawn(async move {
             // The socket missed events and has not yet been told to reload: nothing else goes out until it has.
             let mut behind = false;
+            let mut sent = SentText::default();
             while let Some(published) = next_event(&mut events, &out, &mut behind).await {
                 if published.native_only {
                     continue;
                 }
-                if let Some(thread) = &published.thread
-                    && !client.lock().await.subscriptions.contains(thread)
-                {
-                    continue;
+                let mut appends = false;
+                if let Some(thread) = &published.thread {
+                    let client = client.lock().await;
+                    if !client.subscriptions.contains(thread) {
+                        continue;
+                    }
+                    appends = client.appends;
                 }
                 if published.socket.as_ref().is_some_and(|socket| *socket != connection) {
                     continue;
                 }
-                let message = json!({"jsonrpc": "2.0", "method": "event", "params": published.event}).to_string();
+                let append = if appends { sent.append(&published.event) } else { None };
+                let message = json!({"jsonrpc": "2.0", "method": "event", "params": append.as_ref().unwrap_or(&published.event)}).to_string();
                 match out.try_send(message) {
+                    Ok(()) if appends => sent.remember(published.event),
                     Ok(()) => {}
                     // The socket is not reading: dropping the backlog and asking it to reload costs less memory than
                     // queueing a slow client's events, which this loop cannot bound otherwise.
@@ -451,7 +458,7 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
                 if method.starts_with("threads.get") || method.starts_with("threads.unsubscribe") || method == "host.hello" {
                     rpc::dispatch(&host, &mut client, &method, params).await
                 } else {
-                    let mut snapshot = Client { connection: client.connection.clone(), identity: client.identity.clone(), subscriptions: Default::default() };
+                    let mut snapshot = Client { connection: client.connection.clone(), identity: client.identity.clone(), subscriptions: Default::default(), appends: false };
                     drop(client);
                     rpc::dispatch(&host, &mut snapshot, &method, params).await
                 }
@@ -516,6 +523,44 @@ impl Lanes {
                 }
             }
         });
+    }
+}
+
+/// The text one socket last got for the message each thread is still writing. A reply goes out many times a second while
+/// it streams, and whole each time would cost a phone the square of its length; what was added since says the same.
+#[derive(Default)]
+struct SentText(std::collections::HashMap<String, (u32, bool, String)>);
+
+impl SentText {
+    /// A message's text, and whether it is a thought: the entries that grow a few words at a time.
+    fn growing(entry: &Entry) -> Option<(bool, &String)> {
+        match entry {
+            Entry::Agent(text) => Some((false, text)),
+            Entry::Thought(text) => Some((true, text)),
+            _ => None,
+        }
+    }
+
+    /// The event as only its new text, when this socket has the rest.
+    fn append(&self, event: &Event) -> Option<Event> {
+        let Event::Entry { thread_id, index, entry, origin: None } = event else { return None };
+        let (thought, text) = Self::growing(entry)?;
+        let (at, was_thought, had) = self.0.get(thread_id)?;
+        let added = (at == index && *was_thought == thought).then(|| text.strip_prefix(had.as_str()))??;
+        Some(Event::Append { thread_id: thread_id.clone(), index: *index, at: had.encode_utf16().count() as u32, text: added.to_string() })
+    }
+
+    /// Call once the event is on its way: what was dropped instead is still owed, and goes with the next one.
+    fn remember(&mut self, event: Event) {
+        match event {
+            Event::Entry { thread_id, index, entry, .. } => match entry {
+                Entry::Agent(text) => drop(self.0.insert(thread_id, (index, false, text))),
+                Entry::Thought(text) => drop(self.0.insert(thread_id, (index, true, text))),
+                _ => {}
+            },
+            Event::Truncate { thread_id, .. } => drop(self.0.remove(&thread_id)),
+            _ => {}
+        }
     }
 }
 
@@ -617,7 +662,8 @@ async fn download(State(host): State<Arc<Host>>, headers: HeaderMap, Query(query
     // The name goes back the way it came in, form-encoded, so a queued message can be put back in the composer whole.
     let name: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
     match tokio::fs::read(host.blob_path(&sha)).await {
-        Ok(bytes) => ([(header::CONTENT_TYPE, mime), (FILE_NAME, name)], bytes).into_response(),
+        // An attachment's id never names other bytes, so the client that fetched it once keeps it.
+        Ok(bytes) => ([(header::CONTENT_TYPE, mime), (FILE_NAME, name), (header::CACHE_CONTROL, "private, max-age=31536000, immutable".into())], bytes).into_response(),
         Err(_) => (StatusCode::GONE, "That attachment expired.").into_response(),
     }
 }
@@ -837,6 +883,32 @@ async fn peer_bridge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_growing_message_goes_out_as_what_was_added_and_anything_else_whole() {
+        let entry = |thread: &str, index, entry| Event::Entry { thread_id: thread.into(), index, entry, origin: None };
+        let agent = |text: &str| Entry::Agent(text.into());
+        let mut sent = SentText::default();
+        assert!(sent.append(&entry("t", 3, agent("Hé 👋"))).is_none(), "nothing went out yet");
+        sent.remember(entry("t", 3, agent("Hé 👋")));
+        // The client counts in UTF-16, where the emoji is two.
+        let Some(Event::Append { index: 3, at: 5, text, .. }) = sent.append(&entry("t", 3, agent("Hé 👋 there"))) else { panic!() };
+        assert_eq!(text, " there");
+        // Not remembered: that one was dropped on the way, so the next still builds on what the client has.
+        let Some(Event::Append { at: 5, text, .. }) = sent.append(&entry("t", 3, agent("Hé 👋 there you"))) else { panic!() };
+        assert_eq!(text, " there you");
+        for whole in [
+            entry("t", 3, agent("Rewritten")),
+            entry("t", 4, agent("Hé 👋 there")),
+            entry("t", 3, Entry::Thought("Hé 👋 there".into())),
+            entry("other", 3, agent("Hé 👋 there")),
+            Event::Entry { thread_id: "t".into(), index: 3, entry: agent("Hé 👋 there"), origin: Some(crate::protocol::EntryOrigin::Steer) },
+        ] {
+            assert!(sent.append(&whole).is_none(), "{whole:?}");
+        }
+        sent.remember(Event::Truncate { thread_id: "t".into(), len: 3 });
+        assert!(sent.append(&entry("t", 3, agent("Hé 👋 there"))).is_none(), "the client dropped that entry");
+    }
 
     #[tokio::test]
     async fn only_the_local_desktop_can_release_an_idle_background_host() {

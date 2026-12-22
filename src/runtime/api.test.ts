@@ -49,7 +49,7 @@ describe("protocol negotiation", () => {
     const attempt = api.hello(identity);
     await expect(attempt).rejects.toBeInstanceOf(ProtocolMismatchError);
     await expect(attempt).rejects.toThrow("Update m4code");
-    expect(local.request).toHaveBeenCalledWith("host.hello", { ...identity, protocolVersion: 2 });
+    expect(local.request).toHaveBeenCalledWith("host.hello", { ...identity, appends: true, protocolVersion: 2 });
 
     const welcome = { host: { protocolVersion: 2 } };
     local.request.mockResolvedValue(welcome);

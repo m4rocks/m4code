@@ -147,13 +147,6 @@ export function tabSubtitle(tab: EditorTab): string | null {
   }
 }
 
-/** `data-theme` is `dark`, `light` or anything else meaning "follow the system". */
-export function resolveThemeMode(theme: string | undefined, prefersDark: boolean): "dark" | "light" {
-  if (theme === "dark") return "dark";
-  if (theme === "light") return "light";
-  return prefersDark ? "dark" : "light";
-}
-
 /** Appends a host-relative path to a root, without doubling the separator. */
 export function joinPath(root: string, relative: string): string {
   if (relative === "") return root;

@@ -166,33 +166,6 @@ pub fn parse(json: &str, seen_at: i64) -> Option<Vec<Pool>> {
     (!pools.is_empty()).then_some(pools)
 }
 
-/// What the sidebar marks a pool's row with, by the models in it.
-#[derive(Debug, PartialEq)]
-pub enum PoolMark {
-    /// Gemini groups, including model-specific pools.
-    Gemini,
-    /// `Claude and GPT models`.
-    ClaudeAndGpt,
-    /// A pool m4code doesn't know, by the first two letters of its name: `Some New models` → `So`.
-    Other(String),
-}
-
-pub fn mark(pool: &str) -> PoolMark {
-    let lower: Vec<String> = pool.split_whitespace().filter(|w| !w.eq_ignore_ascii_case("models")).map(str::to_lowercase).collect();
-    match lower.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["gemini", ..] => PoolMark::Gemini,
-        ["claude", "and", "gpt"] => PoolMark::ClaudeAndGpt,
-        [first, ..] => PoolMark::Other(symbol(first)),
-        [] => PoolMark::Other(symbol(&pool.to_lowercase())),
-    }
-}
-
-/// A name's first two letters, capitalised: `mistral` → `Mi`.
-fn symbol(name: &str) -> String {
-    let mut letters = name.chars();
-    letters.next().map(|first| first.to_uppercase().chain(letters.take(1)).collect()).unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

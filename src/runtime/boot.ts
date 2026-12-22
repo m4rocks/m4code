@@ -76,11 +76,6 @@ const hostEvents = createEventBatcher((hostId, event) => {
   if (runtimePlatform !== null) receiveForHost(runtimePlatform, hostId, event);
 });
 
-/** Apply the host events still waiting for their frame. */
-export function flushHostEvents(): void {
-  hostEvents.flush();
-}
-
 function helloFailed(connection: Connection, error: unknown, context: string, entry?: MountedHost): void {
   if (error instanceof ProtocolMismatchError) {
     connection.close();

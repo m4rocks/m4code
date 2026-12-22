@@ -409,6 +409,10 @@ pub enum Event {
         #[ts(optional)]
         origin: Option<EntryOrigin>,
     },
+    /// Text added to the end of a message or a thought that is still being written. `at` is the length in UTF-16 units of
+    /// the text it follows: a client with more keeps that much of its own, and one with less has missed an event. Only
+    /// sent to a client that asked for it at `host.hello`.
+    Append { thread_id: String, index: u32, at: u32, text: String },
     /// The conversation was cut (a rewind) or replaced (a reload); the client drops what it has past `len`.
     Truncate { thread_id: String, len: u32 },
     State { thread_id: String, state: ThreadState },

@@ -13,6 +13,7 @@ import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { UsageWindow } from "@/protocol/UsageWindow";
 import type { Welcome } from "@/protocol/Welcome";
 
+import { appendTo } from "./eventBatch";
 import type { ConnectionStatus } from "./rpc";
 import { reachableSocketUrl, useHosts } from "./hosts";
 import { pendingCloseApplies, pendingCloses, rememberedHosts, replicas, replicaFor, type RememberedHost } from "./sessionCache";
@@ -515,6 +516,10 @@ export function createAppStore() {
 }
 
 function reduceEvent(state: AppState, hostId: string, event: Event): Partial<AppState> {
+  if (event.type === "append") {
+    const entry = appendTo(state.details[event.threadId]?.entries[event.index], event);
+    return entry === null ? {} : reduceEvent(state, hostId, { type: "entry", threadId: event.threadId, index: event.index, entry });
+  }
   // Detail events update the thread details map directly regardless of which environment sent them.
   if (event.type === "entry") {
     const current = detailsOf(state.details, event.threadId);

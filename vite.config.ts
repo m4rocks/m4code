@@ -157,6 +157,8 @@ export default defineConfig({
   build: {
     outDir: "dist",
   },
+  // The highlighter's worker loads each grammar when it is first needed, which only a module worker can.
+  worker: { format: "es" },
   test: {
     environment: "happy-dom",
     include: ["src/**/*.test.ts", "src/**/*.test.tsx", "src-tauri/src/harness/claude/sdk/**/*.test.ts"],

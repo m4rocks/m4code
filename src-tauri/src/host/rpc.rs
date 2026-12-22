@@ -29,6 +29,8 @@ pub struct Client {
     pub connection: String,
     pub identity: Identity,
     pub subscriptions: HashSet<String>,
+    /// It said at `host.hello` that it can join the end of an entry to what it has (`Event::Append`).
+    pub appends: bool,
 }
 
 fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
@@ -197,6 +199,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 let client_id = params.get("clientId").and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= 64);
                 host.db.set_device_client(device_id, kind, client_id);
             }
+            client.appends = params["appends"] == true;
             let welcome = Welcome {
                 host: host.descriptor(),
                 home: directories::BaseDirs::new().map(|d| d.home_dir().to_string_lossy().into_owned()).unwrap_or_default(),
@@ -258,6 +261,13 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             let P { id } = parse(params)?;
             client.subscriptions.remove(&id);
             host.set_thread_viewing(&client.connection, &id, false);
+            ok()
+        }
+        "threads.warm" => {
+            #[derive(Deserialize)]
+            struct P { id: String }
+            let P { id } = parse(params)?;
+            host.warm(&host.db.thread(&id).ok_or_else(|| not_found("thread"))?);
             ok()
         }
         "threads.create" => {
@@ -1145,7 +1155,7 @@ mod tests {
     }
 
     fn client(scopes: &[&str]) -> Client {
-        Client { connection: String::new(), identity: Identity { device: None, scopes: scopes.iter().map(|s| s.to_string()).collect() }, subscriptions: Default::default() }
+        Client { connection: String::new(), identity: Identity { device: None, scopes: scopes.iter().map(|s| s.to_string()).collect() }, subscriptions: Default::default(), appends: false }
     }
 
     #[tokio::test]

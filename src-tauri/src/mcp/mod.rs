@@ -502,17 +502,8 @@ pub fn session_instructions_for(off: &[&str], workspace: Option<&Value>, can_spa
     text
 }
 
-/// Where the model's tab titles went before the user alone named sessions; kept so `app/lifecycle.rs` prunes old files.
-fn titles_dir() -> PathBuf {
-    crate::datadir::data_dir().join("titles")
-}
-
 pub fn attach_dir(data: &Path) -> PathBuf {
     data.join("attach")
-}
-
-fn config_dir() -> PathBuf {
-    crate::datadir::data_dir().join("mcp")
 }
 
 /// Entry point of `m4code --mcp-title`: newline-delimited JSON-RPC over stdio.
@@ -1103,7 +1094,7 @@ pub(crate) fn is_repo_name(s: &str) -> bool {
 }
 
 /// One JSON line for m4code to pick up. Each call gets its own file, written whole and renamed into place, so
-/// `read_attached` never reads a file that is still being written.
+/// `read_attached_in` never reads a file that is still being written.
 fn write_line(dir: &Path, record: &str, line: &Value) -> std::io::Result<()> {
     let name = format!("{}.{}.jsonl", crate::datadir::safe_file_stem(record), crate::store::new_id());
     crate::datadir::write_atomic(&dir.join(name), &format!("{line}\n"))
@@ -1134,11 +1125,6 @@ pub enum Attachment {
     Unlink(String),
 }
 
-/// `(record id stem, item)` for everything attached since the last call.
-pub fn read_attached() -> Vec<(String, Attachment)> {
-    read_attached_in(&attach_dir(&crate::datadir::data_dir()))
-}
-
 /// Files are complete when listed (see `write_line`), so each one is read and then removed. A line written after
 /// the listing is left for the next call.
 pub fn read_attached_in(dir: &Path) -> Vec<(String, Attachment)> {
@@ -1167,12 +1153,6 @@ fn parse_attachment(line: &str) -> Option<Attachment> {
         return Some(Attachment::Unlink(id.to_string()));
     }
     None
-}
-
-/// Directories `app/lifecycle.rs` prunes: `[per-session MCP configs, titles, names, attached items]` (titles also live in the store).
-pub fn cleanup_dirs() -> [PathBuf; 4] {
-    let data = crate::datadir::data_dir();
-    [config_dir(), titles_dir(), data.join("names"), attach_dir(&data)]
 }
 
 #[cfg(test)]

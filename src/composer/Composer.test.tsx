@@ -23,6 +23,7 @@ const createThread = vi.fn();
 const uploadAttachment = vi.fn();
 const setThreadHarness = vi.fn();
 const interruptThread = vi.fn();
+const warmThread = vi.fn();
 const callForSession = vi.fn((..._args: unknown[]) => Promise.resolve(null as unknown));
 let checkpointValue: number | null = null;
 
@@ -41,6 +42,7 @@ vi.mock("@/runtime/api", () => ({
     setThreadPermission: () => Promise.resolve(null),
     setThreadHarness: (...args: unknown[]) => setThreadHarness(...args),
     interruptThread: (...args: unknown[]) => interruptThread(...args),
+    warmThread: (...args: unknown[]) => warmThread(...args),
     branches: () => Promise.resolve({ current: "main", local: ["main"] }),
   },
   callForSession: (...args: unknown[]) => callForSession(...args),
@@ -157,6 +159,7 @@ beforeEach(() => {
   uploadAttachment.mockReset();
   setThreadHarness.mockReset().mockResolvedValue(null);
   interruptThread.mockReset().mockResolvedValue(null);
+  warmThread.mockReset().mockResolvedValue(null);
   checkpointValue = null;
   useComposerDraft.setState({ pending: {}, handoff: {} });
   useNewSessionTarget.setState({ hostId: null, projectId: null, picked: {} });
@@ -459,6 +462,45 @@ describe("Composer", () => {
     const option = await screen.findByRole("option", { name: /main\.ts/ });
     expect(option).toBeTruthy();
     expect(searchFiles).toHaveBeenCalledWith("/work/one", "src", 20);
+  });
+
+  describe("starting a closed session's agent while its message is written", () => {
+    const connect = (hostStatus: "open" | "reconnecting", status: ThreadSummary["status"]) => {
+      seed({ status });
+      useAppStore.getState().upsertEnvironment({ id: "h", status: hostStatus });
+      useAppStore.setState({ threads: { t1: summary({ status }) }, threadHosts: { t1: "h" } });
+      renderComposer();
+      return screen.getByLabelText("Message the agent");
+    };
+    afterEach(() => useAppStore.setState({ environments: {}, threadHosts: {}, primaryHostId: null }));
+
+    it("asks once, on the first thing typed", () => {
+      const box = connect("open", "stopped");
+      expect(warmThread).not.toHaveBeenCalled();
+      type(box, "h");
+      type(box, "he");
+      expect(warmThread.mock.calls).toEqual([["t1"]]);
+    });
+
+    it.each([["open", "idle"], ["reconnecting", "stopped"]] as const)("leaves it alone with the host %s and the session %s", (host, status) => {
+      type(connect(host, status), `to ${host} ${status}`);
+      expect(warmThread).not.toHaveBeenCalled();
+    });
+  });
+
+  it("keeps the matches it has, narrowed to what is typed, while the next search is out", async () => {
+    seed();
+    searchFiles.mockResolvedValueOnce(["src/main.ts", "src/other.ts"]).mockReturnValue(new Promise(() => {}));
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "@src/");
+    await screen.findByRole("option", { name: /other\.ts/ });
+    type(box, "@src/m");
+    expect(screen.getByRole("option", { name: /main\.ts/ })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /other\.ts/ })).toBeNull();
+    // Another folder's files are not this one's matches.
+    act(() => useAppStore.setState((state) => ({ threads: { t1: { ...state.threads.t1!, cwd: "/work/two" } } })));
+    expect(screen.queryByRole("option", { name: /main\.ts/ })).toBeNull();
   });
 
   it("sends a picked file at its line range as a path the agent reads", async () => {

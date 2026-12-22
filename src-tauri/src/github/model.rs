@@ -458,18 +458,6 @@ pub fn parse_detail(data: &Value) -> Option<Detail> {
     })
 }
 
-pub fn parse_options_labels(data: &Value) -> Vec<Label> {
-    parse_labels(&data["repository"]["labels"])
-}
-
-pub fn parse_options_users(data: &Value) -> Vec<User> {
-    parse_users(&data["repository"]["assignableUsers"])
-}
-
-pub fn parse_options_milestones(data: &Value) -> Vec<(String, String)> {
-    nodes(&data["repository"]["milestones"]).map(|m| (text(&m["id"]), text(&m["title"]))).collect()
-}
-
 /// One changed file of a pull request, with its patch split into display lines.
 #[derive(Clone, Debug)]
 pub struct FileDiff {
