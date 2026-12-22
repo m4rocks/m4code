@@ -25,13 +25,6 @@ export const PERMISSION_CHOICES: PermissionChoice[] = [
   { value: "full-access", label: "Full Access", detail: "Approve commands and edits without asking" },
 ];
 
-export function permissionChoice(permission: Permission | null): PermissionChoice {
-  return (
-    PERMISSION_CHOICES.find((choice) => choice.value === permission) ??
-    PERMISSION_CHOICES[1]
-  );
-}
-
 const EFFORT_LABELS: Record<Effort, string> = {
   low: "Low",
   medium: "Medium",

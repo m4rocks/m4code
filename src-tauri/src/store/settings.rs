@@ -380,11 +380,6 @@ impl Settings {
         }
     }
 
-    /// All selectable models across every enabled harness, aggregated into one flat list.
-    pub fn aggregated_models(&self) -> Vec<crate::harness::CatalogModel> {
-        self.aggregated_models_for(&self.enabled_harnesses_list())
-    }
-
     /// All selectable models across `enabled`, aggregated into one flat list. Harnesses that have not reported a live
     /// catalog yet contribute no models.
     pub fn aggregated_models_for(&self, enabled: &[crate::harness::Harness]) -> Vec<crate::harness::CatalogModel> {

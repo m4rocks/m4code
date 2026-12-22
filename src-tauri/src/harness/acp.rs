@@ -397,10 +397,6 @@ impl ElicitationKind {
         }
     }
 
-    /// The field takes what the user types rather than one of its options.
-    pub fn is_typed(self) -> bool {
-        matches!(self, Self::Text | Self::Number { .. })
-    }
 }
 
 /// Given a form field's name and schema, the field it holds a typed answer to and the value that field then takes
@@ -544,10 +540,6 @@ pub fn permission_outcome(option: Option<&str>) -> Value {
         Some(id) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
         None => json!({ "outcome": { "outcome": "cancelled" } }),
     }
-}
-
-pub fn is_tool_permission(params: &Value) -> bool {
-    matches!(params["toolCall"]["kind"].as_str(), Some("read" | "edit" | "delete" | "move" | "search" | "execute" | "think" | "fetch" | "switch_mode"))
 }
 
 pub fn reopen_method(capabilities: &Value, preferred: super::Reopen) -> Result<super::Reopen, &'static str> {

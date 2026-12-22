@@ -44,18 +44,6 @@ function rowText(row: TimelineRow): string {
   }
 }
 
-/** The rows whose text holds every word of the query, in the order they appear. Empty query: no matches. */
-export function matchesFor(rows: TimelineRow[], query: string): number[] {
-  const words = query.toLowerCase().split(/\s+/).filter((word) => word.length > 0);
-  if (words.length === 0) return [];
-  const found: number[] = [];
-  rows.forEach((row, index) => {
-    const text = rowText(row).toLowerCase();
-    if (words.every((word) => text.includes(word))) found.push(index);
-  });
-  return found;
-}
-
 /** Indices into a folded timeline (rows and activity blocks) whose text holds every word of `query`. */
 export function matchesForFolded(
   items: ReadonlyArray<FoldedItem | { kind: "starting"; key: string }>,

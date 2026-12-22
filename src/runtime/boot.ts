@@ -76,10 +76,6 @@ const hostEvents = createEventBatcher((hostId, event) => {
   if (runtimePlatform !== null) receiveForHost(runtimePlatform, hostId, event);
 });
 
-/** Apply the host events still waiting for their frame. */
-export function flushHostEvents(): void {
-  hostEvents.flush();
-}
 let starting: Promise<Runtime> | null = null;
 let runtimePlatform: Platform | null = null;
 

@@ -581,12 +581,6 @@ impl Host {
         self.apply_setting_updates(&[(path, &value)], false)
     }
 
-    /// Set several dot-paths from peer sync in one atomic write, publishing a single `Event::Settings`.
-    pub fn apply_synced_settings(&self, updates: &[(String, Value)]) -> Result<(), String> {
-        let refs: Vec<(&str, &Value)> = updates.iter().map(|(p, v)| (p.as_str(), v)).collect();
-        self.apply_setting_updates(&refs, false)
-    }
-
     /// Set one dot-path in the settings, record its sync timestamp if shared, and publish the result. A path under
     /// `client.` is stored as given; anything else must still decode as `Settings`.
     pub fn set_setting(&self, path: &str, value: Value) -> Result<(), String> {
@@ -663,13 +657,6 @@ impl Host {
     }
 
     // ---- threads ------------------------------------------------------------------------------------------------
-
-    /// Persist a thread row and tell every client.
-    pub fn save_thread(&self, thread: ThreadSummary) {
-        self.db.update_thread(&thread);
-        let thread = self.decorate_summary(thread);
-        self.publish(Event::Thread { seq: self.next_seq(), thread });
-    }
 
     /// Merge live in-memory fields (like the active running step) into a `ThreadSummary` read from SQLite.
     pub fn decorate_summary(&self, mut thread: ThreadSummary) -> ThreadSummary {

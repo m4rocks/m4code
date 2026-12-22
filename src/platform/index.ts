@@ -73,8 +73,3 @@ export function getPlatform(): Promise<Platform> {
     : import("./web").then((module) => module.platform);
   return cached;
 }
-
-/** Forgets the resolved platform, for tests. */
-export function resetPlatform(): void {
-  cached = null;
-}

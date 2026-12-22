@@ -18,7 +18,6 @@ pub struct SessionTools {
     pub ready: Ready,
     cwd: PathBuf,
     project: Option<PathBuf>,
-    data: PathBuf,
 }
 
 impl SessionTools {
@@ -34,7 +33,7 @@ impl SessionTools {
             (TARGETS_ENV, targets.join(",")),
             (READY_ENV, token.to_string()),
         ];
-        Ok(Self { executable, env, ready, cwd: cwd.to_path_buf(), project: project.map(Path::to_path_buf), data })
+        Ok(Self { executable, env, ready, cwd: cwd.to_path_buf(), project: project.map(Path::to_path_buf) })
     }
 
     pub fn set_profile(&mut self, profile: McpProfile) {
@@ -44,22 +43,9 @@ impl SessionTools {
         }
     }
 
-    pub fn set_workspace(&mut self, cwd: &Path) {
-        self.cwd = cwd.to_path_buf();
-        self.env.retain(|(key, _)| *key != WORKSPACE_ENV);
-    }
-
     pub fn load_workspace(&mut self) {
         self.env.retain(|(key, _)| *key != WORKSPACE_ENV);
         self.env.push((WORKSPACE_ENV, workspace(&self.cwd, self.project.as_deref()).to_string()));
-    }
-
-    pub fn renew(&mut self) {
-        let token = uuid::Uuid::new_v4();
-        self.ready = Ready(ready_path(&self.data, token));
-        if let Some((_, value)) = self.env.iter_mut().find(|(key, _)| *key == READY_ENV) {
-            *value = token.to_string();
-        }
     }
 
     /// The instructions the server will give at `initialize`, read from the same environment it is started with.
@@ -75,16 +61,6 @@ impl SessionTools {
         crate::harness::stdio_server("m4code", &self.executable, &[FLAG], &self.env)
     }
 
-    pub fn can_signal_ready(&self) -> bool {
-        #[cfg(test)]
-        {
-            !is_cargo_test_binary(&self.executable)
-        }
-        #[cfg(not(test))]
-        {
-            true
-        }
-    }
 }
 
 fn mcp_executable() -> std::io::Result<PathBuf> {

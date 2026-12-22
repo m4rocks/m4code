@@ -2544,7 +2544,6 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 name = "m4code"
 version = "1.0.0-alpha.35"
 dependencies = [
- "anyhow",
  "axum",
  "base64 0.22.1",
  "block2",
@@ -2576,7 +2575,6 @@ dependencies = [
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
  "tempfile",
- "thiserror 2.0.21",
  "time",
  "tokio",
  "tower-http",

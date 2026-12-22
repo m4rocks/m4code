@@ -33,10 +33,6 @@ export function toolKey(id: string): string {
   return `tool:${id}`;
 }
 
-export function runKey(start: number): string {
-  return `run:${start}`;
-}
-
 function without(keys: string[], key: string): string[] {
   return keys.filter((candidate) => candidate !== key);
 }

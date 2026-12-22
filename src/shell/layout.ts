@@ -109,14 +109,6 @@ export const COLUMN_WIDTHS: Record<SideColumn, { initial: number; min: number; m
 /** The narrowest the conversation may get before a pane beside it opens over it instead. */
 export const CHAT_MIN_WIDTH = 440;
 
-/**
- * Whether a pane `side` pixels wide fits beside the conversation in a window `window` wide, with the session list
- * taking `left` (0 when hidden). When it does not, the pane opens over the conversation instead.
- */
-export function fitsBeside(window: number, left: number, side: number): boolean {
-  return window - left - side >= CHAT_MIN_WIDTH;
-}
-
 /** A column's remembered width, held to its limits. */
 export function loadWidth(column: SideColumn): number {
   const { initial, min, max } = COLUMN_WIDTHS[column];

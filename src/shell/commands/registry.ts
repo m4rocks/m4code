@@ -52,10 +52,6 @@ export function subscribeCommands(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-export function findCommand(id: string): Command | undefined {
-  return registry.get(id);
-}
-
 export function runCommand(id: string): void {
   const command = registry.get(id);
   if (!command) return;
@@ -64,9 +60,4 @@ export function runCommand(id: string): void {
   } catch (error) {
     console.error(`command ${id} failed`, error);
   }
-}
-
-export function runShortcut(shortcut: string): void {
-  const command = snapshot.find((candidate) => candidate.shortcut === shortcut);
-  if (command) runCommand(command.id);
 }

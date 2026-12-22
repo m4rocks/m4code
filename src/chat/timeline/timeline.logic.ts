@@ -339,10 +339,6 @@ export function buildTimeline(
   return rows;
 }
 
-export function userPromptText(entries: Entry[], index: number): string | null {
-  return userPrompt(entries, index)?.text ?? null;
-}
-
 /** `userPromptText` with the entry it is in. */
 export function userPrompt(entries: Entry[], index: number): { text: string; index: number } | null {
   for (let at = Math.min(index, entries.length - 1); at >= 0; at -= 1) {
@@ -364,17 +360,6 @@ export function checkpointForEntry(
   entryIndex: number,
 ): Checkpoint | null {
   return checkpoints.find((checkpoint) => checkpoint.entryIndex === entryIndex) ?? null;
-}
-
-/** Terminal output of a call, whichever of the three fields the harness filled in. */
-export function toolOutput(call: ToolCall): string | null {
-  const details = call.details;
-  if (!details) return null;
-  const parts = [details.stdout, details.stderr].filter(
-    (text): text is string => typeof text === "string" && text.length > 0,
-  );
-  if (parts.length > 0) return parts.join("\n");
-  return details.output && details.output.length > 0 ? details.output : null;
 }
 
 /** A thought's first line, cleaned of markdown, for the one-line preview a collapsed row shows. */

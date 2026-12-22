@@ -20,13 +20,6 @@ import {
   ContextMenuSubContent,
   ContextMenuSubTrigger,
 } from "@/ui/context-menu";
-import {
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-} from "@/ui/dropdown-menu";
 
 import type { SessionMenuEntry, SessionMenuIcon } from "./sessionMenu.logic";
 
@@ -65,14 +58,6 @@ export const contextMenuPrimitives: MenuPrimitives = {
   Sub: ContextMenuSub,
   SubTrigger: ContextMenuSubTrigger,
   SubContent: ContextMenuSubContent,
-};
-
-export const dropdownMenuPrimitives: MenuPrimitives = {
-  Item: DropdownMenuItem as MenuPrimitives["Item"],
-  Separator: DropdownMenuSeparator as MenuPrimitives["Separator"],
-  Sub: DropdownMenuSub as MenuPrimitives["Sub"],
-  SubTrigger: DropdownMenuSubTrigger as MenuPrimitives["SubTrigger"],
-  SubContent: DropdownMenuSubContent as MenuPrimitives["SubContent"],
 };
 
 const ICONS: Record<SessionMenuIcon, ComponentType<{ className?: string }>> = {

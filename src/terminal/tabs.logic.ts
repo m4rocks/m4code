@@ -113,11 +113,6 @@ export function nextActiveKey(remaining: TerminalTab[], closedIndex: number): st
   return remaining[index]?.key ?? null;
 }
 
-/** The tab a host terminal id belongs to, for routing output events. */
-export function tabForHost(tabs: TerminalTab[], hostId: string): TerminalTab | undefined {
-  return tabs.find((tab) => tab.hostId === hostId);
-}
-
 function readOpen(): Record<string, true> {
   try {
     const stored: unknown = JSON.parse(localStorage.getItem(OPEN_KEY) ?? "[]");

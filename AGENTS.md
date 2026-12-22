@@ -35,7 +35,7 @@ alone, for a browser or a paired device. The repository is `m4rocks/m4code`, and
 
 - `runtime/`: the connection, the zustand store, selection, the typed `api`, pending sends, and saved hosts.
 - `shell/`: the window frame: `Shell.tsx`, the top bar, the pane layout and `RightOverlay`. The right column and the
-  editor dock beside the chat while `fitsBeside` in `layout.ts` allows it; otherwise they open over the chat as a
+  editor dock beside the chat while the window has room for both (`Shell.tsx`); otherwise they open over the chat as a
   `RightOverlay`.
   - `shell/commands/`: the command registry (`registry.ts`), the palette and the keybindings.
 - One folder per feature. A feature's top-level component sits at its root, and a feature with many files groups them

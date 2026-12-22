@@ -230,11 +230,6 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> String {
     format!("{}…", text[..end].trim_end())
 }
 
-/// The store's thread meta is where a session's own flags live; `seedHistory` is a fork's, and this is the fresh one's.
-pub fn mark_fresh(host: &Arc<Host>, id: &str, source: &str) {
-    host.db.set_thread_meta(id, &json!({ "continuedFrom": source }));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
