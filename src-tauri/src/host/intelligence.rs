@@ -231,14 +231,13 @@ fn effort_for(level: Level, levels: &[Effort], default: Option<Effort>) -> Optio
     }
 }
 
-/// Whether the session's cache is most likely gone: lost for a known reason, or idle past its lifetime.
+/// Whether the session has most likely sat idle past its cache's lifetime. `cacheBust` does not count: a compaction or
+/// a rewind changes what the next turn can reuse, but nothing has expired.
 fn cold(host: &Host, thread: &ThreadSummary) -> bool {
-    let meta = host.db.thread_meta(&thread.id);
-    if !meta["cacheBust"].is_null() { return true; }
     match host.live_state(&thread.id).cache_expired {
         Some(expired) => expired,
         // No running session to ask (closed, or the host restarted): go by the last turn and the known lifetime.
-        None => meta["lastTurnEnd"].as_i64()
+        None => host.db.thread_meta(&thread.id)["lastTurnEnd"].as_i64()
             .zip(crate::harness::compaction::cache_minutes(thread.harness, &Value::Null).or_else(|| measured_minutes(host, thread)))
             .is_some_and(|(last, minutes)| now_ms() - last > minutes * 60_000),
     }
@@ -517,13 +516,43 @@ mod tests {
         assert_eq!((n["kind"].as_str(), n["harness"].as_str(), n["model"].as_str()), (Some("limit"), Some("codex"), Some("gpt-pro")));
         reading(&host, "claude", 68.0, 2 * HOUR);
         assert!(nudge(&host, Some(&t.id), None).is_none());
-        bust(&host, &t.id, "compaction");
-        assert_eq!(nudge(&host, Some(&t.id), None).unwrap()["kind"], "cache");
         // A new session hears about a window that resets soon with most of it unused.
         reading(&host, "codex", 30.0, 30 * 60_000);
         assert_eq!(nudge(&host, None, Some("claude")).unwrap()["kind"], "unused");
         host.db.set_setting("environment", "client", &json!({"intelligence": {"suggestions": false}}));
         assert!(nudge(&host, Some(&t.id), None).is_none());
+    }
+
+    #[test]
+    fn a_rewritten_conversation_is_not_an_expired_cache() {
+        let (_dir, host) = host(json!({}),
+            vec![info("claude", &[("opus", &[])]), info("codex", &[("gpt", &[])])]);
+        let kind = |t: &ThreadSummary| nudge(&host, Some(&t.id), None).map(|n| n["kind"].as_str().unwrap().to_owned());
+
+        // Codex keeps its cache for 30 minutes, so a closed session is judged by the time since its last turn.
+        reading(&host, "claude", 40.0, HOUR);
+        reading(&host, "codex", 68.0, HOUR);
+        let closed = thread(&host, Harness::Codex, "gpt", None);
+        record(&host, &closed.id, 0, now_ms(), None, "compact");
+        assert_eq!(host.db.thread_meta(&closed.id)["cacheBust"], "compaction");
+        assert_eq!(kind(&closed), None, "a compaction just now");
+        for why in ["model", "handoff", "rewind"] {
+            bust(&host, &closed.id, why);
+            assert_eq!(kind(&closed), None, "{why}");
+        }
+        host.db.update_thread_meta(&closed.id, |meta| meta["lastTurnEnd"] = json!(now_ms() - 31 * 60_000));
+        assert_eq!(kind(&closed).as_deref(), Some("cache"), "idle past its lifetime");
+
+        // A running session's own deadline decides.
+        reading(&host, "claude", 79.0, HOUR);
+        reading(&host, "codex", 23.0, HOUR);
+        let live = thread(&host, Harness::Claude, "opus", None);
+        record(&host, &live.id, 0, now_ms(), None, "compact");
+        assert_eq!(kind(&live), None, "a compaction just now");
+        let mut state = host.live_state(&live.id);
+        state.cache_expired = Some(true);
+        host.set_live_state(&live.id, state);
+        assert_eq!(kind(&live).as_deref(), Some("cache"), "its deadline passed");
     }
 
     #[test]
