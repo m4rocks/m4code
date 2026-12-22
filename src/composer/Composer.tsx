@@ -749,6 +749,8 @@ export function Composer({
               placeholder="Ask anything…"
               enterKeyHint={narrow ? "enter" : "send"}
               initial={initial}
+              // A waiting request answers to the digits, which a focused box would take as text.
+              autoFocus={summary?.status !== "needsYou"}
               onChange={(isEmpty, attachments) => {
                 setEmpty(isEmpty);
                 setAttachmentCount(attachments);

@@ -114,7 +114,7 @@ export function NotificationsSection() {
         </SettingsSection>
       ) : null}
       <SettingsSection
-        title="Notices"
+        title="What to hear about"
         action={
           showLocalPush && multiDevice ? (
             <ScopeBadge

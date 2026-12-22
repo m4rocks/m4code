@@ -37,18 +37,18 @@ export function ComposerNotice({
   action?: ReactNode;
   onDismiss?: () => void;
   dismissLabel?: string;
-  /** The whole line, for when it does not fit. */
+  /** More than the line says, on hover. */
   title?: string;
 }) {
   return (
     <div
       role="status"
-      className="flex items-center gap-2 rounded-t-[14px] bg-card-header/70 px-3.5 py-1.5 text-[12.5px] text-muted-foreground"
+      className="flex items-center gap-2 rounded-t-[14px] bg-card-header/70 px-3.5 py-2 text-[12.5px] text-muted-foreground"
     >
       <span aria-hidden className={cn("flex shrink-0 items-center [&_svg]:size-3.5", TONE_ICON[tone])}>
         {icon}
       </span>
-      <span className="min-w-0 flex-1 break-words sm:truncate" title={title}>
+      <span className="min-w-0 flex-1 text-pretty break-words" title={title}>
         {children}
       </span>
       {action}

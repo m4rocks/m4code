@@ -3,7 +3,7 @@
  * semantic set plus the roles m4code adds (panels, diffs, GitHub states, harnesses, the terminal palette).
  * Components stay stock and read these tokens; nothing outside this file invents a color.
  *
- * The dark palette is the old app's (`src/panels/theme.rs`, `DARK`), value for value. The shell is one flat
+ * The dark palette began as the old app's, with its surfaces since set further apart. The shell is one flat
  * surface — top bar, conversation and sidebar share the window colour — and only the right sidebar stacks cards
  * on it. The type is Geist. `data-theme` picks one; `system` follows `prefers-color-scheme`.
  */
@@ -218,42 +218,42 @@
   color-scheme: dark;
 
   /* Surfaces: flat tonal steps separate regions by color rather than borders or shadows. */
-  --window: #121212;
-  --background: #121212;
-  --sidebar: #171717;
-  --inset: #101010;
-  --card: #1a1a1a;
-  --card-header: #202020;
-  --popover: #1e1e1e;
+  --window: #101011;
+  --background: #101011;
+  --sidebar: #161617;
+  --inset: #0c0c0d;
+  --card: #1b1b1d;
+  --card-header: #232326;
+  --popover: #212124;
   --backdrop: #000000b0;
 
   /* Text. Every tier, subtle included, clears WCAG AA (4.5:1) on every surface; only disabled controls fade below
      it, through opacity. */
   --foreground: #f0f0f0;
-  --muted-foreground: #b0b0b0;
-  --subtle-foreground: #8a8a8a;
+  --muted-foreground: #b8b8bd;
+  --subtle-foreground: #96969c;
 
   /* Controls. */
   --primary: #ffffff;
   --primary-foreground: #121212;
   --primary-hover: #dcdcdc;
-  --secondary: #222222;
+  --secondary: #2a2a2e;
   --secondary-foreground: #f0f0f0;
-  --secondary-hover: #2a2a2a;
-  --muted: #222224;
-  --accent: #242424;
+  --secondary-hover: #34343a;
+  --muted: #26262a;
+  --accent: #2a2a2e;
   --accent-foreground: #f0f0f0;
-  --row-hover: #222222;
-  --row-active: #282828;
+  --row-hover: #1f1f21;
+  --row-active: #2a2a2e;
   --current: #2a211d;
-  --input: #2c2c2c;
+  --input: #303034;
   --knob: #9e9e9e;
   --track: #252834;
   --track-mark: #323644;
 
   /* Lines. */
-  --border: #242424;
-  --panel-border: #282828;
+  --border: #2a2a2d;
+  --panel-border: #2e2e32;
   --ring: #444444;
   /* Translucent on purpose: WebKit (the Linux and macOS window) blends an opaque selection colour with white, which
      turned this one near-black and invisible on the dark surfaces. */

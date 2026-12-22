@@ -204,7 +204,7 @@ function ModelRow({
       value={value}
       keywords={[model.name, model.id, model.harnessName]}
       onSelect={onSelect}
-      className="group/item"
+      className="group/item py-1"
     >
       {showHarnessLogo ? (
         <HarnessLogo harness={model.harness} className={MARK_CLASS} />
@@ -230,7 +230,7 @@ function ModelRow({
           "-mr-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm transition-opacity hover:bg-muted focus-visible:opacity-100 focus-visible:outline-none",
           favorite
             ? "opacity-100"
-            : "opacity-0 group-hover/item:opacity-60 group-data-[selected=true]/item:opacity-60 hover:!opacity-100 max-md:opacity-50",
+            : "opacity-25 group-hover/item:opacity-60 group-data-[selected=true]/item:opacity-60 hover:!opacity-100 max-md:opacity-50",
         )}
       >
         <Star
@@ -419,7 +419,12 @@ export function ModelPicker({
               </>
             ) : null}
             {byHarness(picker.models).map((group) => (
-              <CommandGroup key={group[0].harness} heading={group[0].harnessName}>
+              <CommandGroup key={group[0].harness} heading={
+                <span className="flex items-center gap-1.5">
+                  <HarnessLogo harness={group[0].harness} className="size-3.5 shrink-0" />
+                  {group[0].harnessName}
+                </span>
+              }>
                 {group.map((model) => {
                   const key = encodeModel(model.harness, model.id);
                   return (

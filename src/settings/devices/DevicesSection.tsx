@@ -535,7 +535,7 @@ export function DevicesSection() {
   ) : null;
 
   return (
-    <div className="mx-3.5 mt-1 flex min-h-0 flex-1 flex-col gap-2.5">
+    <div className="mx-4 mt-1 flex min-h-0 md:mx-6 flex-1 flex-col gap-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted-foreground">
           <Badge variant="secondary" className="h-5 gap-1 px-2 text-[12px] font-normal">
@@ -674,7 +674,7 @@ export function DevicesSection() {
         details={details}
       />
 
-      <p className="px-0.5 text-[12.5px] text-subtle-foreground">
+      <p className="text-[12.5px] text-subtle-foreground">
         Click a device on the map to see its details, pair, connect or revoke access.
       </p>
     </div>

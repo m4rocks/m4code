@@ -35,6 +35,7 @@ export function GeneralSection({
 
   const theme = themeSetting(sharedSettings);
   const usageDisplay = settingChoice(sharedSettings, "usage_display", ["used", "left"] as const, "used");
+  const creditAgents = !settingFlag(sharedSettings, "disable_agent_attribution", false);
   const wakeLock = settingFlag(hostSettings, "wake_lock", true);
   const closeToTray = settingFlag(hostSettings, "close_to_tray", true);
   const tailscaleServe = settingFlag(hostSettings, "tailscale_serve", true);
@@ -104,6 +105,21 @@ export function GeneralSection({
                 { value: "left", label: "Left" },
               ]}
               onPick={(next) => writeSetting("usage_display", next)}
+            />
+          }
+        />
+      </SettingsSection>
+
+      <SettingsSection title="Commits and pull requests">
+        <SettingRow
+          label="Credit agents"
+          description="Keep agent co-authors and generated-by lines. Turned off, m4code removes them from what it commits and asks every agent to leave them out."
+          onReset={!creditAgents ? () => writeSetting("disable_agent_attribution", false) : undefined}
+          control={
+            <Switch
+              aria-label="Credit agents"
+              checked={creditAgents}
+              onCheckedChange={(next) => writeSetting("disable_agent_attribution", !next)}
             />
           }
         />

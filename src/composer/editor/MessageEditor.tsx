@@ -165,6 +165,7 @@ export function MessageEditor({
   placeholder,
   enterKeyHint = "send",
   initial,
+  autoFocus = true,
   onChange,
   onTrigger,
   onKeyDown,
@@ -177,6 +178,8 @@ export function MessageEditor({
   placeholder: string;
   enterKeyHint?: "send" | "enter";
   initial: JSONContent | undefined;
+  /** Take the caret when the box appears; a phone never does, or its keyboard would cover the page. */
+  autoFocus?: boolean;
   /** After every edit: whether the editor is empty, and whether any attachment nodes exist. */
   onChange: (empty: boolean, attachmentCount: number) => void;
   onTrigger: (trigger: EditorTrigger | null) => void;
@@ -200,7 +203,7 @@ export function MessageEditor({
       ...REFERENCE_NODES,
     ],
     content: initial,
-    autofocus: typeof window !== "undefined" && window.matchMedia(NARROW_QUERY).matches ? false : "end",
+    autofocus: typeof window !== "undefined" && (!autoFocus || window.matchMedia(NARROW_QUERY).matches) ? false : "end",
     editorProps: {
       attributes: {
         "aria-label": label,

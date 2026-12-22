@@ -277,23 +277,22 @@ function Actions() {
             onClick={() => useShellLayout.getState().toggleSplit({ kind: "github", cwd })}
           />
         </PanelRows>
-        <PanelRows>
+        {threadId !== null && <PanelRows>
           <ActionRow
             icon={Network}
             label="Architecture"
             active={split?.kind === "architecture"}
-            disabled={threadId === null || cwd === null}
+            disabled={cwd === null}
             onClick={() => useShellLayout.getState().toggleSplit({ kind: "architecture" })}
           />
-          <ActionRow icon={Search} label="Find in session" disabled={threadId === null} onClick={() => useFind.getState().openFind()} />
+          <ActionRow icon={Search} label="Find in session" onClick={() => useFind.getState().openFind()} />
           <ActionRow
             icon={CornerDownRight}
             label={continuing ? "Continuing in fresh session…" : "Continue in fresh session"}
             busy={continuing}
-            disabled={threadId === null}
-            onClick={() => threadId !== null && void continueFresh(threadId)}
+            onClick={() => void continueFresh(threadId)}
           />
-        </PanelRows>
+        </PanelRows>}
       </div>
     </Panel>
   );
@@ -592,10 +591,9 @@ function Status() {
   const autoCompact = settingFlag(settings, "auto_compact", true);
   const threshold = compactThresholdK(settings);
   const context = thread?.context ?? null;
-  const caption = !thread
-    ? "no session"
-    : context === null
-      ? "no reading yet"
+  if (!thread) return null;
+  const caption = context === null
+      ? "Measured after the first turn"
       : context.size > 0
         ? contextCaption(context.used, context.size)
         : `${formatTokens(context.used)} tokens`;
@@ -610,14 +608,14 @@ function Status() {
             <span className="shrink-0 text-[11px] text-subtle-foreground tabular-nums">compacts at {threshold}k</span>
           )}
         </div>
-        <MeterBar
-          fraction={thread ? contextFraction(context) : null}
+        {context === null ? <p className="text-[12px] text-muted-foreground">{caption}</p> : <MeterBar
+          fraction={contextFraction(context)}
           detail={caption}
-          tone={harnessMeterTone(thread?.harness, "bg-primary")}
+          tone={harnessMeterTone(thread.harness, "bg-primary")}
           mark={mark}
           title={mark === null ? caption : `${caption} · compacts at ${threshold}k`}
           className="w-full flex-none"
-        />
+        />}
         {advisor !== null && (
           <div className="flex items-center justify-between gap-2">
             <span className="text-[12px] font-medium text-subtle-foreground">Advisor</span>

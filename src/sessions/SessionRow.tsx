@@ -377,7 +377,7 @@ export const SessionRow = memo(function SessionRow({
         ) : (
           <span
             className={cn(
-              "min-w-0 flex-1 truncate text-[14px] leading-5",
+              "line-clamp-2 min-w-0 flex-1 text-[14px] leading-5 wrap-anywhere",
               showSelected || unread ? "font-medium text-foreground" : "text-foreground",
             )}
           >

@@ -33,13 +33,15 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/hover-card";
 import { wakeTimeLabel } from "./sessionList.logic";
 
 /**
- * The foot of the sessions sidebar, as the old app drew it: a 22px label column holding the refresh control and each
- * harness's mark, then two equal columns of meters for the five-hour and seven-day windows. A meter reads the
+ * The foot of the sessions sidebar, as the old app drew it: a label column holding the refresh control and each
+ * harness's name, then two equal columns of meters for the five-hour and seven-day windows. A meter reads the
  * share on the left and the reset countdown on the right over its bar; a reading older than a quarter of an hour is
  * dimmed, and a harness with no reading yet still gets its row, with two empty bars.
  *
  * Under a finger each row is one target whose details hold both of its windows.
  */
+
+const LABEL_COLUMN = "w-[60px] shrink-0";
 
 /** After this long a reading is shown dim: the reset time stays true, but the share may have moved. */
 const STALE_AFTER_MS = 15 * 60_000;
@@ -265,6 +267,23 @@ function Meter({
   );
 }
 
+/** The label column: a name short enough to sit beside two meters. */
+const SHORT_NAME: Record<Harness, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  opencode: "OpenCode",
+  antigravity: "Antigravity",
+  vibe: "Mistral",
+};
+
+function SourceName({ harness, poolName, title }: { harness: Harness; poolName: string | null; title?: string }) {
+  return (
+    <span className={cn(LABEL_COLUMN, "truncate text-left text-[12px] text-muted-foreground")} title={title}>
+      {poolName === null ? SHORT_NAME[harness] : marksFor(harness, poolName).map((mark) => mark === harness ? "Gemini" : mark === "codex" ? "GPT" : SHORT_NAME[mark]).join(", ")}
+    </span>
+  );
+}
+
 function SourceRow({
   harness,
   pool,
@@ -284,10 +303,8 @@ function SourceRow({
 
   if (!touch) {
     return (
-      <div className="flex items-center gap-3">
-        <span className="flex w-[22px] shrink-0 items-center justify-center gap-[3px]" title={title}>
-          <Marks harness={harness} poolName={pool.name} />
-        </span>
+      <div className="flex items-center gap-2.5">
+        <SourceName harness={harness} poolName={pool.name} title={title} />
         <Meter harness={harness} poolName={pool.name} windowLabel="5-hour" reading={five} left={left} now={now} />
         <Meter harness={harness} poolName={pool.name} windowLabel="7-day" reading={seven} left={left} now={now} />
       </div>
@@ -305,11 +322,9 @@ function SourceRow({
           type="button"
           data-touch="off"
           aria-label={ariaLabel}
-          className="-mx-1 flex h-8 items-center gap-3 rounded-md px-1 outline-none focus-visible:ring-1 focus-visible:ring-ring active:bg-row-hover"
+          className="-mx-1 flex h-8 items-center gap-2.5 rounded-md px-1 outline-none focus-visible:ring-1 focus-visible:ring-ring active:bg-row-hover"
         >
-          <span className="flex w-[22px] shrink-0 items-center justify-center gap-[3px]">
-            <Marks harness={harness} poolName={pool.name} />
-          </span>
+          <SourceName harness={harness} poolName={pool.name} />
           <ReadingBar harness={harness} reading={five} aria-hidden />
           <ReadingBar harness={harness} reading={seven} aria-hidden />
         </button>
@@ -353,7 +368,9 @@ export function UsageFooter() {
       bars: info.capabilities.includes("usage"),
       dashboard: DASHBOARDS[info.harness] ?? null,
     }))
-    .filter((row) => row.bars || row.dashboard !== null);
+    .filter((row) => row.bars || row.dashboard !== null)
+    // Meters stay together, with the links that stand in for one under them.
+    .sort((a, b) => Number(b.bars) - Number(a.bars));
 
   const poolsOf = (harness: Harness): UsagePool[] => {
     const pools = usagePools(windows.filter((window) => window.harness === harness));
@@ -396,13 +413,14 @@ export function UsageFooter() {
           ariaLabel="Usage device" compact className="w-full" />
       )}
       {rows.length === 0 ? <p className="text-xs text-muted-foreground">No usage available on this device.</p> :
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2.5">
+        <span className={LABEL_COLUMN}>
         <RefreshButton
           label="Refresh usage limits"
           onRefresh={refresh}
-          // Grown to a finger's width, it still takes only the 22px label column, so the column names sit over their bars.
-          className={cn("h-6 w-[22px] shrink-0 rounded-[5px] text-subtle-foreground [&_svg:not([class*='size-'])]:size-[13px]", touch && "-mx-[9px]")}
+          className={cn("-ml-1.5 size-6 shrink-0 rounded-[5px] text-subtle-foreground [&_svg:not([class*='size-'])]:size-[13px]")}
         />
+        </span>
         {columnLabels}
       </div>}
 
@@ -415,10 +433,8 @@ export function UsageFooter() {
               ))}
             </div>
           ) : (
-            <div className="flex items-center gap-3">
-              <span className="grid w-[22px] shrink-0 place-items-center" title={harnessLabel(row.harness)}>
-                <HarnessLogo harness={row.harness} className="size-3.5" />
-              </span>
+            <div className="flex items-center gap-2.5">
+              <SourceName harness={row.harness} poolName={null} />
               <button
                 type="button"
                 data-touch="off"

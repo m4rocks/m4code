@@ -36,12 +36,14 @@ interface BoxData extends Record<string, unknown> {
   files: number | null;
   /** It opens into sub-components. */
   opens: boolean;
+  /** The level runs left to right, so arrows meet the box at its sides. */
+  across: boolean;
 }
 
 type BoxNode = Node<BoxData, "component">;
 
 function Box({ data }: NodeProps<BoxNode>) {
-  const { node, files, opens } = data;
+  const { node, files, opens, across } = data;
   const loose = node.index === null;
   return (
     <div
@@ -60,15 +62,15 @@ function Box({ data }: NodeProps<BoxNode>) {
       className={cn(
         // No `backdrop-filter` on transformed ReactFlow nodes: iOS Safari drops child text compositing.
         "flex cursor-pointer flex-col justify-center rounded-xl border px-3 py-2 text-left shadow-sm transition-colors select-none hover:border-info",
-        node.ghost ? "border-dashed bg-transparent text-muted-foreground" : "bg-card text-foreground",
+        node.ghost ? "border-dashed bg-transparent text-muted-foreground" : "border-ring/70 bg-secondary text-foreground",
         loose && !node.ghost && "bg-muted/40 text-muted-foreground",
       )}
     >
-      <Handle type="target" position={Position.Top} className="!size-1.5 !border-0 !bg-transparent" />
-      <Handle type="source" position={Position.Bottom} className="!size-1.5 !border-0 !bg-transparent" />
+      <Handle type="target" position={across ? Position.Left : Position.Top} className="!size-1.5 !border-0 !bg-transparent" />
+      <Handle type="source" position={across ? Position.Right : Position.Bottom} className="!size-1.5 !border-0 !bg-transparent" />
       <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-[17px] font-semibold tracking-tight">{node.name}</span>
-        {files !== null && <span className="shrink-0 text-[14px] tabular-nums text-muted-foreground">{files}</span>}
+        <span className="min-w-0 flex-1 truncate text-[16px] font-semibold tracking-tight">{node.name}</span>
+        {files !== null && <span className="shrink-0 text-[12.5px] tabular-nums text-muted-foreground">{files} {files === 1 ? "file" : "files"}</span>}
         {opens && <span aria-hidden className="shrink-0 text-[13px] text-info">▸</span>}
       </div>
       <span className="line-clamp-3 text-[14px] leading-snug text-muted-foreground">
@@ -138,7 +140,7 @@ const EDGE_TYPES: EdgeTypes = { route: Route };
 export const linkKey = (link: { from: string; to: string }) => link.from + "\n" + link.to;
 
 /** A link this share of the level's heaviest, or more, is always drawn. */
-const MAIN_SHARE = 0.15;
+const MAIN_SHARE = 0.2;
 
 /**
  * The links worth drawing at rest: the heavy ones, and each component's heaviest, so none floats loose. A level's
@@ -155,13 +157,15 @@ export function mainLinks(level: Level): Set<string> {
   return main;
 }
 
+type Direction = "TB" | "LR";
+
 /**
- * Top to bottom, importers above what they import. Each level has a dozen boxes or so, which dagre lays out at once.
+ * Importers before what they import, down the frame or across it. Each level has a dozen boxes or so, which dagre lays out at once.
  * The layout depends on the level alone, so selecting an arrow or any other render reuses it.
  */
-function layout(level: Level, main: ReadonlySet<string>) {
+function arrange(level: Level, main: ReadonlySet<string>, rankdir: Direction) {
   const graph = new dagre.graphlib.Graph();
-  graph.setGraph({ rankdir: "TB", nodesep: 24, ranksep: 56, marginx: 8, marginy: 8 });
+  graph.setGraph({ rankdir, nodesep: 24, ranksep: 56, marginx: 8, marginy: 8 });
   graph.setDefaultEdgeLabel(() => ({}));
   for (const node of level.nodes) graph.setNode(node.key, { width: WIDTH, height: HEIGHT });
   // The label gets room of its own, so counts never sit on a box or on each other.
@@ -170,6 +174,7 @@ function layout(level: Level, main: ReadonlySet<string>) {
   dagre.layout(graph);
   const { width = 0, height = 0 } = graph.graph();
   return {
+    rankdir,
     size: { width, height },
     boxes: new Map(level.nodes.map((node) => {
       const at = graph.node(node.key);
@@ -182,6 +187,13 @@ function layout(level: Level, main: ReadonlySet<string>) {
   };
 }
 
+/** The direction that comes out nearer the frame's own squarish shape, and so is drawn larger. */
+function layout(level: Level, main: ReadonlySet<string>) {
+  const [down, across] = [arrange(level, main, "TB"), arrange(level, main, "LR")];
+  const longest = ({ size }: typeof down) => Math.max(size.width, size.height);
+  return longest(across) < longest(down) ? across : down;
+}
+
 export function ComponentGraph({ level, files, opens, selected, onOpen, onInspect }: {
   level: Level;
   files: (node: LevelNode) => number | null;
@@ -192,7 +204,7 @@ export function ComponentGraph({ level, files, opens, selected, onOpen, onInspec
   onInspect: (link: LevelLink | null) => void;
 }) {
   const main = useMemo(() => mainLinks(level), [level]);
-  const { boxes, routes, size } = useMemo(() => layout(level, main), [level, main]);
+  const { boxes, routes, size, rankdir } = useMemo(() => layout(level, main), [level, main]);
   // The view fits nodes only, and arrows swing out past the boxes: an empty node the size of the whole drawing keeps
   // them in the frame.
   const frame = useMemo((): Node => ({
@@ -203,13 +215,13 @@ export function ComponentGraph({ level, files, opens, selected, onOpen, onInspec
     id: node.key,
     type: "component",
     position: boxes.get(node.key) ?? { x: 0, y: 0 },
-    data: { node, files: files(node), opens: opens(node) },
+    data: { node, files: files(node), opens: opens(node), across: rankdir === "LR" },
     // Sized up front: fitted before React Flow has measured them, the outer boxes would fall outside the frame.
     width: WIDTH,
     height: HEIGHT,
     draggable: false,
     selectable: false,
-  })), [level, boxes, files, opens]);
+  })), [level, boxes, files, opens, rankdir]);
   // Pointing at a box leaves only its own arrows drawn strongly: a dense level is unreadable all at once.
   const [pointed, setPointed] = useState<string | null>(null);
   const edges = useMemo((): RouteEdge[] => {

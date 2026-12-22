@@ -67,7 +67,7 @@ function FencedCode({ language, code }: { language: string; code: string }) {
   const html = cached ?? (highlighted?.look === look && code.startsWith(highlighted.code) ? highlighted.html : null);
 
   return (
-    <div className="group/code my-4 flex flex-col overflow-hidden rounded-lg bg-card">
+    <div className="my-4 flex flex-col overflow-hidden rounded-lg bg-card">
       <div className="flex items-center justify-between gap-2 bg-card-header px-3.5 py-1.5">
         <span className="truncate font-mono text-[12px] text-muted-foreground">{language}</span>
         <button
@@ -79,7 +79,7 @@ function FencedCode({ language, code }: { language: string; code: string }) {
             setCopied(true);
             window.setTimeout(() => setCopied(false), 1500);
           }}
-          className="flex size-7 shrink-0 items-center justify-center rounded-md text-subtle-foreground opacity-0 transition-opacity group-hover/code:opacity-100 focus-visible:opacity-100 hover:text-foreground"
+          className="flex size-7 shrink-0 items-center justify-center rounded-md text-subtle-foreground transition-colors hover:text-foreground focus-visible:text-foreground"
         >
           {copied ? (
             <Check className="size-[13.5px]" aria-hidden />

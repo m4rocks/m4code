@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
 
-import { formatShortcut } from "./keybindings";
-import { useCommands } from "./useCommands";
-import { runCommand } from "./registry";
+import { HarnessLogo } from "@/components/HarnessLogo";
+import { useSelection } from "@/runtime/selection";
+import { useAppStore } from "@/runtime/store";
 import {
   CommandDialog,
   CommandEmpty,
@@ -13,21 +13,25 @@ import {
   CommandShortcut,
 } from "@/ui/command";
 
-/** Mod+Shift+P: everything the app registered, run by name. */
+import { formatShortcut } from "./keybindings";
+import { paletteSessions, sortedGroups } from "./palette.logic";
+import { runCommand } from "./registry";
+import { useCommands } from "./useCommands";
+
+/** Mod+Shift+P: the sessions to go to, those waiting on the user first, then everything the app registered. */
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const commands = useCommands();
+  const threads = useAppStore((state) => state.threads);
+  const projects = useAppStore((state) => state.projects);
+  const current = useSelection((state) => state.threadId);
   const [query, setQuery] = useState("");
 
-  const groups = useMemo(() => {
-    const byGroup = new Map<string, typeof commands>();
-    for (const command of commands) {
-      const key = command.group ?? "Commands";
-      const list = byGroup.get(key) ?? [];
-      list.push(command);
-      byGroup.set(key, list);
-    }
-    return [...byGroup.entries()];
-  }, [commands]);
+  const groups = useMemo(() => sortedGroups(commands), [commands]);
+  // Untyped, a handful to jump to; typed, every open session is a candidate.
+  const sessions = useMemo(
+    () => (open ? paletteSessions(Object.values(threads), current, query.trim() === "" ? 4 : null) : []),
+    [open, threads, current, query],
+  );
 
   return (
     <CommandDialog
@@ -37,11 +41,33 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
         if (!next) setQuery("");
       }}
       title="Commands"
-      description="Run a command"
+      description="Go to a session or run a command"
     >
-      <CommandInput placeholder="Type a command…" value={query} onValueChange={setQuery} />
+      <CommandInput placeholder="Go to a session or run a command…" value={query} onValueChange={setQuery} />
       <CommandList className="max-h-[min(420px,60dvh)]">
-        <CommandEmpty>No command matches.</CommandEmpty>
+        <CommandEmpty>Nothing matches.</CommandEmpty>
+        {sessions.length > 0 && (
+          <CommandGroup heading="Go to session">
+            {sessions.map((thread) => (
+              <CommandItem
+                key={thread.id}
+                value={`${thread.title} ${thread.id}`}
+                onSelect={() => {
+                  onOpenChange(false);
+                  useSelection.getState().select(thread.id);
+                }}
+              >
+                <HarnessLogo harness={thread.harness} className="size-3.5 shrink-0" />
+                <span className="truncate">{thread.title}</span>
+                <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                  {thread.status === "needsYou"
+                    ? <span className="text-info">Waiting for you</span>
+                    : projects.find((project) => project.id === thread.projectId)?.name}
+                </span>
+              </CommandItem>
+            ))}
+          </CommandGroup>
+        )}
         {groups.map(([group, list]) => (
           <CommandGroup key={group} heading={group}>
             {list.map((command) => (

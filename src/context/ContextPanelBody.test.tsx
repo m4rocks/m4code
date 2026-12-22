@@ -170,16 +170,15 @@ function draw() {
 }
 
 describe("ContextPanelBody", () => {
-  it("draws only the actions and status with nothing selected", () => {
+  it("draws only the actions that need no session with nothing selected", () => {
     draw();
     expect(screen.getByText("Actions")).toBeTruthy();
     expect(screen.getByText("Editor mode")).toBeTruthy();
     expect(screen.getByText("GitHub")).toBeTruthy();
     expect(screen.queryByText("Show shell")).toBeNull();
     expect(screen.queryByText("Subagents")).toBeNull();
-    // No session: the context card still stands, and says so.
-    expect(screen.getByText("Context")).toBeTruthy();
-    expect(screen.getByText("no session")).toBeTruthy();
+    expect(screen.queryByText("Context")).toBeNull();
+    expect(screen.queryByText("Find in session")).toBeNull();
   });
 
   it("shows the status for the selected session", () => {

@@ -47,7 +47,7 @@ function IconButton({
       title={label}
       disabled={disabled}
       onClick={onClick}
-      className={cn("no-drag size-7 text-muted-foreground hover:text-foreground", active && "text-foreground")}
+      className={cn("no-drag relative size-7 text-muted-foreground hover:text-foreground", active && "text-foreground")}
     >
       {children}
     </Button>
@@ -75,6 +75,8 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight, onCloseOverlay }: TopB
   const nativeWindow = mac ? null : (platform?.window ?? null);
   // The bar starts right of the session list, which keeps macOS's window buttons; with the list gone, the bar does.
   const sidebarShown = !narrow && leftOpen && !leftHiddenBySplit;
+  const waiting = useAppStore((state) => sidebarShown ? 0 : Object.values(state.threads).filter((other) =>
+    other.status === "needsYou" && other.closedAt === null && other.parentId === null && other.id !== activeThreadId).length);
   const barStart = mac && !sidebarShown ? 84 : 8;
 
   const title = thread?.title ?? "m4code";
@@ -100,8 +102,18 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight, onCloseOverlay }: TopB
           <ArrowLeft className="size-[17px]" />
         </IconButton>
       ) : (
-        <IconButton label="Toggle sessions" active={leftOpen && !leftHiddenBySplit} onClick={onOpenLeft}>
+        <IconButton
+          label={waiting === 0 ? "Toggle sessions" : `Toggle sessions, ${waiting} waiting for you`}
+          active={leftOpen && !leftHiddenBySplit}
+          onClick={onOpenLeft}
+        >
           <PanelLeft className="size-[17px]" />
+          {/* With the list gone, this is all that says another session wants an answer. */}
+          {waiting > 0 && (
+            <span className="absolute -top-0.5 -right-1 grid h-3.5 min-w-3.5 place-items-center rounded-full bg-info px-1 text-[10px] leading-none font-semibold text-info-foreground tabular-nums">
+              {waiting}
+            </span>
+          )}
         </IconButton>
       )}
 
