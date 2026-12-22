@@ -16,6 +16,7 @@ import { useNarrow } from "@/hooks/useMediaQuery";
 import { useNow } from "@/hooks/useNow";
 import { useModifierHeld } from "@/hooks/useModifierHeld";
 import { messageOf } from "@/lib/errors";
+import { lastPathSegment } from "@/lib/path";
 import { cn } from "@/lib/utils";
 import type { CodeSymbol } from "@/protocol/CodeSymbol";
 import { api, callForSession } from "@/runtime/api";
@@ -101,6 +102,7 @@ export function Composer({
   const primaryUsage = useAppStore((s) => s.usage);
   const environments = useAppStore((s) => s.environments);
   const threadHosts = useAppStore((s) => s.threadHosts);
+  const remoteHosts = useAppStore((s) => s.remoteHosts);
   const primaryHostId = useAppStore((s) => s.primaryHostId);
   const targetProjectId = useNewSessionTarget((s) => s.projectId);
   const targetHostPref = useNewSessionTarget((s) => s.hostId);
@@ -119,9 +121,7 @@ export function Composer({
   const usage = targetEnv?.usage ?? primaryUsage;
   // A session on a desktop this client is not connected to is listed as last heard, with nowhere to send to; one on a
   // connected desktop that dropped keeps what is sent until it is back.
-  const remoteHost = useAppStore((s) =>
-    threadId !== null && targetHostId !== null && targetEnv === undefined ? (s.remoteHosts[targetHostId] ?? null) : null,
-  );
+  const remoteHost = threadId !== null && targetHostId !== null && targetEnv === undefined ? (remoteHosts[targetHostId] ?? null) : null;
   const remoteHostName = remoteHost?.name ?? null;
   const unreachable = threadId !== null && targetEnv === undefined;
   const offlineHostName = unreachable
@@ -313,7 +313,18 @@ export function Composer({
     menu?.kind === "mention"
       ? Object.values(useAppStore.getState().threads)
           .filter((t) => t.id !== threadId && !t.side)
-          .map((t) => ({ id: t.id, title: t.title, project: projects.find((p) => p.id === t.projectId)?.name ?? "" }))
+          .map((t) => {
+            const owner = threadHosts[t.id] ?? targetHostId;
+            return {
+              id: t.id,
+              title: t.title,
+              // A desktop this client is not connected to passes on its sessions without its projects.
+              project: allProjects.find((p) => p.id === t.projectId)?.name ?? lastPathSegment(t.cwd),
+              device: owner === null || owner === targetHostId ? null : (environments[owner]?.name ?? remoteHosts[owner]?.name ?? null),
+              lastActivity: t.lastActivity,
+              subagent: t.parentId !== null,
+            };
+          })
       : [];
   const rows: MenuRow[] =
     menu === null
@@ -445,7 +456,8 @@ export function Composer({
       };
       const created = targetHostId ? await api.createThread(payload, targetHostId) : await api.createThread(payload);
       rememberSentImages(created.id, doc);
-      if (targetHostId !== null) {
+      // The answer is the session as it was made. Over a slow link the news that it is working can get here first.
+      if (targetHostId !== null && useAppStore.getState().threads[created.id] === undefined) {
         useAppStore.getState().applyEnvironmentEvent(targetHostId, { type: "thread", seq: 0, thread: created });
       }
       cleared();

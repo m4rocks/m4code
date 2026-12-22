@@ -87,7 +87,7 @@ function badgeOf(reference: InlineReference): { icon: ReactNode; label: string; 
       return {
         icon: <MessageSquare aria-hidden />,
         label: reference.title,
-        title: sessionReference(reference.id, reference.title),
+        title: sessionReference(reference.id, reference.title, reference.device),
       };
     case "attachment":
       return {

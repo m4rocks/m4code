@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { draftKey, mentionRows, moveDraft, readDraft, writeDraft, type DraftStorage } from "./composer.logic";
+import { draftKey, mentionRows, type MentionSession, moveDraft, readDraft, writeDraft, type DraftStorage } from "./composer.logic";
 
 function memoryStorage(): DraftStorage & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -47,5 +47,30 @@ describe("mentionRows", () => {
     const symbol = (name: string) => ({ name, kind: "function", path: "src/a.ts", line: 1 });
     const rows = mentionRows({ query: "#open", paths: [], symbols: [symbol("open"), symbol("close"), symbol("reopen")], sessions: [] });
     expect(rows.map((row) => row.title)).toEqual(["open", "reopen"]);
+  });
+
+  describe("sessions", () => {
+    const session = (id: string, lastActivity: number, more: Partial<MentionSession> = {}): MentionSession => ({
+      id, title: `Session ${id}`, project: "app", device: null, lastActivity, subagent: false, ...more,
+    });
+    const listed = (query: string, sessions: MentionSession[]) => mentionRows({ query, paths: [], symbols: [], sessions });
+
+    it("offers the latest ones first, whichever computer they are on, and subagents last", () => {
+      const here = [1, 2, 3, 4, 5, 6].map((at) => session(`here${at}`, at));
+      const rows = listed("", [session("child", 99, { subagent: true }), ...here, session("away", 7, { device: "buzzard" })]);
+      expect(rows.map((row) => row.title)).toEqual(["Session away", "Session here6", "Session here5", "Session here4", "Session here3"]);
+    });
+
+    it("puts a subagent last even when its title fits better", () => {
+      const rows = listed("parser", [session("child", 9, { title: "Parser", subagent: true }), session("own", 1, { title: "Fix parser" })]);
+      expect(rows.map((row) => row.title)).toEqual(["Fix parser", "Parser"]);
+    });
+
+    it("finds one by the device it is on, and says which that is", () => {
+      const rows = listed("buzz", [session("here", 2), session("away", 1, { device: "buzzard" })]);
+      expect(rows).toEqual([
+        { key: "session:away", title: "Session away", subtitle: "session · app · buzzard", insert: { kind: "session", id: "away", title: "Session away", device: "buzzard" } },
+      ]);
+    });
   });
 });

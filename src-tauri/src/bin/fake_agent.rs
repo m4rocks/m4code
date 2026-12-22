@@ -549,6 +549,8 @@ impl Agent {
             self.turn_question(&session_id, text.contains("long"))
         } else if text.contains("essay") {
             self.turn_essay(&session_id)
+        } else if text.contains("noisy") {
+            self.turn_noisy(&session_id)
         } else if text.contains("slow") {
             self.turn_slow(&session_id)
         } else if text.contains("limit") {
@@ -831,6 +833,32 @@ impl Agent {
             self.pump();
         }
         Turn::Done(String::new())
+    }
+
+    /// A command that prints for ten seconds, as a build does, sent the way a harness streams a shell: each new piece.
+    fn turn_noisy(&mut self, session_id: &str) -> Turn {
+        self.send_update(
+            session_id,
+            json!({
+                "sessionUpdate": "tool_call", "toolCallId": "noisy", "title": "Run build", "kind": "execute",
+                "status": "in_progress", "rawInput": {"command": "build"}
+            }),
+        );
+        for line in 1..=400 {
+            if self.is_cancelled(session_id) {
+                return Turn::Cancelled;
+            }
+            let data = format!("line {line} {}\n", "compiling ".repeat(50));
+            self.send_update(
+                session_id,
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "noisy", "_meta": {"terminal_output_delta": {"data": data}}}),
+            );
+            std::thread::sleep(Duration::from_millis(25));
+            self.pump();
+        }
+        self.send_update(session_id, json!({"sessionUpdate": "tool_call_update", "toolCallId": "noisy", "status": "completed"}));
+        self.send_chunk(session_id, "agent", "built");
+        Turn::Done("built".to_string())
     }
 
     fn turn_slow(&mut self, session_id: &str) -> Turn {

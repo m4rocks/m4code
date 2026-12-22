@@ -85,8 +85,8 @@ export const SymbolRef = Node.create({
 });
 
 function SessionView({ node, selected }: NodeViewProps) {
-  const { id, title } = node.attrs as { id: string; title: string };
-  return <Badge reference={{ kind: "session", id, title }} selected={selected} />;
+  const { id, title, device } = node.attrs as { id: string; title: string; device: string };
+  return <Badge reference={{ kind: "session", id, title, device: device || null }} selected={selected} />;
 }
 
 export const SessionRef = Node.create({
@@ -95,11 +95,12 @@ export const SessionRef = Node.create({
   inline: true,
   atom: true,
   selectable: true,
-  addAttributes: () => ({ id: text("id"), title: text("title") }),
+  addAttributes: () => ({ id: text("id"), title: text("title"), device: text("device") }),
   parseHTML: () => [{ tag: "span[data-session-ref]" }],
   renderHTML: ({ HTMLAttributes }) => ["span", { ...HTMLAttributes, "data-session-ref": "" }],
   addNodeView: () => ReactNodeViewRenderer(SessionView),
-  renderMarkdown: (node) => sessionReference(String(node.attrs?.id ?? ""), String(node.attrs?.title ?? "")),
+  renderMarkdown: (node) =>
+    sessionReference(String(node.attrs?.id ?? ""), String(node.attrs?.title ?? ""), String(node.attrs?.device ?? "") || null),
 });
 
 /**

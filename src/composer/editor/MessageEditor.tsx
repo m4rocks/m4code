@@ -136,7 +136,7 @@ function insertContent(insert: MenuInsert): JSONContent[] {
         space,
       ];
     case "session":
-      return [{ type: "sessionRef", attrs: { id: insert.id, title: insert.title } }, space];
+      return [{ type: "sessionRef", attrs: { id: insert.id, title: insert.title, device: insert.device ?? "" } }, space];
   }
 }
 

@@ -47,6 +47,8 @@ export interface Runtime {
 
 type HostEventListener = (method: string, params: unknown, hostId: string) => void;
 
+type Sequenced = Extract<Event, { seq: number }>;
+
 interface MountedHost {
   slotId: string;
   realId: string;
@@ -59,6 +61,8 @@ interface MountedHost {
   /** A resync asked for while one was running, which may have read the host before what it was asked for. */
   resyncAgain: boolean;
   probingAuth: boolean;
+  /** Numbered events that arrived while a welcome was on its way, which may be newer than it. */
+  early: Sequenced[] | null;
   detach: () => void;
 }
 
@@ -160,14 +164,20 @@ function localEnvironmentId(): string | null {
 }
 
 async function reloadHost(entry: MountedHost, platform: Platform): Promise<void> {
-  const welcome = await api.hello(
-    {
-      clientKind: platform.kind,
-      clientId: clientId(),
-      deviceName: deviceName(platform),
-    },
-    entry.realId,
-  );
+  const early: Sequenced[] = [];
+  entry.early = early;
+  const welcome = await api
+    .hello(
+      {
+        clientKind: platform.kind,
+        clientId: clientId(),
+        deviceName: deviceName(platform),
+      },
+      entry.realId,
+    )
+    .finally(() => {
+      entry.early = null;
+    });
   // What the host sent before this answer lands first, under the id it came in on, as it did before events waited
   // for a frame; the welcome then replaces it and moves the host to its real id.
   hostEvents.flush();
@@ -214,6 +224,8 @@ async function reloadHost(entry: MountedHost, platform: Platform): Promise<void>
     isLocal: entry.isLocal,
     address: welcome.host.address ?? displayHostAddress(entry.url),
   });
+  // The host answers from before it sent these, so the welcome just put older rows over them.
+  for (const event of early) if (event.seq > welcome.seq) routeEvent(event, entry.realId);
   // The welcome may have renamed the environment id; keep the new-session target on the same host.
   if (entry.slotId !== entry.realId) useNewSessionTarget.getState().remapHost(entry.slotId, entry.realId);
   entry.slotId = entry.realId;
@@ -389,6 +401,7 @@ function mountHost(
     resyncing: null,
     resyncAgain: false,
     probingAuth: false,
+    early: null,
     detach: () => {},
   };
 
@@ -447,6 +460,7 @@ function mountHost(
     }
     if (method !== "event") return;
     const event = params as Event;
+    if ("seq" in event) entry.early?.push(event);
     hostEvents.push(entry.realId, event);
     if (event.type === "peers") {
       void autoConnectPeers(entry.realId, event.peers);

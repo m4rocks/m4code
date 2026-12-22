@@ -17,8 +17,10 @@ export function symbolReference(path: string, line: number, name: string): strin
   return `\`${name}\` (@${path}:${line})`;
 }
 
-export function sessionReference(id: string, title: string): string {
-  return `the m4code session "${title}" (id ${id}; read it with read_code_session)`;
+/** `device` names the computer a session is on when it is not the reader's own: its id alone may not be known there. */
+export function sessionReference(id: string, title: string, device: string | null): string {
+  const on = device === null ? "" : ` on device "${device}"`;
+  return `the m4code session "${title}" (id ${id}${on}; read it with read_code_session)`;
 }
 
 /** `[image 2: shot.png]` for a numbered image, so "image 2" in the message names it; `[file: notes.pdf]` otherwise. */
@@ -35,7 +37,7 @@ export function citationBlock(text: string): string {
 export type InlineReference =
   | { kind: "file"; path: string; line: number | null; endLine: number | null }
   | { kind: "symbol"; path: string; line: number; name: string }
-  | { kind: "session"; id: string; title: string }
+  | { kind: "session"; id: string; title: string; device: string | null }
   | { kind: "attachment"; name: string; mime: string; index: number | null };
 
 /**
@@ -44,7 +46,7 @@ export type InlineReference =
  * email address is not one.
  */
 const REFERENCE =
-  /`([^`\n]+)` \(@([^\s()]+):(\d+)\)|`[^`\n]+`|the m4code session "(.*?)" \(id ([^;\s)]+); read it with read_code_session\)|\[(image|file)(?: (\d+))?: ([^\]\n]+)\]|(?<![^\s(])@([^\s@`]+)/g;
+  /`([^`\n]+)` \(@([^\s()]+):(\d+)\)|`[^`\n]+`|the m4code session "(.*?)" \(id ([^;\s)]+)(?: on device "([^"\n]*)")?; read it with read_code_session\)|\[(image|file)(?: (\d+))?: ([^\]\n]+)\]|(?<![^\s(])@([^\s@`]+)/g;
 
 const FENCE = /(```[\s\S]*?(?:```|$))/;
 
@@ -64,10 +66,10 @@ export function parseReferences(text: string, { attachmentsOnly = false }: { att
     for (const match of chunk.matchAll(REFERENCE)) {
       push(chunk.slice(at, match.index));
       at = match.index + match[0].length;
-      const [whole, name, symbolPath, symbolLine, title, id, attachmentKind, imageIndex, attachmentName, file] = match;
+      const [whole, name, symbolPath, symbolLine, title, id, device, attachmentKind, imageIndex, attachmentName, file] = match;
       if (attachmentsOnly && attachmentKind === undefined) push(whole);
       else if (name !== undefined) push({ kind: "symbol", path: symbolPath!, line: Number(symbolLine), name });
-      else if (title !== undefined) push({ kind: "session", id: id!, title });
+      else if (title !== undefined) push({ kind: "session", id: id!, title, device: device ?? null });
       else if (attachmentKind !== undefined)
         push({
           kind: "attachment",

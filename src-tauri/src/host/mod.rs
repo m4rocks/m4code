@@ -8,6 +8,7 @@ pub mod check;
 pub mod fresh;
 mod intelligence;
 pub mod lsp;
+mod outbox;
 pub mod peers;
 pub mod push;
 mod replication;

@@ -171,6 +171,28 @@ describe("thread details", () => {
     expect(useAppStore.getState().details.t1?.entries).toEqual([user]);
   });
 
+  it("keeps asking for a conversation the host cannot catch up on, only slower", async () => {
+    vi.useFakeTimers();
+    try {
+      // Each fetch misses one more event while it is on its way.
+      mocks.getThread.mockImplementation(async () => {
+        routeEvent({ type: "entry", threadId: "t1", index: 5, entry: agent });
+        return detail([user]);
+      });
+      await loadThread("t1");
+      await vi.advanceTimersByTimeAsync(0);
+      const quick = mocks.getThread.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(1_900);
+      expect(mocks.getThread).toHaveBeenCalledTimes(quick);
+      expect(quick).toBe(4);
+      mocks.getThread.mockResolvedValue(detail([user, agent]));
+      await vi.advanceTimersByTimeAsync(200);
+      expect(useAppStore.getState().details.t1?.entries).toEqual([user, agent]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("releases one conversation before another takes its place", async () => {
     mocks.getThread.mockResolvedValue(detail([user]));
     await loadThread("t1");
