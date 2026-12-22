@@ -22,6 +22,17 @@
   }
 }
 
+@custom-variant light {
+  &:where([data-theme="light"]) {
+    @slot;
+  }
+  @media (prefers-color-scheme: light) {
+    &:where([data-theme="system"]) {
+      @slot;
+    }
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   [data-sent] [data-slot="message-content"] {
     animation: sent-message 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -248,9 +259,7 @@
   --row-active: oklch(1 0 0 / 9%);
   --current: #2a211d;
   --input: #303034;
-  --knob: #9e9e9e;
   --track: #252834;
-  --track-mark: #323644;
 
   /* Lines. */
   --border: #2a2a2d;
@@ -264,26 +273,17 @@
 
   /* Status. */
   --destructive: #e06c75;
-  --destructive-foreground: #ffd9dc;
   --destructive-solid: #5a2327;
   --destructive-solid-foreground: #ffd9dc;
   --destructive-solid-hover: #74292e;
   --destructive-subtle: #251417;
   --destructive-subtle-border: #55242a;
   --success: #7fb069;
-  --success-foreground: #0e160c;
-  --success-hover: #92c27d;
-  --success-subtle: #1b2b20;
-  --success-subtle-foreground: #d9f2df;
-  --success-subtle-hover: #233829;
   --warning: #e5c07b;
   --warning-foreground: #16120b;
-  --warning-hover: #edd092;
   --info: #61afef;
   --info-foreground: #0c141c;
-  --info-hover: #7cc0f5;
   --notice: #1d1512;
-  --notice-border: #3a2a24;
   --busy: #c8c8c8;
 
   /* Diffs and GitHub. */
@@ -321,102 +321,8 @@
 }
 
 /* The same tonal surface hierarchy on a neutral light palette. */
-[data-theme="light"] {
-  color-scheme: light;
-
-  --window: #ffffff;
-  --background: #ffffff;
-  --sidebar: #f1f1f4;
-  --inset: #ebebef;
-  --card: #f4f4f6;
-  --card-header: #ececf0;
-  --popover: #ffffff;
-  --backdrop: oklch(0 0 0 / 30%);
-
-  --foreground: #141416;
-  --muted-foreground: #55555e;
-  --subtle-foreground: #686872;
-
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --primary-hover: oklch(0.3 0 0);
-  --secondary: #e3e3e8;
-  --secondary-foreground: #141416;
-  --secondary-hover: #d9d9df;
-  --muted: #ededf0;
-  --accent: #e6e6eb;
-  --accent-foreground: #141416;
-  --row-hover: oklch(0 0 0 / 4.5%);
-  --row-active: oklch(0 0 0 / 8%);
-  --current: oklch(0 0 0 / 7%);
-  --input: #e2e2e6;
-  --knob: oklch(1 0 0);
-  --track: #e4e4e8;
-  --track-mark: #c8c8d0;
-
-  --border: #e6e6ea;
-  --panel-border: #e0e0e5;
-  --ring: oklch(0.708 0 0);
-  --selection: rgb(37 99 235 / 20%);
-  --resize-handle: oklch(0.922 0 0);
-  --resize-handle-hover: oklch(0.708 0 0);
-
-  --destructive: oklch(0.577 0.245 27.325);
-  --destructive-foreground: oklch(0.985 0 0);
-  --destructive-solid: oklch(0.577 0.245 27.325);
-  --destructive-solid-foreground: oklch(0.985 0 0);
-  --destructive-solid-hover: oklch(0.52 0.22 27);
-  --destructive-subtle: oklch(0.577 0.245 27.325 / 8%);
-  --destructive-subtle-border: oklch(0.577 0.245 27.325 / 25%);
-  --success: oklch(0.52 0.13 150);
-  --success-foreground: oklch(0.985 0 0);
-  --success-hover: oklch(0.47 0.13 150);
-  --success-subtle: oklch(0.52 0.13 150 / 10%);
-  --success-subtle-foreground: oklch(0.35 0.08 150);
-  --success-subtle-hover: oklch(0.52 0.13 150 / 16%);
-  --warning: oklch(0.6 0.13 75);
-  --warning-foreground: oklch(0.985 0 0);
-  --warning-hover: oklch(0.55 0.13 75);
-  --info: oklch(0.52 0.13 245);
-  --info-foreground: oklch(0.985 0 0);
-  --info-hover: oklch(0.47 0.13 245);
-  --notice: oklch(0 0 0 / 3%);
-  --notice-border: oklch(0.922 0 0);
-  --busy: oklch(0.4 0 0);
-
-  --diff-added: oklch(0.52 0.13 150 / 10%);
-  --diff-removed: oklch(0.577 0.245 27.325 / 9%);
-  --state-open: #2da44e;
-  --state-merged: #8250df;
-  --state-closed: #cf222e;
-  --state-neutral: oklch(0.556 0 0);
-  --state-pending: #bf8700;
-
-  --harness-claude: #bf5f3c;
-  --harness-codex: #2f74b8;
-  --harness-antigravity: #9442b8;
-  --harness-vibe: #c44c00;
-
-  --ansi-0: #2e2e2e;
-  --ansi-1: #c14a52;
-  --ansi-2: #4c7d33;
-  --ansi-3: #9a7616;
-  --ansi-4: #2f6fb3;
-  --ansi-5: #8e44ad;
-  --ansi-6: #268490;
-  --ansi-7: #6a7178;
-  --ansi-8: #4a5057;
-  --ansi-9: #d9565f;
-  --ansi-10: #5d9440;
-  --ansi-11: #b08a1e;
-  --ansi-12: #3d84cc;
-  --ansi-13: #a355c4;
-  --ansi-14: #2f9aa8;
-  --ansi-15: #1a1a1a;
-}
-
-@media (prefers-color-scheme: light) {
-  [data-theme="system"] {
+[data-theme] {
+  @variant light {
     color-scheme: light;
 
     --window: #ffffff;
@@ -445,9 +351,7 @@
     --row-active: oklch(0 0 0 / 8%);
     --current: oklch(0 0 0 / 7%);
     --input: #e2e2e6;
-    --knob: oklch(1 0 0);
     --track: #e4e4e8;
-    --track-mark: #c8c8d0;
 
     --border: #e6e6ea;
     --panel-border: #e0e0e5;
@@ -457,26 +361,17 @@
     --resize-handle-hover: oklch(0.708 0 0);
 
     --destructive: oklch(0.577 0.245 27.325);
-    --destructive-foreground: oklch(0.985 0 0);
     --destructive-solid: oklch(0.577 0.245 27.325);
     --destructive-solid-foreground: oklch(0.985 0 0);
     --destructive-solid-hover: oklch(0.52 0.22 27);
     --destructive-subtle: oklch(0.577 0.245 27.325 / 8%);
     --destructive-subtle-border: oklch(0.577 0.245 27.325 / 25%);
     --success: oklch(0.52 0.13 150);
-    --success-foreground: oklch(0.985 0 0);
-    --success-hover: oklch(0.47 0.13 150);
-    --success-subtle: oklch(0.52 0.13 150 / 10%);
-    --success-subtle-foreground: oklch(0.35 0.08 150);
-    --success-subtle-hover: oklch(0.52 0.13 150 / 16%);
     --warning: oklch(0.6 0.13 75);
     --warning-foreground: oklch(0.985 0 0);
-    --warning-hover: oklch(0.55 0.13 75);
     --info: oklch(0.52 0.13 245);
     --info-foreground: oklch(0.985 0 0);
-    --info-hover: oklch(0.47 0.13 245);
     --notice: oklch(0 0 0 / 3%);
-    --notice-border: oklch(0.922 0 0);
     --busy: oklch(0.4 0 0);
 
     --diff-added: oklch(0.52 0.13 150 / 10%);
@@ -558,7 +453,6 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
-  --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -572,9 +466,7 @@
   --color-row-hover: var(--row-hover);
   --color-row-active: var(--row-active);
   --color-current: var(--current);
-  --color-knob: var(--knob);
   --color-track: var(--track);
-  --color-track-mark: var(--track-mark);
   --color-panel-border: var(--panel-border);
   --color-selection: var(--selection);
   --color-resize-handle: var(--resize-handle);
@@ -586,19 +478,11 @@
   --color-destructive-subtle: var(--destructive-subtle);
   --color-destructive-subtle-border: var(--destructive-subtle-border);
   --color-success: var(--success);
-  --color-success-foreground: var(--success-foreground);
-  --color-success-hover: var(--success-hover);
-  --color-success-subtle: var(--success-subtle);
-  --color-success-subtle-foreground: var(--success-subtle-foreground);
-  --color-success-subtle-hover: var(--success-subtle-hover);
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
-  --color-warning-hover: var(--warning-hover);
   --color-info: var(--info);
   --color-info-foreground: var(--info-foreground);
-  --color-info-hover: var(--info-hover);
   --color-notice: var(--notice);
-  --color-notice-border: var(--notice-border);
   --color-busy: var(--busy);
 
   --color-diff-added: var(--diff-added);

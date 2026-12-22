@@ -14,7 +14,6 @@ import { backdropClassName } from "@/ui/backdrop"
  */
 
 interface DrawerContextValue {
-  open: boolean
   setOpen: (open: boolean) => void
 }
 
@@ -24,48 +23,59 @@ function useDrawer() {
   return React.useContext(DrawerContext)
 }
 
-function Drawer({
+/** Open state the caller controls, or that is kept here when it does not. */
+export function useOpenState(
+  controlled: boolean | undefined,
+  defaultOpen: boolean,
+  onOpenChange: ((open: boolean) => void) | undefined,
+) {
+  const [uncontrolled, setUncontrolled] = React.useState(defaultOpen)
+  const setOpen = React.useCallback(
+    (next: boolean) => {
+      if (controlled === undefined) setUncontrolled(next)
+      onOpenChange?.(next)
+    },
+    [controlled, onOpenChange],
+  )
+  return [controlled ?? uncontrolled, setOpen] as const
+}
+
+/** The root of anything that can be a bottom sheet: its content can close it, and so can going back. */
+export function SheetRoot({
+  primitive: Primitive,
+  closesOnBack = true,
   open: controlledOpen,
   defaultOpen = false,
   onOpenChange,
   children,
   ...props
-}: React.ComponentProps<typeof DialogPrimitive.Root>) {
-  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen)
-  const open = controlledOpen ?? uncontrolledOpen
-
-  const setOpen = React.useCallback(
-    (next: boolean) => {
-      if (controlledOpen === undefined) setUncontrolledOpen(next)
-      onOpenChange?.(next)
-    },
-    [controlledOpen, onOpenChange],
-  )
-
-  useBackCloses(open, () => setOpen(false))
-
-  const value = React.useMemo(() => ({ open, setOpen }), [open, setOpen])
+}: React.ComponentProps<typeof DialogPrimitive.Root> & {
+  primitive: Pick<typeof DialogPrimitive, "Root">
+  "data-slot": string
+  closesOnBack?: boolean
+}) {
+  const [open, setOpen] = useOpenState(controlledOpen, defaultOpen, onOpenChange)
+  useBackCloses(open && closesOnBack, () => setOpen(false))
+  const value = React.useMemo(() => ({ setOpen }), [setOpen])
 
   return (
     <DrawerContext.Provider value={value}>
-      {/* Mobile bottom drawers are always modal so they render the shared backdrop and trap focus. */}
-      <DialogPrimitive.Root data-slot="drawer" open={open} onOpenChange={setOpen} {...props} modal>
+      <Primitive.Root open={open} onOpenChange={setOpen} {...props}>
         {children}
-      </DialogPrimitive.Root>
+      </Primitive.Root>
     </DrawerContext.Provider>
   )
+}
+
+function Drawer(props: React.ComponentProps<typeof DialogPrimitive.Root>) {
+  // Mobile bottom drawers are always modal so they render the shared backdrop and trap focus.
+  return <SheetRoot primitive={DialogPrimitive} data-slot="drawer" {...props} modal />
 }
 
 function DrawerTrigger({
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Trigger>) {
   return <DialogPrimitive.Trigger data-slot="drawer-trigger" {...props} />
-}
-
-function DrawerClose({
-  ...props
-}: React.ComponentProps<typeof DialogPrimitive.Close>) {
-  return <DialogPrimitive.Close data-slot="drawer-close" {...props} />
 }
 
 /** Drag-down-to-dismiss handle state for bottom drawers. */
@@ -107,31 +117,73 @@ function useSwipeToDismiss(onDismiss: () => void) {
   return { dragY, handleProps }
 }
 
-/** Shared bottom-drawer surface classes so `Dialog` and `AlertDialog` match `DrawerContent` pixel for pixel. */
-export const drawerSurfaceClassName =
-  "fixed inset-x-0 bottom-0 z-50 flex max-h-[85dvh] w-full max-w-none flex-col overflow-hidden rounded-t-2xl bg-popover text-popover-foreground shadow-xl outline-none pb-[env(safe-area-inset-bottom)] data-[state=open]:animate-[drawer-slide-up_220ms_cubic-bezier(0.32,0.72,0,1)] data-[state=closed]:animate-[drawer-slide-down_180ms_cubic-bezier(0.32,0.72,0,1)]"
+/** What a modal overlay is made of: Radix's `Dialog`, or its `AlertDialog`. */
+export type ModalPrimitive = Pick<typeof DialogPrimitive, "Portal" | "Overlay" | "Content">
 
-function DrawerHandle({
-  dragHandleProps,
-}: {
-  dragHandleProps?: React.HTMLAttributes<HTMLDivElement>
+/** A bottom sheet on `primitive`: the backdrop, the surface with its drag handle, and the body that scrolls in it. */
+export function SheetContent({
+  primitive: Primitive,
+  slot,
+  className,
+  bodyClassName,
+  heading,
+  footing,
+  style,
+  children,
+  ...props
+}: React.ComponentProps<typeof DialogPrimitive.Content> & {
+  primitive: ModalPrimitive
+  /** Names the parts: `<slot>-portal`, `<slot>-overlay` and `<slot>-content`. */
+  slot: string
+  bodyClassName: string
+  /** What sits in the surface above the handle, and after the body. */
+  heading?: React.ReactNode
+  footing?: React.ReactNode
 }) {
+  const drawer = useDrawer()
+  const { dragY, handleProps } = useSwipeToDismiss(() => drawer?.setOpen(false))
+
   return (
-    <div
-      data-slot="drawer-handle"
-      className="flex shrink-0 cursor-grab touch-none justify-center pt-2.5 pb-1.5 active:cursor-grabbing"
-      {...dragHandleProps}
-    >
-      <div className="h-1 w-10 rounded-full bg-muted-foreground/30" aria-hidden />
-    </div>
+    <Primitive.Portal data-slot={`${slot}-portal`}>
+      <Primitive.Overlay data-slot={`${slot}-overlay`} className={cn("fixed inset-0 z-50", backdropClassName)} />
+      <Primitive.Content
+        data-slot={`${slot}-content`}
+        style={{
+          ...style,
+          ...(dragY > 0 ? { transform: `translateY(${dragY}px)`, transition: "none" } : undefined),
+        }}
+        className={cn(
+          "fixed inset-x-0 bottom-0 z-50 flex max-h-[85dvh] w-full max-w-none flex-col overflow-hidden rounded-t-2xl bg-popover text-popover-foreground shadow-xl outline-none pb-[env(safe-area-inset-bottom)] data-[state=open]:animate-[drawer-slide-up_220ms_cubic-bezier(0.32,0.72,0,1)] data-[state=closed]:animate-[drawer-slide-down_180ms_cubic-bezier(0.32,0.72,0,1)]",
+          className,
+        )}
+        {...props}
+      >
+        {heading}
+        <div
+          data-slot="drawer-handle"
+          className="flex shrink-0 cursor-grab touch-none justify-center pt-2.5 pb-1.5 active:cursor-grabbing"
+          {...handleProps}
+        >
+          <div className="h-1 w-10 rounded-full bg-muted-foreground/30" aria-hidden />
+        </div>
+        <div
+          className={cn(
+            "min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain",
+            bodyClassName,
+            "w-full max-w-none max-h-none",
+          )}
+        >
+          {children}
+        </div>
+        {footing}
+      </Primitive.Content>
+    </Primitive.Portal>
   )
 }
 
 function DrawerContent({
   className,
-  children,
   title = "Options",
-  style,
   // Taken out so a caller's own focusing (a picker's search field) does not run in a drawer: see below.
   onOpenAutoFocus: _onOpenAutoFocus,
   ...props
@@ -139,53 +191,32 @@ function DrawerContent({
   /** Accessible title announced by screen readers for the drawer dialog. */
   title?: string
 }) {
-  const drawer = useDrawer()
-  const dismiss = React.useCallback(() => drawer?.setOpen(false), [drawer])
-  const { dragY, handleProps } = useSwipeToDismiss(dismiss)
-
   return (
-    <DialogPrimitive.Portal data-slot="drawer-portal">
-      <DialogPrimitive.Overlay
-        data-slot="drawer-overlay"
-        className={cn("fixed inset-0 z-50", backdropClassName)}
-      />
-      <DialogPrimitive.Content
-        data-slot="drawer-content"
-        aria-describedby={undefined}
-        style={{
-          ...style,
-          ...(dragY > 0 ? { transform: `translateY(${dragY}px)`, transition: "none" } : undefined),
-        }}
-        className={drawerSurfaceClassName}
-        {...props}
-        // A drawer opens without focusing a field in it: on a phone that raises the keyboard over the list the user
-        // came to pick from. Focus rests on the drawer itself, so it is still announced and Escape still closes it.
-        onOpenAutoFocus={(event) => {
-          event.preventDefault()
-          ;(event.currentTarget as HTMLElement | null)?.focus({ preventScroll: true })
-        }}
-      >
-        <DialogPrimitive.Title className="sr-only">{title}</DialogPrimitive.Title>
-        <DialogPrimitive.Description className="sr-only">{title}</DialogPrimitive.Description>
-        <DrawerHandle dragHandleProps={handleProps} />
-        <div
-          className={cn(
-            "flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain",
-            className,
-            "w-full max-w-none max-h-none",
-          )}
-        >
-          {children}
-        </div>
-      </DialogPrimitive.Content>
-    </DialogPrimitive.Portal>
+    <SheetContent
+      primitive={DialogPrimitive}
+      slot="drawer"
+      aria-describedby={undefined}
+      bodyClassName={cn("flex flex-col", className)}
+      heading={
+        <>
+          <DialogPrimitive.Title className="sr-only">{title}</DialogPrimitive.Title>
+          <DialogPrimitive.Description className="sr-only">{title}</DialogPrimitive.Description>
+        </>
+      }
+      {...props}
+      // A drawer opens without focusing a field in it: on a phone that raises the keyboard over the list the user
+      // came to pick from. Focus rests on the drawer itself, so it is still announced and Escape still closes it.
+      onOpenAutoFocus={(event) => {
+        event.preventDefault()
+        ;(event.currentTarget as HTMLElement | null)?.focus({ preventScroll: true })
+      }}
+    />
   )
 }
 
 /** Shared drawer menu item used by `DropdownMenu` and `ContextMenu` on mobile. */
 function DrawerMenuItem({
   className,
-  inset,
   variant = "default",
   disabled,
   onSelect,
@@ -193,7 +224,6 @@ function DrawerMenuItem({
   children,
   ...props
 }: Omit<React.ComponentProps<"button">, "onSelect"> & {
-  inset?: boolean
   variant?: "default" | "destructive"
   onSelect?: (event: Event) => void
 }) {
@@ -205,7 +235,6 @@ function DrawerMenuItem({
       role="menuitem"
       disabled={disabled}
       data-slot="drawer-menu-item"
-      data-inset={inset}
       data-variant={variant}
       data-disabled={disabled ? "" : undefined}
       onClick={(event) => {
@@ -218,7 +247,7 @@ function DrawerMenuItem({
         }
       }}
       className={cn(
-        "relative flex w-full cursor-default items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm outline-hidden select-none active:bg-accent active:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground disabled:pointer-events-none disabled:opacity-50 data-[inset]:pl-8 data-[variant=destructive]:text-destructive data-[variant=destructive]:active:bg-destructive/15 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground data-[variant=destructive]:*:[svg]:text-destructive!",
+        "relative flex w-full cursor-default items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm outline-hidden select-none active:bg-accent active:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground disabled:pointer-events-none disabled:opacity-50 data-[variant=destructive]:text-destructive data-[variant=destructive]:active:bg-destructive/15 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground data-[variant=destructive]:*:[svg]:text-destructive!",
         className,
       )}
       {...props}
@@ -266,21 +295,19 @@ function DrawerMenuSub({ children }: { children?: React.ReactNode }) {
 
 function DrawerMenuSubTrigger({
   className,
-  inset,
   children,
   ...props
-}: React.ComponentProps<"button"> & { inset?: boolean }) {
+}: React.ComponentProps<"button">) {
   const sub = React.useContext(DrawerSubContext)
   return (
     <button
       type="button"
       data-slot="drawer-menu-sub-trigger"
-      data-inset={inset}
       data-state={sub?.open ? "open" : "closed"}
       aria-expanded={sub?.open ?? false}
       onClick={() => sub?.toggle()}
       className={cn(
-        "flex w-full cursor-default items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm outline-hidden select-none active:bg-accent active:text-accent-foreground data-[inset]:pl-8 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground",
+        "flex w-full cursor-default items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm outline-hidden select-none active:bg-accent active:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground",
         className,
       )}
       {...props}
@@ -313,9 +340,7 @@ function DrawerMenuSubContent({
 
 export {
   Drawer,
-  DrawerClose,
   DrawerContent,
-  DrawerHandle,
   DrawerMenuItem,
   DrawerMenuSeparator,
   DrawerMenuSub,
@@ -323,5 +348,4 @@ export {
   DrawerMenuSubTrigger,
   DrawerTrigger,
   useDrawer,
-  useSwipeToDismiss,
 }
