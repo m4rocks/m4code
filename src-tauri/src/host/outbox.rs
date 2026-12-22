@@ -77,20 +77,20 @@ impl Outbox {
                 }
             }
         }
-        if self.waiting.len() >= LIMIT {
-            self.behind = true;
-            return;
-        }
-        self.waiting.push_back(Outgoing::Event { event: Box::new(event), appends });
+        self.push(Outgoing::Event { event: Box::new(event), appends });
+    }
+
+    pub fn snapshot(&mut self, reply: String) {
+        self.push(Outgoing::Snapshot(reply));
     }
 
     /// Past the limit an answer is dropped like the events: a client that asks and never reads must not fill memory.
-    pub fn snapshot(&mut self, reply: String) {
+    fn push(&mut self, message: Outgoing) {
         if self.waiting.len() >= LIMIT {
             self.behind = true;
-            return;
+        } else {
+            self.waiting.push_back(message);
         }
-        self.waiting.push_back(Outgoing::Snapshot(reply));
     }
 
     /// The client left this conversation. What still waits would otherwise land on the one it loads when it comes back.

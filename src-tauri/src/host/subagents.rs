@@ -3,12 +3,13 @@
 //! back to the parent as a message, unless `wait_subagent` already returned it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use super::Host;
+use super::bridge::{MAX_PROMPT, opt_str, seconds_left};
 use super::rpc::{HANDOFF_PATIENCE, HANDOFF_POLL, turn_ends};
 use super::session::Command;
 use crate::harness::thread::Entry;
@@ -17,13 +18,12 @@ use crate::harness::permission::Permission;
 use crate::protocol::{CreateThread, EntryOrigin, PendingRequest, QueuedMessage, ThreadStatus, ThreadSummary};
 use crate::store::db::now_ms;
 
-const MAX_PROMPT: usize = 20_000;
 /// How long a child may take to start its turn before its silence counts as the end of it.
 const START_PATIENCE: Duration = Duration::from_secs(60);
 
 /// Per child, the turn being watched: the entry count when its message went in, whether its report was taken, and the
 /// message the watcher queued to the parent with it.
-static TURNS: Mutex<Option<HashMap<String, Turn>>> = Mutex::new(None);
+static TURNS: LazyLock<Mutex<HashMap<String, Turn>>> = LazyLock::new(Default::default);
 
 #[derive(Clone)]
 struct Turn {
@@ -39,8 +39,7 @@ impl Turn {
 }
 
 fn with_turns<T>(f: impl FnOnce(&mut HashMap<String, Turn>) -> T) -> T {
-    let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
-    f(turns.get_or_insert_with(HashMap::new))
+    f(&mut TURNS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// Where a report on its way to the parent stands, by message id, while neither the queue nor a turn holds it.
@@ -52,16 +51,15 @@ enum Report {
     Retracted,
 }
 
-static REPORTS: Mutex<Option<HashMap<String, Report>>> = Mutex::new(None);
+static REPORTS: LazyLock<Mutex<HashMap<String, Report>>> = LazyLock::new(Default::default);
 
 fn with_reports<T>(f: impl FnOnce(&mut HashMap<String, Report>) -> T) -> T {
     let mut reports = REPORTS.lock().unwrap_or_else(|e| e.into_inner());
-    let reports = reports.get_or_insert_with(HashMap::new);
     // Entries leave when a wait or the parent's session takes them; this only guards against a pile-up.
     if reports.len() > 1000 {
         reports.clear();
     }
-    f(reports)
+    f(&mut reports)
 }
 
 /// The parent's session is about to steer a report into its turn. `false` when it was taken back meanwhile.
@@ -100,7 +98,7 @@ fn retract(host: &Host, parent: &str, message_id: String) -> bool {
         return true;
     }
     // It comes after the report in the session's channel, so it also finds one queued since.
-    let told = host.running_session(parent).is_some_and(|session| session.send(Command::RemoveQueued(message_id.clone())));
+    let told = host.tell_running(parent, Command::RemoveQueued(message_id.clone()));
     if !told {
         host.db.set_queued(&message_id, "cancelled", None);
     }
@@ -158,7 +156,7 @@ pub async fn handle(host: &Arc<Host>, asking: &str, tool: &str, args: &Value, de
 }
 
 fn prompt_of(args: &Value) -> Result<String, String> {
-    let prompt = args["prompt"].as_str().map(str::trim).filter(|p| !p.is_empty()).ok_or("Write the task in `prompt`.")?;
+    let prompt = opt_str(args, "prompt").ok_or("Write the task in `prompt`.")?;
     if prompt.chars().count() > MAX_PROMPT {
         return Err(format!("The prompt is too long ({MAX_PROMPT} characters at most). Write the details to a file and point to it."));
     }
@@ -167,7 +165,7 @@ fn prompt_of(args: &Value) -> Result<String, String> {
 
 /// A child of `asking`, by the id `spawn_subagent` returned.
 fn child(host: &Host, asking: &str, args: &Value) -> Result<ThreadSummary, String> {
-    let id = args["id"].as_str().map(str::trim).filter(|id| !id.is_empty()).ok_or("Pass the subagent's `id`.")?;
+    let id = opt_str(args, "id").ok_or("Pass the subagent's `id`.")?;
     host.db.thread(id).filter(|t| t.parent_id.as_deref() == Some(asking)).ok_or_else(|| format!("This session has no subagent {id}; list_subagents shows them."))
 }
 
@@ -212,7 +210,7 @@ async fn spawn(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, S
         return Err(why.into());
     }
     let prompt = prompt_of(args)?;
-    let effort = args["effort"].as_str().map(str::trim).filter(|e| !e.is_empty()).map(String::from);
+    let effort = opt_str(args, "effort").map(String::from);
     if let Some(effort) = &effort {
         super::bridge::check_effort(effort)?;
     }
@@ -292,10 +290,7 @@ fn notice_id(request_id: &str) -> String {
 }
 
 /// Requests a `wait_subagent` already returned to the parent, so the delayed notice is not sent as well.
-fn reported() -> &'static Mutex<HashSet<String>> {
-    static REPORTED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    REPORTED.get_or_init(Default::default)
-}
+static REPORTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
 fn still_pending(host: &Host, child: &str, request_id: &str) -> bool {
     host.live_state(child).pending.iter().any(|p| p.id() == request_id)
@@ -305,29 +300,20 @@ fn still_pending(host: &Host, child: &str, request_id: &str) -> bool {
 /// Nothing is sent if the request has been answered, or a wait already returned it.
 pub(super) fn notify_blocked(host: &Arc<Host>, child: &ThreadSummary, request: &PendingRequest) {
     let Some(parent_id) = child.parent_id.clone() else { return };
-    let message = QueuedMessage {
-        id: notice_id(request.id()),
-        text: blocked_prompt(&child.id, request),
-        attachments: vec![],
-        created_at: now_ms(),
-        origin: Some(EntryOrigin::Session { id: child.id.clone(), title: child.title.clone() }),
-    };
+    let origin = EntryOrigin::Session { id: child.id.clone(), title: child.title.clone() };
+    let message = QueuedMessage { id: notice_id(request.id()), ..QueuedMessage::new(blocked_prompt(&child.id, request), Some(origin)) };
     if BLOCKED_GRACE.is_zero() {
-        if let Some(parent) = host.running_session(&parent_id) {
-            parent.send(Command::Send(message, true));
-        }
+        host.tell_running(&parent_id, Command::Send(message, true));
         return;
     }
     let (host, child, request_id) = (host.clone(), child.id.clone(), request.id().to_owned());
     tokio::spawn(async move {
         tokio::time::sleep(BLOCKED_GRACE).await;
-        let returned = reported().lock().unwrap().remove(&request_id);
+        let returned = REPORTED.lock().unwrap().remove(&request_id);
         if returned || !still_pending(&host, &child, &request_id) {
             return;
         }
-        if let Some(parent) = host.running_session(&parent_id) {
-            parent.send(Command::Send(QueuedMessage { created_at: now_ms(), ..message }, true));
-        }
+        host.tell_running(&parent_id, Command::Send(QueuedMessage { created_at: now_ms(), ..message }, true));
     });
 }
 
@@ -363,8 +349,7 @@ async fn send(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
         return Err("That subagent is managed natively by its harness and cannot receive follow-up messages.".into());
     }
     let prompt = prompt_of(args)?;
-    let origin = host.db.thread(asking).map(|p| EntryOrigin::Session { id: p.id, title: p.title });
-    let message = |prompt: String| QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: vec![], created_at: now_ms(), origin: origin.clone() };
+    let origin = super::bridge::sender_origin(host, asking);
     // Models often send null or "" for an optional field. Treat both as a plain follow-up.
     let decline = args.get("decline_request_id").filter(|v| !v.is_null() && v.as_str() != Some(""));
     if let Some(request) = decline {
@@ -372,13 +357,13 @@ async fn send(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
             return Err("Only a delegated subagent can be redirected.".into());
         }
         let request_id = request.as_str().ok_or("Pass the exact request id.")?.to_owned();
-        let message = message(prompt);
+        let message = QueuedMessage::new(prompt, origin);
         // Track the turn the guidance starts, as a plain send does, so a later wait returns its report.
         let since = host.db.entries(&target.id).len();
         let stale = "That request is no longer pending. Nothing was sent.";
         let session = host.running_session(&target.id).ok_or(stale)?;
         let (accepted, reply) = tokio::sync::oneshot::channel();
-        let left = u64::try_from(deadline - crate::store::now() - 2).unwrap_or(0);
+        let left = seconds_left(deadline);
         if left == 0 || !session.send(Command::RedirectChild { request_id, message, accepted }) {
             return Err(stale.into());
         }
@@ -391,14 +376,14 @@ async fn send(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
         return Ok(format!("Declined the request and sent guidance to {}. Its report arrives as a message when its turn ends.", target.id));
     }
     // Do not acknowledge a follow-up until the actor accepts it. Leave time to return a useful error to MCP.
-    let left = u64::try_from(deadline - crate::store::now() - 2).unwrap_or(0);
+    let left = seconds_left(deadline);
     let status = || host.db.thread(&target.id).map(|t| t.status);
     if !turn_ends(Duration::from_secs(left).min(HANDOFF_PATIENCE), HANDOFF_POLL, status).await {
         return Err("The subagent is still busy. The message was not sent. Retry after its turn ends.".into());
     }
     let child = child(host, asking, args)?;
     let since = host.db.entries(&child.id).len();
-    if !host.session(&child.id).send(Command::Send(message(prompt), false)) {
+    if !host.session(&child.id).send(Command::Send(QueuedMessage::new(prompt, origin), false)) {
         return Err("The subagent stopped before the message could be sent.".into());
     }
     watch(host, &child.id, since);
@@ -409,18 +394,16 @@ async fn wait(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
     let child = child(host, asking, args)?;
     let asked = args["timeout_seconds"].as_u64().unwrap_or(240).clamp(1, 240);
     // The MCP helper stops waiting at its deadline; answer a little before it.
-    let left = u64::try_from(deadline - crate::store::now() - 2).unwrap_or(0);
+    let left = seconds_left(deadline);
     let patience = Duration::from_secs(asked.min(left).max(1));
     let since = with_turns(|turns| turns.get(&child.id).map_or(0, |t| t.since));
     if !wait_for_turn(host, &child.id, since, patience, true).await {
         if let Some(request) = host.live_state(&child.id).pending.first() {
             // Take back an undelivered notice on queue-only harnesses. The
             // final report is still owed, so don't claim the watched turn.
-            if let Some(parent) = host.running_session(asking) {
-                parent.send(Command::RemoveQueued(notice_id(request.id())));
-            }
+            host.tell_running(asking, Command::RemoveQueued(notice_id(request.id())));
             if !BLOCKED_GRACE.is_zero() {
-                let mut reported = reported().lock().unwrap();
+                let mut reported = REPORTED.lock().unwrap();
                 // Entries leave when their notice's grace ends; this only guards against a pile-up.
                 if reported.len() > 1000 {
                     reported.clear();
@@ -448,17 +431,9 @@ fn stop(host: &Host, asking: &str, args: &Value) -> Result<String, String> {
         return Err("That subagent is managed natively by its harness and cannot be stopped individually.".into());
     }
     let all = host.db.threads();
-    let mut tree = vec![child.id.clone()];
-    let mut at = 0;
-    while at < tree.len() {
-        let id = tree[at].clone();
-        tree.extend(all.iter().filter(|t| t.parent_id.as_deref() == Some(id.as_str())).map(|t| t.id.clone()));
-        at += 1;
-    }
+    let tree = super::rpc::tree_of(&all, &child.id);
     for id in &tree {
-        if let Some(session) = host.running_session(id) {
-            session.send(Command::Interrupt);
-        }
+        host.tell_running(id, Command::Interrupt);
         // A stopped child sends no report: the parent asked for the stop. One the watcher already queued, from a
         // turn that ended before the stop, is taken back while the parent has not read it yet.
         let queued = with_turns(|turns| {
@@ -488,7 +463,7 @@ fn watch(host: &Arc<Host>, id: &str, since: usize) {
         let Some(parent) = child.parent_id.clone() else { return };
         // The spawn notice updates in-place from the live child thread; deliver only the hidden prompt to wake the parent.
         let prompt = parent_report_prompt(&host, &child, since);
-        let message = QueuedMessage { id: format!("{REPORT}{}", uuid::Uuid::now_v7()), text: prompt, attachments: vec![], created_at: now_ms(), origin: None };
+        let message = QueuedMessage { id: format!("{REPORT}{}", uuid::Uuid::now_v7()), ..QueuedMessage::new(prompt, None) };
         let queued = message.id.clone();
         // The report joins the parent's running turn, while it is still news; kept for later it would interrupt work
         // that has moved on. A `wait_subagent` on this child returns it instead, so that one goes first.
@@ -542,10 +517,6 @@ fn parent_report_prompt(host: &Host, child: &ThreadSummary, since: usize) -> Str
     format!("[m4code notice] Subagent {} ({}, {}) reported back:\n\n{body}", child.id, child.title, child.harness.name())
 }
 
-fn busy(status: Option<ThreadStatus>) -> bool {
-    matches!(status, Some(ThreadStatus::Working | ThreadStatus::Starting | ThreadStatus::NeedsYou))
-}
-
 /// Whether the turn of `id` that began at entry `since` ended within `patience`. A message just sent may not have
 /// started its turn yet, so the turn counts as over only once it was seen running, or once the session answered.
 pub(super) async fn turn_done(host: &Host, id: &str, since: usize, patience: Duration) -> bool {
@@ -560,7 +531,7 @@ async fn wait_for_turn(host: &Host, id: &str, since: usize, patience: Duration, 
         if wake_on_request && status == Some(ThreadStatus::NeedsYou) && !host.live_state(id).pending.is_empty() {
             return false;
         }
-        let running = busy(status);
+        let running = status.is_some_and(ThreadStatus::busy);
         // Not `Starting`: a session is idle for a moment between its agent's start and its first message.
         began |= matches!(status, Some(ThreadStatus::Working | ThreadStatus::NeedsYou));
         let settled = matches!(status, Some(ThreadStatus::Limited | ThreadStatus::Failed));
@@ -587,7 +558,7 @@ pub(super) async fn reply_to(host: &Host, id: &str, message_id: &str, patience: 
                 let next = mine.and_then(|i| spans.get(i + 1)).map(|span| span.entry_index as usize);
                 let ended = match mine {
                     Some(i) => spans[i].ended_at.is_some() || next.is_some(),
-                    None => !busy(host.db.thread(id).map(|t| t.status)),
+                    None => !host.db.thread(id).is_some_and(|t| t.status.busy()),
                 };
                 if ended || host.db.thread(id).is_none() {
                     let entries = host.db.entries(id);
@@ -648,8 +619,7 @@ mod tests {
 
     #[tokio::test]
     async fn stopping_a_child_takes_back_the_report_its_parent_has_not_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (_dir, host) = crate::host::test_host();
         for (id, parent) in [("parent", None), ("child-stop", Some("parent"))] {
             let thread = ThreadSummary { id: id.into(), cwd: "/w".into(), parent_id: parent.map(String::from), ..Default::default() };
             host.db.insert_thread(&thread).unwrap();
@@ -665,8 +635,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_report_steered_into_the_turn_is_not_handed_over_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (_dir, host) = crate::host::test_host();
         assert!(begin_live("live-report"));
         assert!(retract(&host, "parent", "live-report".into()), "the turn has it");
 
@@ -687,8 +656,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_that_is_idle_before_its_first_message_has_not_ended_its_turn() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (_dir, host) = crate::host::test_host();
         host.db.insert_thread(&ThreadSummary { id: "child".into(), cwd: "/w".into(), ..Default::default() }).unwrap();
         host.db.set_status("child", ThreadStatus::Starting, None, false);
         let waiting = { let host = host.clone(); tokio::spawn(async move { turn_done(&host, "child", 0, Duration::from_secs(3)).await }) };
@@ -752,8 +720,7 @@ mod tests {
 
     #[test]
     fn limited_subagent_reports_usage_limit_to_parent() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (_dir, host) = crate::host::test_host();
         let mut child = crate::host::new_thread("/tmp", None, Harness::Codex);
         child.title = "Audit auth".into();
         child.status = ThreadStatus::Limited;
@@ -788,16 +755,8 @@ mod tests {
 
     #[tokio::test]
     async fn spawn_refuses_an_effort_the_childs_model_does_not_offer() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
-        let harnesses: Vec<crate::protocol::HarnessInfo> = serde_json::from_value(serde_json::json!([
-            {
-                "harness": "claude", "name": "Claude Code", "enabled": true, "problem": null,
-                "models": [{ "id": "opus", "name": "Opus" }, { "id": "flash", "name": "Flash" }],
-                "efforts": [], "permissions": [], "capabilities": [], "commands": []
-            }
-        ])).unwrap();
-        *host.harnesses.lock().unwrap() = harnesses;
+        let (_dir, host) = crate::host::test_host();
+        *host.harnesses.lock().unwrap() = vec![crate::host::listed_harness("claude", "Claude Code", &[("opus", "Opus"), ("flash", "Flash")])];
         host.set_settings(&[
             ("claude_models".into(), serde_json::json!([
                 { "id": "opus", "name": "Opus", "efforts": ["low", "high"] },
