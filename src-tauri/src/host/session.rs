@@ -15,11 +15,11 @@ use crate::harness::acp::{
     self, Connection, ElicitationField, ElicitationKind, Event as AcpEvent, Launch,
 };
 use crate::harness::permission::Permission;
-use crate::harness::thread::{Entry, NoticeEvent, NoticeKind, Thread, ToolStatus};
+use crate::harness::thread::{Entry, NoticeEvent, NoticeKind, Thread, ToolCall, ToolStatus};
 use crate::harness::{Adapter, Harness, LiveSteering, Reopen, SteeringMode};
 use crate::protocol::{
     Checkpoint, ContextUse, EntryOrigin, Event, NotifyKind, PendingRequest, PermissionOption,
-    QueuedMessage, ThreadState, ThreadStatus,
+    QueuedMessage, ThreadState, ThreadStatus, ThreadSummary,
 };
 use crate::store::db::{Tokens, now_ms};
 
@@ -306,19 +306,106 @@ impl Hold {
     }
 }
 
+/// What a conversation still owes the store, since its last save, and its subscribers, since the last publish.
+#[derive(Default)]
+struct Owed {
+    /// The first entry changed since the last save.
+    dirty: Option<usize>,
+    /// Entries below `published_len` changed since the last publish. Rows past it go out as appends.
+    pub_dirty: BTreeSet<usize>,
+    /// How many entries subscribers have been told about.
+    published_len: usize,
+}
+
+impl Owed {
+    fn changed(&mut self, at: usize) {
+        if at < self.published_len {
+            self.pub_dirty.insert(at);
+        }
+        self.unsaved_from(at);
+    }
+
+    fn unsaved_from(&mut self, at: usize) {
+        self.dirty = Some(self.dirty.map_or(at, |d| d.min(at)));
+    }
+
+    /// End the tools still running, leaving background ones alone unless `background`. Whether there was one.
+    fn settle_tools(&mut self, entries: &mut [Entry], background: bool) -> bool {
+        let mut settled = false;
+        for (at, entry) in entries.iter_mut().enumerate() {
+            let Entry::Tool(call) = entry else { continue };
+            if unsettled(call) && (background || !call.background) {
+                call.status = ToolStatus::Ended;
+                settled = true;
+            }
+            if settled {
+                self.changed(at);
+            }
+        }
+        settled
+    }
+
+    /// Send what changed since the last publish: a cut if rows were taken back, each changed row once, then the rows
+    /// added since.
+    fn publish(&mut self, host: &Host, id: &str, entries: &[Entry], origins: &BTreeMap<usize, EntryOrigin>) {
+        if entries.len() < self.published_len {
+            host.publish_thread(Event::Truncate { thread_id: id.to_string(), len: entries.len() as u32 }, id);
+            self.published_len = entries.len();
+        }
+        let changed = std::mem::take(&mut self.pub_dirty).into_iter().filter(|&index| index < self.published_len);
+        for index in changed.chain(self.published_len..entries.len()) {
+            let event = Event::Entry {
+                thread_id: id.to_string(),
+                index: index as u32,
+                entry: entries[index].clone(),
+                origin: origins.get(&index).cloned(),
+            };
+            host.publish_thread(event, id);
+        }
+        self.published_len = entries.len();
+    }
+
+    /// Store what changed since the last save. Whether anything had.
+    fn save(&mut self, host: &Host, id: &str, entries: &[Entry], origins: &BTreeMap<usize, EntryOrigin>) -> bool {
+        let Some(from) = self.dirty.take() else { return false };
+        let changed: Vec<_> = entries.iter().enumerate().skip(from).collect();
+        host.db.save_entries_with_origins(id, &changed, entries.len(), origins);
+        true
+    }
+}
+
+/// A tool call that is waiting to run or running.
+fn unsettled(call: &ToolCall) -> bool {
+    matches!(call.status, ToolStatus::Pending | ToolStatus::Running)
+}
+
 /// A provider-native subagent projected into a real child thread (`native = true`) so it renders identically to a
 /// cross-harness child session in the sidebar and split pane.
 struct NativeSubagent {
     thread_id: String,
     thread: Thread,
     status: ThreadStatus,
-    dirty: Option<usize>,
-    pub_dirty: BTreeSet<usize>,
-    published_len: usize,
+    owed: Owed,
     background: bool,
     /// External conversation/task id for async native subagents (e.g. Antigravity's `invoke_subagent`),
     /// so later messages or kill calls can settle this child thread when it actually finishes.
     external_id: Option<String>,
+}
+
+impl NativeSubagent {
+    fn push(&mut self, entry: Entry) {
+        self.thread.entries.push(entry);
+        self.owed.changed(self.thread.entries.len() - 1);
+    }
+}
+
+/// Set a projected child's status on its row, which stops saying what it is at once it stops working.
+fn show_child_status(host: &Host, id: &str, status: ThreadStatus, reason: Option<&str>) {
+    host.db.set_status(id, status, reason, false);
+    if !matches!(status, ThreadStatus::Starting | ThreadStatus::Working) {
+        host.set_current_step(id, None);
+    }
+    host.publish_row(id);
 }
 
 struct Compaction {
@@ -356,7 +443,6 @@ struct Actor {
     thread: Thread,
     connection: Option<Arc<Connection>>,
     session_id: Option<String>,
-    capabilities: Value,
     waiting: Vec<Waiting>,
     /// How the user messages that did not come from the composer arrived, by entry index (`EntryOrigin`).
     origins: BTreeMap<usize, EntryOrigin>,
@@ -369,12 +455,7 @@ struct Actor {
     cache_deadline: Option<i64>,
     idle_due: Option<tokio::time::Instant>,
     reported_minutes: Option<i64>,
-    /// Entries changed since the last save.
-    dirty: Option<usize>,
-    /// Entries below `published_len` changed since the last publish. Rows past it go out as appends.
-    pub_dirty: BTreeSet<usize>,
-    /// How many entries subscribers have been told about.
-    published_len: usize,
+    owed: Owed,
     /// When the gathered entry changes go out (`PUBLISH_INTERVAL` after the first one).
     publish_due: Option<tokio::time::Instant>,
     /// The conversation changed since the row's `last_activity` was written.
@@ -453,70 +534,7 @@ async fn run(
         return;
     };
     super::workers::sync_skills(host.clone(), Some(summary.harness));
-    let (events_tx, events) = futures::channel::mpsc::unbounded();
-    let (turns_tx, turns) = mpsc::unbounded_channel();
-    let mut thread = Thread::default();
-    thread.entries = host.db.entries(&id);
-    thread.settle_notices();
-    let published_len = thread.entries.len();
-    let mut actor = Actor {
-        host: host.clone(),
-        id: id.clone(),
-        harness: summary.harness,
-        cwd: PathBuf::from(&summary.cwd),
-        thread,
-        connection: None,
-        session_id: host.db.session_id(&id),
-        capabilities: Value::Null,
-        waiting: vec![],
-        origins: host
-            .db
-            .entry_origins(&id)
-            .into_iter()
-            .enumerate()
-            .filter_map(|(at, origin)| Some((at, origin?)))
-            .collect(),
-        queue: host.db.queued(&id).into(),
-        turn: None,
-        turn_started_at: None,
-        compaction: None,
-        worker: None,
-        brief: None,
-        cache_deadline: None,
-        idle_due: None,
-        reported_minutes: None,
-        dirty: None,
-        pub_dirty: BTreeSet::new(),
-        published_len,
-        publish_due: None,
-        active: false,
-        checkpoints: host.db.checkpoints(&id),
-        spans: host.db.turn_spans(&id),
-        config_errors: vec![],
-        last_state: None,
-        events_tx,
-        events,
-        turns_tx,
-        turns,
-        generation: 0,
-        gone: false,
-        finished: false,
-        seed_history: false,
-        started_adapter: false,
-        prompt_guidance: None,
-        guidance_pending: true,
-        chosen_permission: None,
-        runway: Default::default(),
-        pace_tracker: Default::default(),
-        native_subagents: HashMap::new(),
-        pending_stops: HashMap::new(),
-        live_steering: LiveSteering::FollowUp,
-        steer_restarting: false,
-        advisor_monitor: Default::default(),
-        pending_advisor_nudge: None,
-    };
-    let seeded = host.db.thread_meta(&id)["seedHistory"].as_bool() == Some(true);
-    actor.seed_history = seeded;
+    let mut actor = Actor::new(host.clone(), &summary);
     actor.settle_running_tools(true);
     let mut failed = false;
     let mut stopping = false;
@@ -709,13 +727,100 @@ const QUEUE_STOPPED: &str = "queueStopped";
 /// children answer to someone, so the refusal reaches them (the parent, as the child's failure reason), while a
 /// main session keeps running and shows it in its own state. Native children are managed by their harness and
 /// never apply options here.
-fn fails_start_on_config_errors(mcp_profile: crate::mcp::McpProfile, summary: &crate::protocol::ThreadSummary) -> bool {
+fn fails_start_on_config_errors(mcp_profile: crate::mcp::McpProfile, summary: &ThreadSummary) -> bool {
     mcp_profile != crate::mcp::McpProfile::Main || (summary.is_subagent() && !summary.native)
 }
 impl Actor {
+    /// The session as the store has it, with no agent yet.
+    fn new(host: Arc<Host>, summary: &ThreadSummary) -> Self {
+        let id = summary.id.clone();
+        let (events_tx, events) = futures::channel::mpsc::unbounded();
+        let (turns_tx, turns) = mpsc::unbounded_channel();
+        let mut thread = Thread::default();
+        thread.entries = host.db.entries(&id);
+        thread.settle_notices();
+        let origins = host.db.entry_origins(&id).into_iter().enumerate();
+        Self {
+            harness: summary.harness,
+            cwd: PathBuf::from(&summary.cwd),
+            owed: Owed { published_len: thread.entries.len(), ..Default::default() },
+            thread,
+            connection: None,
+            session_id: host.db.session_id(&id),
+            waiting: vec![],
+            origins: origins.filter_map(|(at, origin)| Some((at, origin?))).collect(),
+            queue: host.db.queued(&id).into(),
+            turn: None,
+            turn_started_at: None,
+            compaction: None,
+            worker: None,
+            brief: None,
+            cache_deadline: None,
+            idle_due: None,
+            reported_minutes: None,
+            publish_due: None,
+            active: false,
+            checkpoints: host.db.checkpoints(&id),
+            spans: host.db.turn_spans(&id),
+            config_errors: vec![],
+            last_state: None,
+            events_tx,
+            events,
+            turns_tx,
+            turns,
+            generation: 0,
+            gone: false,
+            finished: false,
+            seed_history: host.db.thread_meta(&id)["seedHistory"] == true,
+            started_adapter: false,
+            prompt_guidance: None,
+            guidance_pending: true,
+            chosen_permission: None,
+            runway: Default::default(),
+            pace_tracker: Default::default(),
+            native_subagents: HashMap::new(),
+            pending_stops: HashMap::new(),
+            live_steering: LiveSteering::FollowUp,
+            steer_restarting: false,
+            advisor_monitor: Default::default(),
+            pending_advisor_nudge: None,
+            host,
+            id,
+        }
+    }
+
+    // ---- small lookups ------------------------------------------------------------------------------------------
+
+    /// The live agent and its session, when there are both.
+    fn agent(&self) -> Option<(Arc<Connection>, String)> {
+        Some((self.connection.clone()?, self.session_id.clone()?))
+    }
+
+    /// Answer a request of the agent's, if the agent is still there.
+    fn respond(&self, id: Value, reply: Value) {
+        if let Some(connection) = &self.connection {
+            connection.respond(id, reply);
+        }
+    }
+
+    /// What the agent's `category` option is set to.
+    fn choice(&self, category: &str) -> Option<String> {
+        self.thread.option(category).map(|option| option.current.clone())
+    }
+
+    fn title(&self) -> String {
+        self.host.db.thread(&self.id).map(|thread| thread.title).unwrap_or_default()
+    }
+
+    /// Take the request the user just answered, if it is still open.
+    fn take_waiting(&mut self, request_id: &str) -> Option<Waiting> {
+        let at = self.waiting.iter().position(|w| w.shown.id() == request_id)?;
+        Some(self.waiting.remove(at))
+    }
+
     // ---- startup ------------------------------------------------------------------------------------------------
 
-    async fn open(&mut self, summary: &crate::protocol::ThreadSummary) -> Result<(), String> {
+    async fn open(&mut self, summary: &ThreadSummary) -> Result<(), String> {
         let settings = self.host.settings();
         let adapter = self.harness.adapter();
         let mut plan = crate::harness::SessionPlan {
@@ -835,7 +940,7 @@ impl Actor {
         )
         .await
         .map_err(|e| format!("{} didn't start: {e}", self.harness.name()))?;
-        self.capabilities = initialized["agentCapabilities"].clone();
+        let capabilities = &initialized["agentCapabilities"];
         self.live_steering = (adapter.protocol.live_steering)(&initialized);
         let mut params =
             json!({"cwd": self.cwd, "mcpServers": plan.mcp_servers, "_meta": plan.meta});
@@ -848,13 +953,13 @@ impl Actor {
         }
         acp::set_initial_mode(
             &mut params,
-            &self.capabilities,
+            capabilities,
             permission.and_then(|p| p.native(self.harness)),
         );
         let result = match self.session_id.clone() {
             Some(id) => {
                 params["sessionId"] = json!(id);
-                let method = match acp::reopen_method(&self.capabilities, adapter.reopen) {
+                let method = match acp::reopen_method(capabilities, adapter.reopen) {
                     Ok(Reopen::Load) => "session/load",
                     Ok(Reopen::Resume) => "session/resume",
                     Err(why) => {
@@ -1450,7 +1555,7 @@ impl Actor {
                 // What the rows below the cut still owe goes out first, so the truncate lands after it.
                 self.flush_publish();
                 self.cut_entries(len);
-                self.dirty = Some(self.dirty.map_or(len, |d| d.min(len)));
+                self.owed.unsaved_from(len);
                 self.save();
                 self.host.publish_thread(
                     Event::Truncate {
@@ -1459,7 +1564,7 @@ impl Actor {
                     },
                     &self.id,
                 );
-                self.published_len = self.published_len.min(len);
+                self.owed.published_len = self.owed.published_len.min(len);
                 // The rewind dropped the later checkpoints before it asked for this cut.
                 self.checkpoints = self.host.db.checkpoints(&self.id);
                 self.seed_history = !self.thread.entries.is_empty();
@@ -2203,7 +2308,7 @@ impl Actor {
                     if matches!(self.thread.entries.get(at), Some(Entry::Tool(_))) {
                         self.maybe_nudge_advisor(at).await;
                     }
-                } else if self.thread.entries.len() < self.published_len {
+                } else if self.thread.entries.len() < self.owed.published_len {
                     // A hand-off echo that turned out to carry nothing was taken back after it went out.
                     self.schedule_publish();
                 }
@@ -2445,7 +2550,7 @@ impl Actor {
         self.thread.entries.iter().skip(from).any(|entry| {
             matches!(
                 entry,
-                Entry::Tool(call) if !call.background && matches!(call.status, ToolStatus::Pending | ToolStatus::Running)
+                Entry::Tool(call) if !call.background && unsettled(call)
             )
         })
     }
@@ -2985,98 +3090,42 @@ impl Actor {
 
     fn settle_running_tools(&mut self, include_background: bool) {
         self.pending_stops.clear();
-        let mut first = None;
-        for (at, entry) in self.thread.entries.iter_mut().enumerate() {
-            if let Entry::Tool(call) = entry
-                && (include_background || !call.background)
-                && matches!(call.status, ToolStatus::Pending | ToolStatus::Running)
-            {
-                call.status = ToolStatus::Ended;
-                first.get_or_insert(at);
-            }
-        }
-        if let Some(at) = first {
-            for (index, entry) in self.thread.entries.iter().enumerate().skip(at) {
-                if matches!(entry, Entry::Tool(_)) && index < self.published_len {
-                    self.pub_dirty.insert(index);
-                }
-            }
+        if self.owed.settle_tools(&mut self.thread.entries, include_background) {
             self.schedule_publish();
-            self.dirty = Some(self.dirty.map_or(at, |d| d.min(at)));
         }
-        let cwd = self.cwd.to_string_lossy().into_owned();
         for child in self.native_subagents.values_mut() {
             if child.background && !include_background {
                 continue;
             }
-            let mut child_first = None;
-            for (at, entry) in child.thread.entries.iter_mut().enumerate() {
-                if let Entry::Tool(call) = entry
-                    && matches!(call.status, ToolStatus::Pending | ToolStatus::Running)
-                {
-                    call.status = ToolStatus::Ended;
-                    child_first.get_or_insert(at);
-                }
-            }
-            if let Some(at) = child_first {
-                for (index, entry) in child.thread.entries.iter().enumerate().skip(at) {
-                    if matches!(entry, Entry::Tool(_)) && index < child.published_len {
-                        child.pub_dirty.insert(index);
-                    }
-                }
-                child.dirty = Some(child.dirty.map_or(at, |d| d.min(at)));
-            }
+            child.owed.settle_tools(&mut child.thread.entries, true);
             if matches!(child.status, ThreadStatus::Starting | ThreadStatus::Working) {
                 child.status = ThreadStatus::Stopped;
-                self.host.db.set_status(&child.thread_id, ThreadStatus::Stopped, Some("Stopped"), false);
-                self.host.set_current_step(&child.thread_id, None);
-                self.host.publish_row(&child.thread_id);
+                show_child_status(&self.host, &child.thread_id, ThreadStatus::Stopped, Some("Stopped"));
             }
         }
-        let _ = cwd;
     }
 
     fn ensure_native_subagent(&mut self, call_id: &str, title: Option<&str>, model: Option<&str>) -> String {
         if let Some(existing) = self.native_subagents.get(call_id) {
             return existing.thread_id.clone();
         }
-        let parent = self.host.db.thread(&self.id);
-        let thread_id = uuid::Uuid::now_v7().to_string();
-        let now = now_ms();
-        let summary = crate::protocol::ThreadSummary {
-            id: thread_id.clone(),
-            project_id: parent.as_ref().and_then(|p| p.project_id.clone()),
-            cwd: self.cwd.to_string_lossy().into_owned(),
-            title: title
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-                .unwrap_or("Subagent")
-                .chars()
-                .take(120)
-                .collect(),
-            harness: self.harness,
-            model: model
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .map(String::from)
-                .or_else(|| parent.as_ref().and_then(|p| p.model.clone())),
-            effort: parent.as_ref().and_then(|p| p.effort.clone()),
-            permission: parent.as_ref().and_then(|p| p.permission),
+        let parent = self.host.db.thread(&self.id).unwrap_or_default();
+        let named = |text: Option<&str>| text.map(str::trim).filter(|text| !text.is_empty()).map(String::from);
+        let summary = ThreadSummary {
+            title: named(title).map_or_else(|| "Subagent".into(), |title| title.chars().take(120).collect()),
+            model: named(model).or(parent.model),
+            effort: parent.effort,
+            permission: parent.permission,
             status: ThreadStatus::Working,
-            created_at: now,
-            last_activity: now,
+            last_visited_at: None,
             parent_id: Some(self.id.clone()),
-            side: false,
-            worktree: parent.as_ref().and_then(|p| p.worktree.clone()),
+            worktree: parent.worktree,
             native: true,
-            ..Default::default()
+            ..super::new_thread(&self.cwd.to_string_lossy(), parent.project_id, self.harness)
         };
         let _ = self.host.db.insert_thread(&summary);
-        let notice_title = summary.title.clone();
-        self.host.publish(Event::Thread {
-            seq: self.host.next_seq(),
-            thread: summary,
-        });
+        self.host.publish_new(&summary);
+        let ThreadSummary { id: thread_id, title: notice_title, .. } = summary;
         let notice_at = self.thread.subagent_notice(
             format!("Spawned subagent {notice_title} ({}).", self.harness.name()),
             thread_id.clone(),
@@ -3088,14 +3137,18 @@ impl Actor {
                 thread_id: thread_id.clone(),
                 thread: Thread::default(),
                 status: ThreadStatus::Working,
-                dirty: None,
-                pub_dirty: BTreeSet::new(),
-                published_len: 0,
+                owed: Owed::default(),
                 background: false,
                 external_id: None,
             },
         );
         thread_id
+    }
+
+    fn name_child(&self, id: &str, title: &str) {
+        if self.host.db.set_title(id, &title.chars().take(120).collect::<String>()) {
+            self.host.publish_row(id);
+        }
     }
 
     fn apply_native_subagent_update(&mut self, call_id: &str, update: &Value) {
@@ -3105,10 +3158,7 @@ impl Actor {
             && let Some(at) = child.thread.apply(update)
         {
             super::attached::observe(&self.host, &child.thread_id, &self.cwd, child.thread.entries.get(at));
-            if at < child.published_len {
-                child.pub_dirty.insert(at);
-            }
-            child.dirty = Some(child.dirty.map_or(at, |d| d.min(at)));
+            child.owed.changed(at);
             self.schedule_publish();
         }
     }
@@ -3149,10 +3199,7 @@ impl Actor {
                 if let Some(title) = update["title"].as_str().map(str::trim).filter(|t| !t.is_empty())
                     && let Some(child_id) = self.native_subagents.get(child_sid).map(|c| c.thread_id.clone())
                 {
-                    let short: String = title.chars().take(120).collect();
-                    if self.host.db.set_title(&child_id, &short) {
-                        self.host.publish_row(&child_id);
-                    }
+                    self.name_child(&child_id, title);
                 }
             }
             _ => self.apply_native_subagent_update(child_sid, &update),
@@ -3176,10 +3223,7 @@ impl Actor {
             .filter(|t| !t.is_empty());
         let child_id = self.ensure_native_subagent(child_sid, title, None);
         if let Some(title) = title {
-            let short: String = title.chars().take(120).collect();
-            if self.host.db.set_title(&child_id, &short) {
-                self.host.publish_row(&child_id);
-            }
+            self.name_child(&child_id, title);
         }
         let state_obj = &update["state"];
         let Some(state) = state_obj["state"].as_str() else {
@@ -3218,11 +3262,7 @@ impl Actor {
             }
         }
         if status_changed {
-            self.host.db.set_status(&child_id, new_status, reason, false);
-            if !matches!(new_status, ThreadStatus::Starting | ThreadStatus::Working) {
-                self.host.set_current_step(&child_id, None);
-            }
-            self.host.publish_row(&child_id);
+            show_child_status(&self.host, &child_id, new_status, reason);
         }
     }
 
@@ -3249,9 +3289,7 @@ impl Actor {
             return;
         }
         if let Some(child) = self.native_subagents.get_mut(child_sid) {
-            let idx = child.thread.entries.len();
-            child.thread.entries.push(Entry::User(prompt.to_string()));
-            child.dirty = Some(child.dirty.map_or(idx, |d| d.min(idx)));
+            child.push(Entry::User(prompt.to_string()));
             self.schedule_publish();
         }
     }
@@ -3331,10 +3369,7 @@ impl Actor {
         }
 
         if let Some(display_title) = display_title.filter(|t| !t.trim().is_empty()) {
-            let short: String = display_title.trim().chars().take(120).collect();
-            if self.host.db.set_title(&child_id, &short) {
-                self.host.publish_row(&child_id);
-            }
+            self.name_child(&child_id, display_title.trim());
         }
 
         let spawned_external_id = (self.harness == Harness::Antigravity && status == ToolStatus::Done)
@@ -3369,21 +3404,13 @@ impl Actor {
             if child.thread.entries.is_empty()
                 && let Some(prompt) = prompt
             {
-                child.thread.entries.push(Entry::User(prompt));
-                child.dirty = Some(0);
+                child.push(Entry::User(prompt));
                 schedule = true;
             }
             if !is_async_launch && matches!(status, ToolStatus::Done | ToolStatus::Failed) && !result_text.is_empty() {
                 let has_agent_reply = child.thread.entries.iter().any(|e| matches!(e, Entry::Agent(t) if !t.trim().is_empty()));
                 if !has_agent_reply {
-                    let entry = if status == ToolStatus::Failed {
-                        Entry::notice(result_text, true)
-                    } else {
-                        Entry::Agent(result_text)
-                    };
-                    let idx = child.thread.entries.len();
-                    child.thread.entries.push(entry);
-                    child.dirty = Some(child.dirty.map_or(idx, |d| d.min(idx)));
+                    child.push(if status == ToolStatus::Failed { Entry::notice(result_text, true) } else { Entry::Agent(result_text) });
                     schedule = true;
                 }
             }
@@ -3397,11 +3424,7 @@ impl Actor {
         }
         if status_changed {
             let reason = (new_status == ThreadStatus::Stopped).then_some("Stopped");
-            self.host.db.set_status(&child_id, new_status, reason, false);
-            if !matches!(new_status, ThreadStatus::Starting | ThreadStatus::Working) {
-                self.host.set_current_step(&child_id, None);
-            }
-            self.host.publish_row(&child_id);
+            show_child_status(&self.host, &child_id, new_status, reason);
         }
     }
 
@@ -3480,11 +3503,8 @@ impl Actor {
             if let Some(child) = self.native_subagents.get_mut(&call_id) {
                 child.status = thread_status;
                 child.background = false;
-                let child_id = child.thread_id.clone();
                 let reason = (thread_status == ThreadStatus::Stopped).then_some("Stopped");
-                self.host.db.set_status(&child_id, thread_status, reason, false);
-                self.host.set_current_step(&child_id, None);
-                self.host.publish_row(&child_id);
+                show_child_status(&self.host, &child.thread_id, thread_status, reason);
             }
             if let Some(at) = self
                 .thread
@@ -3558,11 +3578,8 @@ impl Actor {
     /// Entry `at` changed: mark it for the next publish and the next save. Nothing in `Thread` moves a row once it is
     /// placed, so only the row that changed, and any appended after the last publish, go out again.
     fn changed(&mut self, at: usize) {
-        if at < self.published_len {
-            self.pub_dirty.insert(at);
-        }
+        self.owed.changed(at);
         self.schedule_publish();
-        self.dirty = Some(self.dirty.map_or(at, |d| d.min(at)));
         self.active = true;
     }
 
@@ -3571,31 +3588,11 @@ impl Actor {
             .get_or_insert_with(|| tokio::time::Instant::now() + PUBLISH_INTERVAL);
     }
 
-    /// Send what changed since the last publish: a cut if rows were taken back, each changed row once, then the rows
-    /// added since. Everything that tells subscribers about the thread itself (state, status, the row) calls this
+    /// Send what changed since the last publish. Everything that tells subscribers about the thread itself (state, status, the row) calls this
     /// first, so they never hear that a turn ended before they have its last words.
     fn flush_publish(&mut self) {
         self.publish_due = None;
-        let len = self.thread.entries.len();
-        if len < self.published_len {
-            self.host.publish_thread(
-                Event::Truncate {
-                    thread_id: self.id.clone(),
-                    len: len as u32,
-                },
-                &self.id,
-            );
-            self.published_len = len;
-        }
-        for index in std::mem::take(&mut self.pub_dirty) {
-            if index < self.published_len {
-                self.publish_entry(index);
-            }
-        }
-        for index in self.published_len..len {
-            self.publish_entry(index);
-        }
-        self.published_len = len;
+        self.owed.publish(&self.host, &self.id, &self.thread.entries, &self.origins);
         self.host.set_current_step(&self.id, self.current_step());
         self.flush_native_subagents();
     }
@@ -3611,49 +3608,10 @@ impl Actor {
     fn flush_native_subagents(&mut self) {
         let cwd = self.cwd.to_string_lossy().into_owned();
         for child in self.native_subagents.values_mut() {
-            let len = child.thread.entries.len();
-            if len == child.published_len && child.pub_dirty.is_empty() {
+            if child.thread.entries.len() == child.owed.published_len && child.owed.pub_dirty.is_empty() {
                 continue;
             }
-            if len < child.published_len {
-                self.host.publish_thread(
-                    Event::Truncate {
-                        thread_id: child.thread_id.clone(),
-                        len: len as u32,
-                    },
-                    &child.thread_id,
-                );
-                child.published_len = len;
-            }
-            for index in std::mem::take(&mut child.pub_dirty) {
-                if index < child.published_len
-                    && let Some(entry) = child.thread.entries.get(index)
-                {
-                    self.host.publish_thread(
-                        Event::Entry {
-                            thread_id: child.thread_id.clone(),
-                            index: index as u32,
-                            entry: entry.clone(),
-                            origin: None,
-                        },
-                        &child.thread_id,
-                    );
-                }
-            }
-            for index in child.published_len..len {
-                if let Some(entry) = child.thread.entries.get(index) {
-                    self.host.publish_thread(
-                        Event::Entry {
-                            thread_id: child.thread_id.clone(),
-                            index: index as u32,
-                            entry: entry.clone(),
-                            origin: None,
-                        },
-                        &child.thread_id,
-                    );
-                }
-            }
-            child.published_len = len;
+            child.owed.publish(&self.host, &child.thread_id, &child.thread.entries, &BTreeMap::new());
             let working = matches!(child.status, ThreadStatus::Starting | ThreadStatus::Working);
             let step = current_step_of(&child.thread.entries, &cwd, working);
             self.host.set_current_step(&child.thread_id, step);
@@ -3675,43 +3633,13 @@ impl Actor {
         Some(at)
     }
 
-    fn publish_entry(&self, index: usize) {
-        if let Some(entry) = self.thread.entries.get(index) {
-            let origin = self.origins.get(&index).cloned();
-            self.host.publish_thread(
-                Event::Entry {
-                    thread_id: self.id.clone(),
-                    index: index as u32,
-                    entry: entry.clone(),
-                    origin,
-                },
-                &self.id,
-            );
-        }
-    }
-
     fn save(&mut self) {
         self.touch_activity();
-        if let Some(from) = self.dirty.take() {
-            let changed: Vec<_> = self.thread.entries.iter().enumerate().skip(from).collect();
-            self.host.db.save_entries_with_origins(
-                &self.id,
-                &changed,
-                self.thread.entries.len(),
-                &self.origins,
-            );
-        }
-        let empty_origins = BTreeMap::new();
+        self.owed.save(&self.host, &self.id, &self.thread.entries, &self.origins);
         for child in self.native_subagents.values_mut() {
-            let Some(from) = child.dirty.take() else { continue };
-            let changed: Vec<_> = child.thread.entries.iter().enumerate().skip(from).collect();
-            self.host.db.save_entries_with_origins(
-                &child.thread_id,
-                &changed,
-                child.thread.entries.len(),
-                &empty_origins,
-            );
-            self.host.db.touch_activity(&child.thread_id, now_ms());
+            if child.owed.save(&self.host, &child.thread_id, &child.thread.entries, &BTreeMap::new()) {
+                self.host.db.touch_activity(&child.thread_id, now_ms());
+            }
         }
     }
 
@@ -3984,7 +3912,7 @@ fn current_step_of(entries: &[Entry], cwd: &str, working: bool) -> Option<String
                     "Tool"
                 };
                 let label = strip_cwd_prefix(raw, cwd);
-                if matches!(call.status, ToolStatus::Pending | ToolStatus::Running) {
+                if unsettled(call) {
                     return Some(label);
                 }
                 if last_tool.is_none() {
@@ -4031,7 +3959,7 @@ mod tests {
     }
 
     /// A thread row that a session can be started for.
-    fn session_thread(host: &Arc<Host>, harness: Harness) -> crate::protocol::ThreadSummary {
+    fn session_thread(host: &Arc<Host>, harness: Harness) -> ThreadSummary {
         let cwd = host.data.join("project");
         std::fs::create_dir_all(&cwd).unwrap();
         let thread = crate::host::new_thread(&cwd.to_string_lossy(), None, harness);
@@ -4073,60 +4001,8 @@ mod tests {
         assert!(!fails_start_on_config_errors(McpProfile::Main, &side));
     }
 
-    /// The actor's own construction, without an agent behind it.
-    fn actor(host: &Arc<Host>, summary: &crate::protocol::ThreadSummary) -> Actor {
-        let (events_tx, events) = futures::channel::mpsc::unbounded();
-        let (turns_tx, turns) = mpsc::unbounded_channel();
-        Actor {
-            host: host.clone(),
-            id: summary.id.clone(),
-            harness: summary.harness,
-            cwd: PathBuf::from(&summary.cwd),
-            thread: Thread::default(),
-            connection: None,
-            session_id: None,
-            capabilities: Value::Null,
-            waiting: vec![],
-            origins: BTreeMap::new(),
-            queue: host.db.queued(&summary.id).into(),
-            turn: None,
-            turn_started_at: None,
-            compaction: None,
-            worker: None,
-            brief: None,
-            cache_deadline: None,
-            idle_due: None,
-            reported_minutes: None,
-            dirty: None,
-            pub_dirty: BTreeSet::new(),
-            published_len: 0,
-            publish_due: None,
-            active: false,
-            checkpoints: vec![],
-            spans: vec![],
-            config_errors: vec![],
-            last_state: None,
-            events_tx,
-            events,
-            turns_tx,
-            turns,
-            generation: 0,
-            gone: false,
-            finished: false,
-            seed_history: false,
-            started_adapter: false,
-            prompt_guidance: None,
-            guidance_pending: true,
-            chosen_permission: None,
-            runway: Default::default(),
-            pace_tracker: Default::default(),
-            native_subagents: HashMap::new(),
-            pending_stops: HashMap::new(),
-            live_steering: LiveSteering::FollowUp,
-            steer_restarting: false,
-            advisor_monitor: Default::default(),
-            pending_advisor_nudge: None,
-        }
+    fn actor(host: &Arc<Host>, summary: &ThreadSummary) -> Actor {
+        Actor::new(host.clone(), summary)
     }
 
     #[test]
@@ -5043,7 +4919,7 @@ mod tests {
         assert_eq!(snapshot.origins, vec![None, None]);
         // What was owed went out before the answer, so the events that follow pick up where the snapshot ends.
         assert_eq!(published_entries(&mut rx).len(), 2);
-        assert!(actor.pub_dirty.is_empty() && actor.published_len == 2);
+        assert!(actor.owed.pub_dirty.is_empty() && actor.owed.published_len == 2);
     }
 
     /// A live connection to nothing: requests go out and are never answered, which is all a turn needs to start.
