@@ -47,26 +47,24 @@ function textOf(node: ReactNode): string {
 function FencedCode({ language, code }: { language: string; code: string }) {
   const theme = useThemeMode();
   const cached = getCachedHighlight(code, language, theme);
-  const key = `${theme}\u0000${language}\u0000${code}`;
-  const [highlighted, setHighlighted] = useState<{ key: string; html: string } | null>(null);
+  const [highlighted, setHighlighted] = useState<{ code: string; look: string; html: string } | null>(null);
+  const look = `${theme}\u0000${language}`;
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (cached !== null) return;
-    let live = true;
-    void highlightCode(code, language, theme)
-      .then((next) => {
-        if (live) setHighlighted({ key, html: next });
-      })
-      .catch(() => {
-        if (live) setHighlighted(null);
-      });
-    return () => {
-      live = false;
-    };
-  }, [cached, code, key, language, theme]);
+    const superseded = new AbortController();
+    highlightCode(code, language, theme, superseded.signal).then(
+      (html) => setHighlighted({ code, look, html }),
+      // It stays plain.
+      () => undefined,
+    );
+    return () => superseded.abort();
+  }, [cached, code, look, language, theme]);
 
-  const html = cached ?? (highlighted?.key === key ? highlighted.html : null);
+  // Code still streaming in keeps the last version highlighted, a few characters behind, rather than losing its colors
+  // with every word.
+  const html = cached ?? (highlighted?.look === look && code.startsWith(highlighted.code) ? highlighted.html : null);
 
   return (
     <div className="group/code my-4 flex flex-col overflow-hidden rounded-lg bg-card">

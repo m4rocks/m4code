@@ -67,6 +67,15 @@ type TimelineItem =
   | { kind: "subagents"; key: string; group: SubagentGroupData }
   | { kind: "starting"; key: string };
 
+/**
+ * How tall a row is likely to be before it is drawn. Close enough that opening a conversation draws a screenful of long
+ * replies, not the twenty of them that would fit if each were one line.
+ */
+function estimatedHeight(item: TimelineItem, narrow: boolean): number {
+  if (item.kind !== "row" || !("text" in item.row)) return 64;
+  return 64 + Math.floor(item.row.text.length / (narrow ? 40 : 90)) * 24;
+}
+
 function sameTimelineRow(a: TimelineRow, b: TimelineRow): boolean {
   if (a === b) return true;
   if (a.kind !== b.kind || a.key !== b.key || a.index !== b.index) return false;
@@ -295,7 +304,9 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   const virtualizer = useVirtualizer({
     count: items.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 64,
+    estimateSize: (index) => estimatedHeight(items[index]!, narrow),
+    // It opens at the end: starting there draws the last screenful once, not the first one and then the last.
+    initialOffset: () => Number.MAX_SAFE_INTEGER,
     // Keep top breathing room inside the virtualized content instead of padding the scrollport, so sticky headers
     // inside expanded activity blocks stay flush against the top bar.
     paddingStart: TOP_INSET,
