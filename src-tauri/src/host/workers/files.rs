@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use super::parse;
 use crate::host::Host;
 use crate::protocol::{CodeSymbol, DirEntry, ErrorCode, RpcError};
 
@@ -39,10 +39,6 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
         "files.architecture" => architecture::scan(host, params).await,
         _ => Err(super::unsupported(method)),
     }
-}
-
-fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
-    serde_json::from_value(params).map_err(|e| RpcError::new(ErrorCode::BadRequest, format!("Bad parameters: {e}")))
 }
 
 fn outside() -> RpcError {

@@ -5,14 +5,15 @@
 //! A `gh` failure carries the reason a client needs to draw the right screen: `Unsupported` when `gh` is not
 //! installed, `Unauthorized` when it is not signed in, `NotFound` when the folder is not a GitHub repository.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::{blocking, folder, parse};
 use crate::github::cli::{self, Gh, RepoRef};
-use crate::github::model::{self, DiffKind, Kind, State};
+use crate::github::model;
 use crate::host::Host;
 use crate::protocol::github::*;
 use crate::protocol::{ErrorCode, RpcError};
@@ -131,7 +132,7 @@ fn repo_in(cwd: &Path, requested: Option<&str>) -> Result<GithubRepo, RpcError> 
     } else {
         None
     };
-    Ok(GithubRepo { repo: wire_ref(&repo), info: wire_info(&info), branch })
+    Ok(GithubRepo { repo, info, branch })
 }
 
 /// `github.items`: one page of issues or pull requests, with the open and closed counts of the same search.
@@ -140,7 +141,7 @@ fn items_in(cwd: &Path, requested: Option<&str>, filters: &Filters, after: Optio
     let q = search_text(filters);
     let full = repo.full();
     let page = |state: &str| {
-        let q = model::set_state(&q, Some(state));
+        let q = model::set_state(&q, state);
         model::scoped(&full, filters.kind, &q)
     };
     let data = gh
@@ -149,7 +150,7 @@ fn items_in(cwd: &Path, requested: Option<&str>, filters: &Filters, after: Optio
             json!({ "q": model::scoped(&full, filters.kind, &q), "qa": page("open"), "qb": page("closed"), "after": after }),
         )
         .map_err(failure)?;
-    Ok(wire_page(&model::parse_page(&data)))
+    Ok(model::parse_page(&data))
 }
 
 /// `github.detail`: one item with its conversation, and for a pull request its checks and changed files. `after`
@@ -159,23 +160,18 @@ fn detail_in(cwd: &Path, requested: Option<&str>, number: u32, after: Option<&st
     let data = gh
         .graphql(cli::detail_query_text(), json!({ "owner": repo.owner.clone(), "name": repo.name.clone(), "number": number, "after": after }))
         .map_err(failure)?;
-    let detail = model::parse_detail(&data)
+    let mut detail = model::parse_detail(&data)
         .ok_or_else(|| RpcError::new(ErrorCode::NotFound, format!("GitHub has no issue or pull request #{number}.")))?;
     // GraphQL does not carry patches, so the files of a pull request come from REST. A failed file page must not
     // blank the conversation that already arrived: the Files tab says GitHub did not hand them over. Later
     // timeline pages carry no files; the first page's are the ones the client keeps.
-    let files = if detail.pr.is_some() && after.is_none() {
+    if detail.pr.is_some() && after.is_none() {
         match cli::pull_files(&gh, &repo, number, 3) {
-            Ok(files) => files,
-            Err(error) => {
-                tracing::warn!(number, %error, "could not read a pull request's files");
-                vec![]
-            }
+            Ok(files) => detail.files = model::parse_files(&files),
+            Err(error) => tracing::warn!(number, %error, "could not read a pull request's files"),
         }
-    } else {
-        vec![]
-    };
-    Ok(wire_detail(&detail, &model::parse_files(&files)))
+    }
+    Ok(detail)
 }
 
 /// `github.comment`: say something on the conversation. REST takes an issue number and answers for pull requests
@@ -198,7 +194,7 @@ fn checkout_in(cwd: &Path, number: u32) -> Result<String, RpcError> {
 
 /// What the list column asks GitHub for.
 struct Filters {
-    kind: Kind,
+    kind: GithubKind,
     state: String,
     /// Anything typed into the search box that is not one of the four qualifiers.
     search: Option<String>,
@@ -213,7 +209,7 @@ fn search_text(filters: &Filters) -> String {
     let mut q = format!("is:{}", filters.state);
     for (key, value) in [("author", &filters.author), ("label", &filters.label), ("assignee", &filters.assignee), ("milestone", &filters.milestone)] {
         if let Some(value) = value.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
-            q = model::set_qualifier(&q, key, Some(value));
+            q.push_str(&format!(" {key}:{}", model::quote(value)));
         }
     }
     if let Some(extra) = filters.search.as_deref().map(str::trim).filter(|extra| !extra.is_empty()) {
@@ -223,10 +219,10 @@ fn search_text(filters: &Filters) -> String {
     q
 }
 
-fn kind_of(kind: &str) -> Result<Kind, RpcError> {
+fn kind_of(kind: &str) -> Result<GithubKind, RpcError> {
     match kind {
-        "issues" => Ok(Kind::Issue),
-        "pulls" => Ok(Kind::Pull),
+        "issues" => Ok(GithubKind::Issues),
+        "pulls" => Ok(GithubKind::Pulls),
         other => Err(RpcError::new(ErrorCode::BadRequest, format!("Kind must be issues or pulls, not {other}."))),
     }
 }
@@ -275,221 +271,6 @@ fn failure(error: cli::Error) -> RpcError {
     RpcError::new(code, error.msg)
 }
 
-fn wire_ref(repo: &RepoRef) -> GithubRepoRef {
-    GithubRepoRef { owner: repo.owner.clone(), name: repo.name.clone(), url: repo.url.clone(), host: repo.host.clone() }
-}
-
-fn wire_info(info: &model::RepoInfo) -> GithubRepoInfo {
-    GithubRepoInfo {
-        id: info.id.clone(),
-        private: info.private,
-        viewer: info.viewer.clone(),
-        permission: info.permission.clone(),
-        issues_enabled: info.issues_enabled,
-        allow_merge: info.allow_merge,
-        allow_squash: info.allow_squash,
-        allow_rebase: info.allow_rebase,
-        delete_branch_on_merge: info.delete_branch_on_merge,
-        allow_auto_merge: info.allow_auto_merge,
-        default_branch: info.default_branch.clone(),
-        can_triage: info.can_triage(),
-        can_write: info.can_write(),
-    }
-}
-
-fn wire_label(label: &model::Label) -> GithubLabel {
-    GithubLabel { id: label.id.clone(), name: label.name.clone(), color: format!("#{:06x}", label.color) }
-}
-
-fn wire_state(state: State) -> GithubState {
-    match state {
-        State::Open => GithubState::Open,
-        State::Closed => GithubState::Closed,
-        State::Merged => GithubState::Merged,
-    }
-}
-
-fn wire_item(item: &model::Item) -> GithubItem {
-    GithubItem {
-        kind: if item.kind == Kind::Issue { GithubKind::Issues } else { GithubKind::Pulls },
-        id: item.id.clone(),
-        number: item.number,
-        title: item.title.clone(),
-        state: wire_state(item.state),
-        not_planned: item.not_planned,
-        draft: item.draft,
-        url: item.url.clone(),
-        author: item.author.clone(),
-        created: item.created,
-        updated: item.updated,
-        comments: item.comments,
-        labels: item.labels.iter().map(wire_label).collect(),
-        assignees: item.assignees.iter().map(|user| GithubUser { id: user.id.clone(), login: user.login.clone() }).collect(),
-        milestone: item.milestone.as_ref().map(|(id, title)| GithubMilestone { id: id.clone(), title: title.clone() }),
-        review: item.review.clone(),
-        checks: item.checks.clone(),
-        head: item.head.clone(),
-        base: item.base.clone(),
-    }
-}
-
-fn wire_page(page: &model::Page) -> GithubPage {
-    GithubPage {
-        items: page.items.iter().map(wire_item).collect(),
-        total: page.total,
-        open: page.open,
-        closed: page.closed,
-        next: page.next.clone(),
-    }
-}
-
-fn wire_reactions(reactions: &[model::Reaction]) -> Vec<GithubReaction> {
-    reactions.iter().map(|r| GithubReaction { content: r.content.clone(), count: r.count, mine: r.mine }).collect()
-}
-
-fn wire_entry(entry: &model::Entry) -> GithubEntry {
-    match entry {
-        model::Entry::Comment(comment) => GithubEntry::Comment {
-            comment: GithubComment {
-                id: comment.id.clone(),
-                author: comment.author.clone(),
-                assoc: comment.assoc.clone(),
-                body: comment.body.clone(),
-                created: comment.created,
-                edited: comment.edited,
-                can_edit: comment.can_edit,
-                can_delete: comment.can_delete,
-                reactions: wire_reactions(&comment.reactions),
-            },
-        },
-        model::Entry::Event(event) => GithubEntry::Event {
-            event: GithubEvent {
-                actor: event.actor.clone(),
-                what: event.what.clone(),
-                label: event.label.as_ref().map(wire_label),
-                created: event.created,
-            },
-        },
-        model::Entry::Review(review) => GithubEntry::Review {
-            review: GithubReview {
-                author: review.author.clone(),
-                state: review.state.clone(),
-                body: review.body.clone(),
-                created: review.created,
-                comments: review
-                    .comments
-                    .iter()
-                    .map(|comment| GithubReviewComment {
-                        author: comment.author.clone(),
-                        body: comment.body.clone(),
-                        path: comment.path.clone(),
-                        line: comment.line,
-                        hunk: comment.hunk.clone(),
-                        outdated: comment.outdated,
-                    })
-                    .collect(),
-            },
-        },
-        model::Entry::Commit(commit) => GithubEntry::Commit {
-            commit: GithubCommit {
-                short: commit.short.clone(),
-                headline: commit.headline.clone(),
-                author: commit.author.clone(),
-                created: commit.created,
-            },
-        },
-    }
-}
-
-fn wire_pr(pr: &model::Pr) -> GithubPr {
-    GithubPr {
-        merged_by: pr.merged_by.clone(),
-        mergeable: pr.mergeable.clone(),
-        merge_state: pr.merge_state.clone(),
-        head_oid: pr.head_oid.clone(),
-        head_repo: pr.head_repo.clone(),
-        cross_repo: pr.cross_repo,
-        additions: pr.additions,
-        deletions: pr.deletions,
-        files: pr.files,
-        commits: pr.commits,
-        requested: pr.requested.clone(),
-        reviews: pr.reviews.iter().map(|(who, state)| GithubReviewer { who: who.clone(), state: state.clone() }).collect(),
-        checks: pr.checks.iter().map(|check| GithubCheck { name: check.name.clone(), result: check.result.clone(), url: check.url.clone() }).collect(),
-        auto_merge: pr.auto_merge.as_ref().map(|(who, method)| GithubAutoMerge { who: who.clone(), method: method.clone() }),
-        can_admin_merge: pr.can_admin_merge,
-        can_auto_merge: pr.can_auto_merge,
-    }
-}
-
-fn wire_files(files: &[model::FileDiff]) -> Vec<GithubFile> {
-    files
-        .iter()
-        .map(|file| GithubFile {
-            path: file.path.clone(),
-            status: file.status.clone(),
-            additions: file.additions,
-            deletions: file.deletions,
-            no_patch: file.no_patch,
-            lines: file
-                .lines
-                .iter()
-                .map(|line| GithubLine {
-                    kind: match line.kind {
-                        DiffKind::Hunk => GithubLineKind::Hunk,
-                        DiffKind::Add => GithubLineKind::Add,
-                        DiffKind::Del => GithubLineKind::Del,
-                        DiffKind::Ctx => GithubLineKind::Ctx,
-                    },
-                    old: line.old,
-                    new: line.new,
-                    text: line.text.clone(),
-                })
-                .collect(),
-        })
-        .collect()
-}
-
-fn wire_detail(detail: &model::Detail, files: &[model::FileDiff]) -> GithubDetail {
-    GithubDetail {
-        item: wire_item(&detail.item),
-        body: detail.body.clone(),
-        assoc: detail.assoc.clone(),
-        edited: detail.edited,
-        locked: detail.locked,
-        mine: detail.mine,
-        can_update: detail.can_update,
-        reactions: wire_reactions(&detail.reactions),
-        timeline: detail.timeline.iter().map(wire_entry).collect(),
-        next: detail.next.clone(),
-        pr: detail.pr.as_ref().map(wire_pr),
-        files: wire_files(files),
-    }
-}
-
-// --------------------------------------------------------------------------------------------------------- the plumbing
-
-fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, RpcError> {
-    serde_json::from_value(params).map_err(|e| RpcError::new(ErrorCode::BadRequest, format!("Bad parameters: {e}")))
-}
-
-/// A folder a client may work in, as an absolute path.
-fn folder(host: &Host, cwd: &str) -> Result<PathBuf, RpcError> {
-    let path = std::path::absolute(cwd).map_err(|e| RpcError::new(ErrorCode::BadRequest, format!("{cwd}: {e}")))?;
-    if !host.allowed_path(&path) {
-        return Err(RpcError::new(ErrorCode::Forbidden, format!("{} is outside the folders this host may work in.", path.display())));
-    }
-    if !path.is_dir() {
-        return Err(RpcError::new(ErrorCode::NotFound, format!("{} is not a folder.", path.display())));
-    }
-    Ok(path)
-}
-
-/// `gh` is blocking, so it never runs on the runtime's threads.
-async fn blocking<T: Send + 'static>(job: impl FnOnce() -> Result<T, RpcError> + Send + 'static) -> Result<T, RpcError> {
-    tokio::task::spawn_blocking(job).await.map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -530,7 +311,7 @@ mod tests {
 
     #[test]
     fn list_rows_carry_everything_the_column_draws() {
-        let page = wire_page(&model::parse_page(&list_fixture()));
+        let page = model::parse_page(&list_fixture());
         assert_eq!((page.total, page.open, page.closed, page.next.as_deref()), (2, 2, 5, Some("cursor-2")));
         assert_eq!(page.items.len(), 2, "nulls and other node kinds are skipped");
 
@@ -558,7 +339,7 @@ mod tests {
     #[test]
     fn the_filters_become_one_scoped_search() {
         let filters = Filters {
-            kind: Kind::Pull,
+            kind: GithubKind::Pulls,
             state: "open".into(),
             search: Some("  crash in editor ".into()),
             author: Some("@me".into()),
@@ -575,8 +356,8 @@ mod tests {
 
     #[test]
     fn a_bad_kind_or_state_is_a_bad_request() {
-        assert_eq!(kind_of("issues").unwrap(), Kind::Issue);
-        assert_eq!(kind_of("pulls").unwrap(), Kind::Pull);
+        assert_eq!(kind_of("issues").unwrap(), GithubKind::Issues);
+        assert_eq!(kind_of("pulls").unwrap(), GithubKind::Pulls);
         assert_eq!(kind_of("reviews").unwrap_err().code, ErrorCode::BadRequest);
         assert_eq!(state_of("open").unwrap(), "open");
         assert_eq!(state_of("draft").unwrap_err().code, ErrorCode::BadRequest);

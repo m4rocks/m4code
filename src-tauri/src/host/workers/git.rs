@@ -12,10 +12,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::Host;
+use super::{Host, blocking, folder, not_found, parse};
 use crate::git::{commit, detect, worktree};
 use crate::github::cli;
 use crate::protocol::{Checkpoint, ErrorCode, FileDiff, GitFile, GitStatus, RpcError};
@@ -36,8 +35,7 @@ const REPOSITORY_ID: &str = "query($owner:String!,$name:String!){repository(owne
 pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
     match method {
         "git.status" => {
-            let Cwd { cwd } = parse::<Cwd>(params)?;
-            let cwd = folder(host, &cwd)?;
+            let cwd = cwd_of(host, params)?;
             let state = blocking(move || status(&cwd)).await?;
             Ok(serde_json::to_value(state)?)
         }
@@ -162,19 +160,16 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             let tree = blocking(move || root(&cwd)).await?;
             let host = host.clone();
             tokio::task::spawn_blocking(move || put_file(&host, &tree.join(path), expected.as_deref(), text.as_deref()))
-                .await
-                .map_err(|error| RpcError::new(ErrorCode::Failed, error.to_string()))??;
+                .await??;
             Ok(Value::Null)
         }
         "git.push" => {
-            let Cwd { cwd } = parse::<Cwd>(params)?;
-            let cwd = folder(host, &cwd)?;
+            let cwd = cwd_of(host, params)?;
             let summary = blocking(move || push_branch(&root(&cwd)?)).await?;
             Ok(Value::String(summary))
         }
         "git.pull" => {
-            let Cwd { cwd } = parse::<Cwd>(params)?;
-            let cwd = folder(host, &cwd)?;
+            let cwd = cwd_of(host, params)?;
             let summary = blocking(move || pull_branch(&root(&cwd)?)).await?;
             Ok(Value::String(summary))
         }
@@ -202,8 +197,7 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             Ok(Value::String(url))
         }
         "git.branches" => {
-            let Cwd { cwd } = parse::<Cwd>(params)?;
-            let cwd = folder(host, &cwd)?;
+            let cwd = cwd_of(host, params)?;
             let branches = blocking(move || commit::branches(&root(&cwd)?)).await?;
             Ok(json!({ "current": branches.current, "local": branches.local }))
         }
@@ -259,29 +253,13 @@ pub async fn create_worktree(main: &Path, thread_id: &str) -> Result<PathBuf, St
 
 // ---- parameters ---------------------------------------------------------------------------------------------------
 
-#[derive(Deserialize)]
-struct Cwd {
-    cwd: String,
-}
-
-fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
-    serde_json::from_value(params).map_err(|e| RpcError::new(ErrorCode::BadRequest, format!("Bad parameters: {e}")))
-}
-
-fn not_found(what: &str) -> RpcError {
-    RpcError::new(ErrorCode::NotFound, format!("No such {what}."))
-}
-
-/// A folder a client may work in, as an absolute path.
-fn folder(host: &Host, cwd: &str) -> Result<PathBuf, RpcError> {
-    let path = std::path::absolute(cwd).map_err(|e| RpcError::new(ErrorCode::BadRequest, format!("{cwd}: {e}")))?;
-    if !host.allowed_path(&path) {
-        return Err(RpcError::new(ErrorCode::Forbidden, format!("{} is outside the folders this host may work in.", path.display())));
+/// The folder a call that takes nothing but `cwd` names.
+fn cwd_of(host: &Host, params: Value) -> Result<PathBuf, RpcError> {
+    #[derive(Deserialize)]
+    struct Cwd {
+        cwd: String,
     }
-    if !path.is_dir() {
-        return Err(RpcError::new(ErrorCode::NotFound, format!("{} is not a folder.", path.display())));
-    }
-    Ok(path)
+    folder(host, &parse::<Cwd>(params)?.cwd)
 }
 
 /// A file or folder a client named inside the folder it named, never somewhere above it.
@@ -294,7 +272,6 @@ fn relative(path: &str) -> Result<String, RpcError> {
     Ok(path.to_string())
 }
 
-/// Blocking git or model work, off the runtime's threads.
 /// The files a commit is limited to, each checked as `relative` checks one.
 fn relatives(paths: Option<Vec<String>>) -> Result<Option<Vec<String>>, RpcError> {
     paths.map(|paths| paths.iter().map(|path| relative(path)).collect()).transpose()
@@ -313,13 +290,6 @@ fn limited(args: &[&str], paths: Option<&[String]>) -> Vec<String> {
 
 fn git_failed(reason: String) -> RpcError {
     RpcError::new(ErrorCode::Failed, reason)
-}
-
-async fn blocking<T: Send + 'static>(job: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, RpcError> {
-    tokio::task::spawn_blocking(job)
-        .await
-        .map_err(|e| git_failed(e.to_string()))?
-        .map_err(git_failed)
 }
 
 // ---- git ----------------------------------------------------------------------------------------------------------
@@ -940,8 +910,7 @@ async fn generate_message(host: &Arc<Host>, cwd: PathBuf, paths: Option<Vec<Stri
     };
     let prompt = blocking(move || message_prompt(&cwd, paths.as_deref())).await?;
     let reply = crate::harness::text_generation::complete(&model, Vec::new(), SYSTEM, &prompt, tokio::time::sleep(Duration::from_secs(45)))
-        .await
-        .map_err(|e| RpcError::new(ErrorCode::Failed, e))?;
+        .await?;
     let reply = if host.settings().disable_agent_attribution { without_agent_credits(&reply) } else { reply };
     cleaned(&reply).ok_or_else(|| RpcError::new(ErrorCode::Failed, "The model wrote no commit message."))
 }

@@ -69,6 +69,7 @@ pub struct AttachedGithub {
     pub state: Option<GithubState>,
 }
 
+#[cfg(test)]
 impl AttachedGithub {
     /// Whether this entry names the same item. GitHub repository slugs ignore case.
     pub fn matches(&self, repo: Option<&str>, pull: bool, number: u32) -> bool {

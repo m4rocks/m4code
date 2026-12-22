@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 
 use super::Host;
 use crate::github::cli::{Gh, RepoRef};
-use crate::github::model::State;
 use crate::mcp::Attachment;
 use crate::protocol::github::GithubState;
 
@@ -27,14 +26,6 @@ type Answer = (String, Option<String>, bool, u32, String, GithubState);
 
 fn retry_wait(failures: u32) -> Duration {
     RETRY_EVERY.saturating_mul(2u32.saturating_pow(failures.min(4))).min(REFRESH_EVERY)
-}
-
-fn wire_state(state: State) -> GithubState {
-    match state {
-        State::Open => GithubState::Open,
-        State::Closed => GithubState::Closed,
-        State::Merged => GithubState::Merged,
-    }
 }
 
 pub fn start(host: Arc<Host>) {
@@ -183,7 +174,7 @@ fn ask_github(asks: Vec<Ask>) -> Vec<Answer> {
                 }
             };
             if let Ok((title, state)) = status {
-                answers.push((id.clone(), named, pull, number, title, wire_state(state)));
+                answers.push((id.clone(), named, pull, number, title, state));
             }
         }
     }

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::parse;
 use crate::harness::Harness;
 use crate::host::Host;
 use crate::protocol::{ErrorCode, RepoSkillInfo, RpcError, SkillCatalogEntry, SkillInfo, SkillsUpdateResult};
@@ -28,14 +29,6 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
 
 fn skills_root(host: &Host) -> PathBuf {
     host.data.join("skills")
-}
-
-fn bad_params(error: serde_json::Error) -> RpcError {
-    RpcError::new(ErrorCode::BadRequest, format!("Bad parameters: {error}"))
-}
-
-fn parse<T: for<'de> Deserialize<'de>>(params: Value) -> Result<T, RpcError> {
-    serde_json::from_value(params).map_err(bad_params)
 }
 
 fn skill_info(skill: &InstalledSkill, config: &SkillsConfig, root: &Path, project_id: Option<&str>) -> SkillInfo {
@@ -113,8 +106,7 @@ async fn sync_links(host: &Host, config: &SkillsConfig, extra: Option<Harness>) 
 }
 
 async fn save_and_sync(host: &Host, config: &SkillsConfig) -> Result<(), RpcError> {
-    host.set_setting("skills", serde_json::to_value(config).map_err(RpcError::from)?)
-        .map_err(|e| RpcError::new(ErrorCode::Failed, e))?;
+    host.set_setting("skills", serde_json::to_value(config)?)?;
     sync_links(host, config, None).await
 }
 
@@ -165,8 +157,7 @@ async fn skills_repo(host: &Host, params: Value) -> Result<Value, RpcError> {
     let root = skills_root(host);
     let path = PathBuf::from(project.path);
     let found = tokio::task::spawn_blocking(move || skills::repo_skills(&root, &path))
-        .await
-        .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?;
+        .await?;
     let wire: Vec<RepoSkillInfo> = found
         .into_iter()
         .map(|skill| RepoSkillInfo {
@@ -193,9 +184,7 @@ async fn skills_catalog(params: Value) -> Result<Value, RpcError> {
             registry::search(&trimmed)
         }
     })
-    .await
-    .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
-    .map_err(|e| RpcError::new(ErrorCode::Failed, e))?;
+    .await??;
     let wire: Vec<SkillCatalogEntry> = entries.into_iter().map(to_catalog_wire).collect();
     Ok(serde_json::to_value(wire)?)
 }
@@ -261,9 +250,7 @@ async fn skills_install(host: &Arc<Host>, params: Value) -> Result<Value, RpcErr
     let root = skills_root(host);
     let root_for_task = root.clone();
     let installed = tokio::task::spawn_blocking(move || registry::install_from_github(&root_for_task, &catalog))
-        .await
-        .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
-        .map_err(|e| RpcError::new(ErrorCode::Failed, e))?;
+        .await??;
 
     let scoped = resolve_project_id(host, project_id);
     let mut config = host.settings().skills;
@@ -294,9 +281,7 @@ async fn skills_install_repo(host: &Arc<Host>, params: Value) -> Result<Value, R
     let existing = host.settings().skills.installed;
     let installed =
         tokio::task::spawn_blocking(move || registry::install_repo_from_github(&root_for_task, &source, &existing))
-            .await
-            .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
-            .map_err(|e| RpcError::new(ErrorCode::Failed, e))?;
+            .await??;
 
     let scoped = resolve_project_id(host, project_id);
     let mut config = host.settings().skills;
@@ -337,8 +322,7 @@ async fn skills_update(host: &Arc<Host>, params: Value) -> Result<Value, RpcErro
     let results = tokio::task::spawn_blocking(move || {
         entries.into_iter().map(|(name, entry)| (name, registry::install_from_github(&root, &entry))).collect::<Vec<_>>()
     })
-    .await
-    .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?;
+    .await?;
 
     let mut config = host.settings().skills;
     let mut updated = 0u32;
@@ -374,8 +358,7 @@ async fn skills_uninstall(host: &Arc<Host>, params: Value) -> Result<Value, RpcE
         return Err(RpcError::new(ErrorCode::NotFound, format!("There is no skill called {name}.")));
     }
     crate::host::peers::record_skill_remove(host, &name);
-    host.set_setting("skills", serde_json::to_value(&config).map_err(RpcError::from)?)
-        .map_err(|e| RpcError::new(ErrorCode::Failed, e))?;
+    host.set_setting("skills", serde_json::to_value(&config)?)?;
     crate::host::peers::schedule_push(host.clone());
 
     let root = skills_root(host);
@@ -386,8 +369,7 @@ async fn skills_uninstall(host: &Arc<Host>, params: Value) -> Result<Value, RpcE
         };
         skills::uninstall(&root, &home, &name, &projects)
     })
-    .await
-    .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?;
+    .await?;
 
     if let Err(error) = cleanup {
         return Err(RpcError::new(ErrorCode::Failed, format!("Removed from settings, but cleanup failed: {error}")));

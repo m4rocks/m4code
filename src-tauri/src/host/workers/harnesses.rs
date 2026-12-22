@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::parse;
 use crate::harness::capabilities::Group;
 use crate::harness::claude::trim::Limits;
 use crate::harness::subagents::{Agent, AgentModel};
@@ -29,12 +30,11 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
         "harness.checkUpdate" => {
             let HarnessParam { harness } = parse(params)?;
             let settings = host.settings();
-            tokio::task::spawn_blocking(move || check_update(&settings, harness)).await
-                .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
+            tokio::task::spawn_blocking(move || check_update(&settings, harness)).await?
         }
         "harness.config" => {
             let host = host.clone();
-            tokio::task::spawn_blocking(move || config(&host, params)).await.map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
+            tokio::task::spawn_blocking(move || config(&host, params)).await?
         }
         "harness.set" => {
             let path = params["path"].as_str().map(str::to_string);
@@ -61,10 +61,6 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
         "harness.signOut" => sign_out(host, params).await,
         other => Err(super::unsupported(other)),
     }
-}
-
-fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, RpcError> {
-    serde_json::from_value(params).map_err(|e| RpcError::new(ErrorCode::BadRequest, format!("Bad parameters: {e}")))
 }
 
 fn invalid(message: String) -> RpcError {
@@ -372,7 +368,7 @@ fn in_flight() -> &'static Mutex<HashSet<Harness>> {
 }
 
 /// Drops cached auth readings so the next `harness.config` probes fresh (called on Recheck, install, sign-in, sign-out).
-pub(super) fn invalidate_auth_cache(harness: Option<Harness>) {
+pub(in crate::host) fn invalidate_auth_cache(harness: Option<Harness>) {
     let mut cache = auth_cache().lock().unwrap();
     match harness {
         Some(h) => {
@@ -743,8 +739,7 @@ async fn install(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
         // Whether this run installs a CLI that was not here before, as opposed to updating one that was.
         install_plan(harness).map(|(program, args, command)| (program, args, command, existing.is_none()))
     })
-    .await
-    .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))??;
+    .await??;
     let host_for_exit = host.clone();
     let on_exit: Box<dyn FnOnce(Option<i32>) + Send> = Box::new(move |code| {
         drop(guard);
@@ -850,8 +845,7 @@ async fn prepare_auth(host: &Host, harness: Harness, logout: bool) -> Result<(Ma
         }
         Ok((guard, exe))
     })
-    .await
-    .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
+    .await?
 }
 
 fn enable_installed_harness(host: &Host, harness: Harness, fresh_install: bool) {
@@ -919,7 +913,7 @@ mod tests {
         let saved: Settings = serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
         assert_eq!(saved.enabled_harnesses_list(), [Harness::Vibe]);
         assert_eq!(saved.picked_models(Harness::Vibe), ["devstral"]);
-        assert_eq!(saved.default_model().id, "devstral");
+        assert_eq!(saved.aggregated_models_for(&[Harness::Vibe])[0].id, "devstral");
         assert!(!saved.custom_subagents.get(Agent::Vibe).cross_harness);
         assert!(apply(&mut Settings::default(), Harness::Codex, "custom_subagents.vibe", json!(true)).is_err());
     }
