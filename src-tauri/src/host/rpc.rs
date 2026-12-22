@@ -304,12 +304,9 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 "thought_level" => host.db.set_options(&id, None, Some(&value), None),
                 _ => {}
             }
-            // Picking an effort by hand turns Auto effort off for the session; either change rereads the conversation.
+            // Either change rereads the conversation.
             if matches!(category.as_str(), "model" | "thought_level") {
                 super::intelligence::bust(host, &id, "settings");
-                if category == "thought_level" {
-                    host.db.update_thread_meta(&id, |meta| if meta["autoEffort"] == true { meta["autoEffort"] = json!(false) });
-                }
             }
             host.publish_row(&id);
             if let Some(session) = host.running_session(&id) {
@@ -544,16 +541,6 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             }
             host.check_attachments(&p.attachments)?;
             let busy = matches!(thread.status, ThreadStatus::Working | ThreadStatus::NeedsYou | ThreadStatus::Starting);
-            // Auto effort moves before the message goes, while nothing is running.
-            if !busy && p.handoff.is_none()
-                && let Some(effort) = super::intelligence::next_effort(host, &thread, &p.text)
-            {
-                host.db.set_options(&thread.id, None, Some(&effort), None);
-                host.publish_row(&thread.id);
-                if let Some(session) = host.running_session(&thread.id) {
-                    session.send(Command::SetOption { category: "thought_level".into(), value: effort });
-                }
-            }
             // A slash command is never steered into a running turn: it queues behind it for every harness.
             let steer = p.steer && !p.text.trim_start().starts_with('/');
             let origin = p.origin.filter(crate::protocol::EntryOrigin::from_client);
@@ -927,12 +914,6 @@ pub(super) async fn create_profiled_thread(
         thread.cwd = cwd.clone();
         thread.worktree = Some(cwd.clone());
     }
-    // Auto effort: the first message decides how hard the session starts thinking.
-    let auto = (p.auto_effort == Some(true) && super::intelligence::config(host)["autoEffort"] == true).then(|| {
-        let (level, effort) = super::intelligence::first_effort(host, harness, thread.model.as_deref(), p.prompt.as_deref().unwrap_or_default());
-        if effort.is_some() { thread.effort = effort; }
-        level
-    });
     thread.parent_id = p.parent_id;
     thread.side = p.side;
     host.db.insert_thread(&thread).map_err(RpcError::from)?;
@@ -942,19 +923,11 @@ pub(super) async fn create_profiled_thread(
         host.db.set_title(&thread.id, title);
         thread.title = title.to_owned();
     }
-    // Saved before the session is announced, so a client asking about it right away sees Auto effort on.
-    if let Some(level) = auto { super::intelligence::start_auto(host, &thread.id, level); }
     host.publish(Event::Thread { seq: host.next_seq(), thread: thread.clone() });
     host.session(&thread.id);
     if let Some(prompt) = p.prompt.filter(|t| !t.trim().is_empty()) {
-        if auto == Some(super::intelligence::Level::Hard)
-            && let Some(plan) = super::intelligence::asymmetric::plan_turn0_scout(host, &thread, &prompt, p.attachments.clone(), p.origin.clone(), super::intelligence::Level::Hard)
-        {
-            super::intelligence::asymmetric::spawn_turn0_scout(host.clone(), plan);
-        } else {
-            let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: p.attachments, created_at: now_ms(), origin: p.origin };
-            host.deliver(&thread.id, message, false);
-        }
+        let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: p.attachments, created_at: now_ms(), origin: p.origin };
+        host.deliver(&thread.id, message, false);
     }
     Ok(thread)
 }

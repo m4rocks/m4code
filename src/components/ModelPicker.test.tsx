@@ -78,9 +78,8 @@ describe("ModelPicker thinking slider", () => {
     expect(onPick).toHaveBeenCalledWith("high");
   });
 
-  it("locks the effort while Auto effort is on, until Auto is switched off", () => {
+  it("keeps the effort slider editable and steps it with the arrow keys", () => {
     const onPick = vi.fn();
-    const onAuto = vi.fn();
     const picker: PickerModel = {
       models: [{ harness: "claude", harnessName: "Claude Code", id: "opus", name: "Opus 5.5" }],
       selected: { harness: "claude", model: "opus" },
@@ -90,18 +89,13 @@ describe("ModelPicker thinking slider", () => {
         choices: [{ value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }],
       },
     };
-    const { rerender } = render(<ModelPicker picker={picker} autoEffort={{ on: true, onChange: onAuto }} />);
+    render(<ModelPicker picker={picker} />);
     fireEvent.click(screen.getByRole("button", { name: /Model: Opus 5\.5/ }));
-    expect(screen.getByRole("slider").closest("[data-slot=slider]")?.hasAttribute("data-disabled")).toBe(true);
-    expect(screen.getByText("Set by Auto")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "High" }));
-    fireEvent.keyDown(screen.getByLabelText("Search models"), { key: "ArrowRight" });
-    expect(onPick).not.toHaveBeenCalled();
-    expect(onAuto).not.toHaveBeenCalled();
-
-    rerender(<ModelPicker picker={picker} autoEffort={{ on: false, onChange: onAuto }} />);
+    expect(screen.getByRole("slider").closest("[data-slot=slider]")?.hasAttribute("data-disabled")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "High" }));
     expect(onPick).toHaveBeenCalledWith("high");
+    fireEvent.keyDown(screen.getByLabelText("Search models"), { key: "ArrowLeft" });
+    expect(onPick).toHaveBeenCalledWith("low");
   });
 });
 

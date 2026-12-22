@@ -23,7 +23,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `replicas.continue` | `{ hostId, id, version, projectId, confirmed? }` | `{ warning: string }` to confirm a checkout mismatch, or `{ thread: ThreadSummary }`. A retry for the same source checkpoint and project returns the same local continuation. |
 | `threads.get` | `{ id }` | `ThreadDetail`; also subscribes this socket to the thread's `entry`/`truncate`/`state` events |
 | `threads.unsubscribe` | `{ id }` | `null` |
-| `threads.create` | `CreateThread`, plus optional `autoEffort: true` to let the first message set the effort, and later messages adjust it | `ThreadSummary`. `worktreeName` starts it in an existing worktree of the project, or makes a new one from `worktreeBase` |
+| `threads.create` | `CreateThread` | `ThreadSummary`. `worktreeName` starts it in an existing worktree of the project, or makes a new one from `worktreeBase` |
 | `threads.rename` | `{ id, title }` | `null` |
 | `threads.regenerateTitle` | `{ id }` | `string` (the generated title) |
 | `threads.delete` | `{ id }` | `null` |
@@ -88,8 +88,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `lsp.send` | `{ id, messages }` | `null`; writes JSON-RPC messages to the server in order. Calls on a socket run concurrently, so a client sends its next batch only after the last one answered. The host fills in `initialize`'s `rootUri` and `workspaceFolders` with `root` |
 | `lsp.stop` | `{ id }` | `null` |
 | `usage.windows` | `{}` | `UsageWindow[]` |
-| `intelligence.session` | `{ id }` | `{ autoEffort, level, hint }`: whether Auto effort runs for the session, the task level it last set (`Light`, `Normal` or `Hard`), and the agent's pending `suggest_effort` hint, and `advisor`, the session's own advisor model (`{ harness, id }` or `null`) |
-| `intelligence.autoEffort` | `{ id, on }` | `true`. Turns Auto effort on or off for one session. Picking an effort with `threads.setOption` turns it off |
+| `intelligence.session` | `{ id }` | `{ advisor }`: the session's own advisor model (`{ harness, id }` or `null`) |
 | `intelligence.advisor` | `{ id, model }`, `model` being `{ harness, id }` or `null` | `true`. Sets the model `ask_advisor` consults for one session; `null` follows the `advisor_model` setting, and with none set m4code picks. A model that is no longer usable falls back to that choice |
 | `intelligence.nudge` | `{ id }` for a session, or `{ harness }` for a new one | `null`, or `{ kind, text, harness, model }`: one suggestion to use another agent. `kind` is `limit`, `cache`, `pace` or `unused` |
 | `settings.get` | `{}` | the environment settings object |

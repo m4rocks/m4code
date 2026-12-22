@@ -1,4 +1,4 @@
-//! Auto effort, agent suggestions and the observations they learn from. Observations hold only measurements and
+//! Agent suggestions and the observations they learn from. Observations hold only measurements and
 //! settings, never prompts or replies.
 use super::Host;
 use crate::protocol::{ErrorCode, RpcError};
@@ -80,7 +80,7 @@ pub(super) fn call(host: &Host, method: &str, p: Value) -> Result<Value, RpcErro
     match method {
         "intelligence.session" => {
             let meta = host.db.thread_meta(p["id"].as_str().ok_or_else(invalid)?);
-            Ok(json!({"autoEffort": meta["autoEffort"] == true, "level": meta["autoLevel"], "hint": meta["autoHint"], "advisor": meta["advisorModel"]}))
+            Ok(json!({"advisor": meta["advisorModel"]}))
         }
         // `model` is `{ harness, id }`, or null to follow the `advisor_model` setting.
         "intelligence.advisor" => {
@@ -92,11 +92,6 @@ pub(super) fn call(host: &Host, method: &str, p: Value) -> Result<Value, RpcErro
             host.db.update_thread_meta(id, |meta| meta["advisorModel"] = model);
             Ok(json!(true))
         }
-        "intelligence.autoEffort" => {
-            let id = p["id"].as_str().ok_or_else(invalid)?;
-            host.db.update_thread_meta(id, |meta| meta["autoEffort"] = json!(p["on"] == true));
-            Ok(json!(true))
-        }
         "intelligence.nudge" => Ok(nudge(host, p["id"].as_str(), p["harness"].as_str()).unwrap_or(Value::Null)),
         _ => Err(RpcError::new(ErrorCode::Unsupported, "Unknown intelligence method.")),
     }
@@ -106,14 +101,13 @@ pub(super) fn call(host: &Host, method: &str, p: Value) -> Result<Value, RpcErro
 /// lost for a known reason (a compaction, a rewind, a model or effort change), so it never counts as an expiry.
 pub(super) fn record(host: &Host, id: &str, entry: usize, start: i64, result: Option<&Value>, kind: &str) {
     let c = config(host);
-    if c["autoEffort"] != true && c["suggestions"] != true { return; }
+    if c["suggestions"] != true { return; }
     let meta = host.db.thread_meta(id);
     let Some(thread) = host.db.thread(id) else { return };
     let at = now_ms();
-    let level = if meta["autoEffort"] == true { meta["autoLevel"].as_str().unwrap_or("Normal") } else { "Manual" };
     let mut row = json!({
         "id": uuid::Uuid::now_v7().to_string(), "at": at, "durationMs": (at-start).max(0),
-        "role": level, "model": thread.model.clone().unwrap_or_default(), "effort": thread.effort.clone().unwrap_or_default(),
+        "role": "Manual", "model": thread.model.clone().unwrap_or_default(), "effort": thread.effort.clone().unwrap_or_default(),
         "harness": thread.harness.key(), "kind": kind, "entry": entry, "reason": "",
         "failed": result.is_none_or(|v| v["stopReason"] != "end_turn")
     });
@@ -176,7 +170,6 @@ pub(super) fn observe_windows(host: &Host, harness: Harness, before: &[crate::st
 }
 
 pub(super) mod asymmetric;
-pub(super) mod policy;
 
 /// Context size above which an expired prompt cache offers a one-click fresh session pivot.
 pub(super) const COLD_PIVOT_TOKENS: u64 = 50_000;
@@ -186,37 +179,21 @@ use crate::harness::Harness;
 use crate::harness::defaults::Effort;
 use crate::protocol::ThreadSummary;
 
-/// Auto effort and agent suggestions start on. The reserve is only a warning: the share of a window below which
+/// Agent suggestions start on. The reserve is only a warning: the share of a window below which
 /// m4code suggests another agent.
 pub(super) fn config(host: &Host) -> Value {
     with_defaults(host.db.setting("environment", "client").unwrap_or_default()["intelligence"].take())
 }
 
 fn with_defaults(saved: Value) -> Value {
-    let mut c = json!({"autoEffort": true, "suggestions": true, "reserve": 15});
+    let mut c = json!({"suggestions": true, "reserve": 15});
     if let (Some(base), Value::Object(saved)) = (c.as_object_mut(), saved) { base.extend(saved); }
     c
 }
 
-/// How much thinking a task needs, read from the user's words: never from a plain follow-up.
+/// How much thinking a worker does: a strong worker gets the session's default effort, a fast one the lowest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Level { Light, Normal, Hard }
-
-impl Level {
-    pub(super) fn of(text: &str) -> Option<Self> {
-        policy::signal(text).map(|role| match role {
-            "Think" | "Review" => Self::Hard,
-            "Quick" => Self::Light,
-            _ => Self::Normal,
-        })
-    }
-    fn parse(name: &str) -> Option<Self> {
-        match name.to_ascii_lowercase().as_str() { "light" => Some(Self::Light), "normal" => Some(Self::Normal), "hard" => Some(Self::Hard), _ => None }
-    }
-    fn label(self) -> &'static str {
-        match self { Self::Light => "Light", Self::Normal => "Normal", Self::Hard => "Hard" }
-    }
-}
+pub(super) enum Level { Light, Normal }
 
 /// The efforts a model accepts, lowest first.
 fn efforts(host: &Host, harness: Harness, model: Option<&str>) -> Vec<Effort> {
@@ -244,11 +221,6 @@ fn fitted(levels: &[Effort], wanted: Option<String>) -> Option<String> {
     up.or(down).or(levels.first()).map(|e| e.name().to_owned())
 }
 
-/// The catalog's name for a model id: Claude lists aliases such as `opus` with the model they stand for ("Opus 5.5").
-fn model_name(host: &Host, harness: Harness, model: &str) -> Option<String> {
-    host.harnesses().iter().find(|h| h.harness == harness)?.models.iter().find(|m| m.id == model).map(|m| m.name.clone())
-}
-
 /// The effort for a level on a model. `None` keeps the harness's own default. Max is never chosen: it is the user's to pick.
 fn effort_for(level: Level, levels: &[Effort], default: Option<Effort>) -> Option<Effort> {
     let usable: Vec<Effort> = levels.iter().copied().filter(|e| *e != Effort::Max).collect();
@@ -256,45 +228,7 @@ fn effort_for(level: Level, levels: &[Effort], default: Option<Effort>) -> Optio
         _ if usable.is_empty() => None,
         Level::Light => Some(if usable.contains(&Effort::Low) { Effort::Low } else { usable[0] }),
         Level::Normal => default.filter(|d| levels.contains(d)),
-        Level::Hard => Some(if usable.contains(&Effort::High) { Effort::High } else { *usable.last().unwrap() }),
     }
-}
-
-/// One step above `current`, short of Max.
-fn step_up(current: Option<&str>, levels: &[Effort]) -> Option<Effort> {
-    let usable: Vec<Effort> = levels.iter().copied().filter(|e| *e != Effort::Max).collect();
-    let at = current.and_then(|c| usable.iter().position(|e| e.name() == c));
-    match at {
-        Some(i) => usable.get(i + 1).copied(),
-        None => effort_for(Level::Hard, levels, None),
-    }
-}
-
-/// Models that keep their cache when the effort changes mid-session (Claude Code's prompt caching notes: Fable 5.1
-/// and later, and the 5.5 family). Everywhere else a change rereads the whole conversation. An alias is judged by the
-/// model the catalog names for it, since `opus` moves to each new release.
-fn effort_keeps_cache(host: &Host, harness: Harness, model: Option<&str>) -> bool {
-    if harness != Harness::Claude { return false; }
-    let Some(model) = model else { return false };
-    let keeps = |s: &str| {
-        let s = s.to_ascii_lowercase().replace([' ', '.'], "-");
-        ["opus-5-5", "sonnet-5-5", "haiku-5-5"].iter().any(|m| s.contains(m)) || s.contains("fable")
-    };
-    keeps(model) || model_name(host, harness, model).is_some_and(|name| keeps(&name))
-}
-
-/// The effort a new Auto session starts with: the level its first message asks for, or the user's own effort.
-pub(super) fn first_effort(host: &Host, harness: Harness, model: Option<&str>, prompt: &str) -> (Level, Option<String>) {
-    let level = Level::of(prompt).unwrap_or(Level::Normal);
-    let default = host.settings().new_session.effort;
-    (level, effort_for(level, &efforts(host, harness, model), default).map(|e| e.name().to_owned()))
-}
-
-pub(super) fn start_auto(host: &Host, id: &str, level: Level) {
-    host.db.update_thread_meta(id, |meta| {
-        meta["autoEffort"] = json!(true);
-        meta["autoLevel"] = json!(level.label());
-    });
 }
 
 /// Whether the session's cache is most likely gone: lost for a known reason, or idle past its lifetime.
@@ -308,50 +242,6 @@ fn cold(host: &Host, thread: &ThreadSummary) -> bool {
             .zip(crate::harness::compaction::cache_minutes(thread.harness, &Value::Null).or_else(|| measured_minutes(host, thread)))
             .is_some_and(|(last, minutes)| now_ms() - last > minutes * 60_000),
     }
-}
-
-/// The effort to switch to before this message, if any. Effort moves at a clear change of task, an agent's hint, or
-/// after the last two turns failed or were undone; on most models it moves only while the cache is cold,
-/// because changing it rereads the whole conversation.
-pub(super) fn next_effort(host: &Host, thread: &ThreadSummary, text: &str) -> Option<String> {
-    let meta = host.db.thread_meta(&thread.id);
-    if config(host)["autoEffort"] != true || meta["autoEffort"] != true || text.trim_start().starts_with('/') { return None; }
-    let hint = host.db.update_thread_meta(&thread.id, |meta| meta.as_object_mut().and_then(|o| o.remove("autoHint")))
-        .and_then(|h| h.as_str().and_then(Level::parse));
-    let levels = efforts(host, thread.harness, thread.model.as_deref());
-    let current = thread.effort.as_deref();
-    let escalate = struggling(host, &thread.id);
-    let (level, target) = if escalate {
-        (Level::Hard, step_up(current, &levels))
-    } else {
-        let level = hint.or_else(|| Level::of(text))?;
-        (level, effort_for(level, &levels, host.settings().new_session.effort))
-    };
-    let target = target.map(|e| e.name().to_owned());
-    if target.is_none() || target.as_deref() == current { return None; }
-    let keeps = effort_keeps_cache(host, thread.harness, thread.model.as_deref());
-    if !(escalate || keeps || cold(host, thread)) { return None; }
-    host.db.update_thread_meta(&thread.id, |meta| {
-        meta["autoLevel"] = json!(level.label());
-        if !keeps { meta["cacheBust"] = json!("effort"); }
-    });
-    target
-}
-
-/// The last two turns failed or were undone.
-fn struggling(host: &Host, id: &str) -> bool {
-    let rows = recent(host, id, 2);
-    rows.len() == 2 && rows.iter().all(|r| r["failed"] == true || r["rewound"] == true)
-}
-
-/// The session's latest turn observations, newest first.
-fn recent(host: &Host, id: &str, n: usize) -> Vec<Value> {
-    let meta = host.db.thread_meta(id);
-    let keys: Vec<String> = meta["recent"].as_array().into_iter().flatten().rev().take(n).filter_map(|v| v.as_str().map(str::to_owned)).collect();
-    keys.iter().filter_map(|key| {
-        host.db.lock().query_row("SELECT data FROM observations WHERE id=?", [key], |r| r.get::<_, String>(0)).ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-    }).collect()
 }
 
 /// A rewind undoes the turns from `from` on: their observations count against the setting that made them, and the
@@ -383,18 +273,6 @@ pub(super) fn worker_effort(host: &Host, harness: Harness, model: Option<&str>, 
 /// A change that rereads the whole conversation on the next turn: a model change, a manual effort change, a handoff.
 pub(super) fn bust(host: &Host, id: &str, why: &str) {
     host.db.update_thread_meta(id, |meta| meta["cacheBust"] = json!(why));
-}
-
-/// The agent's `suggest_effort` hint, applied at the user's next message.
-pub(super) fn hint(host: &Host, id: &str, args: &Value) -> Result<String, String> {
-    let level = args["level"].as_str().and_then(Level::parse);
-    host.db.update_thread_meta(id, |meta| {
-        if meta["autoEffort"] != true { return Err("Auto effort is off for this session.".to_string()); }
-        let Some(level) = level else { return Err("Use light, normal or hard.".to_string()) };
-        meta["autoHint"] = json!(level.label());
-        Ok(())
-    })?;
-    Ok("Noted. m4code adjusts the effort at the user's next message if it can do so without losing the cache.".into())
 }
 
 /// Require a repeatable boundary for this adapter and model. A lone miss can be an eviction,
@@ -535,7 +413,6 @@ mod tests {
         t.model = Some(model.into());
         t.effort = effort.map(Into::into);
         host.db.insert_thread(&t).unwrap();
-        start_auto(host, &t.id, Level::Normal);
         t
     }
 
@@ -552,9 +429,9 @@ mod tests {
     }
 
     #[test]
-    fn auto_effort_and_suggestions_start_on() {
+    fn suggestions_start_on() {
         let c = with_defaults(Value::Null);
-        assert_eq!((c["autoEffort"].clone(), c["suggestions"].clone(), c["reserve"].clone()), (json!(true), json!(true), json!(15)));
+        assert_eq!((c["suggestions"].clone(), c["reserve"].clone()), (json!(true), json!(15)));
         assert_eq!(with_defaults(json!({"suggestions": false}))["suggestions"], false);
     }
 
@@ -571,72 +448,11 @@ mod tests {
     }
 
     #[test]
-        fn efforts_follow_the_task_and_never_reach_max() {
+    fn worker_efforts_follow_the_worker_kind() {
         let all = [Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh, Effort::Max];
         assert_eq!(effort_for(Level::Light, &all, None), Some(Effort::Low));
-        assert_eq!(effort_for(Level::Hard, &all, None), Some(Effort::High));
         assert_eq!(effort_for(Level::Normal, &all, Some(Effort::Medium)), Some(Effort::Medium));
-        assert_eq!(effort_for(Level::Hard, &[], None), None);
-        assert_eq!(step_up(Some("high"), &all), Some(Effort::Xhigh));
-        assert_eq!(step_up(Some("xhigh"), &all), None);
-    }
-
-    #[test]
-    fn a_new_session_starts_at_the_effort_its_first_message_asks_for() {
-        let (_dir, host) = host(json!({}), vec![info("claude", &[("opus", &["low", "medium", "high", "max"])])]);
-        assert_eq!(first_effort(&host, Harness::Claude, Some("opus"), "Brainstorm a plan for onboarding"), (Level::Hard, Some("high".into())));
-        assert_eq!(first_effort(&host, Harness::Claude, Some("opus"), "Fix a typo in the readme").1.as_deref(), Some("low"));
-    }
-
-    #[test]
-    fn effort_changes_only_when_the_cache_is_cold_or_the_session_struggles() {
-        let (_dir, host) = host(json!({}), vec![info("codex", &[("gpt", &["low", "medium", "high"])])]);
-        let t = thread(&host, Harness::Codex, "gpt", Some("medium"));
-        // A warm cache on a model that rereads everything on an effort change: keep the effort.
-        assert_eq!(next_effort(&host, &t, "Let's debug the crash"), None);
-        assert_eq!(next_effort(&host, &t, "what else?"), None);
-        bust(&host, &t.id, "compaction");
-        assert_eq!(next_effort(&host, &t, "Let's debug the crash").as_deref(), Some("high"));
-        // Historical ratings no longer raise effort.
-        let t = thread(&host, Harness::Codex, "gpt", Some("low"));
-        turn(&host, &t, 1, false);
-        let mut row = recent(&host, &t.id, 1).remove(0);
-        row["feedback"] = json!("Too shallow");
-        row["updated"] = json!(now_ms() + 1);
-        assert!(merge(&host, vec![row]).unwrap());
-        assert_eq!(next_effort(&host, &t, "try again"), None);
-        // Two failures in a row step up even with a warm cache.
-        let t = thread(&host, Harness::Codex, "gpt", Some("low"));
-        turn(&host, &t, 1, true);
-        turn(&host, &t, 3, true);
-        assert_eq!(next_effort(&host, &t, "try again").as_deref(), Some("medium"));
-        // Two rewound turns count as struggling too, although a rewind drops them from the entry map.
-        let t = thread(&host, Harness::Codex, "gpt", Some("low"));
-        turn(&host, &t, 1, false);
-        turn(&host, &t, 3, false);
-        rewound(&host, &t.id, 0);
-        let mut meta = host.db.thread_meta(&t.id);
-        meta.as_object_mut().unwrap().remove("cacheBust");
-        host.db.set_thread_meta(&t.id, &meta);
-        assert!(struggling(&host, &t.id));
-        // Off for the session: never touched.
-        host.db.set_thread_meta(&t.id, &json!({}));
-        assert_eq!(next_effort(&host, &t, "Let's debug the crash"), None);
-    }
-
-    #[test]
-    fn a_claude_alias_keeps_the_cache_when_its_model_does() {
-        let mut claude = info("claude", &[("opus", &["low", "medium", "high"]), ("sonnet", &["low", "medium", "high"])]);
-        claude["models"][0]["name"] = json!("Opus 5.5");
-        claude["models"][1]["name"] = json!("Sonnet 4.6");
-        let (_dir, host) = host(json!({}), vec![claude]);
-        assert!(effort_keeps_cache(&host, Harness::Claude, Some("opus")));
-        assert!(effort_keeps_cache(&host, Harness::Claude, Some("claude-opus-5-5")));
-        assert!(!effort_keeps_cache(&host, Harness::Claude, Some("sonnet")));
-        assert!(!effort_keeps_cache(&host, Harness::Codex, Some("opus")));
-        // A warm cache no longer holds the effort back on an alias of a model that keeps it.
-        let t = thread(&host, Harness::Claude, "opus", Some("medium"));
-        assert_eq!(next_effort(&host, &t, "Let's debug the crash").as_deref(), Some("high"));
+        assert_eq!(effort_for(Level::Light, &[], None), None);
     }
 
     #[test]

@@ -92,7 +92,6 @@ const KNOWN_M4CODE_TOOLS = new Set([
   "workspace_context",
   "link_session",
   "unlink_session",
-  "suggest_effort",
   "list_models",
   "set_model",
   "ask_user",

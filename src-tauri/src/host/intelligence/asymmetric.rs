@@ -1,5 +1,5 @@
 //! Asymmetric multi-model workflows built on m4code's existing subagent and permission primitives:
-//! 1. `scout_context` (plus opt-in turn-0 Auto scout on heavy Hard starts) — fast read-only context gathering.
+//! 1. `scout_context` — fast read-only context gathering.
 //! 2. `ask_advisor` gives a focused read-only second opinion (or diff review) without the conversation history.
 //! 3. `offload_fix` — bounded mechanical repair loop delegated to a fast worker without bloating the parent.
 
@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::super::Host;
 use super::super::rpc::create_profiled_thread;
@@ -18,15 +18,13 @@ use crate::harness::Harness;
 use crate::harness::permission::Permission;
 use crate::harness::thread::{Entry, ToolCall, ToolContent, ToolStatus};
 use crate::mcp::McpProfile;
-use crate::protocol::{CreateThread, EntryOrigin, QueuedMessage, ThreadSummary};
+use crate::protocol::{CreateThread, QueuedMessage, ThreadSummary};
 use crate::store::db::now_ms;
 
 const MAX_SCOUT_CHARS: usize = 8_000;
 const MAX_FIX_RESULT_CHARS: usize = 6_000;
-const TURN0_SCOUT_MIN_CHARS: usize = 120;
 
 const SCOUT_TIMEOUT: Duration = Duration::from_secs(90);
-const TURN0_SCOUT_TIMEOUT: Duration = Duration::from_secs(45);
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(60);
 const FIX_TIMEOUT: Duration = Duration::from_secs(90);
 const WORKER_STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -176,7 +174,6 @@ async fn run_bounded_worker(
             worktree_name: None,
             worktree_base: None,
             parent_id: Some(parent.id.clone()),
-            auto_effort: None,
         },
         true,
         Some((spec.profile, spec.kind, &spec.title)),
@@ -426,93 +423,6 @@ async fn scout_context(
     )
     .await?;
     Ok(format!("[Context Scout pack]\n{pack}"))
-}
-
-pub(crate) struct Turn0ScoutPlan {
-    pub thread: ThreadSummary,
-    pub prompt: String,
-    pub attachments: Vec<String>,
-    pub origin: Option<EntryOrigin>,
-    target: WorkerTarget,
-}
-
-/// Opt-in turn-0 Context Scout for heavy `Hard` Auto-effort sessions when a distinct fast/small ReadOnly
-/// subagent model exists. Delivers the Context Pack via a hidden one-shot prompt block without altering `Entry::User`.
-pub(crate) fn plan_turn0_scout(
-    host: &Arc<Host>,
-    thread: &ThreadSummary,
-    prompt: &str,
-    attachments: Vec<String>,
-    origin: Option<EntryOrigin>,
-    level: Level,
-) -> Option<Turn0ScoutPlan> {
-    let pref = scout_preference(host);
-    if matches!(pref, ScoutPreference::Disabled) || thread.is_subagent() || level != Level::Hard
-        || host.settings().m4code_tools_off.contains(&crate::mcp::Feature::Sessions)
-    {
-        return None;
-    }
-    if prompt.trim_start().starts_with('/') || prompt.chars().count() < TURN0_SCOUT_MIN_CHARS {
-        return None;
-    }
-    let target = match pref {
-        ScoutPreference::Auto => resolve_worker(host, thread, WorkerKind::Fast, None, None, true).ok()?,
-        ScoutPreference::Model(choice) => resolve_worker(host, thread, WorkerKind::Fast, None, Some(&choice), false)
-            .or_else(|_| resolve_worker(host, thread, WorkerKind::Fast, None, None, true))
-            .ok()?,
-        ScoutPreference::Disabled => return None,
-    };
-    Some(Turn0ScoutPlan {
-        thread: thread.clone(),
-        prompt: prompt.to_owned(),
-        attachments,
-        origin,
-        target,
-    })
-}
-
-pub(crate) fn spawn_turn0_scout(host: Arc<Host>, plan: Turn0ScoutPlan) {
-    let message = QueuedMessage {
-        id: uuid::Uuid::now_v7().to_string(),
-        text: plan.prompt.clone(),
-        attachments: plan.attachments.clone(),
-        created_at: now_ms(),
-        origin: plan.origin.clone(),
-    };
-    // Record the user's message before the scout's notice and before this create returns, so the card
-    // lands below the message and no later send can reach the actor ahead of the record.
-    host.session(&plan.thread.id).send(Command::RecordSent {
-        id: message.id.clone(),
-        text: message.text.clone(),
-        origin: message.origin.clone(),
-    });
-    tokio::spawn(run_turn0_scout(host, plan, message));
-}
-
-pub(crate) async fn run_turn0_scout(host: Arc<Host>, plan: Turn0ScoutPlan, message: QueuedMessage) {
-    let scout = run_bounded_worker(
-        &host,
-        &plan.thread,
-        WorkerSpec {
-            target: plan.target,
-            permission: Permission::ReadOnly,
-            profile: McpProfile::ReadOnlyWorker,
-            prompt: scout_prompt(&truncate(&plan.prompt, 6_000), &[], 6),
-            timeout: TURN0_SCOUT_TIMEOUT,
-            deadline: None,
-            max_chars: MAX_SCOUT_CHARS,
-            title: "Turn-0 Context Scout".into(),
-            kind: "scout",
-            interrupt_on_timeout: true,
-        },
-    )
-    .await;
-
-    if let Ok((_, pack)) = scout {
-        host.db.update_thread_meta(&plan.thread.id, |meta| meta["autoScoutPack"] = json!(format!("[Context Scout pack]\n{pack}")));
-    }
-
-    host.deliver(&plan.thread.id, message, false);
 }
 
 pub(crate) fn can_advise(host: &Host, parent: &ThreadSummary) -> bool {
@@ -880,6 +790,8 @@ async fn offload_fix(
 mod tests {
     use std::path::PathBuf;
 
+    use serde_json::json;
+
     use super::*;
 
     fn test_host() -> Arc<Host> {
@@ -1042,31 +954,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scout_model_setting_steers_or_disables_turn0_and_tool() {
+    async fn scout_model_setting_steers_or_disables_the_tool() {
         let host = test_host();
         let mut parent = super::super::super::new_thread(".", None, Harness::Claude);
         parent.model = Some("claude-opus-4-6".into());
         host.db.insert_thread(&parent).unwrap();
-        let long_prompt = "Investigate the full request lifecycle across the host server, session actor, and database layer to plan a safe migration strategy.";
 
-        // Default (Automatic): picks a distinct small model for turn-0 scout.
-        let plan = plan_turn0_scout(&host, &parent, long_prompt, vec![], None, Level::Hard).unwrap();
-        assert_eq!(plan.target.harness, Harness::Claude);
-        assert_eq!(plan.target.model.as_deref(), Some("claude-haiku-4-5"));
+        // Default (Automatic): picks a distinct small model.
+        assert!(matches!(scout_preference(&host), ScoutPreference::Auto));
+        let target = resolve_worker(&host, &parent, WorkerKind::Fast, None, None, true).unwrap();
+        assert_eq!(target.harness, Harness::Claude);
+        assert_eq!(target.model.as_deref(), Some("claude-haiku-4-5"));
 
-        // Explicit model: steers turn-0 scout to that model (even across harnesses or non-small).
+        // Explicit model: steers the scout to that model (even across harnesses or non-small).
         host.db.set_setting(
             "environment",
             "settings",
             &json!({"scout_model": {"harness": "codex", "id": "gpt-5.4-mini"}}),
         );
-        let plan = plan_turn0_scout(&host, &parent, long_prompt, vec![], None, Level::Hard).unwrap();
-        assert_eq!(plan.target.harness, Harness::Codex);
-        assert_eq!(plan.target.model.as_deref(), Some("gpt-5.4-mini"));
+        let ScoutPreference::Model(choice) = scout_preference(&host) else { panic!("expected a model choice") };
+        let target = resolve_worker(&host, &parent, WorkerKind::Fast, None, Some(&choice), false).unwrap();
+        assert_eq!(target.harness, Harness::Codex);
+        assert_eq!(target.model.as_deref(), Some("gpt-5.4-mini"));
 
-        // Disabled ("none"): suppresses turn-0 scout and rejects scout_context tool calls.
+        // Disabled ("none"): rejects scout_context tool calls.
         host.db.set_setting("environment", "settings", &json!({"scout_model": "none"}));
-        assert!(plan_turn0_scout(&host, &parent, long_prompt, vec![], None, Level::Hard).is_none());
         let err = tool(&host, &parent.id, "scout_context", &json!({"question": "where?"}), crate::store::now() + 30)
             .await
             .unwrap_err();
@@ -1079,7 +991,7 @@ mod tests {
         let path = dir.keep();
         {
             let db = crate::store::db::Db::open(&crate::store::db::Db::path(&path)).unwrap();
-            db.set_setting("environment", "client", &json!({"intelligence": {"scout": false, "autoEffort": true}}));
+            db.set_setting("environment", "client", &json!({"intelligence": {"scout": false}}));
         }
         let host = Host::open(path).unwrap();
         assert_eq!(host.settings().scout_model, Some(crate::store::ScoutModel::Disabled(crate::store::ScoutDisabled::None)));

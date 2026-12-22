@@ -17,7 +17,6 @@ import { writeSetting } from "@/settings/writer";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { Slider } from "@/ui/slider";
-import { Switch } from "@/ui/switch";
 
 export interface ModelChoice {
   harness: Harness;
@@ -112,19 +111,19 @@ function sliderStopLeft(at: number, count: number): string {
 }
 
 /** The thinking levels as the steps of one slider, lowest on the left, with each step's name under it. */
-function ThinkingSlider({ row, locked = false }: { row: ChoiceRow; locked?: boolean }) {
+function ThinkingSlider({ row }: { row: ChoiceRow }) {
   const index = Math.max(
     0,
     row.choices.findIndex((choice) => choice.value === row.value),
   );
   const count = row.choices.length;
   const last = count - 1;
-  const disabled = locked || count < 2;
+  const disabled = count < 2;
   return (
     <div className="flex flex-col gap-2 px-1">
       <div className="flex items-center justify-between">
         <SectionLabel>{row.label}</SectionLabel>
-        <span className="text-[12px] text-subtle-foreground">{count === 0 ? "Not supported" : locked ? "Set by Auto" : "←/→ or drag"}</span>
+        <span className="text-[12px] text-subtle-foreground">{count === 0 ? "Not supported" : "←/→ or drag"}</span>
       </div>
       <Slider
         aria-label={row.label}
@@ -257,7 +256,6 @@ export function ModelPicker({
   className,
   favorites: favoritesProp,
   onToggleFavorite: onToggleFavoriteProp,
-  autoEffort,
 }: {
   picker: PickerModel;
   disabled?: boolean;
@@ -272,8 +270,6 @@ export function ModelPicker({
   /** Overrides the persisted `client.favoriteModels` list (mainly for tests). */
   favorites?: readonly string[];
   onToggleFavorite?: (key: string) => void;
-  /** Auto effort: m4code sets the thinking level from the task, and the slider stays locked until it is turned off. */
-  autoEffort?: { on: boolean; onChange: (on: boolean) => void };
 }) {
   const [open, setOpen] = useState(false);
   const settings = useAppStore((state) => state.settings);
@@ -329,14 +325,14 @@ export function ModelPicker({
             <Bot className={cn(MARK_CLASS, "max-md:size-[18px]")} aria-hidden="true" />
           ) : null}
           <span className={cn("max-w-44 truncate", isComposer && "max-md:hidden")}>{picker.modelName}</span>
-          {picker.effortName || autoEffort?.on ? (
+          {picker.effortName ? (
             <span
               className={cn(
                 "shrink-0 rounded-sm bg-muted px-1 text-[11px] text-muted-foreground",
                 isComposer && "max-md:hidden",
               )}
             >
-              {autoEffort?.on ? ["Auto", picker.effortName].filter(Boolean).join(" · ") : picker.effortName}
+              {picker.effortName}
             </span>
           ) : null}
           <ChevronDown
@@ -367,7 +363,7 @@ export function ModelPicker({
           // Up and down move through the models; left and right step the thinking level, as the old picker did.
           onKeyDown={(event) => {
             const thinking = picker.thinking;
-            if (thinking === null || autoEffort?.on || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+            if (thinking === null || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
             event.preventDefault();
             const next = stepChoice(thinking, event.key === "ArrowLeft" ? -1 : 1);
             if (next !== null) thinking.onPick(next);
@@ -446,16 +442,7 @@ export function ModelPicker({
         {picker.thinking ? (
           // A rule ends the scrolling list above, so its last heading never runs into the slider.
           <div className="flex flex-col gap-3 border-t border-border px-3 pt-3">
-            {autoEffort && picker.thinking.choices.length > 1 ? (
-              <label className="flex items-center justify-between gap-2 px-1 text-[13px]">
-                <span className="flex flex-col">
-                  <span>Auto effort</span>
-                  <span className="text-[12px] text-subtle-foreground">Thinks more for hard tasks, less for small ones</span>
-                </span>
-                <Switch aria-label="Auto effort" checked={autoEffort.on} onCheckedChange={autoEffort.onChange} />
-              </label>
-            ) : null}
-            <ThinkingSlider row={picker.thinking} locked={autoEffort?.on} />
+            <ThinkingSlider row={picker.thinking} />
           </div>
         ) : null}
       </PopoverContent>

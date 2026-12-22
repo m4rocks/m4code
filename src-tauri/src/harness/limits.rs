@@ -205,7 +205,6 @@ impl PaceTracker {
         current_harness_name: &str,
         current_windows: &[PaceWindowInput],
         peer_targets: &[PeerHarnessUsage],
-        auto_effort: bool,
         now: i64,
     ) -> Option<PaceNudge> {
         let mut fresh: Vec<(&PaceWindowInput, i64, PaceReading, PaceAlertLevel)> = Vec::new();
@@ -311,9 +310,6 @@ impl PaceTracker {
             "\n\nKeep completing the user's task thoroughly — do not stop early, skip verification, or switch this session's model on your own. To stretch remaining quota and improve pacing:\n\
              - Prefer targeted LSP/symbol lookups, scout_context, and focused reads over broad file dumps or repeated retries."
         );
-        if auto_effort {
-            message.push_str("\n- Call `suggest_effort(light)` for routine follow-up steps.");
-        }
         if any_headroom {
             message.push_str(
                 "\n- Consider offloading self-contained research, implementation, or verification subtasks via `spawn_subagent` (or `scout_context` / `offload_fix`) to a permitted harness marked [headroom] or [available] above. Call `list_models` to see available models and live pace."
@@ -354,10 +350,9 @@ impl PaceTracker {
         current_harness_name: &str,
         current_windows: &[PaceWindowInput],
         peer_targets: &[PeerHarnessUsage],
-        auto_effort: bool,
         now: i64,
     ) -> Option<PaceNudge> {
-        let nudge = self.evaluate(current_harness_name, current_windows, peer_targets, auto_effort, now)?;
+        let nudge = self.evaluate(current_harness_name, current_windows, peer_targets, now)?;
         self.commit(&nudge);
         Some(nudge)
     }
@@ -703,15 +698,15 @@ mod tests {
         ];
 
         // Early noise below 20% used does not fire even if >10 pts ahead.
-        assert!(tracker.observe("Claude Code", &[win(18.0, now + 295 * min, now)], &peers, true, now).is_none());
+        assert!(tracker.observe("Claude Code", &[win(18.0, now + 295 * min, now)], &peers, now).is_none());
         // Within +9 pts ahead does not fire.
-        assert!(tracker.observe("Claude Code", &[win(29.0, resets_at, now)], &peers, true, now).is_none());
+        assert!(tracker.observe("Claude Code", &[win(29.0, resets_at, now)], &peers, now).is_none());
         // Stale reading (>1h old) does not fire.
-        assert!(tracker.observe("Claude Code", &[win(40.0, resets_at, now - PACE_FRESH_MAX_AGE_MS)], &peers, true, now).is_none());
+        assert!(tracker.observe("Claude Code", &[win(40.0, resets_at, now - PACE_FRESH_MAX_AGE_MS)], &peers, now).is_none());
 
         // Crosses early threshold: 35% used vs 20% elapsed = +15 pts ahead.
         let early = tracker
-            .observe("Claude Code", &[win(35.0, resets_at, now)], &peers, true, now)
+            .observe("Claude Code", &[win(35.0, resets_at, now)], &peers, now)
             .expect("should fire early pace notice");
         assert!(!early.escalated);
         assert_eq!(early.percent_used, 35);
@@ -719,11 +714,10 @@ mod tests {
         assert!(early.notice.contains("Usage pacing is ahead (+15 pts on 5-hour, 35% used)"), "{}", early.notice);
         assert!(early.message.starts_with("[m4code usage notice]"), "{}", early.message);
         assert!(early.message.contains("Codex (`codex`) [headroom]:"), "{}", early.message);
-        assert!(early.message.contains("suggest_effort(light)"), "{}", early.message);
         assert!(early.message.contains("spawn_subagent"), "{}", early.message);
 
         // Same tier does not spam again even with jitter on resets_at.
-        assert!(tracker.observe("Claude Code", &[win(38.0, resets_at + 2_000, now)], &peers, true, now).is_none());
+        assert!(tracker.observe("Claude Code", &[win(38.0, resets_at + 2_000, now)], &peers, now).is_none());
 
         // When every peer is low/ahead or unknown, delegation is NOT recommended.
         let tight_peers = vec![PeerHarnessUsage {
@@ -734,23 +728,22 @@ mod tests {
             known_usage: true,
         }];
         let escalated = tracker
-            .observe("Claude Code", &[win(48.0, resets_at, now)], &tight_peers, false, now)
+            .observe("Claude Code", &[win(48.0, resets_at, now)], &tight_peers, now)
             .expect("should escalate at +28 pts ahead");
         assert!(escalated.escalated);
         assert!(escalated.notice.contains("Usage pacing is running high (+28 pts on 5-hour, 48% used)"), "{}", escalated.notice);
         assert!(escalated.message.contains("Codex (`codex`) [low/ahead]:"), "{}", escalated.message);
         assert!(!escalated.message.contains("spawn_subagent"), "{}", escalated.message);
-        assert!(!escalated.message.contains("suggest_effort"), "{}", escalated.message);
 
         // Further ahead in same window does not repeat; >=90% is left to RunwayTracker.
-        assert!(tracker.observe("Claude Code", &[win(65.0, resets_at, now)], &peers, true, now).is_none());
-        assert!(tracker.observe("Claude Code", &[win(92.0, resets_at, now)], &peers, true, now).is_none());
+        assert!(tracker.observe("Claude Code", &[win(65.0, resets_at, now)], &peers, now).is_none());
+        assert!(tracker.observe("Claude Code", &[win(92.0, resets_at, now)], &peers, now).is_none());
 
         // New window resets and re-arms.
         let next_now = resets_at + 60 * min;
         let next_reset = resets_at + 300 * min;
         let rearmed = tracker
-            .observe("Claude Code", &[win(35.0, next_reset, next_now)], &peers, false, next_now)
+            .observe("Claude Code", &[win(35.0, next_reset, next_now)], &peers, next_now)
             .expect("new window should re-arm");
         assert!(!rearmed.escalated);
     }

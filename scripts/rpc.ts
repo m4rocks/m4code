@@ -256,23 +256,13 @@ async function main() {
   await client.call("settings.set", { updates: [
     { path: "claude_models", value: [{ id: "fake-default", name: "Fake Default", efforts: ["low", "medium", "high"] }] },
   ] });
-  // Auto effort is on by default: a brainstorming request starts at high effort on the model the user picked.
-  const auto = await client.call("threads.create", { cwd: work, harness: "claude", model: "fake-default", autoEffort: true, side: false, worktree: false, prompt: "Brainstorm a dashboard", attachments: [] });
-  if (auto.effort !== "high" || auto.model !== "fake-default") throw new Error(`Auto effort started at ${auto.effort} on ${auto.model}`);
-  await client.call("threads.get", { id: auto.id });
-  await client.until("brainstorm complete", () => client.threads[auto.id]?.status === "idle");
-  await client.call("message.send", { threadId: auto.id, text: "what else?", attachments: [], steer: false });
-  await client.until("follow-up", () => client.text(auto.id).includes("ok: what else?") && client.threads[auto.id]?.status === "idle");
-  if (client.threads[auto.id]?.effort !== "high") throw new Error("A plain follow-up changed the effort");
-  // With the cache warm, a smaller task does not cost a reread: the effort stays.
-  await client.call("message.send", { threadId: auto.id, text: "fix a typo in the title", attachments: [], steer: false });
-  await client.until("typo turn", () => client.text(auto.id).includes("ok: fix a typo") && client.threads[auto.id]?.status === "idle");
-  if (client.threads[auto.id]?.effort !== "high") throw new Error("Auto effort changed while the cache was warm");
-  step("Auto effort started high for brainstorming and held while the cache was warm");
+  const brainstorm = await client.call("threads.create", { cwd: work, harness: "claude", model: "fake-default", side: false, worktree: false, prompt: "Brainstorm a dashboard", attachments: [] });
+  await client.call("threads.get", { id: brainstorm.id });
+  await client.until("brainstorm complete", () => client.threads[brainstorm.id]?.status === "idle");
 
-  await client.call("threads.setHarness", { id: auto.id, harness: "codex", model: "fake-fast" });
-  await client.call("message.send", { threadId: auto.id, text: "continue here", attachments: [], steer: false });
-  await client.until("transfer complete", () => client.text(auto.id).includes("looked") && client.threads[auto.id]?.status === "idle");
+  await client.call("threads.setHarness", { id: brainstorm.id, harness: "codex", model: "fake-fast" });
+  await client.call("message.send", { threadId: brainstorm.id, text: "continue here", attachments: [], steer: false });
+  await client.until("transfer complete", () => client.text(brainstorm.id).includes("looked") && client.threads[brainstorm.id]?.status === "idle");
   const log = readFileSync(join(fakeState, "prompts.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
   const [brief, next] = log.slice(-2);
   if (!brief.prompt.startsWith("Prepare a short transfer brief") || next.process === brief.process
@@ -281,29 +271,18 @@ async function main() {
   }
   step("switching agents carried a live brief");
 
-  // Turn-0 Context Scout on a heavy Hard Auto-effort start uses a smaller allowed subagent model and delivers
-  // the Context Pack via a hidden prompt block without altering the visible user message.
   await client.call("settings.set", { updates: [
     { path: "claude_models", value: [
       { id: "fake-default", name: "Fake Default", efforts: ["low", "medium", "high"] },
       { id: "fake-fast", name: "Fake Fast", efforts: ["low", "medium"] },
     ] },
-    { path: "client.intelligence", value: { autoEffort: true, suggestions: true, scout: true, reserve: 15 } },
   ] });
   const heavyPrompt = "Investigate how the session host tracks prompt cache expiry, idle timers, and MCP schema profiles across adapters, then design a safe refactor.";
-  const scouted = await client.call("threads.create", { cwd: work, harness: "claude", model: "fake-default", autoEffort: true, side: false, worktree: false, prompt: heavyPrompt, attachments: [] });
+  const scouted = await client.call("threads.create", { cwd: work, harness: "claude", model: "fake-default", side: false, worktree: false, prompt: heavyPrompt, attachments: [] });
   await client.call("threads.get", { id: scouted.id });
-  await client.until("turn-0 scout completed and Hard session answered", () =>
+  await client.until("the session answered", () =>
     client.text(scouted.id).includes("ok: Investigate how the session host") && client.threads[scouted.id]?.status === "idle",
   );
-  const scoutedDetail = await client.call("threads.get", { id: scouted.id });
-  const visibleUser = scoutedDetail.entries.find((e: Json) => typeof e.User === "string")?.User as string | undefined;
-  if (visibleUser !== heavyPrompt) throw new Error(`Turn-0 scout polluted visible user message: ${visibleUser}`);
-  const scoutedPrompts = readFileSync(join(fakeState, "prompts.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).prompt as string);
-  if (!scoutedPrompts.some((p) => p.includes("[Context Scout pack]") && p.includes(heavyPrompt))) {
-    throw new Error("Turn-0 Context Scout did not deliver a Context Pack to the Hard session");
-  }
-  step("turn-0 Context Scout delivered a Context Pack without altering the user's message");
 
   // Fake ACP reports 1,200 context tokens, including after /compact. That must never
   // start a second automatic compaction, even with a threshold below that reading.

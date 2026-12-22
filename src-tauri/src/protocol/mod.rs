@@ -504,10 +504,6 @@ pub struct CreateThread {
     #[serde(default)]
     #[ts(optional)]
     pub worktree_base: Option<WorktreeBase>,
-    /// Auto effort: the first message sets the effort, and later messages may adjust it.
-    #[serde(default)]
-    #[ts(optional)]
-    pub auto_effort: Option<bool>,
     /// Set by the host for a session another session's agent started; never read from the wire.
     #[serde(skip)]
     #[ts(skip)]
