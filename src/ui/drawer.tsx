@@ -5,6 +5,7 @@ import { Dialog as DialogPrimitive } from "radix-ui"
 import { useBackCloses } from "@/lib/backEntries"
 import { cn } from "@/lib/utils"
 import { backdropClassName } from "@/ui/backdrop"
+import { part } from "@/ui/part"
 
 /**
  * Shared bottom drawer rendered on mobile viewports (`useNarrow()`). Overlay primitives (`ContextMenu`,
@@ -72,11 +73,7 @@ function Drawer(props: React.ComponentProps<typeof DialogPrimitive.Root>) {
   return <SheetRoot primitive={DialogPrimitive} data-slot="drawer" {...props} modal />
 }
 
-function DrawerTrigger({
-  ...props
-}: React.ComponentProps<typeof DialogPrimitive.Trigger>) {
-  return <DialogPrimitive.Trigger data-slot="drawer-trigger" {...props} />
-}
+const DrawerTrigger = part(DialogPrimitive.Trigger, "drawer-trigger")
 
 /** Drag-down-to-dismiss handle state for bottom drawers. */
 function useSwipeToDismiss(onDismiss: () => void) {

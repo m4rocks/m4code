@@ -237,7 +237,6 @@
   --card: #1e1e21;
   --card-header: #27272b;
   --popover: #26262a;
-  --backdrop: #000000b0;
 
   /* Text. Every tier, subtle included, clears WCAG AA (4.5:1) on every surface; only disabled controls fade below
      it, through opacity. */
@@ -259,7 +258,6 @@
   --row-active: oklch(1 0 0 / 9%);
   --current: #2a211d;
   --input: #303034;
-  --track: #252834;
 
   /* Lines. */
   --border: #2a2a2d;
@@ -284,7 +282,6 @@
   --info: #61afef;
   --info-foreground: #0c141c;
   --notice: #1d1512;
-  --busy: #c8c8c8;
 
   /* Diffs and GitHub. */
   --diff-added: #16301e;
@@ -332,7 +329,6 @@
     --card: #f4f4f6;
     --card-header: #ececf0;
     --popover: #ffffff;
-    --backdrop: oklch(0 0 0 / 30%);
 
     --foreground: #141416;
     --muted-foreground: #55555e;
@@ -351,7 +347,6 @@
     --row-active: oklch(0 0 0 / 8%);
     --current: oklch(0 0 0 / 7%);
     --input: #e2e2e6;
-    --track: #e4e4e8;
 
     --border: #e6e6ea;
     --panel-border: #e0e0e5;
@@ -372,7 +367,6 @@
     --info: oklch(0.52 0.13 245);
     --info-foreground: oklch(0.985 0 0);
     --notice: oklch(0 0 0 / 3%);
-    --busy: oklch(0.4 0 0);
 
     --diff-added: oklch(0.52 0.13 150 / 10%);
     --diff-removed: oklch(0.577 0.245 27.325 / 9%);
@@ -461,14 +455,11 @@
   --color-window: var(--window);
   --color-sidebar: var(--sidebar);
   --color-inset: var(--inset);
-  --color-backdrop: var(--backdrop);
   --color-subtle-foreground: var(--subtle-foreground);
   --color-row-hover: var(--row-hover);
   --color-row-active: var(--row-active);
   --color-current: var(--current);
-  --color-track: var(--track);
   --color-panel-border: var(--panel-border);
-  --color-selection: var(--selection);
   --color-resize-handle: var(--resize-handle);
   --color-resize-handle-hover: var(--resize-handle-hover);
 
@@ -483,7 +474,6 @@
   --color-info: var(--info);
   --color-info-foreground: var(--info-foreground);
   --color-notice: var(--notice);
-  --color-busy: var(--busy);
 
   --color-diff-added: var(--diff-added);
   --color-diff-removed: var(--diff-removed);
@@ -497,23 +487,6 @@
   --color-harness-codex: var(--harness-codex);
   --color-harness-vibe: var(--harness-vibe);
   --color-harness-antigravity: var(--harness-antigravity);
-
-  --color-ansi-0: var(--ansi-0);
-  --color-ansi-1: var(--ansi-1);
-  --color-ansi-2: var(--ansi-2);
-  --color-ansi-3: var(--ansi-3);
-  --color-ansi-4: var(--ansi-4);
-  --color-ansi-5: var(--ansi-5);
-  --color-ansi-6: var(--ansi-6);
-  --color-ansi-7: var(--ansi-7);
-  --color-ansi-8: var(--ansi-8);
-  --color-ansi-9: var(--ansi-9);
-  --color-ansi-10: var(--ansi-10);
-  --color-ansi-11: var(--ansi-11);
-  --color-ansi-12: var(--ansi-12);
-  --color-ansi-13: var(--ansi-13);
-  --color-ansi-14: var(--ansi-14);
-  --color-ansi-15: var(--ansi-15);
 }
 
 @layer base {

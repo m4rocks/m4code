@@ -1,5 +1,6 @@
 import * as React from "react"
 import { cn } from "@/lib/utils"
+import { part } from "@/ui/part"
 
 function Bubble({
   align = "start",
@@ -20,20 +21,10 @@ function Bubble({
   )
 }
 
-function BubbleContent({
-  className,
-  ...props
-}: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="bubble-content"
-      className={cn(
-        "w-fit max-w-full min-w-0 overflow-hidden rounded-xl border border-transparent px-3 py-2 text-sm leading-relaxed wrap-break-word group-data-[align=end]/bubble:self-end",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const BubbleContent = part(
+  "div",
+  "bubble-content",
+  "w-fit max-w-full min-w-0 overflow-hidden rounded-xl border border-transparent px-3 py-2 text-sm leading-relaxed wrap-break-word group-data-[align=end]/bubble:self-end",
+)
 
 export { Bubble, BubbleContent }
