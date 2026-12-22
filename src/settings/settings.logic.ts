@@ -15,7 +15,9 @@ export type Theme = "system" | "dark" | "light";
 export const COMPACT_K = { min: 1, max: 10_000, default: 400 };
 
 export function compactThresholdK(settings: JsonValue | null): number {
-  return settingCount(settings, "auto_compact_k", COMPACT_K.default, COMPACT_K);
+  const value = readSetting(settings, "auto_compact_k");
+  if (typeof value !== "number" || !Number.isFinite(value)) return COMPACT_K.default;
+  return Math.min(Math.max(Math.round(value), COMPACT_K.min), COMPACT_K.max);
 }
 
 export function readSetting(settings: JsonValue | null, path: string): JsonValue {
@@ -35,18 +37,6 @@ export function settingText(settings: JsonValue | null, path: string): string {
 export function settingFlag(settings: JsonValue | null, path: string, fallback: boolean): boolean {
   const value = readSetting(settings, path);
   return typeof value === "boolean" ? value : fallback;
-}
-
-export function settingCount(
-  settings: JsonValue | null,
-  path: string,
-  fallback: number,
-  range?: { min: number; max: number },
-): number {
-  const value = readSetting(settings, path);
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  if (range === undefined) return value;
-  return Math.min(Math.max(Math.round(value), range.min), range.max);
 }
 
 /** One of a fixed set of strings, falling back when the host's value is missing or unknown. */
@@ -111,31 +101,11 @@ export function applyTheme(theme: Theme): void {
 
 export const PERMISSIONS: readonly Permission[] = ["read-only", "auto", "full-access"];
 
-export function permissionLabel(permission: Permission): string {
-  switch (permission) {
-    case "read-only":
-      return "Read-only";
-    case "auto":
-      return "Auto";
-    case "full-access":
-      return "Full Access";
-  }
-}
+const PERMISSION_LABELS: Record<Permission, string> = { "read-only": "Read-only", auto: "Auto", "full-access": "Full Access" };
+export const permissionLabel = (permission: Permission): string => PERMISSION_LABELS[permission];
 
-export function effortLabel(effort: Effort): string {
-  switch (effort) {
-    case "low":
-      return "Low";
-    case "medium":
-      return "Medium";
-    case "high":
-      return "High";
-    case "xhigh":
-      return "Extra High";
-    case "max":
-      return "Max";
-  }
-}
+const EFFORT_LABELS: Record<Effort, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra High", max: "Max" };
+export const effortLabel = (effort: Effort): string => EFFORT_LABELS[effort];
 
 /** `123456` as the two groups a person reads aloud. */
 export function formatPairCode(code: string): string {
@@ -170,21 +140,9 @@ export function encodeModel(harness: Harness, id: string): string {
   return `${harness}:${id}`;
 }
 
-export function decodeModel(value: string): { harness: Harness; id: string } | null {
-  const at = value.indexOf(":");
-  if (at <= 0 || at === value.length - 1) return null;
-  const harness = value.slice(0, at);
-  if (!isHarness(harness)) return null;
-  return { harness, id: value.slice(at + 1) };
+/** The `{ harness, id }` model stored at `path`, or null when there is none. */
+export function modelSetting(settings: JsonValue | null, path: string): { harness: Harness; id: string } | null {
+  const harness = settingText(settings, `${path}.harness`);
+  const id = settingText(settings, `${path}.id`);
+  return isHarness(harness) && id !== "" ? { harness, id } : null;
 }
-
-/** The picker value for a stored `{ harness, id }` model, or `default` when none is stored. */
-export function storedModel(settings: JsonValue | null, path: string): string {
-  const stored = readSetting(settings, path);
-  if (stored === null || typeof stored !== "object" || Array.isArray(stored)) return MODEL_DEFAULT;
-  const harness = stored.harness;
-  const id = stored.id;
-  if (typeof harness !== "string" || typeof id !== "string") return MODEL_DEFAULT;
-  return encodeModel(harness as Harness, id);
-}
-

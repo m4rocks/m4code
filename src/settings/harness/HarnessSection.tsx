@@ -1,7 +1,7 @@
 import { LoadingRows } from "@/ui/loading-rows";
-import { ArrowLeft, Check, ChevronDown, Download, LogIn, LogOut, RefreshCw, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, LogOut, X } from "lucide-react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useEffect, useState, type ComponentProps } from "react";
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
@@ -18,6 +18,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { Spinner } from "@/ui/spinner";
 import { Switch } from "@/ui/switch";
 
+import { HarnessActionButton, HarnessTerminal } from "./HarnessAction";
 import { HarnessModelsPicker } from "./HarnessModelsPicker";
 import {
   delegationPath,
@@ -27,23 +28,11 @@ import {
   pickedNames,
   statusLine,
   toggledHarnesses,
-  type RowTone,
 } from "./harness.logic";
 import { readHarness, refreshHarnesses, signOutHarness, writeHarness } from "./harnessApi";
-import { ScopeBadge, SettingRow, SettingsSection, SettingText } from "../rows";
+import { ScopeBadge, SettingRow, SettingsSection, SwitchRow, TextRow } from "../rows";
 import { settingFlag } from "../settings.logic";
 import { agentUpdate, CheckUpdatesButton, checkUpdates, useUpdateReport } from "../updates";
-
-// xterm comes with it, so it loads when an install or sign-in first opens a terminal, not with the app.
-const HarnessTerminalDialog = lazy(() =>
-  import("@/components/HarnessTerminalDialog").then((m) => ({ default: m.HarnessTerminalDialog })),
-);
-
-const TONE: Record<RowTone, string> = {
-  subtle: "text-subtle-foreground",
-  muted: "text-muted-foreground",
-  warning: "text-warning",
-};
 
 /** A harness's mark and name, as its row and its page's heading show them. */
 function HarnessName({ harness, name, enabled }: { harness: Harness; name: string; enabled: boolean }) {
@@ -55,34 +44,13 @@ function HarnessName({ harness, name, enabled }: { harness: Harness; name: strin
   );
 }
 
-// ---- the list -------------------------------------------------------------------------------------------------------
-
-/** The one terminal action a row offers: install, sign in or update, in that order of need. */
-function RowAction({
-  action,
-  label,
-  aria,
-  title,
-  icon: Icon,
-  onAction,
-  disabled,
-}: {
-  action: HarnessTerminalAction;
-  label: string;
-  aria: string;
-  /** The command it runs, on hover. */
-  title?: string;
-  icon: typeof Download;
-  onAction: (action: HarnessTerminalAction) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <Button variant="outline" size="xs" aria-label={aria} title={title} disabled={disabled} onClick={() => onAction(action)} className="gap-1">
-      <Icon aria-hidden className="size-3" />
-      {label}
-    </Button>
+function VersionLine({ version }: { version: ReturnType<typeof agentUpdate> }) {
+  return version.status === null ? null : (
+    <span className="block truncate tabular-nums text-subtle-foreground">{version.status}</span>
   );
 }
+
+// ---- the list -------------------------------------------------------------------------------------------------------
 
 /** One harness's row: its mark and name, what it is doing, the models it offers, the way into its page and its switch. */
 function HarnessRow({
@@ -108,10 +76,11 @@ function HarnessRow({
   /** The last update check's answer for this harness, from `updates.tsx`. */
   version: ReturnType<typeof agentUpdate>;
 }) {
+  const label = <HarnessName harness={harness} name={name} enabled={config?.enabled ?? false} />;
   if (config === undefined) {
     return (
       <SettingRow
-        label={<HarnessName harness={harness} name={name} enabled={false} />}
+        label={label}
         description={
           error ? (
             <span className="text-warning">Couldn't read settings: {messageOf(error)}</span>
@@ -130,68 +99,49 @@ function HarnessRow({
       />
     );
   }
-  if (!config.enabled) {
-    return (
-      <SettingRow
-        label={<HarnessName harness={harness} name={name} enabled={false} />}
-        control={<Switch aria-label={`Enable ${name}`} checked={false} onCheckedChange={onToggle} />}
-      />
-    );
-  }
+  if (!config.enabled) return <SwitchRow label={label} name={`Enable ${name}`} checked={false} onChange={onToggle} />;
   const status = statusLine(config);
   const names = pickedNames(config);
-  const showPicked = config.delegation.on && names.length > 0;
-  // Older paired hosts may not include `setup` on `HarnessConfig`.
-  const setup = config.setup as HarnessConfig["setup"] | undefined;
-  const accountSummary =
-    setup === undefined
-      ? null
-      : !setup.installed
-        ? "Not installed on this machine"
-        : setup.authenticated === true
-          ? setup.account
-            ? `Signed in · ${setup.account}`
-            : "Signed in"
-          : setup.authenticated === false
-            ? "Not signed in"
-            : null;
+  const { installed, authenticated, account } = config.setup;
+  const signedOut = installed && authenticated === false;
+  const accountSummary = !installed
+    ? "Not installed on this machine"
+    : signedOut
+      ? "Not signed in"
+      : authenticated
+        ? account
+          ? `Signed in · ${account}`
+          : "Signed in"
+        : null;
+  const action = { harness, name, onAction };
   return (
     <SettingRow
-      label={<HarnessName harness={harness} name={name} enabled={config.enabled} />}
+      label={label}
       description={
         <>
-          <span className={cn("block", TONE[status.tone])}>{status.text}</span>
+          <span className={cn("block", status.warning ? "text-warning" : "text-muted-foreground")}>{status.text}</span>
           {accountSummary !== null ? (
-            <span
-              className={cn(
-                "block truncate",
-                setup?.installed && setup.authenticated === false ? "text-warning" : "text-muted-foreground",
-              )}
-            >
-              {accountSummary}
-            </span>
+            <span className={cn("block truncate", signedOut ? "text-warning" : "text-muted-foreground")}>{accountSummary}</span>
           ) : null}
-          {showPicked ? <span className="block truncate">{names.join(" · ")}</span> : null}
-          {setup?.installed !== false && version.status !== null ? (
-            <span className="block truncate tabular-nums text-subtle-foreground">{version.status}</span>
-          ) : null}
+          {config.delegation.on && names.length > 0 ? <span className="block truncate">{names.join(" · ")}</span> : null}
+          {installed ? <VersionLine version={version} /> : null}
         </>
       }
       control={
         <>
-          {setup !== undefined && !setup.installed ? (
-            <RowAction action={{ harness, name, kind: "install" }} label="Install" aria={`Install ${name}`} icon={Download} onAction={onAction} />
-          ) : setup?.installed && setup.authenticated === false ? (
-            <RowAction action={{ harness, name, kind: "signIn" }} label="Sign in" aria={`Sign in to ${name}`} icon={LogIn} onAction={onAction} />
+          {!installed ? (
+            <HarnessActionButton {...action} kind="install" />
+          ) : signedOut ? (
+            <HarnessActionButton {...action} kind="signIn" />
           ) : version.update?.command ? (
-            <RowAction action={{ harness, name, kind: "update" }} label="Update" aria={`Update ${name}`} title={`Runs ${version.update.command}`} icon={Download} onAction={onAction} disabled={version.checking} />
+            <HarnessActionButton {...action} kind="update" title={`Runs ${version.update.command}`} disabled={version.checking} />
           ) : null}
           <Button variant="outline" size="xs" aria-label={`Configure ${name}`} onClick={onOpen}>
             Configure
           </Button>
           <Switch
             aria-label={`Disable ${name}`}
-            checked={config.enabled}
+            checked
             disabled={!canDisable}
             onCheckedChange={onToggle}
           />
@@ -295,36 +245,52 @@ function FeatureRow({ feature }: { feature: HarnessConfig["features"][number] })
   );
 }
 
+type Write = (harness: Harness, path: string, value: JsonValue, refused: (error: string) => void, saved?: () => void) => void;
+
+/** A text setting whose refusal shows under its row rather than in a toast. */
+function CheckedTextRow({ description, onSave, ...row }: Omit<ComponentProps<typeof TextRow>, "onCommit"> & {
+  onSave: (value: string, refused: (error: string) => void, saved: () => void) => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <TextRow
+      {...row}
+      description={error === null ? description : <span className="text-destructive">{error}</span>}
+      onCommit={(value) => onSave(value, setError, () => setError(null))}
+    />
+  );
+}
 
 /** A harness's own page: the breadcrumb back to the list, then its connection, delegation, models and adapter. */
 function HarnessDetail({
   config,
   name,
-  enabled,
+  canDisable,
   hostId,
   version,
   onBack,
   onChanged,
+  onToggle,
+  onWrite,
   onAction,
 }: {
   config: HarnessConfig;
   name: string;
-  /** The harnesses that are on now, which a switch writes back as a list. */
-  enabled: Harness[];
+  /** Whether it can be switched off: the last one that is on cannot. */
+  canDisable: boolean;
   hostId?: string | null;
   version: ReturnType<typeof agentUpdate>;
   onBack: () => void;
   onChanged: () => void;
+  onToggle: () => void;
+  onWrite: Write;
   onAction: (action: HarnessTerminalAction) => void;
 }) {
-  const [executableError, setExecutableError] = useState<string | null>(null);
-  const [skillsError, setSkillsError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const envCount = useAppStore((state) => Object.keys(state.environments).length);
   const multiDevice = envCount > 1;
-  const harness = config.harness;
-  const claude = config.claude;
-  const setup = config.setup as HarnessConfig["setup"] | undefined;
+  const { harness, claude, setup } = config;
+  const action = { harness, name, onAction };
   const delegation = delegationView(config);
 
   const handleSignOut = () => {
@@ -338,23 +304,7 @@ function HarnessDetail({
       .finally(() => setSigningOut(false));
   };
 
-  const write = (path: string, value: JsonValue, title?: string) => {
-    const req = hostId ? writeHarness(harness, path, value, hostId) : writeHarness(harness, path, value);
-    void req
-      .then(() => onChanged())
-      .catch((error: unknown) => toast.error(title ?? "That setting was not saved", { description: String(error) }));
-  };
-
-  /** A text setting whose refusal shows under its row rather than in a toast. */
-  const commit = (path: string, value: JsonValue, setError: (error: string | null) => void) => {
-    const req = hostId ? writeHarness(harness, path, value, hostId) : writeHarness(harness, path, value);
-    void req
-      .then(() => {
-        setError(null);
-        onChanged();
-      })
-      .catch((error: unknown) => setError(String(error)));
-  };
+  const write = (path: string, value: JsonValue) => onWrite(harness, path, value, notSaved("That setting was not saved"));
 
   return (
     <div className="mt-1">
@@ -380,74 +330,42 @@ function HarnessDetail({
       </header>
 
       <SettingsSection title="Connection">
-        <SettingRow
+        <SwitchRow
           label={`Enable ${name}`}
           description="Offer it for new sessions."
+          checked={config.enabled}
+          disabled={config.enabled && !canDisable}
+          onChange={onToggle}
+        />
+        <SettingRow
+          label="CLI installation"
+          description={
+            setup.installed ? (
+              <>
+                <span className="block truncate font-mono">{setup.executable ?? "Installed on PATH"}</span>
+                <VersionLine version={version} />
+                {version.update?.command ? (
+                  <code className="block text-xs break-all text-muted-foreground">{version.update.command}</code>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <span className="block">Not installed globally on this machine.</span>
+                {setup.installCommand !== null ? (
+                  <span className="block truncate font-mono text-[12px]">{setup.installCommand}</span>
+                ) : null}
+              </>
+            )
+          }
           control={
-            <Switch
-              aria-label={`Enable ${name}`}
-              checked={config.enabled}
-              disabled={config.enabled && enabled.length === 1}
-              onCheckedChange={() =>
-                write("enabled_harnesses", toggledHarnesses(enabled, harness), "That agent was not changed")
-              }
-            />
+            !setup.installed ? (
+              <HarnessActionButton {...action} kind="install" variant="default" />
+            ) : version.update?.command ? (
+              <HarnessActionButton {...action} kind="update" disabled={version.checking} />
+            ) : undefined
           }
         />
-        {setup === undefined ? null : (
-          <SettingRow
-            label="CLI installation"
-            description={
-              setup.installed ? (
-                <>
-                  <span className="block truncate font-mono">{setup.executable ?? "Installed on PATH"}</span>
-                  {version.status !== null ? (
-                    <span className="block truncate tabular-nums text-subtle-foreground">{version.status}</span>
-                  ) : null}
-                  {version.update?.command ? (
-                    <code className="block text-xs break-all text-muted-foreground">{version.update.command}</code>
-                  ) : null}
-                </>
-              ) : (
-                <>
-                  <span className="block">Not installed globally on this machine.</span>
-                  {setup.installCommand !== null ? (
-                    <span className="block truncate font-mono text-[12px]">{setup.installCommand}</span>
-                  ) : null}
-                </>
-              )
-            }
-            control={
-              setup.installed ? (
-                version.update?.command ? (
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    aria-label={`Update ${name}`}
-                    disabled={version.checking}
-                    onClick={() => onAction({ harness, name, kind: "update" })}
-                    className="gap-1"
-                  >
-                    <Download aria-hidden className="size-3" />
-                    Update
-                  </Button>
-                ) : undefined
-              ) : (
-                <Button
-                  variant="default"
-                  size="xs"
-                  aria-label={`Install ${name}`}
-                  onClick={() => onAction({ harness, name, kind: "install" })}
-                  className="gap-1"
-                >
-                  <Download aria-hidden className="size-3" />
-                  Install
-                </Button>
-              )
-            }
-          />
-        )}
-        {setup?.installed ? (
+        {setup.installed ? (
           <SettingRow
             label="Account"
             description={
@@ -462,16 +380,7 @@ function HarnessDetail({
             control={
               setup.authenticated === true ? (
                 <>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    aria-label={`Switch ${name} account`}
-                    onClick={() => onAction({ harness, name, kind: "switchAccount" })}
-                    className="gap-1"
-                  >
-                    <RefreshCw aria-hidden className="size-3" />
-                    Switch account
-                  </Button>
+                  <HarnessActionButton {...action} kind="switchAccount" />
                   {setup.canSignOut ? (
                     <Button
                       variant="ghost"
@@ -487,58 +396,32 @@ function HarnessDetail({
                   ) : null}
                 </>
               ) : (
-                <Button
-                  variant="default"
-                  size="xs"
-                  aria-label={`Sign in to ${name}`}
-                  onClick={() => onAction({ harness, name, kind: "signIn" })}
-                  className="gap-1"
-                >
-                  <LogIn aria-hidden className="size-3" />
-                  Sign in
-                </Button>
+                <HarnessActionButton {...action} kind="signIn" variant="default" />
               )
             }
           />
         ) : null}
         {claude === null ? null : (
-          <SettingRow
+          <CheckedTextRow
             label="Executable"
-            description={
-              executableError === null ? (
-                "Leave empty to use the one on PATH."
-              ) : (
-                <span className="text-destructive">{executableError}</span>
-              )
-            }
-            onReset={claude.executable ? () => commit("claude_path", null, setExecutableError) : undefined}
-            control={
-              <SettingText
-                label="Claude executable"
-                value={claude.executable ?? ""}
-                placeholder={claude.found ?? "not found"}
-                onCommit={(next) => commit("claude_path", next === "" ? null : next, setExecutableError)}
-              />
-            }
+            name="Claude executable"
+            description="Leave empty to use the one on PATH."
+            value={claude.executable ?? ""}
+            placeholder={claude.found ?? "not found"}
+            onSave={(next, refused, saved) => onWrite(harness, "claude_path", next === "" ? null : next, refused, saved)}
           />
         )}
       </SettingsSection>
 
       <SettingsSection title="Delegation">
-        <SettingRow
+        <SwitchRow
           label="Start other agents"
           description={delegation.detail}
-          control={
-            <Switch
-              aria-label="Start other agents"
-              checked={delegation.on}
-              disabled={delegation.disabled}
-              onCheckedChange={() => write(delegationPath(harness), !delegation.on)}
-            />
-          }
+          checked={delegation.on}
+          disabled={delegation.disabled}
+          onChange={(next) => write(delegationPath(harness), next)}
         />
       </SettingsSection>
-
 
       <SettingsSection
         title="Models"
@@ -551,53 +434,26 @@ function HarnessDetail({
 
       {claude === null ? null : (
         <SettingsSection title="Claude Code">
-          <SettingRow
+          <SwitchRow
             label={
               <span className="inline-flex flex-wrap items-center gap-2">
                 <span>Claude in Chrome</span>
-                {multiDevice ? (
-                  <ScopeBadge
-                    kind="synced"
-                    compact
-                    label={`Synced to ${envCount} devices`}
-                    title="Syncs across all connected devices"
-                  />
-                ) : null}
+                {multiDevice ? <ScopeBadge synced={envCount} title="Syncs across all connected devices" /> : null}
               </span>
             }
-            description={
-              multiDevice
-                ? "Start new sessions with browser integration. Syncs across all connected devices."
-                : "Start new sessions with browser integration."
-            }
-            onReset={claude.chrome ? () => write("chrome_default", false) : undefined}
+            name="Claude in Chrome"
+            description={`Start new sessions with browser integration.${multiDevice ? " Syncs across all connected devices." : ""}`}
+            checked={claude.chrome}
+            fallback={false}
+            onChange={(next) => write("chrome_default", next)}
             resetLabel="Revert Claude in Chrome to default"
-            control={
-              <Switch
-                aria-label="Claude in Chrome"
-                checked={claude.chrome}
-                onCheckedChange={() => write("chrome_default", !claude.chrome)}
-              />
-            }
           />
-          <SettingRow
+          <CheckedTextRow
             label="Hidden skills"
-            description={
-              skillsError === null ? (
-                "Comma-separated names. Claude Code’s settings.json takes precedence."
-              ) : (
-                <span className="text-destructive">{skillsError}</span>
-              )
-            }
-            onReset={claude.hiddenSkills !== "" ? () => commit("limits", "", setSkillsError) : undefined}
-            control={
-              <SettingText
-                label="Hidden skills"
-                value={claude.hiddenSkills}
-                placeholder="none, e.g. dataviz"
-                onCommit={(next) => commit("limits", next, setSkillsError)}
-              />
-            }
+            description="Comma-separated names. Claude Code’s settings.json takes precedence."
+            value={claude.hiddenSkills}
+            placeholder="none, e.g. dataviz"
+            onSave={(next, refused, saved) => onWrite(harness, "limits", next, refused, saved)}
           />
           {claude.costly.map((found) => (
             <SettingRow
@@ -626,6 +482,8 @@ function HarnessDetail({
 }
 
 // ---- the page -------------------------------------------------------------------------------------------------------
+
+const notSaved = (title: string) => (error: string) => void toast.error(title, { description: error });
 
 /**
  * Settings → Harnesses: which adapters run and what each one offers. The host holds
@@ -702,18 +560,16 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
   });
   const nameOf = (harness: Harness) => harnessLabel(harness, infos.find((info) => info.harness === harness));
 
-  const flipEnabled = (harness: Harness) => {
-    if (configs[harness] === undefined) return;
-    const next = toggledHarnesses(enabled, harness);
-    const req = hostId
-      ? writeHarness(harness, "enabled_harnesses", next, hostId)
-      : writeHarness(harness, "enabled_harnesses", next);
-    void req
-      .then(reload)
-      .catch((error: unknown) => {
-        toast.error("That agent was not changed", { description: String(error) });
-      });
+  const write: Write = (harness, path, value, refused, saved) => {
+    void writeHarness(harness, path, value, hostId)
+      .then(() => {
+        saved?.();
+        reload();
+      })
+      .catch((error: unknown) => refused(String(error)));
   };
+  const flipEnabled = (harness: Harness) =>
+    write(harness, "enabled_harnesses", toggledHarnesses(enabled, harness), notSaved("That agent was not changed"));
 
   const detail = open === null ? undefined : configs[open];
   return (
@@ -722,11 +578,13 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
         <HarnessDetail
           config={detail}
           name={nameOf(open)}
-          enabled={enabled}
+          canDisable={enabled.length > 1}
           hostId={hostId}
           version={agentUpdate(report, open)}
           onBack={() => setOpen(null)}
           onChanged={reload}
+          onToggle={() => flipEnabled(open)}
+          onWrite={write}
           onAction={setTerminalAction}
         />
       ) : (
@@ -760,25 +618,17 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
           )}
         </div>
       )}
-      {terminalAction === null ? null : (
-        <Suspense fallback={null}>
-          <HarnessTerminalDialog
-            action={terminalAction}
-            hostId={hostId}
-            onClose={() => setTerminalAction(null)}
-            onNextAction={setTerminalAction}
-            onFinished={() => {
-              reload();
-              if (
-                target !== null &&
-                (terminalAction.kind === "update" || (terminalAction.kind === "install" && report !== undefined))
-              ) {
-                void checkUpdates(target);
-              }
-            }}
-          />
-        </Suspense>
-      )}
+      <HarnessTerminal
+        action={terminalAction}
+        hostId={hostId}
+        onClose={() => setTerminalAction(null)}
+        onNextAction={setTerminalAction}
+        onFinished={() => {
+          reload();
+          const kind = terminalAction?.kind;
+          if (target !== null && (kind === "update" || (kind === "install" && report !== undefined))) void checkUpdates(target);
+        }}
+      />
     </>
   );
 }

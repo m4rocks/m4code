@@ -1,3 +1,4 @@
+import { machineLabel, savedHostToken, type SavedHost } from "@/runtime/hosts";
 import { httpBase } from "@/runtime/upload";
 
 /**
@@ -7,7 +8,7 @@ import { httpBase } from "@/runtime/upload";
  */
 
 /** The hosted web client a phone opens to pair. */
-export const HOSTED_WEB_URL = "https://code.m4.rocks";
+const HOSTED_WEB_URL = "https://code.m4.rocks";
 
 /**
  * The link a phone scans to pair with a host: the hosted client, told which host and which code. Null when the host
@@ -24,14 +25,9 @@ export function pairingLink(hostAddress: string, code: string): string | null {
 /** How long a pairing request may take. Without a limit a host that vanished mid-request holds the attempt forever. */
 const PAIR_TIMEOUT_MS = 15_000;
 
-/** Where `POST /pair` lives, derived from the socket URL the platform handed out. */
-export function pairUrl(wsUrl: string): string {
-  return `${httpBase(wsUrl)}/pair`;
-}
-
 /** What came of one attempt: the host's own sentence when it refuses, so the reason is never guessed at. */
-export type PairOutcome =
-  | { ok: true; token: string; hostName: string | null; environmentId: string | null }
+type PairOutcome =
+  | { ok: true; host: SavedHost }
   | { ok: false; message: string };
 
 /** The host compares digits, so `123 456` from a grouped input is the same code as `123456`. */
@@ -43,36 +39,29 @@ export function isCompleteCode(code: string): boolean {
   return normalizeCode(code).length === 6;
 }
 
+/** What a user agent names itself by, most telling first: an Edge or Opera agent also says Chrome, and Chrome says Safari. */
+const BROWSERS: [RegExp, string][] = [
+  [/Edg\//, "Edge"],
+  [/OPR\//, "Opera"],
+  [/Firefox\//, "Firefox"],
+  [/Chrome\//, "Chrome"],
+  [/Safari\//, "Safari"],
+];
+const SYSTEMS: [RegExp, string][] = [
+  [/iPhone/, "iPhone"],
+  [/iPad/, "iPad"],
+  [/Android/, "Android"],
+  [/Macintosh|Mac OS X/, "macOS"],
+  [/Windows/, "Windows"],
+  [/CrOS/, "ChromeOS"],
+  [/Linux/, "Linux"],
+];
+
 /** A device row the user recognises in Settings → Devices, from the browser's user agent. */
 export function deviceNameFromUserAgent(agent: string): string {
-  const browser =
-    /Edg\//.test(agent)
-      ? "Edge"
-      : /OPR\//.test(agent)
-        ? "Opera"
-        : /Firefox\//.test(agent)
-          ? "Firefox"
-          : /Chrome\//.test(agent)
-            ? "Chrome"
-            : /Safari\//.test(agent)
-              ? "Safari"
-              : "Browser";
-  const system = /iPhone/.test(agent)
-    ? "iPhone"
-    : /iPad/.test(agent)
-      ? "iPad"
-      : /Android/.test(agent)
-        ? "Android"
-        : /Macintosh|Mac OS X/.test(agent)
-          ? "macOS"
-          : /Windows/.test(agent)
-            ? "Windows"
-            : /CrOS/.test(agent)
-              ? "ChromeOS"
-              : /Linux/.test(agent)
-                ? "Linux"
-                : "";
-  return system === "" ? browser : `${browser} on ${system}`;
+  const named = (names: [RegExp, string][]) => names.find(([pattern]) => pattern.test(agent))?.[1];
+  const system = named(SYSTEMS);
+  return `${named(BROWSERS) ?? "Browser"}${system === undefined ? "" : ` on ${system}`}`;
 }
 
 /**
@@ -92,37 +81,36 @@ export async function isUnpaired(wsUrl: string, token: string | null = null): Pr
   }
 }
 
-/** `replaces` is the token this client already holds on that host, if any (`savedHostToken`). */
-export async function pair(wsUrl: string, code: string, name: string, replaces?: string): Promise<PairOutcome> {
+/**
+ * Trades `code` for this client's token on a host, which comes back ready to save. `known` is what the caller already
+ * knows the host as, for an answer that does not name it.
+ */
+export async function pair(wsUrl: string, code: string, name: string, known?: { id: string; name: string }): Promise<PairOutcome> {
   let response: Response;
   try {
-    response = await fetch(pairUrl(wsUrl), {
+    response = await fetch(`${httpBase(wsUrl)}/pair`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       // Pairing again with a host this client already holds a token for hands that token in, so the host drops the
       // device it named instead of listing this client twice.
-      body: JSON.stringify({ code: normalizeCode(code), name: name.trim(), replaces }),
+      body: JSON.stringify({ code: normalizeCode(code), name: name.trim(), replaces: savedHostToken(wsUrl, known?.id) }),
       signal: AbortSignal.timeout(PAIR_TIMEOUT_MS),
     });
   } catch {
     return { ok: false, message: "Cannot reach the host. Check that it is still running, then try again." };
   }
-  if (response.ok) {
-    const body = (await response.json().catch(() => null)) as {
-      token?: unknown;
-      hostName?: unknown;
-      environmentId?: unknown;
-    } | null;
-    return {
-      ok: true,
-      token: typeof body?.token === "string" ? body.token : "",
-      hostName: typeof body?.hostName === "string" && body.hostName !== "" ? body.hostName : null,
-      environmentId: typeof body?.environmentId === "string" && body.environmentId !== "" ? body.environmentId : null,
-    };
-  }
-  const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
-  if (typeof body?.error === "string" && body.error !== "") return { ok: false, message: body.error };
-  return { ok: false, message: refusalSentence(response.status) };
+  const body = (await response.json().catch(() => null)) as Partial<Record<"token" | "hostName" | "environmentId" | "error", unknown>> | null;
+  const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : undefined);
+  if (!response.ok) return { ok: false, message: text(body?.error) ?? refusalSentence(response.status) };
+  return {
+    ok: true,
+    host: {
+      id: text(body?.environmentId) ?? known?.id ?? wsUrl,
+      name: text(body?.hostName) ?? known?.name ?? machineLabel(wsUrl),
+      url: wsUrl,
+      token: text(body?.token) ?? "",
+    },
+  };
 }
 
 /** When the host answered without a sentence of its own. */

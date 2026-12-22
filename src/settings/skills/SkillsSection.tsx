@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Search } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { messageOf } from "@/lib/errors";
@@ -15,7 +15,7 @@ import { Input } from "@/ui/input";
 import { Spinner } from "@/ui/spinner";
 import { Switch } from "@/ui/switch";
 
-import { SettingRow, SettingSelect, SettingsSection } from "../rows";
+import { SelectRow, SettingRow, SettingsSection } from "../rows";
 import {
   catalogEntryKey,
   catalogStatus,
@@ -67,31 +67,37 @@ function LoadingRow({ text }: { text: string }) {
   );
 }
 
-function UpdateButton({
-  label,
-  names,
-  busyKeys,
-  anyBusy,
-  onUpdate,
-}: {
+/** A small button that shows a spinner and `working` while its own operation runs; any operation disables them all. */
+function BusyButton({ busy, working, children, className, ...props }: ComponentProps<typeof Button> & { busy: boolean; working: string }) {
+  return (
+    <Button type="button" variant="outline" size="sm" className={cn("h-6 px-2 text-[13px]", className)} {...props}>
+      {busy ? (
+        <>
+          <Spinner className="size-[13px]" />
+          {working}
+        </>
+      ) : (
+        children
+      )}
+    </Button>
+  );
+}
+
+function UpdateButton({ label, names, busyKeys, onUpdate }: {
   label: string;
   names: string[];
   busyKeys: Set<string>;
-  anyBusy: boolean;
   onUpdate: (names: string[]) => void;
 }) {
-  const updating = names.some((n) => busyKeys.has(`update:${n}`));
   return (
-    <Button type="button" variant="outline" size="sm" disabled={anyBusy} onClick={() => onUpdate(names)} className="h-6 gap-1.5 px-2 text-[13px]">
-      {updating ? (
-        <>
-          <Spinner className="size-[13px]" />
-          Updating…
-        </>
-      ) : (
-        label
-      )}
-    </Button>
+    <BusyButton
+      busy={names.some((n) => busyKeys.has(`update:${n}`))}
+      working="Updating…"
+      disabled={busyKeys.size > 0}
+      onClick={() => onUpdate(names)}
+    >
+      {label}
+    </BusyButton>
   );
 }
 
@@ -111,18 +117,15 @@ function ExpandableSkillRow({
   const [open, setOpen] = useState(false);
   const expandable = Boolean(description || actions);
 
+  const title = (
+    <>
+      <span className="wrap-anywhere">{name}</span>
+      {meta && <span className="text-[12.5px] text-subtle-foreground">· {meta}</span>}
+    </>
+  );
+
   if (!expandable) {
-    return (
-      <SettingRow
-        label={
-          <span className="inline-flex flex-wrap items-center gap-x-1.5">
-            <span className="wrap-anywhere">{name}</span>
-            {meta && <span className="text-[12.5px] text-subtle-foreground">· {meta}</span>}
-          </span>
-        }
-        control={control}
-      />
-    );
+    return <SettingRow label={<span className="inline-flex flex-wrap items-center gap-x-1.5">{title}</span>} control={control} />;
   }
 
   const detailsLabel = meta ? `${name} (${meta})` : name;
@@ -141,8 +144,7 @@ function ExpandableSkillRow({
                 aria-hidden
                 className={cn("size-3.5 shrink-0 text-subtle-foreground transition-transform", open && "rotate-180")}
               />
-              <span className="wrap-anywhere">{name}</span>
-              {meta && <span className="text-[12.5px] text-subtle-foreground">· {meta}</span>}
+              {title}
             </button>
           </CollapsibleTrigger>
         }
@@ -166,7 +168,6 @@ function SkillRow({
   skill,
   projectId,
   busyKeys,
-  anyBusy,
   onToggle,
   onUpdate,
   onUninstall,
@@ -174,19 +175,15 @@ function SkillRow({
   skill: SkillInfo;
   projectId: string | undefined;
   busyKeys: Set<string>;
-  anyBusy: boolean;
   onToggle: (skill: SkillInfo, enabled: boolean) => void;
   onUpdate: (names: string[]) => void;
   onUninstall: (name: string) => void;
 }) {
-  const inherited = projectId !== undefined && skill.globalEnabled;
-  const description = skill.description || skill.path;
-
   return (
     <ExpandableSkillRow
       name={skill.name}
-      meta={inherited ? "Enabled globally" : undefined}
-      description={description}
+      meta={projectId !== undefined && skill.globalEnabled ? "Enabled globally" : undefined}
+      description={skill.description || skill.path}
       control={
         <Switch
           checked={skill.enabled}
@@ -196,30 +193,17 @@ function SkillRow({
       }
       actions={
         <>
-          <UpdateButton
-            label="Update"
-            names={[skill.name]}
-            busyKeys={busyKeys}
-            anyBusy={anyBusy}
-            onUpdate={onUpdate}
-          />
-          <Button
-            type="button"
+          <UpdateButton label="Update" names={[skill.name]} busyKeys={busyKeys} onUpdate={onUpdate} />
+          <BusyButton
             variant="ghost"
-            size="sm"
-            disabled={anyBusy}
+            busy={busyKeys.has(`remove:${skill.name}`)}
+            working="Removing…"
+            disabled={busyKeys.size > 0}
             onClick={() => onUninstall(skill.name)}
-            className="h-6 px-2 text-[13px] text-muted-foreground hover:text-destructive"
+            className="text-muted-foreground hover:text-destructive"
           >
-            {busyKeys.has(`remove:${skill.name}`) ? (
-              <>
-                <Spinner className="size-[13px]" />
-                Removing…
-              </>
-            ) : (
-              "Remove"
-            )}
-          </Button>
+            Remove
+          </BusyButton>
         </>
       }
     />
@@ -240,8 +224,9 @@ export function SkillsSection() {
   const projectId = scope !== GLOBAL_SCOPE && projects.some((p) => p.id === scope) ? scope : undefined;
   const anyBusy = busyKeys.size > 0;
 
+  const listKey = ["skills", "list", projectId ?? "global"];
   const installedQuery = useQuery({
-    queryKey: ["skills", "list", projectId ?? "global"],
+    queryKey: listKey,
     queryFn: () => api.skills(projectId),
   });
   const repoQuery = useQuery({
@@ -260,25 +245,24 @@ export function SkillsSection() {
   const installed = installedQuery.data ?? [];
   const invalidateSkills = () => queryClient.invalidateQueries({ queryKey: ["skills", "list"] });
 
-  const withBusy = async <T,>(keys: string[], work: () => Promise<T>): Promise<T | undefined> => {
-    if (busyKeys.size > 0) {
-      toast.info("Wait for the current skill operation to finish.");
-      return undefined;
-    }
+  /** Runs one operation at a time, under the `keys` whose buttons show it. */
+  const withBusy = async (keys: string[], failure: string, work: () => Promise<unknown>) => {
+    if (anyBusy) return void toast.info("Wait for the current skill operation to finish.");
     setBusyKeys(new Set(keys));
     try {
-      return await work();
+      await work();
+    } catch (err) {
+      toast.error(failure, { description: messageOf(err) });
     } finally {
       setBusyKeys(new Set());
     }
   };
 
   const handleToggle = (skill: SkillInfo, enabled: boolean) => {
-    const queryKey = ["skills", "list", projectId ?? "global"];
-    const previous = queryClient.getQueryData<SkillInfo[]>(queryKey);
+    const previous = queryClient.getQueryData<SkillInfo[]>(listKey);
     if (previous) {
       queryClient.setQueryData<SkillInfo[]>(
-        queryKey,
+        listKey,
         previous.map((item) =>
           item.name === skill.name
             ? { ...item, enabled, ...(projectId === undefined ? { globalEnabled: enabled } : {}) }
@@ -290,71 +274,41 @@ export function SkillsSection() {
       .toggleSkill(skill.name, enabled, projectId)
       .then(() => void invalidateSkills())
       .catch((err: unknown) => {
-        if (previous) queryClient.setQueryData(queryKey, previous);
+        if (previous) queryClient.setQueryData(listKey, previous);
         toast.error(`Could not turn ${skill.name} ${enabled ? "on" : "off"}`, { description: messageOf(err) });
       });
   };
 
   const handleInstall = (entry: SkillCatalogEntry) => {
-    const status = catalogStatus(installed, entry);
-    if (status.kind === "installed") return;
-    if (status.kind === "nameInUse") return void toast.error(`A skill with this name is already installed from ${status.source}.`);
-    void withBusy([catalogEntryKey(entry)], async () => {
-      try {
-        const added = await api.installSkill(entry, projectId);
-        await invalidateSkills();
-        toast.success(`Installed skill “${added.name}”.`);
-      } catch (err) {
-        toast.error("Couldn't install skill", { description: messageOf(err) });
-      }
+    void withBusy([catalogEntryKey(entry)], "Couldn't install skill", async () => {
+      const added = await api.installSkill(entry, projectId);
+      await invalidateSkills();
+      toast.success(`Installed skill “${added.name}”.`);
     });
   };
 
-  const handleInstallRepo = (source: string) => {
-    void withBusy([`repo:${source}`], async () => {
-      try {
-        const added = await api.installSkillRepo(source, projectId);
-        await invalidateSkills();
-        toast.success(`Installed ${added.length} ${added.length === 1 ? "skill" : "skills"} from ${source}.`);
-      } catch (err) {
-        toast.error(`Couldn't install ${source}`, { description: messageOf(err) });
-      }
+  const handleInstallRepo = (source: string) =>
+    void withBusy([`repo:${source}`], `Couldn't install ${source}`, async () => {
+      const added = await api.installSkillRepo(source, projectId);
+      await invalidateSkills();
+      toast.success(`Installed ${added.length} ${added.length === 1 ? "skill" : "skills"} from ${source}.`);
     });
-  };
 
-  const handleUpdate = (names: string[]) => {
-    if (names.length === 0) return;
-    void withBusy(
-      names.map((n) => `update:${n}`),
-      async () => {
-        try {
-          const res = await api.updateSkills(names);
-          if (res.updated > 0) await invalidateSkills();
-          if (res.failures.length === 0) {
-            toast.success(`Updated ${res.updated} ${res.updated === 1 ? "skill" : "skills"}.`);
-          } else if (res.updated === 0) {
-            toast.error("Couldn't update skills", { description: res.failures[0] });
-          } else {
-            toast.warning(`Updated ${res.updated}, failed ${res.failures.length}`, { description: res.failures[0] });
-          }
-        } catch (err) {
-          toast.error("Couldn't update skills", { description: messageOf(err) });
-        }
-      },
-    );
-  };
-
-  const handleUninstall = (name: string) => {
-    void withBusy([`remove:${name}`], async () => {
-      try {
-        await api.uninstallSkill(name);
-        await invalidateSkills();
-        toast.success(`Removed skill “${name}”.`);
-      } catch (err) {
-        toast.error(`Couldn't remove ${name}`, { description: messageOf(err) });
-      }
+  const handleUpdate = (names: string[]) =>
+    void withBusy(names.map((n) => `update:${n}`), "Couldn't update skills", async () => {
+      const { updated, failures } = await api.updateSkills(names);
+      if (updated > 0) await invalidateSkills();
+      if (failures.length === 0) toast.success(`Updated ${updated} ${updated === 1 ? "skill" : "skills"}.`);
+      else if (updated === 0) toast.error("Couldn't update skills", { description: failures[0] });
+      else toast.warning(`Updated ${updated}, failed ${failures.length}`, { description: failures[0] });
     });
-  };
+
+  const handleUninstall = (name: string) =>
+    void withBusy([`remove:${name}`], `Couldn't remove ${name}`, async () => {
+      await api.uninstallSkill(name);
+      await invalidateSkills();
+      toast.success(`Removed skill “${name}”.`);
+    });
 
   const scopeChoices = [
     { value: GLOBAL_SCOPE, label: "Global (all workspaces)" },
@@ -395,38 +349,32 @@ export function SkillsSection() {
       </div>
 
       <SettingsSection title="Scope">
-        <SettingRow
+        <SelectRow
           label={tab === "installed" ? "Turn skills on or off for" : "Turn new skills on for"}
-          control={
-            <SettingSelect
-              label="Skill scope"
-              value={projectId ?? GLOBAL_SCOPE}
-              choices={scopeChoices}
-              onPick={setScope}
-              className="min-w-48"
-            />
-          }
+          name="Skill scope"
+          value={projectId ?? GLOBAL_SCOPE}
+          choices={scopeChoices}
+          onPick={setScope}
+          className="min-w-48"
         />
       </SettingsSection>
 
       {tab === "installed" ? (
         <>
-          {installedQuery.isPending ? (
+          {installedQuery.isError || installed.length === 0 ? (
             <SettingsSection title="Installed skills">
-              <LoadingRow text="Loading skills…" />
-            </SettingsSection>
-          ) : installedQuery.isError ? (
-            <SettingsSection title="Installed skills">
-              <SettingRow label="Cannot list the skills" description={messageOf(installedQuery.error)} />
-            </SettingsSection>
-          ) : installed.length === 0 ? (
-            <SettingsSection title="Installed skills">
-              <div className="flex flex-col items-center gap-2.5 px-6 py-6 text-center">
-                <p className="text-[13.5px] text-subtle-foreground">No skills installed yet.</p>
-                <Button type="button" size="sm" onClick={() => setTab("browse")} className="h-7 px-3 text-[13px]">
-                  Browse skills.sh
-                </Button>
-              </div>
+              {installedQuery.isPending ? (
+                <LoadingRow text="Loading skills…" />
+              ) : installedQuery.isError ? (
+                <SettingRow label="Cannot list the skills" description={messageOf(installedQuery.error)} />
+              ) : (
+                <div className="flex flex-col items-center gap-2.5 px-6 py-6 text-center">
+                  <p className="text-[13.5px] text-subtle-foreground">No skills installed yet.</p>
+                  <Button type="button" size="sm" onClick={() => setTab("browse")} className="h-7 px-3 text-[13px]">
+                    Browse skills.sh
+                  </Button>
+                </div>
+              )}
             </SettingsSection>
           ) : (
             <>
@@ -441,7 +389,6 @@ export function SkillsSection() {
                   label="Update all"
                   names={installed.map((s) => s.name)}
                   busyKeys={busyKeys}
-                  anyBusy={anyBusy}
                   onUpdate={handleUpdate}
                 />
               </div>
@@ -460,8 +407,7 @@ export function SkillsSection() {
                         label="Update repo"
                         names={group.skills.map((s) => s.name)}
                         busyKeys={busyKeys}
-                        anyBusy={anyBusy}
-                        onUpdate={handleUpdate}
+                              onUpdate={handleUpdate}
                       />
                     }
                   >
@@ -471,8 +417,7 @@ export function SkillsSection() {
                         skill={skill}
                         projectId={projectId}
                         busyKeys={busyKeys}
-                        anyBusy={anyBusy}
-                        onToggle={handleToggle}
+                              onToggle={handleToggle}
                         onUpdate={handleUpdate}
                         onUninstall={handleUninstall}
                       />
@@ -507,9 +452,7 @@ export function SkillsSection() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              const trimmed = searchDraft.trim();
-              setTab("browse");
-              setSearchQuery(trimmed === "" ? null : trimmed);
+              setSearchQuery(searchDraft.trim() || null);
             }}
             className="mt-4 flex flex-wrap items-center gap-2 px-4 md:px-6"
           >
@@ -553,23 +496,14 @@ export function SkillsSection() {
               title={searchQuery !== null ? `Results for ${searchQuery} (${shownCatalog.length})` : "Popular on skills.sh"}
               action={
                 repo !== null ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
+                  <BusyButton
+                    busy={busyKeys.has(`repo:${repo}`)}
+                    working="Installing repository…"
                     disabled={anyBusy}
                     onClick={() => handleInstallRepo(repo)}
-                    className="h-6 gap-1.5 px-2 text-[13px]"
                   >
-                    {busyKeys.has(`repo:${repo}`) ? (
-                      <>
-                        <Spinner className="size-[13px]" />
-                        Installing repository…
-                      </>
-                    ) : (
-                      "Install repository"
-                    )}
-                  </Button>
+                    Install repository
+                  </BusyButton>
                 ) : undefined
               }
             >
@@ -586,34 +520,20 @@ export function SkillsSection() {
                     entry.isOfficial && "Official",
                     status.kind === "nameInUse" && `Name used by ${status.source}`,
                   ].filter(Boolean);
-                  const actionable = !busy && status.kind === "available";
                   return (
                     <SettingRow
                       key={key}
                       label={entry.name}
                       description={parts.join(" · ")}
                       control={
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={!actionable || anyBusy}
-                          onClick={actionable ? () => handleInstall(entry) : undefined}
-                          className={cn("h-6 px-2 text-[13px]", busy && "gap-1.5")}
+                        <BusyButton
+                          busy={busy}
+                          working="Installing…"
+                          disabled={anyBusy || status.kind !== "available"}
+                          onClick={() => handleInstall(entry)}
                         >
-                          {busy ? (
-                            <>
-                              <Spinner className="size-[13px]" />
-                              Installing…
-                            </>
-                          ) : status.kind === "installed" ? (
-                            "Installed"
-                          ) : status.kind === "nameInUse" ? (
-                            "Name in use"
-                          ) : (
-                            "Install"
-                          )}
-                        </Button>
+                          {status.kind === "installed" ? "Installed" : status.kind === "nameInUse" ? "Name in use" : "Install"}
+                        </BusyButton>
                       }
                     />
                   );

@@ -22,16 +22,6 @@ import type { WorktreeBase } from "@/protocol/WorktreeBase";
 import type { WorktreeInfo } from "@/protocol/WorktreeInfo";
 import type { WorktreeList } from "@/protocol/WorktreeList";
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/ui/alert-dialog";
-import {
   Command,
   CommandEmpty,
   CommandGroup,
@@ -46,7 +36,8 @@ import { Spinner } from "@/ui/spinner";
 
 import { ComposerChip } from "@/components/ComposerChip";
 
-import { nameProblem, removalQuestion, switchQuestion, type Question } from "./worktree.logic";
+import { nameProblem, removalQuestion, switchQuestion } from "./worktree.logic";
+import { inspectRemoval, WorktreeQuestion, type Asking } from "./WorktreeQuestion";
 
 /** Where a new session will start: the project itself (null), an existing worktree's folder, or a new one by name. */
 export interface WorktreeChoice {
@@ -54,11 +45,6 @@ export interface WorktreeChoice {
   name: string;
   isNew: boolean;
   base: WorktreeBase;
-}
-
-/** A question the chip is asking, and what confirming it does. */
-interface Asking extends Question {
-  act: () => void;
 }
 
 /** How long a folder's branches and worktrees stay cached after its last composer closes. */
@@ -221,36 +207,27 @@ export function GitChip({
 
   const askRemove = async (row: WorktreeInfo) => {
     const main = worktrees.data?.mainCheckout ?? null;
-    try {
-      const left = await api.inspectWorktree(row.folder, main, hostId);
-      if (left.running) {
-        toast.error(`“${left.running.title}” is in ${row.label}`, {
-          description: "Switch it to another worktree, or stop it, first.",
-        });
-        return;
-      }
-      setOpen(false);
-      setAsking({
-        ...removalQuestion(left),
-        act: () => {
-          const hidden = patch<WorktreeList>(worktreesKey, (old) => ({
-            ...old,
-            worktrees: old.worktrees.filter((other) => other.folder !== row.folder),
-          }));
-          void api
-            .removeWorktree(row.folder, main, left.files > 0, hostId)
-            .then((message) => toast.success(message))
-            .catch(async (cause: unknown) => {
-              (await hidden)();
-              toast.error(`Could not remove ${row.label}`, { description: messageOf(cause) });
-            })
-            .finally(refresh);
-          if (choice && !choice.isNew && choice.name === row.folder) onChoose?.(null);
-        },
-      });
-    } catch (cause) {
-      toast.error(`Could not look at ${row.label}`, { description: messageOf(cause) });
-    }
+    const left = await inspectRemoval(row.label, row.folder, main, hostId);
+    if (left === null) return;
+    setOpen(false);
+    setAsking({
+      ...removalQuestion(left),
+      act: () => {
+        const hidden = patch<WorktreeList>(worktreesKey, (old) => ({
+          ...old,
+          worktrees: old.worktrees.filter((other) => other.folder !== row.folder),
+        }));
+        void api
+          .removeWorktree(row.folder, main, left.files > 0, hostId)
+          .then((message) => toast.success(message))
+          .catch(async (cause: unknown) => {
+            (await hidden)();
+            toast.error(`Could not remove ${row.label}`, { description: messageOf(cause) });
+          })
+          .finally(refresh);
+        if (choice && !choice.isNew && choice.name === row.folder) onChoose?.(null);
+      },
+    });
   };
 
   const isChosen = (row: WorktreeInfo) =>
@@ -582,34 +559,7 @@ export function GitChip({
         </PopoverContent>
       </Popover>
 
-      {asking !== null ? (
-        <AlertDialog
-          open
-          onOpenChange={(next) => {
-            if (!next) setAsking(null);
-          }}
-        >
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>{asking.title}</AlertDialogTitle>
-              <AlertDialogDescription>{asking.body}</AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction
-                variant={asking.danger ? "destructive" : undefined}
-                onClick={() => {
-                  const act = asking.act;
-                  setAsking(null);
-                  act();
-                }}
-              >
-                {asking.confirm}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      ) : null}
+      <WorktreeQuestion asking={asking} onClose={() => setAsking(null)} />
     </>
   );
 }

@@ -8,9 +8,8 @@ import type { Harness } from "@/protocol/Harness";
 import { call } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
-import { Switch } from "@/ui/switch";
 
-import { SettingRow, SettingsSection } from "./rows";
+import { SettingRow, SettingsSection, SwitchRow } from "./rows";
 import { settingFlag } from "./settings.logic";
 import { writeSetting } from "./writer";
 
@@ -150,7 +149,6 @@ export function AppUpdatesSection({ hostId }: { hostId: string }) {
   const report = useUpdateReport(hostId);
   const [installing, setInstalling] = useState(false);
   const desktop = platform?.checkUpdate;
-  const automatic = settingFlag(env?.settings ?? null, "auto_update", true);
   const restart = async () => {
     setInstalling(true);
     try {
@@ -169,10 +167,10 @@ export function AppUpdatesSection({ hostId }: { hostId: string }) {
         control={desktop && report?.app && <Button size="sm" disabled={installing} onClick={restart}>Restart and update</Button>}
       />
       {desktop && (
-        <SettingRow className="md:py-2" label="Automatic checks"
+        <SwitchRow className="md:py-2" label="Automatic checks"
           description="The desktop app checks m4code and your coding agents every six hours. You choose when to install."
-          control={<Switch aria-label="Automatic checks" checked={automatic}
-            onCheckedChange={(next) => writeSetting("auto_update", next, hostId)} />}
+          checked={settingFlag(env?.settings ?? null, "auto_update", true)}
+          onChange={(next) => writeSetting("auto_update", next, hostId)}
         />
       )}
     </SettingsSection>

@@ -42,7 +42,7 @@ import { SessionsSection } from "./SessionsSection";
 import { WorktreesSection } from "./WorktreesSection";
 import { useUpdateChecks } from "./updates";
 import { HarnessSection } from "./harness/HarnessSection";
-import { DeviceScopeSelect, ScopeBadge, SettingRow, SettingsSection, type SettingsEnv } from "./rows";
+import { DeviceScopeSelect, ScopeBadge, SettingRow, SettingsSection, type DeviceScope } from "./rows";
 import { applyTheme, themeSetting } from "./settings.logic";
 import { searchSettings, type SettingMatch } from "./settingsIndex";
 import { SkillsSection } from "./skills/SkillsSection";
@@ -88,38 +88,35 @@ function pageScopeLabel(scope: PageScope, multiDevice: boolean): string | null {
 
 function ProjectsPage({ hostId }: { hostId?: string | null }) {
   const platform = usePlatform();
-  const environments = useAppStore((s) => s.environments);
+  const local = useAppStore((s) => (hostId ? (s.environments[hostId]?.isLocal ?? true) : true));
   const projects = useAppStore((s) => (hostId && s.environments[hostId] ? s.environments[hostId].projects : s.projects));
+  const failed = (title: string) => (cause: unknown) => void toast.error(title, { description: messageOf(cause) });
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   const [addingRemote, setAddingRemote] = useState(false);
 
-  const targetEnv = hostId ? environments[hostId] : undefined;
-  const pickFolder = platform?.kind === "desktop" && (!targetEnv || targetEnv.isLocal) ? platform.pickFolder : null;
+  const pickFolder = platform?.kind === "desktop" && local ? platform.pickFolder : null;
 
   const addProject = () => {
     if (!pickFolder) return setAddingRemote(true);
     void pickFolder()
       .then((folder) => (folder ? api.addProject(folder, hostId ?? null) : undefined))
-      .catch((cause: unknown) => toast.error("Could not add the project", { description: messageOf(cause) }));
+      .catch(failed("Could not add the project"));
   };
 
-  const rename = async () => {
-    if (!renaming || !renaming.name.trim()) return;
-    try {
-      await api.updateProject(renaming.id, { name: renaming.name.trim() });
-      setRenaming(null);
-    } catch (cause) {
-      toast.error("Could not rename the project", { description: messageOf(cause) });
-    }
+  const rename = () => {
+    const name = renaming?.name.trim();
+    if (!renaming || !name) return;
+    void api
+      .updateProject(renaming.id, { name })
+      .then(() => setRenaming(null))
+      .catch(failed("Could not rename the project"));
   };
 
-  const remove = async (id: string, name: string) => {
-    try {
-      await api.removeProject(id);
-      toast.success(`${name} removed`, { description: "Its sessions keep their transcripts." });
-    } catch (cause) {
-      toast.error("Could not remove the project", { description: messageOf(cause) });
-    }
+  const remove = (id: string, name: string) => {
+    void api
+      .removeProject(id)
+      .then(() => toast.success(`${name} removed`, { description: "Its sessions keep their transcripts." }))
+      .catch(failed("Could not remove the project"));
   };
 
   return (
@@ -139,10 +136,10 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
                   value={renaming.name}
                   onChange={(e) => setRenaming({ id: project.id, name: e.target.value })}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") void rename();
+                    if (e.key === "Enter") rename();
                     if (e.key === "Escape") setRenaming(null);
                   }}
-                  onBlur={() => void rename()}
+                  onBlur={rename}
                   className="h-8 max-w-[220px] text-[14px]"
                 />
               ) : (
@@ -155,7 +152,7 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
                 <Button variant="ghost" size="icon-xs" aria-label={`Rename ${project.name}`} title="Rename" onClick={() => setRenaming({ id: project.id, name: project.name })}>
                   <Pencil aria-hidden />
                 </Button>
-                <Button variant="ghost" size="icon-xs" aria-label={`Remove ${project.name}`} title="Remove" onClick={() => void remove(project.id, project.name)} className="hover:text-destructive">
+                <Button variant="ghost" size="icon-xs" aria-label={`Remove ${project.name}`} title="Remove" onClick={() => remove(project.id, project.name)} className="hover:text-destructive">
                   <Trash2 aria-hidden />
                 </Button>
               </>
@@ -175,19 +172,10 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
   );
 }
 
-function PageContent({
-  page,
-  envs,
-  hostId,
-  onPickHost,
-}: {
-  page: PageId;
-  envs: SettingsEnv[];
-  hostId: string | null;
-  onPickHost: (id: string) => void;
-}) {
+function PageContent({ page, ...scope }: DeviceScope & { page: PageId }) {
+  const { hostId } = scope;
   switch (page) {
-    case "general": return <GeneralSection key={hostId ?? "primary"} envs={envs} hostId={hostId} onPickHost={onPickHost} />;
+    case "general": return <GeneralSection key={hostId ?? "primary"} {...scope} />;
     case "sessions": return <SessionsSection />;
     case "harnesses": return <HarnessSection key={hostId ?? "primary"} hostId={hostId} />;
     case "projects": return <ProjectsPage key={hostId ?? "primary"} hostId={hostId} />;
@@ -196,7 +184,7 @@ function PageContent({
     case "devices":
       return (
         <Suspense fallback={<div className="flex flex-1 items-center justify-center py-12 text-muted-foreground"><Spinner className="size-4" /></div>}>
-          <DevicesSection envs={envs} hostId={hostId} onPickHost={onPickHost} />
+          <DevicesSection {...scope} />
         </Suspense>
       );
     case "about": return <AboutSection />;
@@ -207,52 +195,16 @@ function PageContent({
  * Quiet page-level scope badge: `Local only` for device-local pages (paired with a device picker when multiple
  * devices are connected), `Synced to N devices` for shared pages. Mixed pages put the same badges on each section.
  */
-function Scope({
-  scope,
-  envs,
-  hostId,
-  onPickHost,
-  className,
-}: {
-  scope: PageScope;
-  envs: SettingsEnv[];
-  hostId: string | null;
-  onPickHost: (id: string) => void;
-  className?: string;
-}) {
+function Scope({ scope, className, ...devices }: DeviceScope & { scope: PageScope; className?: string }) {
   if (scope === "local" || scope === "perDevice") {
     return (
       <div className={cn("flex items-center gap-1.5", className)}>
-        <ScopeBadge
-          compact
-          kind="local"
-          label="Local only"
-          title="These settings stay on this device and do not sync"
-        />
-        {scope === "perDevice" && envs.length > 1 && hostId !== null ? (
-          <DeviceScopeSelect
-            envs={envs}
-            hostId={hostId}
-            onPickHost={onPickHost}
-            compact
-            className="w-[160px] shrink-0"
-          />
-        ) : null}
+        <ScopeBadge />
+        {scope === "perDevice" ? <DeviceScopeSelect {...devices} className="w-[160px] shrink-0" /> : null}
       </div>
     );
   }
-  if (scope === "synced" && envs.length > 1) {
-    return (
-      <ScopeBadge
-          compact
-        kind="synced"
-        label={`Synced to ${envs.length} devices`}
-        title="These settings are the same on every connected device"
-        className={className}
-      />
-    );
-  }
-  return null;
+  return scope === "synced" && devices.envs.length > 1 ? <ScopeBadge synced={devices.envs.length} className={className} /> : null;
 }
 
 function SettingsDialogBody({
@@ -294,7 +246,6 @@ function SettingsDialogBody({
   const scopeOf = (entry: Page): PageScope =>
     entry.id === "notifications" && isWebClient ? "mixed" : entry.scope;
   const current = PAGES.find((c) => c.id === page) ?? PAGES[0]!;
-  const currentScope = scopeOf(current);
   const [query, setQuery] = useState("");
   const matches = useMemo(() => searchSettings(query), [query]);
   const jump = (match: SettingMatch) => {
@@ -306,9 +257,8 @@ function SettingsDialogBody({
       row?.animate([{ backgroundColor: "var(--row-active)" }, { backgroundColor: "transparent" }], { duration: 1600, easing: "ease-out" });
     }));
   };
-  const content = (
-    <PageContent page={page} envs={orderedEnvs} hostId={selectedHostId} onPickHost={setPickedHostId} />
-  );
+  const devices: DeviceScope = { envs: orderedEnvs, hostId: selectedHostId, onPickHost: setPickedHostId };
+  const content = <PageContent page={page} {...devices} />;
 
   if (narrow) {
     // A full-screen sheet with one plain scroller, as a phone's own settings are: a list of pages, then the page.
@@ -341,7 +291,9 @@ function SettingsDialogBody({
           {browsing ? (
             <nav aria-label="Settings pages" className="p-4">
               <div className="overflow-hidden rounded-xl bg-card">
-                {PAGES.map((entry) => (
+                {PAGES.map((entry) => {
+                  const scopeLabel = pageScopeLabel(scopeOf(entry), multiDevice);
+                  return (
                   <button
                     key={entry.id}
                     type="button"
@@ -353,15 +305,14 @@ function SettingsDialogBody({
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block text-[15px] font-medium leading-snug text-foreground">{entry.label}</span>
-                      {pageScopeLabel(scopeOf(entry), multiDevice) !== null && (
-                        <span className="mt-0.5 block text-[13px] leading-snug text-subtle-foreground">
-                          {pageScopeLabel(scopeOf(entry), multiDevice)}
-                        </span>
+                      {scopeLabel !== null && (
+                        <span className="mt-0.5 block text-[13px] leading-snug text-subtle-foreground">{scopeLabel}</span>
                       )}
                     </span>
                     <ChevronRight aria-hidden className="size-4 shrink-0 text-subtle-foreground" />
                   </button>
-                ))}
+                  );
+                })}
               </div>
               <p className="mt-4 text-center text-[12.5px] text-subtle-foreground">m4code {hostVersion}</p>
             </nav>
@@ -369,7 +320,7 @@ function SettingsDialogBody({
             <>
               <div className="flex flex-col gap-3 px-4 pt-4 pb-2">
                 <p className="text-[13px] leading-relaxed text-muted-foreground">{current.blurb}</p>
-                <Scope scope={currentScope} envs={orderedEnvs} hostId={selectedHostId} onPickHost={setPickedHostId} />
+                <Scope scope={scopeOf(current)} {...devices} />
               </div>
               {content}
             </>
@@ -440,19 +391,17 @@ function SettingsDialogBody({
           <div className="flex h-8 items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-3">
               <h2 className="min-w-0 truncate text-[18px] font-semibold tracking-tight text-foreground">{current.label}</h2>
-              <Scope scope={currentScope} envs={orderedEnvs} hostId={selectedHostId} onPickHost={setPickedHostId} className="shrink-0" />
+              <Scope scope={scopeOf(current)} {...devices} className="shrink-0" />
             </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Close settings"
-                onClick={onClose}
-                className="text-muted-foreground hover:text-foreground"
-              >
-                <X aria-hidden className="size-4" />
-              </Button>
-            </div>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Close settings"
+              onClick={onClose}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <X aria-hidden className="size-4" />
+            </Button>
           </div>
           <p className="text-[13px] text-muted-foreground">{current.blurb}</p>
         </header>
@@ -507,8 +456,9 @@ function readSettingsHistory(): SettingsHistoryEntry | null {
   return null;
 }
 
-function pushSettingsHistory(entry: SettingsHistoryEntry): void {
-  pushHistoryEntry({ m4codeSettings: entry });
+/** Adds a step to the browser's history, so its back button walks the pages; `depth` is how many are Settings' own. */
+function pushSettingsHistory(page: PageId, browsing: boolean): void {
+  pushHistoryEntry({ m4codeSettings: { page, browsing, depth: (readSettingsHistory()?.depth ?? 0) + 1 } });
 }
 
 export function SettingsDialog() {
@@ -524,9 +474,7 @@ export function SettingsDialog() {
   }, [open]);
 
   const openSettings = useCallback((nextPage: PageId, nextBrowsing: boolean) => {
-    const current = readSettingsHistory();
-    const depth = current ? current.depth + 1 : 1;
-    pushSettingsHistory({ page: nextPage, browsing: nextBrowsing, depth });
+    pushSettingsHistory(nextPage, nextBrowsing);
     setPage(nextPage);
     setBrowsing(nextBrowsing);
     setOpen(true);
@@ -556,7 +504,7 @@ export function SettingsDialog() {
   const selectPage = useCallback((next: PageId) => {
     const current = readSettingsHistory();
     if (!current || current.page !== next || current.browsing) {
-      pushSettingsHistory({ page: next, browsing: false, depth: (current?.depth ?? 0) + 1 });
+      pushSettingsHistory(next, false);
     }
     setPage(next);
     setBrowsing(false);
@@ -572,7 +520,7 @@ export function SettingsDialog() {
         // Fall back to direct state update.
       }
     }
-    pushSettingsHistory({ page, browsing: true, depth: (current?.depth ?? 0) + 1 });
+    pushSettingsHistory(page, true);
     setBrowsing(true);
   }, [page]);
 

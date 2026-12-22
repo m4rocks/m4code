@@ -19,7 +19,6 @@ import {
   normalizeHostUrl,
   pageCanReach,
   reachableSocketUrl,
-  savedHostToken,
   useHosts,
   type SavedHost,
 } from "./hosts";
@@ -363,17 +362,11 @@ export async function connectDiscoveredPeer(
       platform.kind === "desktop"
         ? desktopLinkName(useAppStore.getState().environments[localEnvironmentId() ?? ""]?.name ?? platform.platformName)
         : deviceName(platform);
-    const outcome = await pair(normalized.wsUrl, invite.code, label, savedHostToken(normalized.wsUrl, invite.hostId));
+    const outcome = await pair(normalized.wsUrl, invite.code, label, { id: invite.hostId, name: invite.hostName });
     if (!outcome.ok) return fail(`Could not connect to ${invite.hostName}`, outcome.message);
-    const saved: SavedHost = {
-      id: outcome.environmentId ?? invite.hostId,
-      name: outcome.hostName ?? invite.hostName,
-      url: normalized.wsUrl,
-      token: outcome.token,
-    };
     peerBackoff.delete(peerHostId);
-    useHosts.getState().addHost(saved);
-    connectSavedHost(saved);
+    useHosts.getState().addHost(outcome.host);
+    connectSavedHost(outcome.host);
     return true;
   } catch (error) {
     return fail("Could not connect to that desktop", messageOf(error));

@@ -13,21 +13,16 @@ export type CatalogEntryStatus =
 
 /** Safe skill folder name matching `valid_skill_name` on the host. */
 function validSkillName(name: string): boolean {
-  if (name.length === 0 || name.length > 128 || name.includes("..")) return false;
-  if (!/^[A-Za-z0-9]/.test(name)) return false;
-  return /^[A-Za-z0-9._-]+$/.test(name);
+  return name.length <= 128 && !name.includes("..") && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name);
 }
 
 /** `owner/repo` on GitHub, matching `valid_source` on the host. */
-export function validSource(source: string): boolean {
+function validSource(source: string): boolean {
   const parts = source.trim().split("/");
-  if (parts.length !== 2) return false;
-  const [owner, repo] = parts;
-  if (!owner || !repo || owner === "." || owner === ".." || repo === "." || repo === "..") return false;
-  return /^[A-Za-z0-9._-]+$/.test(owner) && /^[A-Za-z0-9._-]+$/.test(repo);
+  return parts.length === 2 && parts.every((part) => /^[A-Za-z0-9._-]+$/.test(part) && part !== "." && part !== "..");
 }
 
-export function folderName(entry: Pick<SkillCatalogEntry, "name" | "skillId">): string | null {
+function folderName(entry: Pick<SkillCatalogEntry, "name" | "skillId">): string | null {
   if (validSkillName(entry.name)) return entry.name;
   if (validSkillName(entry.skillId)) return entry.skillId;
   return null;
@@ -55,8 +50,9 @@ export function catalogStatus(
 }
 
 export function formatInstalls(count: number): string {
-  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
-  if (count >= 1_000) return `${(count / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+  const scaled = (unit: number) => (count / unit).toFixed(1).replace(/\.0$/, "");
+  if (count >= 1_000_000) return `${scaled(1_000_000)}M`;
+  if (count >= 1_000) return `${scaled(1_000)}k`;
   return String(count);
 }
 
@@ -65,9 +61,7 @@ export function groupBySource(skills: readonly SkillInfo[]): { source: string; s
   const map = new Map<string, SkillInfo[]>();
   for (const skill of skills) {
     const key = skill.source || "Local";
-    const list = map.get(key);
-    if (list) list.push(skill);
-    else map.set(key, [skill]);
+    map.set(key, [...(map.get(key) ?? []), skill]);
   }
   return [...map.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
@@ -79,13 +73,7 @@ export function groupBySource(skills: readonly SkillInfo[]): { source: string; s
 
 export function filterInstalled(skills: readonly SkillInfo[], query: string): SkillInfo[] {
   const needle = query.trim().toLowerCase();
-  if (needle === "") return [...skills];
-  return skills.filter(
-    (skill) =>
-      skill.name.toLowerCase().includes(needle) ||
-      skill.source.toLowerCase().includes(needle) ||
-      skill.description.toLowerCase().includes(needle),
-  );
+  return skills.filter((skill) => [skill.name, skill.source, skill.description].some((text) => text.toLowerCase().includes(needle)));
 }
 
 /**
@@ -101,10 +89,7 @@ export function repoToInstall(
   if (trimmed === "") return null;
   if (validSource(trimmed)) return trimmed;
   const first = entries[0];
-  if (first !== undefined && entries.every((entry) => entry.source === first.source)) {
-    return first.source;
-  }
-  return null;
+  return first !== undefined && entries.every((entry) => entry.source === first.source) ? first.source : null;
 }
 
 export function catalogEntryKey(entry: Pick<SkillCatalogEntry, "source" | "skillId">): string {
