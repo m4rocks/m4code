@@ -317,9 +317,9 @@ function Changes({ cwd, hostId, threadStatus }: ReturnType<typeof useTargetFolde
           </Button>
         )}
         <Button type="button" size="xs" variant="secondary" className="h-7 flex-1" disabled={!isRepo || busy !== null || nothing}
-          onClick={() => void run("commit", async () => !dirty ? api.push(cwd, hostId) : api.commit(cwd, await api.generateCommitMessage(cwd, hostId), true, hostId), "Could not commit and push")}>
+          onClick={() => void run("commit", async () => !dirty ? api.push(cwd, hostId) : api.commit(cwd, await api.generateCommitMessage(cwd, hostId), true, hostId), dirty ? "Could not commit and push" : "Could not push")}>
           {busy === "commit" ? <Spinner /> : null}
-          {busy === "commit" ? "Committing…" : "Commit & Push"}
+          {dirty || nothing ? (busy === "commit" ? "Committing…" : "Commit & Push") : busy === "commit" ? "Pushing…" : unpublished ? "Publish branch" : "Push"}
         </Button>
         <Button type="button" size="xs" variant="secondary" className="h-7 px-2" aria-label={busy === "pull" ? "Pulling…" : "Pull"} title={behind > 0 ? `Pull ${behind} from origin` : "Pull"}
           disabled={!isRepo || busy !== null} onClick={() => void run("pull", () => api.pull(cwd, hostId), "Could not pull")}>

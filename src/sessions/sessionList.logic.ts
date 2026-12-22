@@ -281,7 +281,7 @@ export interface SnoozePreset {
 
 const HOUR_MS = 60 * 60 * 1000;
 const MONDAY = 1;
-const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const WEEKDAY_FORMAT = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 
 let cachedPresetsMinute = -1;

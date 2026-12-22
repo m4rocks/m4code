@@ -568,7 +568,7 @@ describe("ContextPanelBody", () => {
     expect(screen.queryByText("Related session")).toBeNull();
   });
 
-  it("keeps Pull and Commit & Push visible for the selected new-session host and project when another host has newer threads", async () => {
+  it("keeps Pull and Push visible for the selected new-session host and project when another host has newer threads", async () => {
     const macProject = { id: "p-mac", name: "m4code", path: "/Users/dev/m4code", branch: null, remote: null, trusted: true, addedAt: 1 };
     const winProject = { id: "p-win", name: "m4code-win", path: "C:\\dev\\m4code", branch: null, remote: null, trusted: true, addedAt: 2 };
     const macThread = thread({ id: "t-mac", projectId: "p-mac", cwd: macProject.path, lastActivity: 10 });
@@ -625,14 +625,14 @@ describe("ContextPanelBody", () => {
     draw();
 
     await waitFor(() => expect(host.gitStatus).toHaveBeenCalledWith(macProject.path, "mac"));
-    expect(screen.getByRole("button", { name: "Commit & Push" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Push" })).toBeTruthy();
     const pullBtn = screen.getByRole("button", { name: "Pull" });
     expect((pullBtn as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(pullBtn);
     await waitFor(() => expect(host.pull).toHaveBeenCalledWith(macProject.path, "mac"));
   });
 
-  it("offers Commit & Push on a clean branch with no upstream, which the host can publish", async () => {
+  it("offers to publish a clean branch with no upstream, which the host can publish", async () => {
     useSelection.setState({ threadId: "t1" });
     useAppStore.setState({
       threads: { t1: thread({ cwd: "/work/unpublished" }) },
@@ -643,7 +643,7 @@ describe("ContextPanelBody", () => {
     draw();
 
     await waitFor(() => expect(host.gitStatus).toHaveBeenCalledWith("/work/unpublished", null));
-    const button = screen.getByRole("button", { name: "Commit & Push" });
+    const button = screen.getByRole("button", { name: "Publish branch" });
     expect((button as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByText(/nothing to commit or push/i)).toBeNull();
   });

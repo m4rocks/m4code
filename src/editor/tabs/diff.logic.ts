@@ -29,11 +29,28 @@ export function textLines(text: string | null): string[] {
   return lines;
 }
 
-/**
- * Lines added and removed between two versions of a file. The common head and tail are dropped first and the rest
- * counted whole: an exact attribution needs a real diff, and the numbers only label a file in a list. The renderer
- * draws the accurate hunks; this is the summary beside them.
- */
+/** Past this many changed lines the exact count is not worth its time, and the changed middle is counted whole. */
+const MAX_EDITS = 4000;
+
+/** The fewest lines added and removed that turn one list into the other (Myers), or null past `MAX_EDITS`. */
+function editDistance(before: readonly string[], after: readonly string[]): number | null {
+  const [n, m] = [before.length, after.length];
+  const limit = Math.min(n + m, MAX_EDITS);
+  // The furthest line of `before` reached on each diagonal, offset so the lowest diagonal is at 0.
+  const reach = new Int32Array(2 * limit + 3);
+  for (let edits = 0; edits <= limit; edits += 1) {
+    for (let diagonal = -edits; diagonal <= edits; diagonal += 2) {
+      const at = diagonal + limit + 1;
+      let x = diagonal === -edits || (diagonal !== edits && reach[at - 1]! < reach[at + 1]!) ? reach[at + 1]! : reach[at - 1]! + 1;
+      while (x < n && x - diagonal < m && before[x] === after[x - diagonal]) x += 1;
+      reach[at] = x;
+      if (x >= n && x - diagonal >= m) return edits;
+    }
+  }
+  return null;
+}
+
+/** Lines added and removed between two versions of a file, as `git diff --stat` counts them. */
 export function lineStats(oldText: string | null, newText: string | null): DiffTotals {
   const before = textLines(oldText);
   const after = textLines(newText);
@@ -47,7 +64,12 @@ export function lineStats(oldText: string | null, newText: string | null): DiffT
   ) {
     tail += 1;
   }
-  return { additions: after.length - head - tail, deletions: before.length - head - tail };
+  const [removed, added] = [before.slice(head, before.length - tail), after.slice(head, after.length - tail)];
+  const edits = removed.length === 0 || added.length === 0 ? null : editDistance(removed, added);
+  if (edits === null) return { additions: added.length, deletions: removed.length };
+  // Every edit adds or removes one line, and the difference between the two is the change in length.
+  const additions = (edits + added.length - removed.length) / 2;
+  return { additions, deletions: edits - additions };
 }
 
 /** The lines a comment is about, cited with where they are, as the message box quotes them. */

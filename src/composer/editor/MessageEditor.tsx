@@ -199,7 +199,7 @@ export function MessageEditor({
     extensions: [
       StarterKit.configure({ link: false, underline: false, horizontalRule: false }),
       // Off the caret's paragraph too, for the line under a quote; the stylesheet picks which of them show it.
-      Placeholder.configure({ showOnlyCurrent: false, placeholder: ({ editor: current }) => (current.isEmpty ? placeholder : "Add a comment…") }),
+      Placeholder.configure({ showOnlyCurrent: false, placeholder: ({ editor: current }) => (current.state.doc.firstChild?.type.name === "citation" ? "Add a comment…" : placeholder) }),
       Markdown,
       ...REFERENCE_NODES,
     ],
