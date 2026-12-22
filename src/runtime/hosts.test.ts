@@ -92,10 +92,10 @@ describe("hosts", () => {
     useHosts.getState().addHost({ id: "mac", name: "MacBook", url: "wss://mac.ts.net/ws", token: "tok-1" });
     useHosts.getState().addHost({ id: "pc", name: "Desktop", url: "ws://100.64.0.2:8734/ws", token: "tok-2" });
     expect(useHosts.getState().hosts.map((h) => h.id)).toEqual(["mac", "pc"]);
-    expect(useHosts.getState().hasHost("pc")).toBe(true);
+    expect(useHosts.getState().hosts.some((host) => host.id === "pc")).toBe(true);
 
     useHosts.getState().removeHost("pc", true);
-    expect(useHosts.getState().hasHost("pc")).toBe(false);
+    expect(useHosts.getState().hosts.some((host) => host.id === "pc")).toBe(false);
     expect(useHosts.getState().dismissedPeerIds).toContain("pc");
 
     useHosts.getState().undismissPeer("pc");

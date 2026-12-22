@@ -1,3 +1,5 @@
+import { writeStored } from "@/lib/storage";
+import { without } from "@/lib/utils";
 import type { CloseChange } from "@/protocol/CloseChange";
 import type { Replica } from "@/protocol/Replica";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
@@ -42,9 +44,7 @@ function load(): Record<string, RememberedHost> {
         out[id] = { name: host.name, threads: threads.map(migrateThreadSummary) };
       }
     }
-    if (JSON.stringify(out) !== raw) {
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(out)); } catch { /* Keep the migrated rows in memory. */ }
-    }
+    if (JSON.stringify(out) !== raw) writeStored(STORAGE_KEY, JSON.stringify(out));
     return out;
   } catch {
     return {};
@@ -52,11 +52,7 @@ function load(): Record<string, RememberedHost> {
 }
 
 function persist(): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(remembered));
-  } catch {
-    // Private browsing or a full quota: remembered for this page's life only.
-  }
+  writeStored(STORAGE_KEY, JSON.stringify(remembered));
 }
 
 export function rememberedHosts(): Readonly<Record<string, RememberedHost>> {
@@ -76,13 +72,10 @@ export function rememberHost(id: string, name: string, threads: readonly ThreadS
 
 export function forgetHost(id: string): void {
   for (const [key, row] of replicas) if (row.hostId === id) replicas.delete(key);
-  try {
-    localStorage.removeItem(closeKey(id));
-    localStorage.removeItem(legacyCloseKey(id));
-  } catch { /* Storage is unavailable. */ }
+  writeStored(closeKey(id), null);
+  writeStored(legacyCloseKey(id), null);
   if (!(id in remembered)) return;
-  const { [id]: _gone, ...rest } = remembered;
-  remembered = rest;
+  remembered = without(remembered, id);
   persist();
 }
 

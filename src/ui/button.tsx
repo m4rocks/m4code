@@ -17,17 +17,14 @@ const buttonVariants = cva(
           "bg-secondary text-secondary-foreground hover:bg-secondary/80",
         ghost:
           "hover:bg-foreground/5 hover:text-foreground",
-        link: "text-primary underline-offset-4 hover:underline",
       },
       size: {
         default: "h-9 px-4 py-2 has-[>svg]:px-3",
         xs: "h-6 gap-1 rounded-md px-2 text-xs has-[>svg]:px-1.5 [&_svg:not([class*='size-'])]:size-3",
         sm: "h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5",
-        lg: "h-10 rounded-md px-6 has-[>svg]:px-4",
         icon: "size-9",
         "icon-xs": "size-6 rounded-md [&_svg:not([class*='size-'])]:size-3",
         "icon-sm": "size-8",
-        "icon-lg": "size-10",
       },
     },
     defaultVariants: {
@@ -60,4 +57,19 @@ function Button({
   )
 }
 
-export { Button, buttonVariants }
+/** A quiet button that is only an icon, named for a pointer resting on it and for a screen reader. */
+function IconButton({ label, className, ...props }: React.ComponentProps<typeof Button> & { label: string }) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-xs"
+      aria-label={label}
+      title={label}
+      className={cn("text-muted-foreground hover:text-foreground", className)}
+      {...props}
+    />
+  )
+}
+
+export { Button, IconButton }

@@ -1,9 +1,9 @@
 import { ArrowUp, Folder } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { Project } from "@/protocol/Project";
 import { api, type BrowseResult } from "@/runtime/api";
-import { useAppStore } from "@/runtime/store";
+import { orderEnvironments, useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
 import {
   Dialog,
@@ -55,9 +55,7 @@ function ProjectBrowser({
 }) {
   const environments = useAppStore((state) => state.environments);
   const primaryHostId = useAppStore((state) => state.primaryHostId);
-  const orderedEnvs = Object.values(environments).sort(
-    (a, b) => Number(b.isLocal) - Number(a.isLocal) || a.name.localeCompare(b.name),
-  );
+  const orderedEnvs = orderEnvironments(environments);
   const [hostId, setHostId] = useState<string | null>(
     () => defaultHostId ?? primaryHostId ?? orderedEnvs[0]?.id ?? null,
   );
@@ -65,34 +63,31 @@ function ProjectBrowser({
   const [path, setPath] = useState("");
   const [error, setError] = useState<string | null>(null);
 
+  // The folder asked for last wins, so a slow answer never paints over a newer one.
+  const asked = useRef(0);
+  const browse = useCallback(
+    (to?: string) => {
+      const ask = (asked.current += 1);
+      api.browse(to, hostId).then(
+        (next) => {
+          if (asked.current !== ask) return;
+          setListing(next);
+          setPath(next.path);
+          setError(null);
+        },
+        (cause: unknown) => {
+          if (asked.current === ask) setError(String(cause));
+        },
+      );
+    },
+    [hostId],
+  );
   useEffect(() => {
-    let cancelled = false;
-    api.browse(undefined, hostId).then(
-      (home) => {
-        if (cancelled) return;
-        setListing(home);
-        setPath(home.path);
-        setError(null);
-      },
-      (cause: unknown) => {
-        if (!cancelled) setError(String(cause));
-      },
-    );
+    browse();
     return () => {
-      cancelled = true;
+      asked.current += 1;
     };
-  }, [hostId]);
-
-  const browse = (to?: string) => {
-    void api
-      .browse(to, hostId)
-      .then((next) => {
-        setListing(next);
-        setPath(next.path);
-        setError(null);
-      })
-      .catch((cause: unknown) => setError(String(cause)));
-  };
+  }, [browse]);
 
   const submit = (target: string) => {
     void api

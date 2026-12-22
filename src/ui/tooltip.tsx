@@ -1,8 +1,7 @@
-"use client"
-
 import * as React from "react"
 import { cn } from "@/lib/utils"
 import { Tooltip as TooltipPrimitive } from "radix-ui"
+import { part } from "@/ui/part"
 
 function TooltipProvider({
   delayDuration = 0,
@@ -17,17 +16,9 @@ function TooltipProvider({
   )
 }
 
-function Tooltip({
-  ...props
-}: React.ComponentProps<typeof TooltipPrimitive.Root>) {
-  return <TooltipPrimitive.Root data-slot="tooltip" {...props} />
-}
+const Tooltip = part(TooltipPrimitive.Root, "tooltip")
 
-function TooltipTrigger({
-  ...props
-}: React.ComponentProps<typeof TooltipPrimitive.Trigger>) {
-  return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />
-}
+const TooltipTrigger = part(TooltipPrimitive.Trigger, "tooltip-trigger")
 
 function TooltipContent({
   className,

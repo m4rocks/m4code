@@ -7,19 +7,13 @@ import {
   CollapsibleTrigger,
 } from "@/ui/collapsible"
 import { ChevronRightIcon } from "lucide-react"
+import { part } from "@/ui/part"
 
-function Trace({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="trace"
-      className={cn(
-        "flex w-full min-w-0 flex-col gap-2 *:has-[>[data-slot=trace-line]]:flex *:has-[>[data-slot=trace-line]]:w-fit *:has-[>[data-slot=trace-line]]:max-w-full *:has-[>[data-slot=trace-line]]:min-w-0 *:has-[>[data-slot=trace-line]]:rounded-md *:has-[>[data-slot=trace-line]]:text-left *:has-[>[data-slot=trace-line]]:outline-none *:has-[>[data-slot=trace-line]]:focus-visible:ring-3 *:has-[>[data-slot=trace-line]]:focus-visible:ring-ring/50",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const Trace = part(
+  "div",
+  "trace",
+  "flex w-full min-w-0 flex-col gap-2 *:has-[>[data-slot=trace-line]]:flex *:has-[>[data-slot=trace-line]]:w-fit *:has-[>[data-slot=trace-line]]:max-w-full *:has-[>[data-slot=trace-line]]:min-w-0 *:has-[>[data-slot=trace-line]]:rounded-md *:has-[>[data-slot=trace-line]]:text-left *:has-[>[data-slot=trace-line]]:outline-none *:has-[>[data-slot=trace-line]]:focus-visible:ring-3 *:has-[>[data-slot=trace-line]]:focus-visible:ring-ring/50",
+)
 
 function TraceLine({
   className,
@@ -55,31 +49,17 @@ function TraceIcon({ className, ...props }: React.ComponentProps<"span">) {
   )
 }
 
-function TraceTitle({ className, ...props }: React.ComponentProps<"span">) {
-  return (
-    <span
-      data-slot="trace-title"
-      className={cn("min-w-0 truncate motion-reduce:shimmer-none", className)}
-      {...props}
-    />
-  )
-}
+const TraceTitle = part(
+  "span",
+  "trace-title",
+  "min-w-0 truncate motion-reduce:shimmer-none",
+)
 
-function TraceDescription({
-  className,
-  ...props
-}: React.ComponentProps<"span">) {
-  return (
-    <span
-      data-slot="trace-description"
-      className={cn(
-        "shrink-0 text-muted-foreground/70 tabular-nums",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const TraceDescription = part(
+  "span",
+  "trace-description",
+  "shrink-0 text-muted-foreground/70 tabular-nums",
+)
 
 function TraceCollapsible({
   className,

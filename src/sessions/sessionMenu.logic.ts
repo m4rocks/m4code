@@ -7,8 +7,8 @@ import {
 } from "./sessionList.logic";
 
 /**
- * A session's menu as data, so the row's right-click menu, its hover button and the `threads.*` commands all
- * run the same entries. `sessionActions.ts` maps an entry id back to a host call.
+ * A session's menu as data, so the row's right-click menu and what a swipe runs come from the
+ * same entries. `sessionActions.ts` maps an entry id back to a host call.
  */
 
 export type SessionMenuIcon =

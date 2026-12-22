@@ -9,7 +9,7 @@ import { SessionList } from "@/sessions/SessionList";
 import { startNewSession } from "@/sessions/newSession";
 import { APP_SHORTCUTS, formatShortcut } from "@/shell/commands/keybindings";
 import { runCommand } from "@/shell/commands/registry";
-import { Button } from "@/ui/button";
+import { Button, IconButton } from "@/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/ui/input-group";
 
 import { UsageButton, UsageFooter } from "./UsageFooter";
@@ -71,17 +71,9 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
     </InputGroup>
   );
   const settings = (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-xs"
-      aria-label="Settings"
-      title="Settings"
-      onClick={() => runCommand("settings.open")}
-      className="no-drag size-7 shrink-0 text-muted-foreground hover:text-foreground"
-    >
+    <IconButton label="Settings" onClick={() => runCommand("settings.open")} className="no-drag size-7 shrink-0">
       <Settings aria-hidden className={phone ? "size-[19px]" : "size-[16px]"} />
-    </Button>
+    </IconButton>
   );
   const newSession = () => {
     startNewSession(null);

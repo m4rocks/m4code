@@ -2,7 +2,7 @@ import { RefreshCw } from "lucide-react";
 import { useState } from "react";
 
 import { cn } from "@/lib/utils";
-import { Button } from "@/ui/button";
+import { IconButton } from "@/ui/button";
 import { Spinner } from "@/ui/spinner";
 
 /**
@@ -23,21 +23,17 @@ export function RefreshButton({
   const [running, setRunning] = useState(false);
   const spinning = busy || running;
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-xs"
-      aria-label={label}
+    <IconButton
+      label={label}
       aria-busy={spinning}
-      title={label}
       disabled={spinning}
       onClick={() => {
         setRunning(true);
         void Promise.resolve(onRefresh()).finally(() => setRunning(false));
       }}
-      className={cn("text-muted-foreground hover:text-foreground disabled:opacity-100", className)}
+      className={cn("disabled:opacity-100", className)}
     >
       {spinning ? <Spinner className="size-[13px]" /> : <RefreshCw aria-hidden />}
-    </Button>
+    </IconButton>
   );
 }

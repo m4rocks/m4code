@@ -8,7 +8,7 @@ import { basename } from "@/editor/editor.logic";
 import type { ArchitectureJob } from "@/protocol/ArchitectureJob";
 import type { Event } from "@/protocol/Event";
 import { api } from "@/runtime/api";
-import { subscribeEveryHostEvent } from "@/runtime/boot";
+import { subscribeHostEvents } from "@/runtime/boot";
 import { useModelSetting } from "@/settings/useModelSetting";
 import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
@@ -53,7 +53,7 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
   }
   const refresh = () => void queryClient.invalidateQueries({ queryKey: ["architecture", host, root] });
 
-  useEffect(() => subscribeEveryHostEvent((method, params, from) => {
+  useEffect(() => subscribeHostEvents((method, params, from) => {
     if (method !== "event") return;
     const event = params as Event;
     // Two hosts can hold a checkout at the same path; only this pane's host speaks for its project.

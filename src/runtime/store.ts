@@ -12,6 +12,7 @@ import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { UsageWindow } from "@/protocol/UsageWindow";
 import type { Welcome } from "@/protocol/Welcome";
+import { without } from "@/lib/utils";
 
 import { appendTo } from "./eventBatch";
 import type { ConnectionStatus } from "./rpc";
@@ -94,9 +95,6 @@ export interface AppState {
   /** Owning host id for every project in `projects`. */
   projectHosts: Record<string, string>;
 
-  setStatus: (status: ConnectionStatus) => void;
-  applyWelcome: (welcome: Welcome) => void;
-  applyEvent: (event: Event) => void;
   setDetails: (id: string, detail: ThreadDetail) => void;
   dropDetails: (id: string) => void;
   openThread: (id: string) => void;
@@ -111,7 +109,6 @@ export interface AppState {
     meta?: { url?: string; isLocal?: boolean; address?: string | null },
   ) => void;
   applyEnvironmentEvent: (hostId: string, event: Event) => void;
-  setPrimaryHost: (hostId: string | null) => void;
   setActiveSessionHost: (hostId: string | null) => void;
 }
 
@@ -120,12 +117,30 @@ export function hostOffline(status: ConnectionStatus): boolean {
   return status === "reconnecting" || status === "offline";
 }
 
+/** The connected hosts as every list draws them: this computer first, then by name. */
+export function orderEnvironments(environments: Record<string, EnvironmentState>): EnvironmentState[] {
+  return Object.values(environments).sort((a, b) => Number(b.isLocal) - Number(a.isLocal) || a.name.localeCompare(b.name));
+}
+
 const DEFAULT_ENV_ID = "local";
 
 function indexThreads(threads: ThreadSummary[]): Record<string, ThreadSummary> {
   const out: Record<string, ThreadSummary> = {};
   for (const thread of threads) out[thread.id] = thread;
   return out;
+}
+
+/** `list` with `value` at `index`, which may be one past its end. */
+function put<T>(list: readonly T[], index: number, value: T): T[] {
+  const next = list.slice();
+  next[index] = value;
+  return next;
+}
+
+/** One fact per entry, brought to `length` with the entries nothing is known of as null. */
+function padded<T>(list: Array<T | null> = [], length: number): Array<T | null> {
+  if (list.length === length) return list;
+  return Array.from({ length }, (_, index) => list[index] ?? null);
 }
 
 function detailsOf(details: Record<string, ThreadDetails>, id: string): ThreadDetails {
@@ -150,26 +165,16 @@ function emptyEnvironment(id: string): EnvironmentState {
   };
 }
 
-/** Projects per-host environments into the merged workspace views used throughout the UI. */
+/**
+ * The merged workspace views used throughout the UI, over `environments`. `state` holds the views as they were, which
+ * stay for the lists that `rebuild` says did not change.
+ */
 function projectEnvironments(
+  state: AppState,
   environments: Record<string, EnvironmentState>,
-  primaryHostId: string | null,
-  prev?: Pick<AppState, "projects" | "threads" | "threadHosts" | "projectHosts" | "remoteHosts">,
-  rebuild: { threads?: boolean; projects?: boolean } = { threads: true, projects: true },
-): Pick<
-  AppState,
-  | "status"
-  | "welcome"
-  | "projects"
-  | "threads"
-  | "harnesses"
-  | "usage"
-  | "settings"
-  | "threadHosts"
-  | "projectHosts"
-  | "remoteHosts"
-  | "primaryHostId"
-> {
+  rebuild: { threads?: boolean; projects?: boolean } = {},
+  primaryHostId = state.primaryHostId,
+): Partial<AppState> {
   const list = Object.values(environments);
   const kept = primaryHostId !== null ? environments[primaryHostId] : undefined;
   // The desktop's own host always leads. Without one (a phone, a browser), the host chosen stays while it has ever
@@ -190,21 +195,12 @@ function projectEnvironments(
   else if (list.some((env) => env.status === "reconnecting")) status = "reconnecting";
   else if (list.some((env) => env.status === "connecting")) status = "connecting";
 
-  const rebuildThreads = prev === undefined || rebuild.threads !== false;
-  const rebuildProjects = prev === undefined || rebuild.projects !== false;
-
-  let threads = prev?.threads ?? {};
-  let threadHosts = prev?.threadHosts ?? {};
-  let remoteHosts = prev?.remoteHosts ?? {};
-  let projects = prev?.projects ?? [];
-  let projectHosts = prev?.projectHosts ?? {};
+  const { threads: rebuildThreads = true, projects: rebuildProjects = true } = rebuild;
+  let { threads, threadHosts, remoteHosts, projects, projectHosts } = state;
 
   if (rebuildThreads || rebuildProjects) {
     // Local environment first so ordering stays predictable across updates.
-    const ordered =
-      list.length <= 1
-        ? list
-        : [...list].sort((a, b) => Number(b.isLocal) - Number(a.isLocal) || a.name.localeCompare(b.name));
+    const ordered = orderEnvironments(environments);
     if (rebuildThreads) {
       threads = {};
       threadHosts = {};
@@ -276,7 +272,8 @@ function projectEnvironments(
   }
 
   return {
-    status: list.length === 0 ? "offline" : status,
+    environments,
+    status,
     welcome: primary?.welcome ?? null,
     projects,
     threads,
@@ -300,10 +297,7 @@ export function placeEntry(
   entry: Entry,
 ): { entries: Entry[]; missed: boolean } {
   if (index > entries.length) return { entries, missed: true };
-  const next = entries.slice();
-  if (index === next.length) next.push(entry);
-  else next[index] = entry;
-  return { entries: next, missed: false };
+  return { entries: put(entries, index, entry), missed: false };
 }
 
 export function createAppStore() {
@@ -325,79 +319,34 @@ export function createAppStore() {
     projectHosts: {},
     remoteHosts: {},
 
-    setStatus: (status) =>
-      set((state) => {
-        const id = state.primaryHostId ?? DEFAULT_ENV_ID;
-        if (Object.keys(state.environments).length === 0) {
-          return state.status === status ? {} : { status };
-        }
-        const current = state.environments[id] ?? emptyEnvironment(id);
-        if (current.status === status && state.environments[id] !== undefined) return {};
-        const environments = { ...state.environments, [id]: { ...current, status } };
-        return {
-          environments,
-          ...projectEnvironments(environments, state.primaryHostId, state, { threads: false, projects: false }),
-        };
-      }),
-
-    applyWelcome: (welcome) =>
-      set((state) => {
-        const id = state.primaryHostId ?? welcome.host.environmentId ?? DEFAULT_ENV_ID;
-        const current = state.environments[id] ?? emptyEnvironment(id);
-        const updated: EnvironmentState = {
-          ...current,
-          id,
-          name: welcome.host.hostName || current.name,
-          address: welcome.host.address ?? current.address,
-          welcome,
-          projects: welcome.projects,
-          threads: indexThreads(welcome.threads),
-          harnesses: welcome.harnesses,
-          usage: welcome.usage,
-          settings: welcome.settings,
-          peers: welcome.peers ?? [],
-        };
-        const environments = { ...state.environments, [id]: updated };
-        return { environments, ...projectEnvironments(environments, id) };
-      }),
-
-    applyEvent: (event) =>
-      set((state) => {
-        const targetId =
-          event.type === "thread"
-            ? (state.threadHosts[event.thread.id] ?? state.primaryHostId ?? DEFAULT_ENV_ID)
-            : event.type === "threadRemoved"
-              ? (state.threadHosts[event.id] ?? state.primaryHostId ?? DEFAULT_ENV_ID)
-              : (state.primaryHostId ?? DEFAULT_ENV_ID);
-        return reduceEvent(state, targetId, event);
-      }),
-
     upsertEnvironment: (env) =>
       set((state) => {
         const existing = state.environments[env.id] ?? emptyEnvironment(env.id);
         const next: EnvironmentState = { ...existing, ...env };
-        const environments = { ...state.environments, [env.id]: next };
-        const primary = next.isLocal ? next.id : state.primaryHostId;
-        return { environments, ...projectEnvironments(environments, primary) };
+        return projectEnvironments(
+          state,
+          { ...state.environments, [env.id]: next },
+          {},
+          next.isLocal ? next.id : state.primaryHostId,
+        );
       }),
 
     removeEnvironment: (id) =>
       set((state) => {
         if (!(id in state.environments)) return {};
         const removedThreads = new Set(Object.keys(state.environments[id]?.threads ?? {}));
-        const environments = { ...state.environments };
-        delete environments[id];
         const details = { ...state.details };
         for (const tid of removedThreads) delete details[tid];
-        const openThreads = state.openThreads.filter((tid) => !removedThreads.has(tid));
-        const primaryHostId = state.primaryHostId === id ? null : state.primaryHostId;
-        const activeSessionHostId = state.activeSessionHostId === id ? null : state.activeSessionHostId;
         return {
-          environments,
           details,
-          openThreads,
-          activeSessionHostId,
-          ...projectEnvironments(environments, primaryHostId),
+          openThreads: state.openThreads.filter((tid) => !removedThreads.has(tid)),
+          activeSessionHostId: state.activeSessionHostId === id ? null : state.activeSessionHostId,
+          ...projectEnvironments(
+            state,
+            without(state.environments, id),
+            {},
+            state.primaryHostId === id ? null : state.primaryHostId,
+          ),
         };
       }),
 
@@ -406,20 +355,18 @@ export function createAppStore() {
         const added = state.environments[hostId] === undefined;
         const current = state.environments[hostId] ?? emptyEnvironment(hostId);
         if (current.status === status && !added) return {};
-        const environments = { ...state.environments, [hostId]: { ...current, status } };
-        return {
-          environments,
+        return projectEnvironments(
+          state,
+          { ...state.environments, [hostId]: { ...current, status } },
           // A host now among the environments is no longer a remote one.
-          ...projectEnvironments(environments, state.primaryHostId, state, { threads: added || hostOffline(current.status) !== hostOffline(status), projects: false }),
-        };
+          { threads: added || hostOffline(current.status) !== hostOffline(status), projects: false },
+        );
       }),
 
     applyEnvironmentWelcome: (hostId, welcome, meta) =>
       set((state) => {
         const realId = welcome.host.environmentId || hostId;
         const existing = state.environments[realId] ?? state.environments[hostId] ?? emptyEnvironment(realId);
-        const environments = { ...state.environments };
-        if (hostId !== realId) delete environments[hostId];
         const isLocal = meta?.isLocal ?? existing.isLocal;
         const updated: EnvironmentState = {
           ...existing,
@@ -436,74 +383,40 @@ export function createAppStore() {
           settings: welcome.settings,
           peers: welcome.peers ?? [],
         };
-        environments[realId] = updated;
+        const environments = { ...(hostId === realId ? state.environments : without(state.environments, hostId)), [realId]: updated };
         const nextPrimary = isLocal
           ? realId
           : state.primaryHostId === hostId
             ? realId
             : state.primaryHostId;
         const nextActive = state.activeSessionHostId === hostId ? realId : state.activeSessionHostId;
-        return {
-          environments,
-          activeSessionHostId: nextActive,
-          ...projectEnvironments(environments, nextPrimary),
-        };
+        return { activeSessionHostId: nextActive, ...projectEnvironments(state, environments, {}, nextPrimary) };
       }),
 
     applyEnvironmentEvent: (hostId, event) => set((state) => reduceEvent(state, hostId, event)),
-
-    setPrimaryHost: (hostId) =>
-      set((state) => ({
-        ...projectEnvironments(state.environments, hostId, state, { threads: false, projects: false }),
-      })),
 
     setActiveSessionHost: (hostId) => set({ activeSessionHostId: hostId }),
 
     setDetails: (id, detail) =>
       set((state) => {
-        const entryTimestamps = detail.entryTimestamps;
-        const entryOrigins = detail.entryOrigins;
-        const nextDetail: ThreadDetails = {
-          entries: detail.entries,
-          ...(entryTimestamps ? { entryTimestamps } : {}),
-          ...(entryOrigins ? { entryOrigins } : {}),
-          state: detail.state,
+        const { entries, entryTimestamps, entryOrigins, summary } = detail;
+        const details = {
+          ...state.details,
+          [id]: {
+            entries,
+            ...(entryTimestamps ? { entryTimestamps } : {}),
+            ...(entryOrigins ? { entryOrigins } : {}),
+            state: detail.state,
+          },
         };
         const hostId = state.threadHosts[id] ?? state.primaryHostId;
         if (hostId !== null && state.environments[hostId] !== undefined) {
-          const env = state.environments[hostId];
-          const environments = {
-            ...state.environments,
-            [hostId]: { ...env, threads: { ...env.threads, [detail.summary.id]: detail.summary } },
-          };
-          const sameOwner = state.threadHosts[detail.summary.id] === hostId;
-          const singleEnv = Object.keys(environments).length === 1;
-          if (sameOwner || singleEnv) {
-            return {
-              environments,
-              details: { ...state.details, [id]: nextDetail },
-              threads: { ...state.threads, [detail.summary.id]: detail.summary },
-              ...(sameOwner ? {} : { threadHosts: { ...state.threadHosts, [detail.summary.id]: hostId } }),
-            };
-          }
-          return {
-            environments,
-            details: { ...state.details, [id]: nextDetail },
-            ...projectEnvironments(environments, state.primaryHostId, state, { threads: true, projects: false }),
-          };
+          return { details, ...withThread(state, hostId, summary) };
         }
-        return {
-          details: { ...state.details, [id]: nextDetail },
-          threads: { ...state.threads, [detail.summary.id]: detail.summary },
-        };
+        return { details, threads: { ...state.threads, [summary.id]: summary } };
       }),
 
-    dropDetails: (id) =>
-      set((state) => {
-        const details = { ...state.details };
-        delete details[id];
-        return { details };
-      }),
+    dropDetails: (id) => set((state) => ({ details: without(state.details, id) })),
 
     openThread: (id) =>
       set((state) => ({
@@ -513,6 +426,19 @@ export function createAppStore() {
     closeThread: (id) =>
       set((state) => ({ openThreads: state.openThreads.filter((open) => open !== id) })),
   }));
+}
+
+/** One session's summary put into its host's list and the merged one. */
+function withThread(state: AppState, hostId: string, thread: ThreadSummary): Partial<AppState> {
+  const env = state.environments[hostId] ?? emptyEnvironment(hostId);
+  const environments = { ...state.environments, [hostId]: { ...env, threads: { ...env.threads, [thread.id]: thread } } };
+  const sameOwner = state.threadHosts[thread.id] === hostId;
+  if (!sameOwner && Object.keys(environments).length > 1) return projectEnvironments(state, environments, { projects: false });
+  return {
+    environments,
+    threads: { ...state.threads, [thread.id]: thread },
+    ...(sameOwner ? {} : { threadHosts: { ...state.threadHosts, [thread.id]: hostId } }),
+  };
 }
 
 function reduceEvent(state: AppState, hostId: string, event: Event): Partial<AppState> {
@@ -525,44 +451,17 @@ function reduceEvent(state: AppState, hostId: string, event: Event): Partial<App
     const current = detailsOf(state.details, event.threadId);
     const placed = placeEntry(current.entries, event.index, event.entry);
     if (placed.missed) return {};
-    const prevTimestamps = current.entryTimestamps;
-    let nextTimestamps = prevTimestamps;
-    if (
-      prevTimestamps === undefined ||
-      prevTimestamps.length !== placed.entries.length ||
-      prevTimestamps[event.index] === null
-    ) {
-      const copy = (prevTimestamps ?? []).slice(0, placed.entries.length);
-      while (copy.length < placed.entries.length) {
-        copy.push(null);
-      }
-      if (event.index >= (prevTimestamps?.length ?? 0) || copy[event.index] === null) {
-        copy[event.index] = Date.now();
-      }
-      nextTimestamps = copy;
-    }
-    const prevOrigins = current.entryOrigins;
-    let nextOrigins = prevOrigins;
+    let entryTimestamps = padded(current.entryTimestamps, placed.entries.length);
+    if (entryTimestamps[event.index] === null) entryTimestamps = put(entryTimestamps, event.index, Date.now());
+    let entryOrigins = padded(current.entryOrigins, placed.entries.length);
     // An update of an entry that names no origin keeps the one it had: only a new message says how it came.
-    if (
-      prevOrigins === undefined ||
-      prevOrigins.length !== placed.entries.length ||
-      (event.origin !== undefined && prevOrigins[event.index] !== event.origin)
-    ) {
-      const copy = (prevOrigins ?? []).slice(0, placed.entries.length);
-      while (copy.length < placed.entries.length) copy.push(null);
-      if (event.origin !== undefined) copy[event.index] = event.origin;
-      nextOrigins = copy;
+    if (event.origin !== undefined && entryOrigins[event.index] !== event.origin) {
+      entryOrigins = put(entryOrigins, event.index, event.origin);
     }
     return {
       details: {
         ...state.details,
-        [event.threadId]: {
-          ...current,
-          entries: placed.entries,
-          entryTimestamps: nextTimestamps,
-          entryOrigins: nextOrigins,
-        },
+        [event.threadId]: { ...current, entries: placed.entries, entryTimestamps, entryOrigins },
       },
     };
   }
@@ -586,118 +485,41 @@ function reduceEvent(state: AppState, hostId: string, event: Event): Partial<App
       details: { ...state.details, [event.threadId]: { ...current, state: event.state } },
     };
   }
-  if (
-    event.type === "terminal" ||
-    event.type === "terminalExit" ||
-    event.type === "lsp" ||
-    event.type === "lspExit" ||
-    event.type === "filesChanged" ||
-    event.type === "notify"
-  ) {
-    return {};
-  }
-
-  // If no environments exist yet (unit tests that set top-level fields directly), preserve direct-update behavior.
-  const hasEnvs = Object.keys(state.environments).length > 0;
-  if (!hasEnvs) {
-    switch (event.type) {
-      case "thread":
-        return { threads: { ...state.threads, [event.thread.id]: event.thread } };
-      case "threadRemoved": {
-        const threads = { ...state.threads };
-        delete threads[event.id];
-        const details = { ...state.details };
-        delete details[event.id];
-        return { threads, details, openThreads: state.openThreads.filter((id) => id !== event.id) };
-      }
-      case "projects":
-        return { projects: event.projects };
-      case "harnesses":
-        return { harnesses: event.harnesses };
-      case "usage":
-        return { usage: event.windows };
-      case "settings":
-        return { settings: event.settings };
-      case "peers":
-        return {};
-    }
-  }
 
   const env = state.environments[hostId] ?? emptyEnvironment(hostId);
-  let nextEnv: EnvironmentState = env;
-  let extra: Partial<AppState> = {};
+  const update = (patch: Partial<EnvironmentState>, rebuild: { threads?: boolean; projects?: boolean } = {}) =>
+    projectEnvironments(state, { ...state.environments, [hostId]: { ...env, ...patch } }, { threads: false, projects: false, ...rebuild });
 
   switch (event.type) {
-    case "thread": {
-      nextEnv = { ...env, threads: { ...env.threads, [event.thread.id]: event.thread } };
-      const environments = { ...state.environments, [hostId]: nextEnv };
-      const sameOwner = state.threadHosts[event.thread.id] === hostId;
-      const singleEnv = Object.keys(environments).length === 1;
-      if (sameOwner || singleEnv) {
-        return {
-          environments,
-          threads: { ...state.threads, [event.thread.id]: event.thread },
-          ...(sameOwner ? {} : { threadHosts: { ...state.threadHosts, [event.thread.id]: hostId } }),
-        };
-      }
-      return {
-        environments,
-        ...projectEnvironments(environments, state.primaryHostId, state, { threads: true, projects: false }),
-      };
-    }
+    case "thread":
+      return withThread(state, hostId, event.thread);
     case "threadRemoved": {
-      const envThreads = { ...env.threads };
-      delete envThreads[event.id];
-      nextEnv = { ...env, threads: envThreads };
-      const details = { ...state.details };
-      delete details[event.id];
-      const openThreads = state.openThreads.includes(event.id)
-        ? state.openThreads.filter((id) => id !== event.id)
-        : state.openThreads;
-      extra = { details, openThreads };
-      const environments = { ...state.environments, [hostId]: nextEnv };
-      if (Object.keys(environments).length === 1) {
-        const threads = { ...state.threads };
-        delete threads[event.id];
-        const threadHosts = { ...state.threadHosts };
-        delete threadHosts[event.id];
-        return { environments, ...extra, threads, threadHosts };
-      }
+      const threads = without(env.threads, event.id);
+      const environments = { ...state.environments, [hostId]: { ...env, threads } };
       return {
-        environments,
-        ...extra,
-        ...projectEnvironments(environments, state.primaryHostId, state, { threads: true, projects: false }),
+        details: without(state.details, event.id),
+        openThreads: state.openThreads.includes(event.id)
+          ? state.openThreads.filter((id) => id !== event.id)
+          : state.openThreads,
+        ...(Object.keys(environments).length === 1
+          ? { environments, threads: without(state.threads, event.id), threadHosts: without(state.threadHosts, event.id) }
+          : projectEnvironments(state, environments, { projects: false })),
       };
     }
-    case "projects": {
-      nextEnv = { ...env, projects: event.projects };
-      const environments = { ...state.environments, [hostId]: nextEnv };
-      return {
-        environments,
-        ...projectEnvironments(environments, state.primaryHostId, state, { threads: false, projects: true }),
-      };
-    }
+    case "projects":
+      return update({ projects: event.projects }, { projects: true });
     case "harnesses":
-      nextEnv = { ...env, harnesses: event.harnesses };
-      break;
+      return update({ harnesses: event.harnesses });
     case "usage":
-      nextEnv = { ...env, usage: event.windows };
-      break;
+      return update({ usage: event.windows });
     case "settings":
-      nextEnv = { ...env, settings: event.settings };
-      break;
+      return update({ settings: event.settings });
     case "peers":
-      nextEnv = { ...env, peers: event.peers };
-      break;
+      // A peer list carries the sessions of the hosts it names.
+      return update({ peers: event.peers }, { threads: true });
+    default:
+      return {};
   }
-
-  const environments = { ...state.environments, [hostId]: nextEnv };
-  return {
-    environments,
-    ...extra,
-    // A peer list carries the sessions of the hosts it names.
-    ...projectEnvironments(environments, state.primaryHostId, state, { threads: event.type === "peers", projects: false }),
-  };
 }
 
 /**
@@ -711,28 +533,32 @@ export function patchThreadOptimistic(
   const prev = useAppStore.getState().threads[id];
   if (prev === undefined) return null;
   const next = typeof patch === "function" ? patch(prev) : { ...prev, ...patch };
-  const apply = (target: ThreadSummary) => {
-    useAppStore.setState((state) => {
-      const owner = state.threadHosts[id];
-      const ownerEnv = owner ? state.environments[owner] : undefined;
-      return {
-        threads: { ...state.threads, [id]: target },
-        ...(owner && ownerEnv?.threads[id]
-          ? {
-              environments: {
-                ...state.environments,
-                [owner]: { ...ownerEnv, threads: { ...ownerEnv.threads, [id]: target } },
-              },
-            }
-          : {}),
-      };
-    });
-  };
-  apply(next);
+  writeThread(id, next);
   return () => {
-    const current = useAppStore.getState().threads[id];
-    if (current === next) apply(prev);
+    if (useAppStore.getState().threads[id] === next) writeThread(id, prev);
   };
+}
+
+/** Takes a session out of both lists at once, returning what puts it back if the host does not delete it. */
+export function removeThreadOptimistic(id: string): (() => void) | null {
+  const prev = useAppStore.getState().threads[id];
+  if (prev === undefined) return null;
+  writeThread(id, undefined);
+  return () => {
+    if (useAppStore.getState().threads[id] === undefined) writeThread(id, prev, true);
+  };
+}
+
+/** One session's summary in `threads` and in its owner's list, or gone from both; `add` lists it where the owner has none. */
+function writeThread(id: string, thread: ThreadSummary | undefined, add = false): void {
+  const edit = (threads: Record<string, ThreadSummary>) => (thread === undefined ? without(threads, id) : { ...threads, [id]: thread });
+  useAppStore.setState((state) => {
+    const env = state.environments[state.threadHosts[id] ?? ""];
+    return {
+      threads: edit(state.threads),
+      ...(env && (add || env.threads[id]) ? { environments: { ...state.environments, [env.id]: { ...env, threads: edit(env.threads) } } } : {}),
+    };
+  });
 }
 
 /** Optimistically updates a thread's `ThreadState` (queue, pending requests, mode, etc.) with rollback on failure. */
@@ -760,6 +586,7 @@ export function patchThreadStateOptimistic(
 
 export const useAppStore = createAppStore();
 
+/** Lists the sessions again after what this device keeps of them changed. */
 export function refreshReplicas(): void {
-  useAppStore.setState((state) => projectEnvironments(state.environments, state.primaryHostId, state, { projects: false }));
+  useAppStore.setState((state) => projectEnvironments(state, state.environments, { projects: false }));
 }

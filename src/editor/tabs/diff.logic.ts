@@ -22,7 +22,7 @@ export interface DiffTotals {
 }
 
 /** Splits text into lines, ignoring the empty tail a trailing newline leaves behind. */
-export function textLines(text: string | null): string[] {
+function textLines(text: string | null): string[] {
   if (text === null || text === "") return [];
   const lines = text.split("\n");
   if (lines[lines.length - 1] === "") lines.pop();
@@ -81,7 +81,7 @@ export function diffCitation(file: FileDiff, range: { start: number; end: number
   return `${(removed ? file.oldPath : null) ?? file.path}:${at}${removed ? " (before the change)" : ""}\n${lines.join("\n")}`;
 }
 
-export function diffFileStatus(file: FileDiff): DiffFileStatus {
+function diffFileStatus(file: FileDiff): DiffFileStatus {
   // Nothing on either side is nothing to show either: the renderer needs at least one version of the file.
   if (file.binary || (file.old === null && file.new === null)) return "binary";
   if (file.old === null) return "added";
@@ -90,16 +90,14 @@ export function diffFileStatus(file: FileDiff): DiffFileStatus {
   return "modified";
 }
 
-export function diffFileEntry(file: FileDiff): DiffFileEntry {
+function diffFileEntry(file: FileDiff): DiffFileEntry {
   const status = diffFileStatus(file);
-  const stats = status === "binary" ? { additions: 0, deletions: 0 } : lineStats(file.old, file.new);
   return {
     path: file.path,
     oldPath: file.oldPath,
     status,
     binary: status === "binary",
-    additions: stats.additions,
-    deletions: stats.deletions,
+    ...(status === "binary" ? { additions: 0, deletions: 0 } : lineStats(file.old, file.new)),
   };
 }
 
@@ -117,30 +115,9 @@ export function diffTotals(entries: readonly DiffFileEntry[]): DiffTotals {
   );
 }
 
-/** The one-letter mark the file list puts before a path, the way git status does. */
-export function statusLetter(status: DiffFileStatus): string {
-  switch (status) {
-    case "added":
-      return "A";
-    case "removed":
-      return "D";
-    case "renamed":
-      return "R";
-    case "binary":
-      return "B";
-    case "modified":
-      return "M";
-  }
-}
-
 /** Adds a path to the folded set, or takes it out when it is already folded. */
 export function toggleCollapsed(collapsed: readonly string[], path: string): string[] {
   return collapsed.includes(path) ? collapsed.filter((entry) => entry !== path) : [...collapsed, path];
-}
-
-/** Unfolds a path and leaves the rest as they were: what a click in the file list means. */
-export function expandOnly(collapsed: readonly string[], path: string): string[] {
-  return collapsed.includes(path) ? collapsed.filter((entry) => entry !== path) : [...collapsed];
 }
 
 /** Nothing to review, said in one line. */

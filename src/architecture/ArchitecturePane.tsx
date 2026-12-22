@@ -122,7 +122,7 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
   const body = (
     <div className="mx-auto flex h-full min-h-0 w-full max-w-5xl flex-col text-[13px]">
       <Tabs value={mode} onValueChange={(value) => setMode(value === "folders" ? "folders" : "components")} className="border-b px-2 pt-2 pb-1">
-        <TabsList variant="line" aria-label="Architecture view">
+        <TabsList aria-label="Architecture view">
           <TabsTrigger value="components" className="text-xs">Components</TabsTrigger>
           <TabsTrigger value="folders" className="text-xs">Folders</TabsTrigger>
         </TabsList>

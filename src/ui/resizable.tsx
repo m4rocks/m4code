@@ -1,26 +1,15 @@
 import { cn } from "@/lib/utils"
 import { GripVerticalIcon } from "lucide-react"
 import * as ResizablePrimitive from "react-resizable-panels"
+import { part } from "@/ui/part"
 
-function ResizablePanelGroup({
-  className,
-  ...props
-}: ResizablePrimitive.GroupProps) {
-  return (
-    <ResizablePrimitive.Group
-      data-slot="resizable-panel-group"
-      className={cn(
-        "flex h-full w-full aria-[orientation=vertical]:flex-col",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const ResizablePanelGroup = part(
+  ResizablePrimitive.Group,
+  "resizable-panel-group",
+  "flex h-full w-full aria-[orientation=vertical]:flex-col",
+)
 
-function ResizablePanel({ ...props }: ResizablePrimitive.PanelProps) {
-  return <ResizablePrimitive.Panel data-slot="resizable-panel" {...props} />
-}
+const ResizablePanel = part(ResizablePrimitive.Panel, "resizable-panel")
 
 function ResizableHandle({
   withHandle,

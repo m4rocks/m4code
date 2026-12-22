@@ -14,39 +14,38 @@ import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/ui/dialog";
 import { Spinner } from "@/ui/spinner";
 
-export type HarnessTerminalKind = "install" | "update" | "signIn" | "switchAccount";
-
 export interface HarnessTerminalAction {
   harness: Harness;
   name: string;
-  kind: HarnessTerminalKind;
+  kind: "install" | "update" | "signIn" | "switchAccount";
 }
 
-function titleOf(action: HarnessTerminalAction): string {
-  switch (action.kind) {
+/** What the dialog says about an action: its title, what is happening, and that it worked. */
+function wording({ kind, name, harness }: HarnessTerminalAction): { title: string; description: string; done: string } {
+  switch (kind) {
     case "update":
-      return `Update ${action.name}`;
+      return { title: `Update ${name}`, description: "Updating the global installation on this device.", done: `${name} updated.` };
     case "install":
-      return `Install ${action.name}`;
+      return {
+        title: `Install ${name}`,
+        description: "Installing globally on this machine. Output streams live below.",
+        done: `${name} installed.`,
+      };
     case "signIn":
-      return `Sign in to ${action.name}`;
+      return {
+        title: `Sign in to ${name}`,
+        description: "Complete authentication in the browser or follow the prompts below.",
+        done: `${name} sign-in completed.`,
+      };
     case "switchAccount":
-      return `Switch ${action.name} account`;
-  }
-}
-
-function descriptionOf(action: HarnessTerminalAction): string {
-  switch (action.kind) {
-    case "update":
-      return "Updating the global installation on this device.";
-    case "install":
-      return "Installing globally on this machine. Output streams live below.";
-    case "signIn":
-      return "Complete authentication in the browser or follow the prompts below.";
-    case "switchAccount":
-      return action.harness === "opencode"
-        ? "Add or update provider credentials in OpenCode below."
-        : "Signing out of the current account and starting a fresh sign-in.";
+      return {
+        title: `Switch ${name} account`,
+        description:
+          harness === "opencode"
+            ? "Add or update provider credentials in OpenCode below."
+            : "Signing out of the current account and starting a fresh sign-in.",
+        done: `${name} sign-in completed.`,
+      };
   }
 }
 
@@ -95,7 +94,15 @@ function HarnessTerminalSession({
   const disconnected = busy && connectionStatus !== "open";
   const command = state.phase === "running" || state.phase === "exited" ? state.command : null;
   const succeeded = state.phase === "exited" && state.code === 0;
-  const failed = disconnected || state.phase === "error" || (state.phase === "exited" && state.code !== 0);
+  /** Why it did not work, once it did not. */
+  const failure = disconnected
+    ? "Connection to host lost."
+    : state.phase === "error"
+      ? state.message
+      : state.phase === "exited" && state.code !== 0
+        ? `Exited with code ${state.code ?? "unknown"}.`
+        : null;
+  const { title, description, done } = wording(action);
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
@@ -108,10 +115,10 @@ function HarnessTerminalSession({
         <div className="flex min-w-0 items-center gap-2">
           <HarnessLogo harness={action.harness} size={16} className="shrink-0 text-primary" />
           <h2 className="min-w-0 truncate text-[16px] font-semibold tracking-tight text-foreground">
-            {titleOf(action)}
+            {title}
           </h2>
         </div>
-        <p className="text-[13px] text-muted-foreground">{descriptionOf(action)}</p>
+        <p className="text-[13px] text-muted-foreground">{description}</p>
         {command !== null ? (
           <code className="mt-1 inline-block w-fit max-w-full truncate rounded bg-muted px-2 py-0.5 font-mono text-[12px] text-muted-foreground">
             $ {command}
@@ -149,7 +156,7 @@ function HarnessTerminalSession({
           formatError={(err) => `\r\nError: ${messageOf(err)}\r\n`}
           autoFocus
           connected={connectionStatus === "open"}
-          ariaLabel={`${titleOf(action)} terminal`}
+          ariaLabel={`${title} terminal`}
           className={cn(
             "w-full min-w-0 overflow-hidden rounded-[var(--panel-radius)] bg-card",
             narrow ? "min-h-0 flex-1" : "h-[min(320px,calc(100dvh-14rem))]",
@@ -164,39 +171,28 @@ function HarnessTerminalSession({
         )}
       >
         <div className="flex min-w-0 items-center gap-2 text-[13px]">
-          {disconnected ? (
+          {failure !== null ? (
             <>
               <CircleAlert aria-hidden className="size-4 shrink-0 text-destructive" />
-              <span className="truncate text-destructive">Connection to host lost.</span>
+              <span className="truncate text-destructive">{failure}</span>
             </>
-          ) : state.phase === "starting" || state.phase === "running" ? (
+          ) : busy ? (
             <>
               <Spinner className="size-3.5 shrink-0" />
               <span className="truncate text-muted-foreground">
                 {state.phase === "starting" ? "Starting…" : "Running — interact with any prompts above."}
               </span>
             </>
-          ) : succeeded ? (
-            <>
-              <CheckCircle2 aria-hidden className="size-4 shrink-0 text-state-open" />
-              <span className="truncate text-foreground">
-                {action.kind === "install" || action.kind === "update" ? `${action.name} ${action.kind === "update" ? "updated" : "installed"}.` : `${action.name} sign-in completed.`}
-              </span>
-            </>
           ) : (
             <>
-              <CircleAlert aria-hidden className="size-4 shrink-0 text-destructive" />
-              <span className="truncate text-destructive">
-                {state.phase === "error"
-                  ? state.message
-                  : `Exited with code ${state.code ?? "unknown"}.`}
-              </span>
+              <CheckCircle2 aria-hidden className="size-4 shrink-0 text-state-open" />
+              <span className="truncate text-foreground">{done}</span>
             </>
           )}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          {failed ? (
+          {failure !== null ? (
             <Button type="button" variant="outline" size="sm" onClick={onRetry} className="gap-1.5">
               <RotateCw aria-hidden className="size-3.5" />
               Retry
@@ -254,6 +250,9 @@ export function HarnessTerminalDialog({
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const narrow = useNarrow();
+  const { title, description } = action
+    ? wording(action)
+    : { title: "Coding agent terminal", description: "Interactive terminal for managing a coding agent." };
 
   return (
     <Dialog
@@ -278,10 +277,8 @@ export function HarnessTerminalDialog({
             : "flex max-h-[calc(100dvh-2rem)] w-[min(720px,calc(100vw-2rem))] min-w-0 max-w-[min(720px,calc(100vw-2rem))] flex-col gap-0 overflow-hidden rounded-[12px] border-panel-border bg-background p-0 sm:max-w-[min(720px,calc(100vw-2rem))]"
         }
       >
-        <DialogTitle className="sr-only">{action ? titleOf(action) : "Coding agent terminal"}</DialogTitle>
-        <DialogDescription className="sr-only">
-          {action ? descriptionOf(action) : "Interactive terminal for managing a coding agent."}
-        </DialogDescription>
+        <DialogTitle className="sr-only">{title}</DialogTitle>
+        <DialogDescription className="sr-only">{description}</DialogDescription>
         {action !== null ? (
           <HarnessTerminalSession
             key={`${action.harness}:${action.kind}:${attempt}`}

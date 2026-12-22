@@ -6,6 +6,8 @@ import JsonWorker from "monaco-editor/language/json/json.worker?worker";
 import TsWorker from "monaco-editor/language/typescript/ts.worker?worker";
 import CoreWorker from "monaco-editor/editor/editor.worker?worker";
 
+import type { ThemeMode } from "@/hooks/useThemeMode";
+
 import { EDITOR_FONT, rgbaToHex } from "./editor.logic";
 
 /**
@@ -15,8 +17,6 @@ import { EDITOR_FONT, rgbaToHex } from "./editor.logic";
  * do; `loader.config` pins it to the bundled one. The workers are Vite `?worker` imports, so the language
  * services (JSON, CSS, HTML, TypeScript) run beside the app and the build ships them.
  */
-
-export type ThemeMode = "dark" | "light";
 
 const WORKERS: Record<string, typeof CoreWorker> = {
   json: JsonWorker,
@@ -30,14 +30,9 @@ const WORKERS: Record<string, typeof CoreWorker> = {
   javascript: TsWorker,
 };
 
-export const monacoEnvironment: monaco.Environment = {
-  getWorker(_workerId: string, label: string) {
-    const Worker = WORKERS[label] ?? CoreWorker;
-    return new Worker();
-  },
+(globalThis as { MonacoEnvironment?: monaco.Environment }).MonacoEnvironment = {
+  getWorker: (_workerId, label) => new (WORKERS[label] ?? CoreWorker)(),
 };
-
-(globalThis as { MonacoEnvironment?: monaco.Environment }).MonacoEnvironment = monacoEnvironment;
 
 loader.config({ monaco });
 

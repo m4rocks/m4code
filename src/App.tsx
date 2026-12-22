@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
+import { dropSearchParams } from "@/lib/url";
 import { PairingScreen } from "@/pairing/PairingScreen";
 import type { Platform } from "@/platform";
 import { PlatformProvider } from "@/platform/usePlatform";
@@ -106,10 +107,7 @@ export function App() {
     }
     if (forceSetup) {
       try {
-        const current = new URL(location.href);
-        current.searchParams.delete("setup");
-        const search = current.searchParams.toString();
-        history.replaceState(null, "", `${current.pathname}${search ? `?${search}` : ""}${current.hash}`);
+        dropSearchParams(["setup"]);
       } catch {
         // Ignore restricted history environments.
       }

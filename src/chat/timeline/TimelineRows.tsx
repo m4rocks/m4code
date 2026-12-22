@@ -128,7 +128,7 @@ export function UserMessageRow({
           </MessageHeader>
         ) : null}
         {text.length === 0 ? null : (
-          <Bubble align="end" variant="muted">
+          <Bubble align="end">
             <BubbleContent className="rounded-2xl px-4 py-2.5">
               <ChatMarkdown text={keepLineBreaks(shown)} sentIn={threadId} />
             </BubbleContent>

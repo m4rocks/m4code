@@ -11,8 +11,6 @@ import { buildSessionList, placementTime, showsUnreadDot, type SessionThread } f
 import { StatusIndicator } from "./SessionRow";
 import { useClock } from "./useClock";
 
-const NOTHING_OPEN = { childrenOpen: {}, shelves: { snoozed: false, closed: false } };
-
 function RailItem({ thread }: { thread: SessionThread }) {
   const selected = useSelection((state) => state.threadId === thread.id);
   const unread = useClock((now) => !selected && showsUnreadDot(thread, now));
@@ -50,12 +48,12 @@ export function SessionRail() {
   const threads = useAppStore((state) => state.threads);
   const list = useMemo(() => Object.values(threads), [threads]);
   const placedAt = useClock((now) => placementTime(list, now));
-  const rows = useMemo(() => buildSessionList(list, placedAt, NOTHING_OPEN), [list, placedAt]);
+  const live = useMemo(() => buildSessionList(list, placedAt).live, [list, placedAt]);
   return (
     <TooltipProvider delayDuration={150}>
       {/* It reaches the window's top edge, where macOS keeps its window buttons. */}
       <nav aria-label="Sessions" className={cn("scroll-thin flex w-[112px] shrink-0 flex-col gap-1 overflow-x-hidden overflow-y-auto px-1.5 pt-2 pb-1", mac && "mt-7")}>
-        {rows.flatMap((row) => (row.kind === "thread" && row.depth === 0 ? [<RailItem key={row.thread.id} thread={row.thread} />] : []))}
+        {live.map((thread) => <RailItem key={thread.id} thread={thread} />)}
       </nav>
     </TooltipProvider>
   );

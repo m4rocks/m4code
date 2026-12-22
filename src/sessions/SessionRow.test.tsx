@@ -37,15 +37,11 @@ function row(renaming: boolean) {
   render(
     <SessionRow
       thread={thread}
-      depth={0}
-      childCount={2}
-      childrenOpen={false}
       renaming={renaming}
       projectName="app"
       hostName={null}
       isLocalHost
       hostAway={null}
-      onToggleChildren={vi.fn()}
       onEndRename={vi.fn()}
     />,
   );
@@ -62,9 +58,9 @@ it("leaves a space typed into the name being edited to the name", () => {
   expect(useSelection.getState().threadId).toBeNull();
 });
 
-it("leaves Enter on the subagent toggle to the toggle", () => {
+it("leaves Enter on one of its actions to the action", () => {
   row(false);
-  expect(fireEvent.keyDown(screen.getByRole("button", { name: "Show sessions under Session one" }), { key: "Enter" })).toBe(true);
+  expect(fireEvent.keyDown(screen.getByRole("button", { name: "Close" }), { key: "Enter" })).toBe(true);
   expect(useSelection.getState().threadId).toBeNull();
 });
 

@@ -110,19 +110,6 @@ export function connectedHostIds(): string[] {
   return [...connections.keys()];
 }
 
-/** Single-connection compatibility helper (used by unit tests). */
-export function setConnection(next: Connection | null): void {
-  connections.clear();
-  terminalHosts.clear();
-  if (next === null) {
-    defaultHostId = null;
-  } else {
-    connections.set("default", { connection: next, url: "", token: null });
-    defaultHostId = "default";
-  }
-  syncHot();
-}
-
 export function activeSessionHostId(): string | null {
   const state = useAppStore.getState();
   if (state.activeSessionHostId && connections.has(state.activeSessionHostId)) {
@@ -149,14 +136,8 @@ function hostForProject(id: string): string | null {
 
 function resolveTarget(hostId?: string | null): ConnectionEntry | null {
   if (hostId) {
-    const exact = connections.get(hostId);
-    if (exact) return exact;
-    // Single-connection unit tests register under "default"; in multi-host mode an explicit hostId must never
-    // silently fall back to another desktop's connection.
-    if (connections.size === 1 && defaultHostId === "default") {
-      return connections.get("default") ?? null;
-    }
-    return null;
+    // An explicit host never silently falls back to another desktop's connection.
+    return connections.get(hostId) ?? null;
   }
   const primaryId = useAppStore.getState().primaryHostId;
   const fallback =
@@ -242,6 +223,16 @@ export function registerTerminalHost(id: string, hostId?: string | null): void {
   }
 }
 
+/** A call about one session, on the host that owns it. */
+function onThread<T>(method: string, id: string, params: Record<string, unknown> = {}): Promise<T> {
+  return call<T>(method, { id, ...params }, hostForThread(id));
+}
+
+/** A call about skills: a project's on the host that has the project, else the ones of `hostId`. */
+function forSkills<T>(method: string, params: { projectId?: string; [name: string]: unknown }, hostId?: string | null): Promise<T> {
+  return call<T>(method, params, params.projectId ? hostForProject(params.projectId) : hostId);
+}
+
 export const api = {
   hello: async (identity: ClientIdentity, hostId?: string | null) => {
     const welcome = await call<Welcome>("host.hello", { ...identity, appends: true, lazyImages: true, protocolVersion: PROTOCOL_VERSION }, hostId);
@@ -251,36 +242,27 @@ export const api = {
   setVisibility: (visible: boolean, hostId?: string | null) =>
     call<null>("host.visibility", { visible }, hostId),
 
-  getThread: (id: string) => call<ThreadDetail>("threads.get", { id }, hostForThread(id)),
+  getThread: (id: string) => onThread<ThreadDetail>("threads.get", id),
   /** Starts a closed session's agent ahead of the message being written to it. */
-  warmThread: (id: string) => call<null>("threads.warm", { id }, hostForThread(id)),
-  unsubscribeThread: (id: string) => call<null>("threads.unsubscribe", { id }, hostForThread(id)),
+  warmThread: (id: string) => onThread<null>("threads.warm", id),
+  unsubscribeThread: (id: string) => onThread<null>("threads.unsubscribe", id),
   createThread: (thread: CreateThread, hostId?: string | null) =>
     call<ThreadSummary>("threads.create", { ...thread }, hostId ?? activeSessionHostId()),
-  renameThread: (id: string, title: string) => call<null>("threads.rename", { id, title }, hostForThread(id)),
-  regenerateThreadTitle: (id: string) => call<string>("threads.regenerateTitle", { id }, hostForThread(id)),
-  deleteThread: (id: string) => call<null>("threads.delete", { id }, hostForThread(id)),
+  renameThread: (id: string, title: string) => onThread<null>("threads.rename", id, { title }),
+  regenerateThreadTitle: (id: string) => onThread<string>("threads.regenerateTitle", id),
+  deleteThread: (id: string) => onThread<null>("threads.delete", id),
   setThreadOption: (id: string, category: string, value: string) =>
-    call<null>("threads.setOption", { id, category, value }, hostForThread(id)),
-  interruptThread: (id: string) => call<null>("threads.interrupt", { id }, hostForThread(id)),
+    onThread<null>("threads.setOption", id, { category, value }),
+  interruptThread: (id: string) => onThread<null>("threads.interrupt", id),
   setThreadPermission: (id: string, permission: Permission) =>
-    call<null>("threads.setPermission", { id, permission }, hostForThread(id)),
+    onThread<null>("threads.setPermission", id, { permission }),
   setThreadHarness: (id: string, harness: Harness, model?: string | null, effort?: string | null) =>
-    call<null>(
-      "threads.setHarness",
-      {
-        id,
-        harness,
-        ...(model === undefined ? {} : { model }),
-        ...(effort === undefined ? {} : { effort }),
-      },
-      hostForThread(id),
-    ),
+    onThread<null>("threads.setHarness", id, { harness, model, effort }),
   triageThread: (id: string, action: TriageAction, until?: number) =>
-    call<null>("threads.triage", { id, action, ...(until === undefined ? {} : { until }) }, hostForThread(id)),
+    onThread<null>("threads.triage", id, { action, until }),
   moveThread: (id: string, position: number) =>
-    call<null>("threads.triage", { id, action: "move", position }, hostForThread(id)),
-  compactThread: (id: string) => call<null>("threads.compact", { id }, hostForThread(id)),
+    onThread<null>("threads.triage", id, { action: "move", position }),
+  compactThread: (id: string) => onThread<null>("threads.compact", id),
   attachGithub: (
     id: string,
     item: { repo?: string | null; pull: boolean; number: number; title?: string | null; state?: "open" | "closed" | "merged" | null },
@@ -292,9 +274,9 @@ export const api = {
         id,
         pull: item.pull,
         number: item.number,
-        ...(item.repo ? { repo: item.repo } : {}),
-        ...(item.title ? { title: item.title } : {}),
-        ...(item.state ? { state: item.state } : {}),
+        repo: item.repo || undefined,
+        title: item.title || undefined,
+        state: item.state || undefined,
       },
       hostId ?? hostForThread(id),
     ),
@@ -305,21 +287,19 @@ export const api = {
         id,
         pull: item.pull,
         number: item.number,
-        ...(item.repo ? { repo: item.repo } : {}),
+        repo: item.repo || undefined,
       },
       hostForThread(id),
     ),
-  linkSession: (id: string, targetId: string) =>
-    call<null>("threads.linkSession", { id, targetId }, hostForThread(id)),
   /** Whether a session at its usage limit carries on by itself when the window resets. */
-  resumeAtReset: (id: string, on: boolean) => call<null>("threads.resumeAtReset", { id, on }, hostForThread(id)),
+  resumeAtReset: (id: string, on: boolean) => onThread<null>("threads.resumeAtReset", id, { on }),
   unlinkSession: (id: string, targetId: string) =>
-    call<null>("threads.unlinkSession", { id, targetId }, hostForThread(id)),
+    onThread<null>("threads.unlinkSession", id, { targetId }),
   rewindThread: (id: string, ordinal: number, files: boolean) =>
-    call<null>("threads.rewind", { id, ordinal, files }, hostForThread(id)),
+    onThread<null>("threads.rewind", id, { ordinal, files }),
   forkThread: (id: string, entryIndex: number) =>
-    call<ThreadSummary>("threads.fork", { id, entryIndex }, hostForThread(id)),
-  continueFresh: (id: string) => call<ThreadSummary>("threads.continueFresh", { id }, hostForThread(id)),
+    onThread<ThreadSummary>("threads.fork", id, { entryIndex }),
+  continueFresh: (id: string) => onThread<ThreadSummary>("threads.continueFresh", id),
 
   /** The base64 of one picture in a tool's result, which conversations arrive without. */
   toolImage: (threadId: string, toolId: string, part: number) =>
@@ -352,11 +332,11 @@ export const api = {
     call<null>("projects.update", { id, ...patch }, hostForProject(id)),
 
   browse: (path?: string, hostId?: string | null) =>
-    call<BrowseResult>("fs.browse", path === undefined ? {} : { path }, hostId ?? activeSessionHostId()),
+    call<BrowseResult>("fs.browse", { path }, hostId ?? activeSessionHostId()),
   searchSymbols: (root: string, query: string, limit = 20, hostId?: string | null) =>
     callForSession<CodeSymbol[]>("files.symbols", { root, query, limit }, hostId),
   listFiles: (root: string, path?: string, hostId?: string | null) =>
-    callForSession<DirEntry[]>("files.list", path === undefined ? { root } : { root, path }, hostId),
+    callForSession<DirEntry[]>("files.list", { root, path }, hostId),
   readFile: (path: string, hostId?: string | null) => callForSession<FileText>("files.read", { path }, hostId),
   architecture: (root: string, hostId?: string | null) =>
     callForSession<Architecture>("files.architecture", { root }, hostId),
@@ -375,7 +355,7 @@ export const api = {
   writeFile: (path: string, text: string, hostId?: string | null, over?: string | null) =>
     callForSession<null>(
       "files.write",
-      { path, text, ...(over === null ? { absent: true } : over !== undefined && { expected: over }) },
+      { path, text, ...(over === null ? { absent: true } : { expected: over }) },
       hostId,
     ),
   createFile: (path: string, dir: boolean, hostId?: string | null) =>
@@ -386,7 +366,7 @@ export const api = {
     callForSession<string>("files.copy", { from, into }, hostId),
   deleteFile: (path: string, hostId?: string | null) => callForSession<null>("files.delete", { path }, hostId),
   searchFiles: (root: string, query: string, limit?: number, hostId?: string | null) =>
-    callForSession<string[]>("files.search", { root, query, ...(limit === undefined ? {} : { limit }) }, hostId),
+    callForSession<string[]>("files.search", { root, query, limit }, hostId),
 
   gitStatus: (cwd: string, hostId?: string | null) => callForSession<GitStatus>("git.status", { cwd }, hostId),
   gitDiff: (cwd: string, path?: string, staged?: boolean, hostId?: string | null, review = false) =>
@@ -394,9 +374,9 @@ export const api = {
       "git.diff",
       {
         cwd,
-        ...(path === undefined ? {} : { path }),
-        ...(review ? { review } : {}),
-        ...(staged === undefined ? {} : { staged }),
+        path,
+        review: review || undefined,
+        staged,
       },
       hostId,
     ),
@@ -407,14 +387,14 @@ export const api = {
     call<FileDiff[]>("git.checkpointDiff", { threadId, ordinal }, hostForThread(threadId)),
   /** `paths` limits the message, and the commit below, to those files; without it both cover everything that changed. */
   generateCommitMessage: (cwd: string, hostId?: string | null, paths?: string[]) =>
-    callForSession<string>("git.generateMessage", { cwd, ...(paths === undefined ? {} : { paths }) }, hostId),
+    callForSession<string>("git.generateMessage", { cwd, paths }, hostId),
   commit: (cwd: string, message: string, push: boolean, hostId?: string | null, paths?: string[], reviewed?: FileDiff[]) =>
-    callForSession<string>("git.commit", { cwd, message, push, ...(reviewed ? { reviewed } : {}), ...(paths === undefined ? {} : { paths }) }, hostId),
+    callForSession<string>("git.commit", { cwd, message, push, reviewed, paths }, hostId),
   /** Puts one file of a checkout from the state a diff showed to another; `null` is no file there. */
   putFile: (cwd: string, path: string, expected: string | null, text: string | null, hostId?: string | null) =>
     callForSession<null>("git.putFile", { cwd, path, expected, text }, hostId),
   createPr: (cwd: string, title: string, body: string, threadId?: string, hostId?: string | null) =>
-    callForSession<string>("git.createPr", { cwd, title, body, ...(threadId === undefined ? {} : { threadId }) }, hostId),
+    callForSession<string>("git.createPr", { cwd, title, body, threadId }, hostId),
   push: (cwd: string, hostId?: string | null) => callForSession<string>("git.push", { cwd }, hostId),
   pull: (cwd: string, hostId?: string | null) => callForSession<string>("git.pull", { cwd }, hostId),
   branches: (cwd: string, hostId?: string | null) => callForSession<Branches>("git.branches", { cwd }, hostId),
@@ -455,7 +435,6 @@ export const api = {
   usageWindows: (force = false, hostId?: string | null) =>
     call<UsageWindow[]>("usage.windows", { force }, hostId),
 
-  getSettings: (hostId?: string | null) => call<JsonValue>("settings.get", {}, hostId),
   setSettings: (path: string, value: JsonValue, hostId?: string | null) =>
     call<null>("settings.set", { path, value }, hostId),
   setSettingsBatch: (updates: Array<{ path: string; value: JsonValue }>, hostId?: string | null) =>
@@ -500,35 +479,19 @@ export const api = {
   revealFolder: (path: string, hostId?: string | null) =>
     callForSession<null>("platform.reveal", { path }, hostId),
   openEditor: (path: string, editor?: string, hostId?: string | null) =>
-    callForSession<null>("platform.openEditor", { path, ...(editor === undefined ? {} : { editor }) }, hostId),
+    callForSession<null>("platform.openEditor", { path, editor }, hostId),
 
   skills: (projectId?: string, hostId?: string | null) =>
-    call<SkillInfo[]>(
-      "skills.list",
-      projectId === undefined ? {} : { projectId },
-      projectId ? hostForProject(projectId) : hostId,
-    ),
+    forSkills<SkillInfo[]>("skills.list", { projectId }, hostId),
   repoSkills: (projectId: string) => call<RepoSkillInfo[]>("skills.repo", { projectId }, hostForProject(projectId)),
   skillsCatalog: (query?: string, hostId?: string | null) =>
-    call<SkillCatalogEntry[]>("skills.catalog", query === undefined ? {} : { query }, hostId),
+    call<SkillCatalogEntry[]>("skills.catalog", { query }, hostId),
   toggleSkill: (name: string, enabled: boolean, projectId?: string, hostId?: string | null) =>
-    call<null>(
-      "skills.toggle",
-      { name, enabled, ...(projectId === undefined ? {} : { projectId }) },
-      projectId ? hostForProject(projectId) : hostId,
-    ),
+    forSkills<null>("skills.toggle", { name, enabled, projectId }, hostId),
   installSkill: (entry: SkillCatalogEntry, projectId?: string, hostId?: string | null) =>
-    call<SkillInfo>(
-      "skills.install",
-      { entry, ...(projectId === undefined ? {} : { projectId }) },
-      projectId ? hostForProject(projectId) : hostId,
-    ),
+    forSkills<SkillInfo>("skills.install", { entry, projectId }, hostId),
   installSkillRepo: (source: string, projectId?: string, hostId?: string | null) =>
-    call<SkillInfo[]>(
-      "skills.installRepo",
-      { source, ...(projectId === undefined ? {} : { projectId }) },
-      projectId ? hostForProject(projectId) : hostId,
-    ),
+    forSkills<SkillInfo[]>("skills.installRepo", { source, projectId }, hostId),
   updateSkills: (names: string[], hostId?: string | null) =>
     call<SkillsUpdateResult>("skills.update", { names }, hostId),
   uninstallSkill: (name: string, hostId?: string | null) =>

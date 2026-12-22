@@ -1,5 +1,7 @@
 import { create } from "zustand";
 
+import { readStoredJson, writeStored } from "@/lib/storage";
+
 import { httpBase } from "./upload";
 
 /**
@@ -24,7 +26,7 @@ const STORAGE_KEY = "m4code.hosts";
 
 interface StoredHosts {
   hosts: SavedHost[];
-  dismissedPeerIds?: string[];
+  dismissedPeerIds: string[];
 }
 
 const LOOPBACK_HOST = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|::1)$/i;
@@ -36,6 +38,11 @@ const TAILSCALE_DNS = /^[^/\s]+\.ts\.net$/i;
 export function isTailscaleHost(hostname: string): boolean {
   const bare = hostname.trim().toLowerCase();
   return TAILSCALE_DNS.test(bare) || TAILSCALE_IPV4.test(bare) || TAILSCALE_IPV6.test(bare);
+}
+
+/** An address with or without its scheme, which counts as HTTPS when left out. Throws on what is no address. */
+function parseAddress(address: string): URL {
+  return new URL(/^[a-z][a-z\d+-]*:\/\//i.test(address) ? address : `https://${address}`);
 }
 
 /** Whether a hostname (without port) is loopback (`localhost`, `127.0.0.0/8`, `::1`). */
@@ -50,7 +57,7 @@ export const TAILNET_PORT = 8734;
 export function tailnetOf(address: string | null | undefined): string | null {
   if (!address) return null;
   try {
-    const hostname = new URL(/^[a-z][a-z\d+-]*:\/\//i.test(address) ? address : `https://${address}`).hostname;
+    const hostname = parseAddress(address).hostname;
     return /^[^.]+\.(.+\.ts\.net)$/i.exec(hostname)?.[1]?.toLowerCase() ?? null;
   } catch {
     return null;
@@ -155,7 +162,7 @@ export function displayHostAddress(wsUrl: string): string {
  */
 export function machineLabel(address: string): string {
   try {
-    const url = new URL(/^[a-z][a-z\d+-]*:\/\//i.test(address) ? address : `https://${address}`);
+    const url = parseAddress(address);
     if (!TAILSCALE_DNS.test(url.hostname)) return url.host;
     const port = url.port && Number(url.port) !== TAILNET_PORT ? `:${url.port}` : "";
     return `${url.hostname.split(".")[0]}${port}`;
@@ -177,59 +184,40 @@ export function readHostedPairingParams(href: string = location.href): { host: s
   }
 }
 
-function load(): { hosts: SavedHost[]; dismissedPeerIds: string[] } {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { hosts: [], dismissedPeerIds: [] };
-    const parsed = JSON.parse(raw) as Partial<StoredHosts>;
-    const hosts = Array.isArray(parsed.hosts)
+function load(): StoredHosts {
+  const parsed = readStoredJson(STORAGE_KEY) as Partial<StoredHosts> | null;
+  return {
+    hosts: Array.isArray(parsed?.hosts)
       ? parsed.hosts.filter(
-          (entry): entry is SavedHost =>
+          (entry) =>
             typeof entry?.id === "string" &&
-            typeof entry?.name === "string" &&
-            typeof entry?.url === "string" &&
-            typeof entry?.token === "string" &&
+            typeof entry.name === "string" &&
+            typeof entry.url === "string" &&
+            typeof entry.token === "string" &&
             entry.url.length > 0 &&
             entry.token.length > 0,
         )
-      : [];
-    const dismissedPeerIds = Array.isArray(parsed.dismissedPeerIds)
-      ? parsed.dismissedPeerIds.filter((id): id is string => typeof id === "string" && id.length > 0)
-      : [];
-    return { hosts, dismissedPeerIds };
-  } catch {
-    return { hosts: [], dismissedPeerIds: [] };
-  }
+      : [],
+    dismissedPeerIds: Array.isArray(parsed?.dismissedPeerIds)
+      ? parsed.dismissedPeerIds.filter((id) => typeof id === "string" && id.length > 0)
+      : [],
+  };
 }
 
-function persist(state: { hosts: SavedHost[]; dismissedPeerIds: string[] }): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // Private browsing or blocked storage: keep in memory for this session.
-  }
-}
-
-export interface HostsState {
-  hosts: SavedHost[];
-  dismissedPeerIds: string[];
-
+export interface HostsState extends StoredHosts {
   addHost: (host: SavedHost) => void;
   removeHost: (id: string, dismiss?: boolean) => void;
-  hasHost: (id: string) => boolean;
   undismissPeer: (id: string) => void;
 }
 
 export const useHosts = create<HostsState>()((set, get) => {
-  const initial = load();
-  const update = (next: { hosts: SavedHost[]; dismissedPeerIds: string[] }) => {
+  const update = (next: StoredHosts) => {
     set(next);
-    persist(next);
+    writeStored(STORAGE_KEY, JSON.stringify(next));
   };
 
   return {
-    hosts: initial.hosts,
-    dismissedPeerIds: initial.dismissedPeerIds,
+    ...load(),
 
     addHost: (host) => {
       const rest = get().hosts.filter((entry) => entry.id !== host.id && entry.url !== host.url);
@@ -244,8 +232,6 @@ export const useHosts = create<HostsState>()((set, get) => {
       const dismissedPeerIds = dismiss && !current.includes(id) ? [...current, id] : current;
       update({ hosts, dismissedPeerIds });
     },
-
-    hasHost: (id) => get().hosts.some((entry) => entry.id === id),
 
     undismissPeer: (id) => {
       const dismissedPeerIds = get().dismissedPeerIds.filter((entry) => entry !== id);

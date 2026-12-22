@@ -147,12 +147,7 @@ function ThinkingSlider({ row }: { row: ChoiceRow }) {
       />
       <div className="relative h-4 text-[12.5px] leading-4 text-subtle-foreground">
         {row.choices.map((choice, at) => {
-          const position =
-            at === 0
-              ? { left: 0 }
-              : at === last
-                ? { right: 0 }
-                : { left: sliderStopLeft(at, count) };
+          const position = at === 0 ? { left: 0 } : at === last ? { right: 0 } : { left: sliderStopLeft(at, count) };
           return (
             <button
               key={choice.value}
@@ -307,12 +302,7 @@ export function ModelPicker({
     .map((key) => modelByKey.get(key))
     .filter((model): model is ModelChoice => model !== undefined);
 
-  const topOptions: readonly DefaultOption[] =
-    picker.defaultOption == null
-      ? []
-      : Array.isArray(picker.defaultOption)
-        ? picker.defaultOption
-        : [picker.defaultOption];
+  const topOptions = [picker.defaultOption ?? []].flat() as DefaultOption[];
   const topOptionValue = (index: number) => (index === 0 ? DEFAULT_VALUE : `${DEFAULT_VALUE}_${index}`);
   const selectedTopIndex = topOptions.findIndex((option) => option.selected);
   const selectedKey =
@@ -349,13 +339,7 @@ export function ModelPicker({
           ) : null}
           <span className={cn("max-w-44 truncate", isComposer && "max-md:max-w-28")}>{picker.modelName}</span>
           {picker.effortName ? (
-            <span
-              className={cn(
-                "shrink-0 rounded-sm bg-muted px-1 text-[12px] text-muted-foreground",
-              )}
-            >
-              {picker.effortName}
-            </span>
+            <span className="shrink-0 rounded-sm bg-muted px-1 text-[12px] text-muted-foreground">{picker.effortName}</span>
           ) : null}
           <ChevronDown
             className={cn("ms-auto size-[13px] shrink-0 text-subtle-foreground", isComposer && "max-md:hidden")}

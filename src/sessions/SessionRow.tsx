@@ -2,7 +2,6 @@ import {
   AlarmClock,
   MessageSquareX,
   MessageSquareReply,
-  ChevronRight,
   CircleAlert,
   CircleDashed,
   CircleQuestionMark,
@@ -30,7 +29,7 @@ import { harnessLabel } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import { useSelection } from "@/runtime/selection";
 import type { HostAway } from "@/runtime/store";
-import { Button } from "@/ui/button";
+import { IconButton } from "@/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 
 import { renameSession, setClosed, setSnoozed } from "./sessionActions";
@@ -49,9 +48,6 @@ import { clockNow, useClock } from "./useClock";
 
 export interface SessionRowProps {
   thread: SessionThread;
-  depth: number;
-  childCount: number;
-  childrenOpen: boolean;
   renaming: boolean;
   projectName: string;
   /** The device to name under the title, or null when naming it would tell nothing. */
@@ -59,7 +55,6 @@ export interface SessionRowProps {
   isLocalHost: boolean;
   /** Its device is down, or up but out of this client's reach: the session is listed as last heard. */
   hostAway: HostAway | null;
-  onToggleChildren: (id: string) => void;
   onEndRename: () => void;
   onSelect?: () => void;
 }
@@ -97,21 +92,15 @@ export function StatusIndicator({ thread }: { thread: SessionThread }) {
 
 /** One of a row's hover actions: a ghost icon button, small enough for the row's second line. */
 function RowAction({
-  label,
   pressed,
   className,
   ...props
-}: ComponentProps<typeof Button> & { label: string; pressed?: boolean }) {
+}: ComponentProps<typeof IconButton> & { pressed?: boolean }) {
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-xs"
-      aria-label={label}
+    <IconButton
       aria-pressed={pressed}
-      title={label}
       className={cn(
-        "size-6 rounded-md text-muted-foreground hover:text-foreground [&_svg:not([class*='size-'])]:size-[15px]",
+        "size-6 rounded-md [&_svg:not([class*='size-'])]:size-[15px]",
         pressed && "text-foreground",
         className,
       )}
@@ -230,15 +219,11 @@ function TitleEditor({
 
 export const SessionRow = memo(function SessionRow({
   thread,
-  depth,
-  childCount,
-  childrenOpen,
   renaming,
   projectName,
   hostName,
   isLocalHost,
   hostAway,
-  onToggleChildren,
   onEndRename,
   onSelect,
 }: SessionRowProps) {
@@ -290,7 +275,7 @@ export const SessionRow = memo(function SessionRow({
         setClosed(thread.id, true);
       }}
       onKeyDown={(event) => {
-        // Keys pressed in what the row holds (the name being edited, the toggle) are theirs.
+        // Keys pressed in what the row holds (the name being edited, its two actions) are theirs.
         if (event.target !== event.currentTarget) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
@@ -298,9 +283,8 @@ export const SessionRow = memo(function SessionRow({
           onSelect?.();
         }
       }}
-      style={{ paddingLeft: `${10 + depth * 14}px` }}
       className={cn(
-        "group/session relative flex min-w-0 flex-col justify-center gap-0.5 rounded-lg py-2 pr-2.5 text-left outline-none select-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
+        "group/session relative flex min-w-0 flex-col justify-center gap-0.5 rounded-lg py-2 pr-2.5 pl-2.5 text-left outline-none select-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
         // The open session is the sheet's colour and runs on through the list's edge into it.
         showSelected ? "-mr-2 rounded-r-none bg-background pr-[calc(var(--spacing)*4.5)]" : "[@media(hover:hover)]:hover:bg-row-hover",
       )}
@@ -309,24 +293,6 @@ export const SessionRow = memo(function SessionRow({
       <div className="flex h-[18px] min-w-0 items-center gap-1.5 text-[12.5px] text-subtle-foreground">
         <HarnessLogo harness={thread.harness} className="size-3" />
         <span className="min-w-0 truncate">{project}</span>
-        {childCount > 0 && (
-          <button
-            type="button"
-            aria-label={childrenOpen ? `Hide sessions under ${thread.title}` : `Show sessions under ${thread.title}`}
-            aria-expanded={childrenOpen}
-            onClick={(event) => {
-              event.stopPropagation();
-              onToggleChildren(thread.id);
-            }}
-            className="flex shrink-0 items-center gap-0.5 rounded-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            <ChevronRight
-              aria-hidden
-              className={cn("size-[13px] transition-transform", childrenOpen && "rotate-90")}
-            />
-            {childCount}
-          </button>
-        )}
         {/* The line ends in the state or the time; under the pointer the two triage actions a row is most often given take
             its place. The line keeps its height, so the row does not grow. */}
         <span

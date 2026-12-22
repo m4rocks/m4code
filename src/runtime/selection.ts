@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 import { NARROW_QUERY } from "@/hooks/useMediaQuery";
+import { readStored, writeStored } from "@/lib/storage";
 
 import { api } from "./api";
 import { loadThread, releaseThread } from "./details";
@@ -38,24 +39,6 @@ function opensOnList(): boolean {
   return typeof matchMedia === "function" && matchMedia(NARROW_QUERY).matches;
 }
 
-function readLastThreadId(): string | null {
-  try {
-    const raw = localStorage.getItem(LAST_THREAD_KEY);
-    return raw && raw.length > 0 ? raw : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeLastThreadId(id: string | null): void {
-  try {
-    if (id === null) localStorage.removeItem(LAST_THREAD_KEY);
-    else localStorage.setItem(LAST_THREAD_KEY, id);
-  } catch {
-    // Private browsing or blocked storage: simply forget the last session.
-  }
-}
-
 /**
  * Restores the session that was open when the app was last closed, or the one a launch named, once a host welcome
  * brings it in. A phone restores only a named one. Does nothing if the user has already picked a session (or
@@ -67,8 +50,8 @@ export function tryRestoreSelection(): void {
     selectionRestored = true;
     return;
   }
-  const lastId = launchThreadId ?? (opensOnList() ? null : readLastThreadId());
-  if (lastId === null) {
+  const lastId = launchThreadId ?? (opensOnList() ? null : readStored(LAST_THREAD_KEY));
+  if (!lastId) {
     selectionRestored = true;
     return;
   }
@@ -97,7 +80,7 @@ export const useSelection = create<SelectionState>()((set, get) => ({
   threadId: null,
   select: (id) => {
     userSelected = true;
-    writeLastThreadId(id);
+    writeStored(LAST_THREAD_KEY, id);
     const previous = get().threadId;
     set({ threadId: id });
     if (previous !== null && previous !== id) {
