@@ -199,7 +199,7 @@ export function MessageEditor({
     extensions: [
       StarterKit.configure({ link: false, underline: false, horizontalRule: false }),
       // Off the caret's paragraph too, for the line under a quote; the stylesheet picks which of them show it.
-      Placeholder.configure({ showOnlyCurrent: false, placeholder: ({ editor: current }) => (current.state.doc.firstChild?.type.name === "citation" ? "Add a comment…" : placeholder) }),
+      Placeholder.configure({ showOnlyCurrent: false, placeholder: ({ pos }) => (pos === 0 ? placeholder : "Add a comment…") }),
       Markdown,
       ...REFERENCE_NODES,
     ],
@@ -307,6 +307,12 @@ export function MessageEditor({
         if (editor.isEmpty) editor.commands.setContent({ type: "doc", content: [...content, { type: "paragraph" }] });
         else editor.chain().focus("end").insertContent(content).run();
         editor.commands.focus("end");
+        // Chromium can draw the caret under a new quote and yet take nothing typed there, holding the line to be not
+        // editable until the caret is placed again. After the frame in which the focus above lands.
+        requestAnimationFrame(() => {
+          const caret = editor.isDestroyed || !editor.view.hasFocus() ? null : editor.view.dom.ownerDocument.getSelection();
+          if (caret?.isCollapsed && caret.anchorNode) caret.collapse(caret.anchorNode, caret.anchorOffset);
+        });
       },
     }),
     [editor],
