@@ -1855,11 +1855,13 @@ impl Actor {
         }
     }
 
-    fn arm_cache(&mut self, usage: &Value, schedule: bool) {
+    /// Start the cache's lifetime over after a turn. A turn that neither read nor wrote the cache forgets the lifetime
+    /// reported before it, but a compaction does not: Claude reports zeros for one, which says nothing about the cache.
+    fn arm_cache(&mut self, usage: &Value, compacted: bool, schedule: bool) {
         use crate::harness::compaction::cache_minutes;
         let reported = cache_minutes(self.harness, usage);
         let reads = crate::harness::thread::TurnUsage::cache_reads(usage);
-        if reported.is_some() || reads.unwrap_or_default() == 0 {
+        if reported.is_some() || (!compacted && reads.unwrap_or_default() == 0) {
             self.reported_minutes = reported;
         }
         let minutes = self.reported_minutes.or_else(|| {
@@ -2690,7 +2692,7 @@ impl Actor {
                     && crate::harness::thread::TurnUsage::parse(&value["usage"]).is_some_and(|u| u.input_tokens > 0));
                 let regular = completed && prompted && !compacted && !native_compacted && !automatic;
                 if completed && (compacted || prompted) {
-                    self.arm_cache(&value["usage"], regular);
+                    self.arm_cache(&value["usage"], compacted, regular);
                 }
                 if let Some(usage) = &usage
                     && let Some(turn_usage) = self.thread.record_usage(usage)
@@ -4448,6 +4450,35 @@ mod tests {
         actor.queue.push_back(message("again"));
         actor.send_next().await;
         assert_eq!(actor.state().cache_expired, None);
+    }
+
+    #[tokio::test]
+    async fn a_compaction_without_cache_counts_keeps_the_known_lifetime() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        // What Claude reports for `/compact`: every count zero, though its cache writes last an hour.
+        let nothing = json!({"inputTokens": 0, "outputTokens": 0, "cachedReadTokens": 0, "cachedWriteTokens": 0,
+            "cacheCreation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 0}});
+        let hour = json!({"inputTokens": 9_000, "cachedReadTokens": 8_000, "cachedWriteTokens": 900,
+            "cacheCreation": {"ephemeral_1h_input_tokens": 900, "ephemeral_5m_input_tokens": 0}});
+        let minutes = |actor: &Actor| actor.cache_deadline.map(|at| (at - now_ms() + 30_000) / 60_000);
+        for (text, usage, expected) in [
+            ("/compact", &nothing, None),
+            ("hello", &hour, Some(60)),
+            ("/compact", &nothing, Some(60)),
+            ("/compact", &Value::Null, Some(60)),
+            ("hello", &json!({"inputTokens": 9_000, "cachedReadTokens": 0}), None),
+        ] {
+            actor.queue.push_back(message(text));
+            actor.send_next().await;
+            assert_eq!(actor.compaction.is_some(), text == "/compact");
+            assert_eq!(actor.cache_deadline, None, "a turn clears the old deadline");
+            actor.finish_turn(Ok(json!({"stopReason": "end_turn", "usage": usage}))).await;
+            assert_eq!(minutes(&actor), expected, "{text} {usage}");
+            assert_eq!(actor.idle_due.is_some(), text == "hello" && expected.is_some(), "a compaction never schedules another");
+        }
     }
 
     #[tokio::test]
