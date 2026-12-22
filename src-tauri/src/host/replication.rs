@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::protocol::replica::{CloseChange, ConversationCheckpoint, Replica};
-use crate::protocol::{Entry, ErrorCode, Event, RpcError, ThreadSummary, PROTOCOL_VERSION, ensure_protocol_version};
+use crate::protocol::{Entry, ErrorCode, RpcError, ThreadSummary, PROTOCOL_VERSION, ensure_protocol_version};
 use crate::store::db::{Db, Stamp, now_ms};
 use super::Host;
 
@@ -455,7 +455,7 @@ fn resume(host: &Arc<Host>, request: Continue) -> Result<Value, RpcError> {
         params![request.host_id, request.id, request.version, project.id, thread.id])?;
     tx.commit()?;
     drop(db);
-    host.publish(Event::Thread { seq: host.next_seq(), thread: thread.clone() });
+    host.publish_new(&thread);
     Ok(json!({ "thread": thread }))
 }
 

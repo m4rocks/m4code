@@ -14,13 +14,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::Host;
-use super::rpc::{HANDOFF_PATIENCE, HANDOFF_POLL, turn_ends};
+use super::rpc::{HANDOFF_PATIENCE, HANDOFF_POLL, params, parse, turn_ends};
 use crate::git::worktree::{self, Base};
 use crate::git::{GitInfo, detect};
 use crate::harness::thread::Entry;
 use crate::platform::path_key;
 use crate::protocol::{
-    ErrorCode, Event, RpcError, StoredWorktree, ThreadSummary, WorktreeBase, WorktreeInfo, WorktreeLeftovers, WorktreeList,
+    ErrorCode, RpcError, StoredWorktree, ThreadSummary, WorktreeBase, WorktreeInfo, WorktreeLeftovers, WorktreeList,
     WorktreeSession, WorktreeSwitch,
 };
 
@@ -31,11 +31,7 @@ const REMOVE_GRACE: Duration = Duration::from_secs(3);
 pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
     match method {
         "worktrees.list" => {
-            #[derive(Deserialize)]
-            struct P {
-                cwd: String,
-            }
-            let P { cwd } = parse(params)?;
+            params!(params => cwd: String);
             let cwd = PathBuf::from(cwd);
             guard(host, &cwd)?;
             let threads = host.db.threads();
@@ -64,15 +60,7 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             Ok(serde_json::to_value(found)?)
         }
         "worktrees.remove" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct P {
-                folder: PathBuf,
-                main_checkout: Option<PathBuf>,
-                #[serde(default)]
-                discard: bool,
-            }
-            let P { folder, main_checkout, discard } = parse(params)?;
+            params!(params => folder: PathBuf, main_checkout: Option<PathBuf>, #[serde(default)] discard: bool);
             guard(host, &folder)?;
             if let Some(main) = &main_checkout {
                 guard(host, main)?;
@@ -92,18 +80,7 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             Ok(Value::String(message))
         }
         "worktrees.switch" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct P {
-                thread_id: String,
-                #[serde(default)]
-                worktree: String,
-                #[serde(default)]
-                base: WorktreeBase,
-                #[serde(default)]
-                force: bool,
-            }
-            let P { thread_id, worktree, base, force } = parse(params)?;
+            params!(params => thread_id: String, #[serde(default)] worktree: String, #[serde(default)] base: WorktreeBase, #[serde(default)] force: bool);
             let done = switch(host, &thread_id, &worktree, base, force).await?;
             Ok(serde_json::to_value(done)?)
         }
@@ -130,15 +107,8 @@ fn guard(host: &Host, folder: &Path) -> Result<(), RpcError> {
     }
 }
 
-fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, RpcError> {
-    serde_json::from_value(params).map_err(|e| RpcError::new(ErrorCode::BadRequest, format!("Bad parameters: {e}")))
-}
-
 async fn blocking<T: Send + 'static>(job: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, RpcError> {
-    tokio::task::spawn_blocking(job)
-        .await
-        .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
-        .map_err(|e| RpcError::new(ErrorCode::Failed, e))
+    Ok(tokio::task::spawn_blocking(job).await??)
 }
 
 fn name_of(folder: &Path) -> String {
@@ -370,7 +340,7 @@ pub async fn switch(host: &Arc<Host>, id: &str, wanted: &str, base: WorktreeBase
         (false, None) => format!("Moved into {made} {label}."),
     };
     // The boundary keeps the earlier entries' relative paths on the folder they were written in.
-    add_entries(host, id, vec![Entry::WorkspaceBoundary(from), Entry::notice(notice, false)]);
+    host.append_entries(id, vec![Entry::WorkspaceBoundary(from), Entry::notice(notice, false)]);
     host.publish_row(id);
     if was_running {
         host.session(id);
@@ -380,28 +350,6 @@ pub async fn switch(host: &Arc<Host>, id: &str, wanted: &str, base: WorktreeBase
 
 fn label_of(git: &GitInfo, folder: &Path) -> String {
     worktree::label(git, folder).unwrap_or_else(|| name_of(folder))
-}
-
-/// A line in the conversation: routed through the live actor when one is running so its entry list stays in sync.
-fn add_notice(host: &Host, id: &str, text: String) {
-    if let Some(session) = host.running_session(id) {
-        session.send(super::session::Command::Notice(text));
-        return;
-    }
-    add_entries(host, id, vec![Entry::notice(text, false)]);
-}
-
-/// Entries at the end of a stopped session's conversation.
-fn add_entries(host: &Host, id: &str, added: Vec<Entry>) {
-    let mut entries = host.db.entries(id);
-    let start = entries.len();
-    entries.extend(added);
-    let len = entries.len();
-    let changed: Vec<(usize, &Entry)> = entries.iter().enumerate().skip(start).collect();
-    host.db.save_entries(id, &changed, len);
-    for (index, entry) in entries.iter().enumerate().skip(start) {
-        host.publish_thread(Event::Entry { thread_id: id.to_string(), index: index as u32, entry: entry.clone(), origin: None }, id);
-    }
 }
 
 /// `switch_worktree`, the model's own tool: checked now, done once the turn that asked for it ends, since the switch
@@ -431,12 +379,12 @@ pub async fn switch_after_turn(host: &Arc<Host>, id: &str, wanted: &str, base: W
                 return;
             }
             Some(Err(why)) => {
-                add_notice(&host, &id, format!("Couldn't switch worktrees: {}", why.message));
+                host.add_notice(&id, format!("Couldn't switch worktrees: {}", why.message));
                 host.publish_row(&id);
             }
             Some(Ok(WorktreeSwitch::Uncommitted { .. })) | None => {}
         }
-        if !host.running_session(&id).is_some_and(|session| session.send(super::session::Command::Release(None))) {
+        if !host.tell_running(&id, super::session::Command::Release(None)) {
             host.release_queue(&id);
         }
     });
@@ -553,7 +501,7 @@ pub async fn remove_if_merged(host: &Arc<Host>, id: &str) {
     }
     if let Some(first) = ignored.first() {
         let more = if ignored.len() > 1 { format!(" and {} more", ignored.len() - 1) } else { String::new() };
-        add_notice(host, id, format!("Closed with its changes merged. Kept the worktree {}: git ignores files in it that exist nowhere else ({first}{more}).", name_of(&folder)));
+        host.add_notice(id, format!("Closed with its changes merged. Kept the worktree {}: git ignores files in it that exist nowhere else ({first}{more}).", name_of(&folder)));
         host.publish_row(id);
         return;
     }
@@ -561,7 +509,7 @@ pub async fn remove_if_merged(host: &Arc<Host>, id: &str) {
         Ok(message) => format!("Closed with its changes merged. {message}"),
         Err(why) => format!("Couldn't remove the merged worktree: {}", why.message),
     };
-    add_notice(host, id, text);
+    host.add_notice(id, text);
     host.publish_row(id);
 }
 

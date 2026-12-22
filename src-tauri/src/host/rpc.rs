@@ -13,7 +13,7 @@ use tokio::time::Instant;
 use crate::harness::capabilities::{self, Initiator};
 use crate::harness::permission::Permission;
 use crate::harness::thread::{Entry, ToolContent};
-use crate::protocol::{CreateThread, ErrorCode, Event, Project, QueuedMessage, RpcError, SendMessage, ThreadDetail, ThreadStatus, Welcome, ensure_protocol_version};
+use crate::protocol::{CreateThread, ErrorCode, Event, Project, QueuedMessage, RpcError, SendMessage, ThreadDetail, ThreadStatus, ThreadSummary, Welcome, ensure_protocol_version};
 use crate::store::db::{Stamp, now_ms};
 
 /// How often a deferred handoff checks whether the running turn has ended.
@@ -36,12 +36,29 @@ pub struct Client {
     pub lazy_images: bool,
 }
 
-fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
+/// A call's named parameters, camelCase on the wire, each bound to a variable of its name.
+macro_rules! params {
+    ($params:expr => $($(#[$attribute:meta])* $name:ident: $kind:ty),+) => {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct P {
+            $($(#[$attribute])* $name: $kind),+
+        }
+        let P { $($name),+ } = $crate::host::rpc::parse($params)?;
+    };
+}
+pub(super) use params;
+
+pub(super) fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
     serde_json::from_value(params).map_err(|e| RpcError::new(ErrorCode::BadRequest, format!("Bad parameters: {e}")))
 }
 
 fn not_found(what: &str) -> RpcError {
     RpcError::new(ErrorCode::NotFound, format!("No such {what}."))
+}
+
+fn thread(host: &Host, id: &str) -> Result<ThreadSummary, RpcError> {
+    host.db.thread(id).ok_or_else(|| not_found("thread"))
 }
 
 fn ok() -> Result<Value, RpcError> {
@@ -222,17 +239,11 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         }
         // The ids of the files a user message went out with: the entry itself holds only its words.
         "threads.entryAttachments" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct P { id: String, entry_index: usize }
-            let P { id, entry_index } = parse(params)?;
+            params!(params => id: String, entry_index: usize);
             Ok(json!(host.db.entry_attachments(&id, entry_index)))
         }
         "threads.toolImage" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct P { id: String, tool_id: String, part: usize }
-            let P { id, tool_id, part } = parse(params)?;
+            params!(params => id: String, tool_id: String, part: usize);
             let live = match host.running_session(&id) {
                 Some(session) => session.snapshot().await.map(|live| live.entries),
                 None => None,
@@ -248,9 +259,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             }
         }
         "threads.get" => {
-            #[derive(Deserialize)]
-            struct P { id: String }
-            let P { id } = parse(params)?;
+            let id = id_param(params)?;
             // One column: reading a thread must not write back a status that a running turn has since replaced.
             if !host.db.set_stamp(&id, Stamp::Visited, Some(now_ms())) {
                 return Err(not_found("thread"));
@@ -259,7 +268,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             // answer, and whole-entry events make that harmless.
             client.subscriptions.insert(id.clone());
             host.set_thread_viewing(&client.connection, &id, true);
-            let summary = host.decorate_summary(host.db.thread(&id).ok_or_else(|| not_found("thread"))?);
+            let summary = host.decorate_summary(thread(host, &id)?);
             // A running session saves a quarter second behind what it has published, so it answers for itself.
             let live = match host.running_session(&id) {
                 Some(session) => session.snapshot().await,
@@ -285,18 +294,14 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             Ok(serde_json::to_value(detail)?)
         }
         "threads.unsubscribe" => {
-            #[derive(Deserialize)]
-            struct P { id: String }
-            let P { id } = parse(params)?;
+            let id = id_param(params)?;
             client.subscriptions.remove(&id);
             host.set_thread_viewing(&client.connection, &id, false);
             ok()
         }
         "threads.warm" => {
-            #[derive(Deserialize)]
-            struct P { id: String }
-            let P { id } = parse(params)?;
-            host.warm(&host.db.thread(&id).ok_or_else(|| not_found("thread"))?);
+            let id = id_param(params)?;
+            host.warm(&thread(host, &id)?);
             ok()
         }
         "threads.create" => {
@@ -305,104 +310,62 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             Ok(serde_json::to_value(thread)?)
         }
         "threads.rename" => {
-            #[derive(Deserialize)]
-            struct P { id: String, title: String }
-            let P { id, title } = parse(params)?;
+            params!(params => id: String, title: String);
             let trimmed = title.trim();
             if !host.db.set_title(&id, trimmed) {
                 return Err(not_found("thread"));
             }
             host.publish_row(&id);
-            if let Some(session) = host.running_session(&id) {
-                session.send(Command::Rename(trimmed.to_string()));
-            }
+            host.tell_running(&id, Command::Rename(trimmed.to_string()));
             ok()
         }
         "threads.regenerateTitle" => {
-            #[derive(Deserialize)]
-            struct P { id: String }
-            let P { id } = parse(params)?;
-            let title = host.regenerate_title(&id).await?;
-            Ok(serde_json::to_value(title)?)
+            let id = id_param(params)?;
+            Ok(json!(host.regenerate_title(&id).await?))
         }
         "threads.delete" => {
-            #[derive(Deserialize)]
-            struct P { id: String }
-            let P { id } = parse(params)?;
+            let id = id_param(params)?;
             delete_thread(host, &id).await?;
             ok()
         }
         "threads.setOption" => {
-            #[derive(Deserialize)]
-            struct P { id: String, category: String, value: String }
-            let P { id, category, value } = parse(params)?;
-            if host.db.thread(&id).is_none() {
-                return Err(not_found("thread"));
-            }
+            params!(params => id: String, category: String, value: String);
+            thread(host, &id)?;
             match category.as_str() {
-                "model" => host.db.set_options(&id, Some(&value), None, None),
-                "thought_level" => host.db.set_options(&id, None, Some(&value), None),
-                _ => {}
-            }
-            // Either change rereads the conversation.
-            if matches!(category.as_str(), "model" | "thought_level") {
-                super::intelligence::bust(host, &id, "settings");
-            }
-            host.publish_row(&id);
-            if let Some(session) = host.running_session(&id) {
-                session.send(Command::SetOption { category, value });
+                "model" => apply_same_harness_options(host, &id, Some(value), None),
+                "thought_level" => apply_same_harness_options(host, &id, None, Some(value)),
+                _ => {
+                    host.publish_row(&id);
+                    host.tell_running(&id, Command::SetOption { category, value });
+                }
             }
             ok()
         }
         "threads.setPermission" => {
-            #[derive(Deserialize)]
-            struct P { id: String, permission: Permission }
-            let P { id, permission } = parse(params)?;
-            if host.db.thread(&id).is_none() {
-                return Err(not_found("thread"));
-            }
+            params!(params => id: String, permission: Permission);
+            thread(host, &id)?;
             host.db.set_options(&id, None, None, Some(permission));
             host.publish_row(&id);
-            if let Some(session) = host.running_session(&id) {
-                session.send(Command::SetPermission(permission));
-            }
+            host.tell_running(&id, Command::SetPermission(permission));
             ok()
         }
         "threads.setHarness" => {
-            #[derive(Deserialize)]
-            struct P {
-                id: String,
-                harness: crate::harness::Harness,
-                model: Option<String>,
-                #[serde(default)]
-                effort: Option<String>,
-            }
-            let P { id, harness, model, effort } = parse(params)?;
+            params!(params => id: String, harness: crate::harness::Harness, model: Option<String>, effort: Option<String>);
             handoff(host, &id, harness, model, effort).await?;
             ok()
         }
         "threads.resumeAtReset" => {
-            #[derive(Deserialize)]
-            struct P { id: String, on: bool }
-            let P { id, on } = parse(params)?;
+            params!(params => id: String, on: bool);
             super::workers::jobs::resume_at_reset(host, &id, on)?;
             ok()
         }
         "threads.triage" => {
-            #[derive(Deserialize)]
-            struct P { id: String, action: String, until: Option<i64>, position: Option<i64> }
-            let P { id, action, until, position } = parse(params)?;
-            if action == "close" {
-                set_closed(host, &id, true)?;
+            params!(params => id: String, action: String, until: Option<i64>, position: Option<i64>);
+            if matches!(action.as_str(), "close" | "reopen") {
+                set_closed(host, &id, action == "close")?;
                 return ok();
             }
-            if action == "reopen" {
-                set_closed(host, &id, false)?;
-                return ok();
-            }
-            if host.db.thread(&id).is_none() {
-                return Err(not_found("thread"));
-            }
+            thread(host, &id)?;
             let now = now_ms();
             let stamp = match action.as_str() {
                 "pin" => (Stamp::Pinned, Some(now)),
@@ -428,9 +391,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         }
         "threads.interrupt" => {
             let id = id_param(params)?;
-            if let Some(session) = host.running_session(&id) {
-                session.send(Command::Interrupt);
-            }
+            host.tell_running(&id, Command::Interrupt);
             ok()
         }
         "threads.compact" => {
@@ -439,49 +400,22 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             ok()
         }
         "threads.attachGithub" => {
-            #[derive(Deserialize)]
-            struct P {
-                id: String,
-                #[serde(default)]
-                repo: Option<String>,
-                pull: bool,
-                number: u32,
-                #[serde(default)]
-                title: Option<String>,
-                #[serde(default)]
-                state: Option<crate::protocol::github::GithubState>,
-            }
-            let P { id, repo, pull, number, title, state } = parse(params)?;
-            if host.db.thread(&id).is_none() {
-                return Err(not_found("thread"));
-            }
+            params!(params => id: String, repo: Option<String>, pull: bool, number: u32, title: Option<String>, state: Option<crate::protocol::github::GithubState>);
+            thread(host, &id)?;
             let repo = repo.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
             let item = crate::protocol::github::AttachedGithub { repo, pull, number, title, state };
             host.attach_github(&id, &item);
             ok()
         }
         "threads.detachGithub" => {
-            #[derive(Deserialize)]
-            struct P {
-                id: String,
-                #[serde(default)]
-                repo: Option<String>,
-                pull: bool,
-                number: u32,
-            }
-            let P { id, repo, pull, number } = parse(params)?;
-            if host.db.thread(&id).is_none() {
-                return Err(not_found("thread"));
-            }
+            params!(params => id: String, repo: Option<String>, pull: bool, number: u32);
+            thread(host, &id)?;
             let repo = repo.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
             host.detach_github(&id, repo.as_deref(), pull, number);
             ok()
         }
         "threads.linkSession" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct P { id: String, target_id: String }
-            let P { id, target_id } = parse(params)?;
+            params!(params => id: String, target_id: String);
             if host.db.thread(&id).is_none() || host.db.thread(&target_id).is_none() {
                 return Err(not_found("thread"));
             }
@@ -492,21 +426,14 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             ok()
         }
         "threads.unlinkSession" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct P { id: String, target_id: String }
-            let P { id, target_id } = parse(params)?;
-            if host.db.thread(&id).is_none() {
-                return Err(not_found("thread"));
-            }
+            params!(params => id: String, target_id: String);
+            thread(host, &id)?;
             host.unlink_sessions(&id, &target_id);
             ok()
         }
         "threads.rewind" => {
-            #[derive(Deserialize)]
-            struct P { id: String, ordinal: u32, files: bool }
-            let P { id, ordinal, files } = parse(params)?;
-            let thread = host.db.thread(&id).ok_or_else(|| not_found("thread"))?;
+            params!(params => id: String, ordinal: u32, files: bool);
+            let thread = thread(host, &id)?;
             if let Some(reason) = thread.harness.adapter().capabilities.rewind().refusal() {
                 return Err(RpcError::new(ErrorCode::Failed, reason));
             }
@@ -530,7 +457,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 tokio::task::spawn_blocking(move || {
                     let patch = crate::git::snapshot::capture(&cwd, &git_ref)?;
                     crate::git::snapshot::restore(&cwd, &git_ref, &patch)
-                }).await.map_err(|e| RpcError::from(e.to_string()))?.map_err(|e| RpcError::new(ErrorCode::Failed, e))?;
+                }).await??;
             }
             host.db.drop_checkpoints_after(&id, ordinal.saturating_sub(1));
             let len = checkpoint.entry_index as usize;
@@ -547,11 +474,8 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             ok()
         }
         "threads.fork" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct P { id: String, entry_index: usize }
-            let P { id, entry_index } = parse(params)?;
-            let source = host.db.thread(&id).ok_or_else(|| not_found("thread"))?;
+            params!(params => id: String, entry_index: usize);
+            let source = thread(host, &id)?;
             if let Some(reason) = source.harness.adapter().capabilities.fork().refusal() {
                 return Err(RpcError::new(ErrorCode::Failed, reason));
             }
@@ -562,18 +486,18 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             thread.effort = source.effort.clone();
             thread.permission = source.permission;
             thread.worktree = source.worktree.clone();
-            host.db.insert_thread(&thread).map_err(RpcError::from)?;
+            host.db.insert_thread(&thread)?;
             // A client may name any index, including one past the end: the fork keeps what the source has.
             let kept: Vec<_> = entries.iter().take(entry_index.saturating_add(1).min(entries.len())).enumerate().collect();
             host.db.save_entries(&thread.id, &kept, kept.len());
             host.db.copy_entry_attachments(&id, &thread.id, kept.len());
             host.db.set_thread_meta(&thread.id, &json!({"seedHistory": true}));
-            host.publish(Event::Thread { seq: host.next_seq(), thread: thread.clone() });
+            host.publish_new(&thread);
             Ok(serde_json::to_value(thread)?)
         }
         "threads.continueFresh" => {
             let id = id_param(params)?;
-            let source = host.db.thread(&id).ok_or_else(|| not_found("thread"))?;
+            let source = thread(host, &id)?;
             if let Some(reason) = source.harness.adapter().capabilities.continue_fresh().refusal() {
                 return Err(RpcError::new(ErrorCode::Failed, reason));
             }
@@ -582,7 +506,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         }
         "message.send" => {
             let p: SendMessage = parse(params)?;
-            let thread = host.db.thread(&p.thread_id).ok_or_else(|| not_found("thread"))?;
+            let thread = thread(host, &p.thread_id)?;
             if p.text.trim().is_empty() && p.attachments.is_empty() {
                 return Err(RpcError::new(ErrorCode::BadRequest, "Nothing to send."));
             }
@@ -631,10 +555,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             Ok(json!({"queued": queued, "outcome": outcome}))
         }
         "queue.sendNow" | "queue.remove" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct P { thread_id: String, id: String }
-            let P { thread_id, id } = parse(params)?;
+            params!(params => thread_id: String, id: String);
             if method == "queue.sendNow" {
                 if host.db.queued(&thread_id).iter().any(|message| message.id == id) {
                     // A session that starts for this sends the head of its stored queue as soon as it opens, before
@@ -653,34 +574,26 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             ok()
         }
         "approval.respond" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct P { thread_id: String, request_id: String, option_id: Option<String> }
-            let P { thread_id, request_id, option_id } = parse(params)?;
-            let session = host.running_session(&thread_id).ok_or_else(|| RpcError::new(ErrorCode::Conflict, "That session is no longer running."))?;
+            params!(params => thread_id: String, request_id: String, option_id: Option<String>);
+            let session = host.running_session(&thread_id).ok_or_else(not_running)?;
             session.send(Command::Approve { request_id, option_id });
             ok()
         }
         "question.respond" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct P { thread_id: String, request_id: String, answers: Option<Map<String, Value>> }
-            let P { thread_id, request_id, answers } = parse(params)?;
-            let session = host.running_session(&thread_id).ok_or_else(|| RpcError::new(ErrorCode::Conflict, "That session is no longer running."))?;
+            params!(params => thread_id: String, request_id: String, answers: Option<Map<String, Value>>);
+            let session = host.running_session(&thread_id).ok_or_else(not_running)?;
             session.send(Command::Answer { request_id, answers });
             ok()
         }
         "projects.add" => {
-            #[derive(Deserialize)]
-            struct P { path: String }
-            let P { path } = parse(params)?;
+            params!(params => path: String);
             // A folder outside home becomes a trusted project, so it takes the scope that means "this device runs
             // things on this machine", not the plain write scope.
             let anywhere = client.identity.allows("orchestrate");
             let path = host.workspace(&path, anywhere).map_err(|(code, why)| RpcError::new(code, why))?;
             let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-            let id = host.db.add_project(&path.to_string_lossy(), &name, true).map_err(RpcError::from)?;
-            host.publish(Event::Projects { seq: host.next_seq(), projects: projects(host) });
+            let id = host.db.add_project(&path.to_string_lossy(), &name, true)?;
+            publish_projects(host);
             super::workers::sync_skills(host.clone(), None);
             let project = projects(host).into_iter().find(|p| p.id == id).ok_or_else(|| not_found("project"))?;
             Ok(serde_json::to_value(project)?)
@@ -688,16 +601,14 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         "projects.remove" => {
             let id = id_param(params)?;
             host.db.remove_project(&id);
-            host.publish(Event::Projects { seq: host.next_seq(), projects: projects(host) });
+            publish_projects(host);
             super::workers::sync_skills(host.clone(), None);
             ok()
         }
         "projects.update" => {
-            #[derive(Deserialize)]
-            struct P { id: String, name: Option<String>, trusted: Option<bool> }
-            let P { id, name, trusted } = parse(params)?;
+            params!(params => id: String, name: Option<String>, trusted: Option<bool>);
             host.db.set_project(&id, name.as_deref(), trusted);
-            host.publish(Event::Projects { seq: host.next_seq(), projects: projects(host) });
+            publish_projects(host);
             ok()
         }
         "settings.get" => Ok(host.settings_value()),
@@ -720,8 +631,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             }
             let (registrar, pending) = (host.clone(), updates.clone());
             tokio::task::spawn_blocking(move || registrar.sync_autostart(&pending))
-                .await
-                .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
+                .await?
                 .map_err(|e| RpcError::new(ErrorCode::BadRequest, e))?;
             host.set_settings(&updates).map_err(|e| RpcError::new(ErrorCode::BadRequest, e))?;
             if updates.iter().any(|(path, _)| super::peers::is_shared_setting(path)) {
@@ -740,8 +650,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 crate::platform::reload_path();
                 refreshed.refresh_harnesses();
             })
-            .await
-            .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?;
+            .await?;
             host.refresh_models();
             Ok(serde_json::to_value(host.harnesses())?)
         }
@@ -756,28 +665,21 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             Ok(serde_json::to_value(crate::protocol::Pairing { code, expires_at, url })?)
         }
         "push.subscribe" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct P { endpoint: String, p256dh: String, auth: String, vapid_private: String, vapid_public: String }
             let device = paired_device(client)?;
-            let P { endpoint, p256dh, auth, vapid_private, vapid_public } = parse(params)?;
+            params!(params => endpoint: String, p256dh: String, auth: String, vapid_private: String, vapid_public: String);
             let subscription = super::push::parse_subscription(&endpoint, &p256dh, &auth, &vapid_private, &vapid_public)
                 .map_err(|why| RpcError::new(ErrorCode::BadRequest, why))?;
             host.db.save_push_subscription(&device, &subscription);
             ok()
         }
         "push.unsubscribe" => {
-            #[derive(Deserialize)]
-            struct P { endpoint: String }
             let device = paired_device(client)?;
-            let P { endpoint } = parse(params)?;
+            params!(params => endpoint: String);
             host.db.remove_push_subscription_of(&device, &endpoint);
             ok()
         }
         "host.visibility" => {
-            #[derive(Deserialize)]
-            struct P { visible: bool }
-            let P { visible } = parse(params)?;
+            params!(params => visible: bool);
             host.set_connection_visible(&client.connection, visible);
             ok()
         }
@@ -789,17 +691,12 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         }
         "peers.list" => Ok(serde_json::to_value(super::peers::list_peers(host))?),
         "peers.link" => {
-            #[derive(Deserialize)]
-            struct P { address: String, code: String }
-            let P { address, code } = parse(params)?;
+            params!(params => address: String, code: String);
             let summary = super::peers::link_peer(host, &address, &code).await?;
             Ok(serde_json::to_value(summary)?)
         }
         "peers.unlink" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct P { host_id: String }
-            let P { host_id } = parse(params)?;
+            params!(params => host_id: String);
             super::peers::unlink_peer(host, &host_id).await?;
             ok()
         }
@@ -808,10 +705,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             Ok(serde_json::to_value(super::peers::list_peers(host))?)
         }
         "peers.invite" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct P { host_id: String }
-            let P { host_id } = parse(params)?;
+            params!(params => host_id: String);
             let invite = super::peers::invite_peer(host, &host_id, 0).await?;
             Ok(serde_json::to_value(invite)?)
         }
@@ -830,6 +724,10 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
     }
 }
 
+fn not_running() -> RpcError {
+    RpcError::new(ErrorCode::Conflict, "That session is no longer running.")
+}
+
 /// The paired device behind this socket. The desktop's own window has none: it shows notices natively.
 fn paired_device(client: &Client) -> Result<String, RpcError> {
     client
@@ -839,7 +737,7 @@ fn paired_device(client: &Client) -> Result<String, RpcError> {
         .ok_or_else(|| RpcError::new(ErrorCode::Unsupported, "Only a paired device subscribes to push notices."))
 }
 
-fn id_param(params: Value) -> Result<String, RpcError> {
+pub(super) fn id_param(params: Value) -> Result<String, RpcError> {
     #[derive(Deserialize)]
     struct P { id: String }
     Ok(parse::<P>(params)?.id)
@@ -852,15 +750,19 @@ pub fn projects(host: &Host) -> Vec<Project> {
     }).collect()
 }
 
+fn publish_projects(host: &Host) {
+    host.publish(Event::Projects { seq: host.next_seq(), projects: projects(host) });
+}
+
 /// A new thread, and its first message when one came with it.
-pub async fn create_thread(host: &Arc<Host>, p: CreateThread) -> Result<crate::protocol::ThreadSummary, RpcError> {
+pub async fn create_thread(host: &Arc<Host>, p: CreateThread) -> Result<ThreadSummary, RpcError> {
     // Host-internal callers (a schedule, a reviewer, one of m4code's own tools) named a folder the host already uses.
     create_thread_in(host, p, true).await
 }
 
 /// A new thread in a folder the guard accepts. `anywhere` is the `orchestrate` scope: without it the folder must be
 /// one the host already works in, because a new thread in a folder makes that folder a trusted project.
-pub async fn create_thread_in(host: &Arc<Host>, p: CreateThread, anywhere: bool) -> Result<crate::protocol::ThreadSummary, RpcError> {
+pub async fn create_thread_in(host: &Arc<Host>, p: CreateThread, anywhere: bool) -> Result<ThreadSummary, RpcError> {
     create_profiled_thread(host, p, anywhere, None).await
 }
 
@@ -881,7 +783,7 @@ pub(super) fn prepare_thread(
     cwd: &str,
     project_id: Option<String>,
     options: ThreadOptions,
-) -> crate::protocol::ThreadSummary {
+) -> ThreadSummary {
     let mut thread = new_thread(cwd, project_id, options.harness);
     if options.in_linked_worktree {
         thread.worktree = Some(cwd.to_owned());
@@ -896,7 +798,7 @@ pub(super) fn prepare_thread(
 
 pub(super) async fn create_profiled_thread(
     host: &Arc<Host>, p: CreateThread, anywhere: bool, worker: Option<(crate::mcp::McpProfile, &str, &str)>,
-) -> Result<crate::protocol::ThreadSummary, RpcError> {
+) -> Result<ThreadSummary, RpcError> {
     host.check_attachments(&p.attachments)?;
     let path = host.workspace(&p.cwd, anywhere).map_err(|(code, why)| RpcError::new(code, why))?;
     let settings = host.settings();
@@ -928,7 +830,7 @@ pub(super) async fn create_profiled_thread(
         None if p.parent_id.is_none() => {
             let name = path.file_name().map_or_else(|| cwd.clone(), |n| n.to_string_lossy().into_owned());
             let id = host.db.add_project(&cwd, &name, true).ok();
-            host.publish(Event::Projects { seq: host.next_seq(), projects: projects(host) });
+            publish_projects(host);
             id
         }
         None => None,
@@ -943,28 +845,26 @@ pub(super) async fn create_profiled_thread(
     if let Some(name) = p.worktree_name.as_deref().map(str::trim).filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("main")) {
         let (main, name, base) = (path.clone(), name.to_string(), super::worktrees::base_of(p.worktree_base.unwrap_or_default()));
         let folder = tokio::task::spawn_blocking(move || super::worktrees::start_in(&main, &name, base))
-            .await
-            .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
-            .map_err(|e| RpcError::new(ErrorCode::Failed, e))?;
+            .await??;
         cwd = folder.to_string_lossy().into_owned();
         thread.cwd = cwd.clone();
         thread.worktree = Some(cwd.clone());
     } else if p.worktree {
-        let created = super::workers::create_worktree(&path, &thread.id).await.map_err(|e| RpcError::new(ErrorCode::Failed, e))?;
+        let created = super::workers::create_worktree(&path, &thread.id).await?;
         cwd = created.to_string_lossy().into_owned();
         thread.cwd = cwd.clone();
         thread.worktree = Some(cwd.clone());
     }
     thread.parent_id = p.parent_id;
     thread.side = p.side;
-    host.db.insert_thread(&thread).map_err(RpcError::from)?;
+    host.db.insert_thread(&thread)?;
     // The actor opens MCP immediately, before it receives its first command.
     if let Some((profile, kind, title)) = worker {
         host.db.set_thread_meta(&thread.id, &json!({"mcpProfile": profile.as_str(), "asymmetricKind": kind}));
         host.db.set_title(&thread.id, title);
         thread.title = title.to_owned();
     }
-    host.publish(Event::Thread { seq: host.next_seq(), thread: thread.clone() });
+    host.publish_new(&thread);
     host.session(&thread.id);
     if let Some(prompt) = p.prompt.filter(|t| !t.trim().is_empty()) {
         let message = QueuedMessage { attachments: p.attachments, ..QueuedMessage::new(prompt, p.origin) };
@@ -977,16 +877,18 @@ fn apply_same_harness_options(host: &Arc<Host>, id: &str, model: Option<String>,
     if model.is_none() && effort.is_none() {
         return;
     }
-    host.db.set_options(id, model.as_deref(), effort.as_deref(), None);
     // Either change rereads the conversation on the next turn.
     super::intelligence::bust(host, id, "settings");
+    set_options(host, id, model, effort);
+}
+
+/// Set a session's model, effort or both: on its row, and in its agent when one runs.
+pub(super) fn set_options(host: &Host, id: &str, model: Option<String>, effort: Option<String>) {
+    host.db.set_options(id, model.as_deref(), effort.as_deref(), None);
     host.publish_row(id);
-    if let Some(session) = host.running_session(id) {
-        if let Some(model) = model {
-            session.send(Command::SetOption { category: "model".into(), value: model });
-        }
-        if let Some(effort) = effort {
-            session.send(Command::SetOption { category: "thought_level".into(), value: effort });
+    for (category, value) in [("model", model), ("thought_level", effort)] {
+        if let Some(value) = value {
+            host.tell_running(id, Command::SetOption { category: category.into(), value });
         }
     }
 }
@@ -1034,7 +936,7 @@ pub async fn handoff(
     model: Option<String>,
     effort: Option<String>,
 ) -> Result<(), RpcError> {
-    let thread = host.db.thread(id).ok_or_else(|| not_found("thread"))?;
+    let thread = thread(host, id)?;
     if thread.harness == harness {
         apply_same_harness_options(host, id, model, effort);
         return Ok(());
@@ -1061,17 +963,14 @@ pub async fn handoff(
     let from = thread.harness.name().to_string();
     host.db.set_harness(id, harness, model.as_deref(), effort.as_deref());
     host.db.set_session_id(id, None);
-    let mut entries = host.db.entries(id);
+    let seed = !host.db.entries(id).is_empty();
     host.db.update_thread_meta(id, |meta| {
-        meta["seedHistory"] = json!(!entries.is_empty());
+        meta["seedHistory"] = json!(seed);
         meta["seedFrom"] = json!(from);
         meta["handoffBrief"] = json!(brief);
         meta["cacheBust"] = json!("handoff");
     });
-    entries.push(crate::harness::thread::Entry::notice(format!("Handed off from {from} to {}.", harness.name()), false));
-    let len = entries.len();
-    host.db.save_entries(id, &[(len - 1, &entries[len - 1])], len);
-    host.publish_thread(Event::Entry { thread_id: id.to_string(), index: (len - 1) as u32, entry: entries[len - 1].clone(), origin: None }, id);
+    host.append_entries(id, vec![Entry::notice(format!("Handed off from {from} to {}.", harness.name()), false)]);
     host.publish_row(id);
     host.session(id);
     Ok(())
@@ -1080,10 +979,8 @@ pub async fn handoff(
 /// Delete a thread, every thread under it, and their rows. The sessions go first: an actor's final save would
 /// otherwise put back a row that was just deleted.
 async fn delete_thread(host: &Arc<Host>, id: &str) -> Result<(), RpcError> {
-    if host.db.thread(id).is_none() {
-        return Err(not_found("thread"));
-    }
-    let tree = children_of(host, id);
+    thread(host, id)?;
+    let tree = tree_of(&host.db.threads(), id);
     if !host.stop_sessions(&tree, std::time::Duration::from_secs(5)).await {
         return Err(RpcError::new(ErrorCode::Conflict, "That thread's session is still stopping. Try again in a moment."));
     }
@@ -1117,9 +1014,7 @@ async fn delete_thread(host: &Arc<Host>, id: &str) -> Result<(), RpcError> {
 
 /// Close or reopen a thread, publishing the updated row and cleaning up a merged worktree when closing.
 pub(super) fn set_closed(host: &Arc<Host>, id: &str, closed: bool) -> Result<(), RpcError> {
-    if host.db.thread(id).is_none() {
-        return Err(not_found("thread"));
-    }
+    thread(host, id)?;
     if closed {
         host.db.set_stamp(id, Stamp::Closed, Some(now_ms()));
         host.db.set_stamp(id, Stamp::Snoozed, None);
@@ -1140,8 +1035,7 @@ pub(super) fn publish_close(host: &Arc<Host>, id: &str, closed: bool) {
 }
 
 /// `id` and every thread below it, the thread itself first.
-fn children_of(host: &Host, id: &str) -> Vec<String> {
-    let all = host.db.threads();
+pub(super) fn tree_of(all: &[ThreadSummary], id: &str) -> Vec<String> {
     let mut tree = vec![id.to_string()];
     let mut at = 0;
     while at < tree.len() {
@@ -1155,7 +1049,7 @@ fn children_of(host: &Host, id: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::ThreadSummary;
+    use ThreadSummary;
 
     fn host() -> (Arc<Host>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();

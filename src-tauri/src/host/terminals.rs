@@ -12,10 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtyPair, PtySize, native_pty_system};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::Host;
+use super::rpc::{id_param, params};
 use crate::protocol::{ErrorCode, Event, RpcError};
 
 /// How long the output thread waits for the child's status once the PTY has closed, before it reports no code.
@@ -95,10 +95,6 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
     }
 }
 
-fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, RpcError> {
-    serde_json::from_value(params).map_err(|e| RpcError::new(ErrorCode::BadRequest, format!("Bad parameters: {e}")))
-}
-
 fn no_such_terminal() -> RpcError {
     RpcError::new(ErrorCode::NotFound, "No such terminal.")
 }
@@ -110,13 +106,7 @@ fn stopped(error: tokio::task::JoinError) -> RpcError {
 /// `terminal.open`: start a shell in `cwd` and stream it to the socket that asked. The client resizes it once it knows
 /// its own font.
 async fn open(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
-    #[derive(Deserialize)]
-    struct P {
-        cwd: String,
-        cols: u16,
-        rows: u16,
-    }
-    let P { cwd, cols, rows } = parse(params)?;
+    params!(params => cwd: String, cols: u16, rows: u16);
     let cwd = guarded(host, &cwd)?;
     let (program, args) = shell(&host.settings());
     let id = open_command(host, cwd, program, args, cols, rows, None).await?;
@@ -157,12 +147,7 @@ pub async fn open_command(
 
 /// `terminal.input`: what the user typed, written to the child.
 async fn input(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
-    #[derive(Deserialize)]
-    struct P {
-        id: String,
-        data: String,
-    }
-    let P { id, data } = parse(params)?;
+    params!(params => id: String, data: String);
     // The writer is cloned out and the map lock released before the write: a child that stopped reading would
     // otherwise hold the map and block resize, which runs on the runtime.
     let writer = {
@@ -182,13 +167,7 @@ async fn input(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
 
 /// `terminal.resize`: tell the child's terminal the size the client draws. The map is held for the ioctl alone.
 fn resize(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
-    #[derive(Deserialize)]
-    struct P {
-        id: String,
-        cols: u16,
-        rows: u16,
-    }
-    let P { id, cols, rows } = parse(params)?;
+    params!(params => id: String, cols: u16, rows: u16);
     let sessions = host.terminals.sessions.lock().unwrap();
     let session = sessions.get(&id).ok_or_else(no_such_terminal)?;
     session.master.resize(size(cols, rows)).map_err(|e| RpcError::new(ErrorCode::Failed, format!("The terminal could not be resized: {e}")))?;
@@ -197,11 +176,7 @@ fn resize(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
 
 /// `terminal.close`: end the child and forget it.
 async fn close(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
-    #[derive(Deserialize)]
-    struct P {
-        id: String,
-    }
-    let P { id } = parse(params)?;
+    let id = id_param(params)?;
     end(host, &id).await;
     Ok(Value::Null)
 }

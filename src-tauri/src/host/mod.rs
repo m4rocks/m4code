@@ -29,6 +29,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
+use crate::harness::thread::Entry;
 use crate::protocol::github::{AttachedGithub, GithubState};
 use crate::protocol::{Device, EntryOrigin, ErrorCode, Event, HarnessInfo, HostDescriptor, ModelInfo, NotifyKind, QueuedMessage, RpcError, ThreadState, ThreadStatus, ThreadSummary, CAPABILITIES, PROTOCOL_VERSION};
 use crate::store::db::{Db, now_ms};
@@ -723,8 +724,33 @@ impl Host {
     /// back, not remembered from before another writer's change.
     pub fn publish_row(&self, id: &str) -> Option<ThreadSummary> {
         let thread = self.decorate_summary(self.db.thread(id)?);
-        self.publish(Event::Thread { seq: self.next_seq(), thread: thread.clone() });
+        self.publish_new(&thread);
         Some(thread)
+    }
+
+    /// Publish a thread that was just added, as it was given.
+    pub(crate) fn publish_new(&self, thread: &ThreadSummary) {
+        self.publish(Event::Thread { seq: self.next_seq(), thread: thread.clone() });
+    }
+
+    /// Entries at the end of a conversation no actor holds.
+    pub(crate) fn append_entries(&self, id: &str, added: Vec<Entry>) {
+        let start = self.db.entries(id).len();
+        let changed: Vec<_> = added.iter().enumerate().map(|(at, entry)| (start + at, entry)).collect();
+        self.db.save_entries(id, &changed, start + added.len());
+        for (index, entry) in changed {
+            self.publish_thread(Event::Entry { thread_id: id.to_string(), index: index as u32, entry: entry.clone(), origin: None }, id);
+        }
+    }
+
+    /// A line in the conversation, through the actor when one runs so its entry list stays in sync.
+    pub(crate) fn add_notice(&self, id: &str, text: String) {
+        match self.running_session(id) {
+            Some(session) => {
+                session.send(session::Command::Notice(text));
+            }
+            None => self.append_entries(id, vec![Entry::notice(text, false)]),
+        }
     }
 
     pub fn live_state(&self, id: &str) -> ThreadState {
@@ -881,6 +907,11 @@ impl Host {
         self.sessions.lock().unwrap().get(id).cloned()
     }
 
+    /// Hand `command` to the thread's session only if one runs. Whether it took it.
+    pub(crate) fn tell_running(&self, id: &str, command: session::Command) -> bool {
+        self.running_session(id).is_some_and(|session| session.send(command))
+    }
+
     pub fn forget_session(&self, id: &str) {
         self.sessions.lock().unwrap().remove(id);
         self.live.lock().unwrap().remove(id);
@@ -1023,9 +1054,7 @@ impl Host {
             };
         }
         self.publish_row(id);
-        if let Some(session) = self.running_session(id) {
-            session.send(session::Command::Rename(title.clone()));
-        }
+        self.tell_running(id, session::Command::Rename(title.clone()));
         Ok(title)
     }
 
@@ -1589,8 +1618,7 @@ fn changes_harnesses(key: &str) -> bool {
 
 const TITLE_SYSTEM: &str = "Write a title of at most six words for the coding task below. Reply with the title only, no quotes, no trailing period.";
 
-fn title_excerpt(entries: &[crate::harness::thread::Entry]) -> String {
-    use crate::harness::thread::Entry;
+fn title_excerpt(entries: &[Entry]) -> String {
     let mut parts = Vec::new();
     let mut total = 0usize;
     for entry in entries {

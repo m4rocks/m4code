@@ -70,10 +70,8 @@ pub fn start(host: Arc<Host>) {
             for request in pending {
                 let host = host.clone();
                 if request.tool == crate::mcp::bridge::DETACH_ASK {
-                    if let Some(id) = opt_str(&request.args, "id")
-                        && let Some(session) = host.running_session(requester(&request.from))
-                    {
-                        session.send(Command::Defer(id.to_string()));
+                    if let Some(id) = opt_str(&request.args, "id") {
+                        host.tell_running(requester(&request.from), Command::Defer(id.to_string()));
                     }
                     continue;
                 }
@@ -651,7 +649,7 @@ async fn set_model_local(host: &Arc<Host>, asking: &str, args: &Value) -> Result
     };
     let Some(wanted) = wanted else {
         let Some(effort) = &effort else { return Err("Give a model (as list_models prints it), an effort, or both.".into()) };
-        set_effort(host, target_id, effort).await?;
+        super::rpc::set_options(host, target_id, None, Some(effort.clone()));
         return Ok(if is_self {
             format!("Effort is now {effort} from the next request.")
         } else {
@@ -660,14 +658,7 @@ async fn set_model_local(host: &Arc<Host>, asking: &str, args: &Value) -> Result
     };
     let model = find_model(&host.available_models(), wanted)?;
     if model.harness == thread.harness {
-        host.db.set_options(target_id, Some(&model.id), effort.as_deref(), None);
-        host.publish_row(target_id);
-        if let Some(session) = host.running_session(target_id) {
-            session.send(Command::SetOption { category: "model".into(), value: model.id.clone() });
-            if let Some(effort) = &effort {
-                session.send(Command::SetOption { category: "thought_level".into(), value: effort.clone() });
-            }
-        }
+        super::rpc::set_options(host, target_id, Some(model.id), effort);
         return Ok(if is_self {
             format!("Switched to {} from the next request. The system prompt may still name the previous model; ignore that.", model.name)
         } else {
@@ -715,18 +706,6 @@ pub(super) fn check_effort(effort: &str) -> Result<(), String> {
     } else {
         Err("Choose low, medium, high, xhigh or max effort.".into())
     }
-}
-
-async fn set_effort(host: &Arc<Host>, target_id: &str, effort: &str) -> Result<(), String> {
-    if host.db.thread(target_id).is_none() {
-        return Err("m4code doesn't know that session.".into());
-    }
-    host.db.set_options(target_id, None, Some(effort), None);
-    host.publish_row(target_id);
-    if let Some(session) = host.running_session(target_id) {
-        session.send(Command::SetOption { category: "thought_level".into(), value: effort.to_string() });
-    }
-    Ok(())
 }
 
 fn set_title(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
@@ -1029,12 +1008,7 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
     let is_self = moving_self;
     match &source_target {
         DeviceTarget::Local => {
-            let notice = format!("Moved to {dest_label} (session {new_id}).");
-            if let Some(session) = host.running_session(target_id) {
-                session.send(Command::Notice(notice));
-            } else {
-                append_notice_to_stopped(host, target_id, notice);
-            }
+            host.add_notice(target_id, format!("Moved to {dest_label} (session {new_id})."));
             if is_self {
                 let host = host.clone();
                 let target = target_id.to_string();
@@ -1171,17 +1145,6 @@ async fn receive_moved_session(host: &Arc<Host>, args: &Value, from_host: Option
         "title": transfer.title,
         "folder": path.to_string_lossy(),
     }).to_string())
-}
-
-fn append_notice_to_stopped(host: &Host, id: &str, text: String) {
-    let mut entries = host.db.entries(id);
-    entries.push(Entry::notice(text, false));
-    let len = entries.len();
-    host.db.save_entries(id, &[(len - 1, &entries[len - 1])], len);
-    host.publish_thread(
-        crate::protocol::Event::Entry { thread_id: id.to_string(), index: (len - 1) as u32, entry: entries[len - 1].clone(), origin: None },
-        id,
-    );
 }
 
 async fn close_session(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {

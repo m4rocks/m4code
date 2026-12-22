@@ -100,7 +100,7 @@ fn retract(host: &Host, parent: &str, message_id: String) -> bool {
         return true;
     }
     // It comes after the report in the session's channel, so it also finds one queued since.
-    let told = host.running_session(parent).is_some_and(|session| session.send(Command::RemoveQueued(message_id.clone())));
+    let told = host.tell_running(parent, Command::RemoveQueued(message_id.clone()));
     if !told {
         host.db.set_queued(&message_id, "cancelled", None);
     }
@@ -308,9 +308,7 @@ pub(super) fn notify_blocked(host: &Arc<Host>, child: &ThreadSummary, request: &
     let origin = EntryOrigin::Session { id: child.id.clone(), title: child.title.clone() };
     let message = QueuedMessage { id: notice_id(request.id()), ..QueuedMessage::new(blocked_prompt(&child.id, request), Some(origin)) };
     if BLOCKED_GRACE.is_zero() {
-        if let Some(parent) = host.running_session(&parent_id) {
-            parent.send(Command::Send(message, true));
-        }
+        host.tell_running(&parent_id, Command::Send(message, true));
         return;
     }
     let (host, child, request_id) = (host.clone(), child.id.clone(), request.id().to_owned());
@@ -320,9 +318,7 @@ pub(super) fn notify_blocked(host: &Arc<Host>, child: &ThreadSummary, request: &
         if returned || !still_pending(&host, &child, &request_id) {
             return;
         }
-        if let Some(parent) = host.running_session(&parent_id) {
-            parent.send(Command::Send(QueuedMessage { created_at: now_ms(), ..message }, true));
-        }
+        host.tell_running(&parent_id, Command::Send(QueuedMessage { created_at: now_ms(), ..message }, true));
     });
 }
 
@@ -410,9 +406,7 @@ async fn wait(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
         if let Some(request) = host.live_state(&child.id).pending.first() {
             // Take back an undelivered notice on queue-only harnesses. The
             // final report is still owed, so don't claim the watched turn.
-            if let Some(parent) = host.running_session(asking) {
-                parent.send(Command::RemoveQueued(notice_id(request.id())));
-            }
+            host.tell_running(asking, Command::RemoveQueued(notice_id(request.id())));
             if !BLOCKED_GRACE.is_zero() {
                 let mut reported = reported().lock().unwrap();
                 // Entries leave when their notice's grace ends; this only guards against a pile-up.
@@ -442,17 +436,9 @@ fn stop(host: &Host, asking: &str, args: &Value) -> Result<String, String> {
         return Err("That subagent is managed natively by its harness and cannot be stopped individually.".into());
     }
     let all = host.db.threads();
-    let mut tree = vec![child.id.clone()];
-    let mut at = 0;
-    while at < tree.len() {
-        let id = tree[at].clone();
-        tree.extend(all.iter().filter(|t| t.parent_id.as_deref() == Some(id.as_str())).map(|t| t.id.clone()));
-        at += 1;
-    }
+    let tree = super::rpc::tree_of(&all, &child.id);
     for id in &tree {
-        if let Some(session) = host.running_session(id) {
-            session.send(Command::Interrupt);
-        }
+        host.tell_running(id, Command::Interrupt);
         // A stopped child sends no report: the parent asked for the stop. One the watcher already queued, from a
         // turn that ended before the stop, is taken back while the parent has not read it yet.
         let queued = with_turns(|turns| {
