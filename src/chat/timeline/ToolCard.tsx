@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Brackets, Clock, FileText, Globe, PanelRightOpen, Pencil, Search, Terminal } from "lucide-react";
+import { Brackets, Clock, FileText, Globe, PanelRightOpen, Pencil, Search, Terminal, type LucideIcon } from "lucide-react";
 import { Suspense, useState } from "react";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
@@ -11,7 +11,6 @@ import { loadToolImage } from "@/runtime/details";
 import { useShellLayout } from "@/shell/layout";
 import type { Harness } from "@/protocol/Harness";
 import type { ToolCall } from "@/protocol/ToolCall";
-import type { ToolContent } from "@/protocol/ToolContent";
 import { Button } from "@/ui/button";
 import { Spinner } from "@/ui/spinner";
 import {
@@ -45,61 +44,27 @@ import {
  * under the trace's rail, folded to six lines until Ctrl+O.
  */
 
-export function KindIcon({ kind, className }: { kind: string; className?: string }) {
-  switch (kind) {
-    case "execute":
-      return <Terminal className={className} aria-hidden />;
-    case "read":
-      return <FileText className={className} aria-hidden />;
-    case "edit":
-    case "delete":
-    case "move":
-      return <Pencil className={className} aria-hidden />;
-    case "search":
-      return <Search className={className} aria-hidden />;
-    case "fetch":
-      return <Globe className={className} aria-hidden />;
-    case "think":
-      return <Clock className={className} aria-hidden />;
-    default:
-      return <Brackets className={className} aria-hidden />;
-  }
-}
+const KIND_ICONS = new Map<string, LucideIcon>([
+  ["execute", Terminal],
+  ["read", FileText],
+  ["edit", Pencil],
+  ["delete", Pencil],
+  ["move", Pencil],
+  ["search", Search],
+  ["fetch", Globe],
+  ["think", Clock],
+]);
 
 export function ToolGlyph({ call, harness }: { call: ToolCall; harness?: Harness }) {
   if (harness !== undefined && isHarnessStartCall(call)) {
     return <HarnessLogo harness={harness} size={14} className="size-3.5" />;
   }
-  if (isM4codeToolCall(call)) {
-    return <M4codeLogo />;
-  }
-  return <KindIcon kind={call.kind} />;
+  if (isM4codeToolCall(call)) return <M4codeLogo />;
+  const Icon = KIND_ICONS.get(call.kind) ?? Brackets;
+  return <Icon aria-hidden />;
 }
 
-/** A location chip: the path, its line range when the agent named one, and a click that opens the editor there. */
-function LocationChip({
-  label,
-  path,
-  onOpen,
-}: {
-  label: string;
-  path: string;
-  onOpen: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      title={`Open ${path}`}
-      onClick={(event) => {
-        event.stopPropagation();
-        onOpen();
-      }}
-      className="h-6 max-w-[240px] shrink-0 overflow-hidden rounded-md px-1.5 font-mono text-[12.5px] text-ellipsis whitespace-nowrap text-subtle-foreground transition-colors hover:text-foreground"
-    >
-      {label}
-    </button>
-  );
-}
+const CHIP = "h-6 shrink-0 rounded-md px-1.5 text-[12.5px] text-subtle-foreground transition-colors hover:text-foreground";
 
 // The diff renderer is the largest library the conversation uses; it loads once the app is idle, not with it.
 const DiffView = lazyWarm(() => import("../markdown/DiffView").then((m) => m.DiffView));
@@ -112,14 +77,14 @@ function ToolImage({
 }: {
   part: { mime: string; data: string };
   /** Where a picture that came without its data is asked for. */
-  source: { threadId: string; toolId: string; part: number } | null;
+  source: { threadId: string; toolId: string; part: number };
   onOpen: (part: { mime: string; data: string }) => void;
 }) {
   const shown = /^image\/(png|jpeg|webp)$/.test(part.mime);
   const fetched = useQuery({
-    queryKey: ["tool-image", source?.threadId, source?.toolId, source?.part],
-    queryFn: () => loadToolImage(source!.threadId, source!.toolId, source!.part),
-    enabled: shown && part.data === "" && source !== null,
+    queryKey: ["tool-image", source.threadId, source.toolId, source.part],
+    queryFn: () => loadToolImage(source.threadId, source.toolId, source.part),
+    enabled: shown && part.data === "",
     staleTime: Infinity,
     retry: false,
   });
@@ -157,19 +122,6 @@ function ToolImage({
   );
 }
 
-function Lightbox({ part, onClose }: { part: { mime: string; data: string }; onClose: () => void }) {
-  return (
-    <ImageViewer
-      open
-      onOpenChange={(open) => (open ? undefined : onClose())}
-      src={`data:${part.mime};base64,${part.data}`}
-      alt="Screenshot"
-      className="flex h-[calc(100vh-80px)] max-w-[calc(100vw-80px)] items-center justify-center p-[6px] sm:max-w-[calc(100vw-80px)]"
-      imageClassName="max-h-full max-w-full object-contain"
-    />
-  );
-}
-
 export function ToolCard({
   call,
   open,
@@ -179,34 +131,29 @@ export function ToolCard({
   readOnly = false,
   harness,
   onToggle,
-  className,
 }: {
   call: ToolCall;
   open: boolean;
   /** Ctrl+O: every line of every output. */
   full: boolean;
   cwd: string | null;
-  threadId?: string;
+  threadId: string;
   /** Shown in a subagent pane, which opens no pane of its own. */
   readOnly?: boolean;
   harness?: Harness;
   onToggle: () => void;
-  className?: string;
 }) {
   const [lightbox, setLightbox] = useState<{ mime: string; data: string } | null>(null);
   const details = call.details;
   const expandable = hasToolDetails(call);
   const title = titleInCwd(call, cwd);
   const locations = call.locations.slice(0, 2);
-  const texts = toolTextContent(call);
-  const outputs = labeledOutput(call);
   const showContent = open && expandable;
 
-  const status = call.status === "Running" ? "running" : call.status === "Failed" ? "error" : call.status === "Pending" ? "pending" : undefined;
-  const facts = [
-    details?.elapsed_ms !== null && details?.elapsed_ms !== undefined ? formatDuration(details.elapsed_ms) : null,
-    call.status === "Ended" ? "ended" : null,
-  ].filter((fact): fact is string => fact !== null);
+  const status = ({ Running: "running", Failed: "error", Pending: "pending", Done: undefined, Ended: undefined } as const)[call.status];
+  const elapsed = details?.elapsed_ms ?? null;
+  const exitCode = details?.exit_code ?? null;
+  const facts = [elapsed !== null && formatDuration(elapsed), call.status === "Ended" && "ended"].filter(Boolean);
   const line = (
     <TraceLine status={status}>
       <TraceIcon>
@@ -214,9 +161,9 @@ export function ToolCard({
       </TraceIcon>
       <TraceTitle>{title}</TraceTitle>
       {facts.length > 0 ? <TraceDescription>{facts.join(" · ")}</TraceDescription> : null}
-      {details?.exit_code !== null && details?.exit_code !== undefined ? (
-        <TraceDescription className={details.exit_code === 0 ? "text-success/80" : "text-destructive"}>
-          {`Exit ${details.exit_code}`}
+      {exitCode !== null ? (
+        <TraceDescription className={exitCode === 0 ? "text-success/80" : "text-destructive"}>
+          {`Exit ${exitCode}`}
         </TraceDescription>
       ) : null}
     </TraceLine>
@@ -224,7 +171,7 @@ export function ToolCard({
   const subagentTarget =
     call.child_thread_id
       ? { kind: "subagent" as const, threadId: call.child_thread_id }
-      : call.subagent !== null && threadId !== undefined && !readOnly
+      : call.subagent !== null && !readOnly
         ? { kind: "subagent" as const, threadId, toolCallId: call.id }
         : null;
   const chips =
@@ -238,19 +185,25 @@ export function ToolCard({
               event.stopPropagation();
               useShellLayout.getState().openSplit(subagentTarget);
             }}
-            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[12.5px] text-subtle-foreground transition-colors hover:text-foreground"
+            className={cn(CHIP, "inline-flex cursor-pointer items-center gap-1")}
           >
             <PanelRightOpen className="size-[12px]" aria-hidden />
             Inspect
           </button>
         ) : null}
         {locations.map(([path, lineAt], index) => (
-          <LocationChip
+          <button
             key={`${path}:${lineAt ?? ""}:${index}`}
-            path={path}
-            label={locationLabel(path, lineAt, index === 0 ? (details?.end_line ?? null) : null, cwd)}
-            onOpen={() => openFile(path)}
-          />
+            type="button"
+            title={`Open ${path}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              openFile(path);
+            }}
+            className={cn(CHIP, "max-w-[240px] overflow-hidden font-mono text-ellipsis whitespace-nowrap")}
+          >
+            {locationLabel(path, lineAt, index === 0 ? (details?.end_line ?? null) : null, cwd)}
+          </button>
         ))}
       </span>
     ) : null;
@@ -261,7 +214,7 @@ export function ToolCard({
       onOpenChange={() => {
         if (expandable) onToggle();
       }}
-      className={cn("relative py-1", className)}
+      className="relative py-1"
     >
       <div className="flex min-w-0 items-center gap-[8px]">
         {expandable ? (
@@ -280,15 +233,9 @@ export function ToolCard({
         <TraceCollapsibleContent>
           <div className="flex flex-col gap-2 py-1">
             {details?.command ? <CodeBlock lines={outputBlock(null, details.command, full).lines} /> : null}
-            {outputs.map(([label, text]) => {
-              const block = outputBlock(label, text, full);
-              return <CodeBlock key={label} label={block.label} lines={block.lines} hidden={block.hidden} />;
-            })}
-            {texts.map((text, index) => {
-              const block = outputBlock(null, text, full);
-              return <CodeBlock key={index} lines={block.lines} hidden={block.hidden} />;
-            })}
-            {call.content.map((part: ToolContent, index) =>
+            {labeledOutput(call).map(([label, text]) => <CodeBlock key={label} {...outputBlock(label, text, full)} />)}
+            {toolTextContent(call).map((text, index) => <CodeBlock key={index} {...outputBlock(null, text, full)} />)}
+            {call.content.map((part, index) =>
               "Diff" in part ? (
                 <Suspense key={index} fallback={null}>
                   <DiffView path={part.Diff.path} before={part.Diff.old} after={part.Diff.new} />
@@ -297,7 +244,7 @@ export function ToolCard({
                 <ToolImage
                   key={index}
                   part={part.Image}
-                  source={threadId === undefined ? null : { threadId, toolId: call.id, part: index }}
+                  source={{ threadId, toolId: call.id, part: index }}
                   onOpen={setLightbox}
                 />
               ) : null,
@@ -306,7 +253,16 @@ export function ToolCard({
         </TraceCollapsibleContent>
       ) : null}
 
-      {lightbox ? <Lightbox part={lightbox} onClose={() => setLightbox(null)} /> : null}
+      {lightbox ? (
+        <ImageViewer
+          open
+          onOpenChange={(open) => (open ? undefined : setLightbox(null))}
+          src={`data:${lightbox.mime};base64,${lightbox.data}`}
+          alt="Screenshot"
+          className="flex h-[calc(100vh-80px)] max-w-[calc(100vw-80px)] items-center justify-center p-[6px] sm:max-w-[calc(100vw-80px)]"
+          imageClassName="max-h-full max-w-full object-contain"
+        />
+      ) : null}
     </TraceCollapsible>
   );
 }

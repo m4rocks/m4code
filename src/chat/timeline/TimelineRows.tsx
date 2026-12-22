@@ -7,6 +7,7 @@ import {
   Gauge,
   Info,
   Minimize2,
+  type LucideIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -47,13 +48,9 @@ const FULL_DATE_TIME = new Intl.DateTimeFormat(undefined, {
   timeStyle: "short",
 });
 
-export function formatMessageTimestamp(timestamp: number): { label: string; full: string; iso: string } {
+function formatMessageTimestamp(timestamp: number): { label: string; full: string; iso: string } {
   const date = new Date(timestamp);
-  const now = new Date();
-  const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
+  const sameDay = date.toDateString() === new Date().toDateString();
   return {
     label: sameDay ? SAME_DAY_TIME.format(date) : OTHER_DAY_TIME.format(date),
     full: FULL_DATE_TIME.format(date),
@@ -61,14 +58,15 @@ export function formatMessageTimestamp(timestamp: number): { label: string; full
   };
 }
 
-function MessageTimestamp({ timestamp }: { timestamp?: number | null }) {
+/** When a message or a subagent's notice came; nothing for a time the host never sent. */
+export function MessageTimestamp({ timestamp, className }: { timestamp?: number | null; className?: string }) {
   if (typeof timestamp !== "number" || !Number.isFinite(timestamp) || timestamp <= 0) return null;
   const formatted = formatMessageTimestamp(timestamp);
   return (
     <time
       dateTime={formatted.iso}
       title={formatted.full}
-      className="select-none text-[12.5px] tabular-nums text-subtle-foreground/80"
+      className={cn("select-none text-[12.5px] tabular-nums text-subtle-foreground/80", className)}
     >
       {formatted.label}
     </time>
@@ -108,13 +106,13 @@ export function UserMessageRow({
   row,
   checkpoints,
   config,
-  readOnly = false,
+  readOnly,
 }: {
   threadId: string;
   row: Extract<TimelineRow, { kind: "user" }>;
   checkpoints: Checkpoint[];
   config: ConfigOption[];
-  readOnly?: boolean;
+  readOnly: boolean;
 }) {
   const shown = shownText(row.text, row.origin);
   const text = shown.trim();
@@ -151,15 +149,15 @@ export function UserMessageRow({
 }
 
 export function AgentMessageRow({
-  streaming = false,
+  streaming,
   threadId,
   row,
-  readOnly = false,
+  readOnly,
 }: {
   threadId: string;
   row: Extract<TimelineRow, { kind: "agent" }>;
-  streaming?: boolean;
-  readOnly?: boolean;
+  streaming: boolean;
+  readOnly: boolean;
 }) {
   const visibleText = stripSuggestionsFences(row.text);
   return (
@@ -168,11 +166,7 @@ export function AgentMessageRow({
       <ChatMarkdown text={visibleText} streaming={streaming} />
       {visibleText.trim().length === 0 || readOnly ? null : (
         <MessageFooter timestamp={row.timestamp} side="start">
-          <AgentMessageActions
-            threadId={threadId}
-            entryIndex={row.index}
-            text={visibleText}
-          />
+          <AgentMessageActions threadId={threadId} entryIndex={row.index} text={visibleText} />
         </MessageFooter>
       )}
       </MessageContent>
@@ -180,35 +174,19 @@ export function AgentMessageRow({
   );
 }
 
-function NoticeIcon({ kind, active }: { kind: NoticeKindKey; active: boolean }) {
-  if (active) return <Spinner className="size-3.5" />;
-  switch (kind) {
-    case "error":
-      return <CircleAlert className="size-3.5" />;
-    case "handoff":
-      return <ArrowLeftRight className="size-3.5" />;
-    case "compaction":
-      return <Minimize2 className="size-3.5" />;
-    case "fresh":
-      return <CornerDownRight className="size-3.5" />;
-    case "limit":
-      return <Gauge className="size-3.5" />;
-    case "stopped":
-      return <CircleStop className="size-3.5" />;
-    case "subagent":
-      return <Bot className="size-3.5" />;
-    case "info":
-      return <Info className="size-3.5" />;
-  }
-}
+const NOTICE_ICONS: Record<NoticeKindKey, LucideIcon> = {
+  error: CircleAlert,
+  handoff: ArrowLeftRight,
+  compaction: Minimize2,
+  fresh: CornerDownRight,
+  limit: Gauge,
+  stopped: CircleStop,
+  subagent: Bot,
+  info: Info,
+};
 
 export function NoticeRow({ row }: { row: Extract<TimelineRow, { kind: "notice" }> }) {
-  const appearance = classifyNotice(row);
-  return (
-    <NoticeCard
-      icon={<NoticeIcon kind={appearance.kind} active={appearance.active} />}
-      tone={appearance.tone}
-      description={row.text}
-    />
-  );
+  const { kind, active } = classifyNotice(row);
+  const Icon = active ? Spinner : NOTICE_ICONS[kind];
+  return <NoticeCard icon={<Icon className="size-3.5" />} kind={kind} text={row.text} />;
 }

@@ -10,11 +10,9 @@ import { sentImage } from "@/composer/sentImages";
 import { cn } from "@/lib/utils";
 import { getPlatform } from "@/platform";
 import { useImageFile } from "@/hooks/useImageFile";
-import { useSelection } from "@/runtime/selection";
-import { useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 
-import { copyText, openFile } from "../actions";
+import { openFile, selectedCwd, useCopy } from "../actions";
 import { GenerativeUiBlock, GenerativeUiStreaming } from "./GenerativeUi";
 import { isFollowUpOnlySpec, isGenerativeUiLanguage, parseGenerativeUiSpec, stripSendMessageButtons } from "./generativeUi.logic";
 import { stripSuggestionsFences } from "./suggestions.logic";
@@ -25,6 +23,8 @@ import { useNarrow } from "@/hooks/useMediaQuery";
 import { useThemeMode } from "@/hooks/useThemeMode";
 
 const REMARK_PLUGINS = [remarkGfm];
+const WEB_URL = /^https?:\/\//i;
+const DATA_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp|bmp|ico|avif|svg\+xml);/i;
 
 /**
  * Markdown for messages and thoughts: GFM, Shiki code blocks and a copy button on each block.
@@ -36,10 +36,9 @@ const REMARK_PLUGINS = [remarkGfm];
  */
 
 function textOf(node: ReactNode): string {
-  if (node === null || node === undefined || typeof node === "boolean") return "";
   if (typeof node === "string" || typeof node === "number") return String(node);
   if (Array.isArray(node)) return node.map(textOf).join("");
-  if (typeof node === "object" && "props" in node) {
+  if (typeof node === "object" && node !== null && "props" in node) {
     return textOf((node.props as { children?: ReactNode }).children);
   }
   return "";
@@ -50,7 +49,7 @@ function FencedCode({ language, code }: { language: string; code: string }) {
   const cached = getCachedHighlight(code, language, theme);
   const [highlighted, setHighlighted] = useState<{ code: string; look: string; html: string } | null>(null);
   const look = `${theme}\u0000${language}`;
-  const [copied, setCopied] = useState(false);
+  const [copied, copy] = useCopy(code);
   // A phone has no room to scroll a line sideways beside the page itself.
   const narrow = useNarrow();
   const [chosen, setWrap] = useState<boolean | null>(null);
@@ -89,18 +88,10 @@ function FencedCode({ language, code }: { language: string; code: string }) {
           type="button"
           aria-label={copied ? "Copied" : "Copy code"}
           title={copied ? "Copied" : "Copy code"}
-          onClick={() => {
-            copyText(code);
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1500);
-          }}
+          onClick={copy}
           className="flex size-7 shrink-0 items-center justify-center rounded-md text-subtle-foreground transition-colors hover:text-foreground focus-visible:text-foreground"
         >
-          {copied ? (
-            <Check className="size-[13.5px]" aria-hidden />
-          ) : (
-            <Copy className="size-[13.5px]" aria-hidden />
-          )}
+          {copied ? <Check className="size-[13.5px]" aria-hidden /> : <Copy className="size-[13.5px]" aria-hidden />}
         </button>
       </div>
       {html ? (
@@ -153,13 +144,14 @@ const Anchor: NonNullable<Components["a"]> = ({ node: _node, href, children, ...
   if (target.kind === "none") {
     return <span className="text-foreground"><Prose>{children}</Prose></span>;
   }
+  const Icon = target.kind === "file" ? FileCode : LinkIcon;
   return (
     <a
       {...props}
       href={href}
       className="text-foreground underline underline-offset-2 hover:text-muted-foreground"
     >
-      {target.kind === "file" ? <FileCode aria-hidden className="mr-1 inline size-[0.9em] align-[-0.1em]" /> : <LinkIcon aria-hidden className="mr-1 inline size-[0.9em] align-[-0.1em]" />}
+      <Icon aria-hidden className="mr-1 inline size-[0.9em] align-[-0.1em]" />
       <Prose>{children}</Prose>
     </a>
   );
@@ -190,6 +182,12 @@ function Prose({ children }: { children: ReactNode }) {
   });
 }
 
+/** Markdown's own element with the reader's words in it, and nothing else of what the agent wrote. */
+const prose = (Tag: "strong" | "em" | "h1" | "h2" | "h3", className?: string) =>
+  function ProseElement({ children }: { children?: ReactNode }) {
+    return <Tag className={className}><Prose>{children}</Prose></Tag>;
+  };
+
 const components: Components = {
   pre: ({ node: _node, children }) => <CodeFence>{children}</CodeFence>,
   code: ({ node: _node, children, ...props }) => (
@@ -204,8 +202,8 @@ const components: Components = {
     <p className="my-4 leading-[1.6] first:mt-0 last:mb-0" {...props}><Prose>{children}</Prose></p>
   ),
   a: Anchor,
-  strong: ({ children }) => <strong><Prose>{children}</Prose></strong>,
-  em: ({ children }) => <em><Prose>{children}</Prose></em>,
+  strong: prose("strong"),
+  em: prose("em"),
   ul: ({ node: _node, ...props }) => (
     <ul className="my-4 list-disc space-y-1 pl-[1.1em] marker:text-inherit" {...props} />
   ),
@@ -213,9 +211,9 @@ const components: Components = {
     <ol className="my-4 list-decimal space-y-1 pl-[1.4em] marker:text-inherit" {...props} />
   ),
   li: ({ node: _node, children, ...props }) => <li className="leading-[1.6]" {...props}><Prose>{children}</Prose></li>,
-  h1: ({ children }) => <h1 className="mt-4 mb-2 text-[1.3em] leading-[1.35] font-semibold"><Prose>{children}</Prose></h1>,
-  h2: ({ children }) => <h2 className="mt-4 mb-2 text-[1.15em] leading-[1.4] font-semibold"><Prose>{children}</Prose></h2>,
-  h3: ({ children }) => <h3 className="mt-3 mb-1.5 text-[1.05em] leading-[1.4] font-semibold"><Prose>{children}</Prose></h3>,
+  h1: prose("h1", "mt-4 mb-2 text-[1.3em] leading-[1.35] font-semibold"),
+  h2: prose("h2", "mt-4 mb-2 text-[1.15em] leading-[1.4] font-semibold"),
+  h3: prose("h3", "mt-3 mb-1.5 text-[1.05em] leading-[1.4] font-semibold"),
   blockquote: ({ node: _node, ...props }) => (
     <blockquote {...props} className="my-4 border-l-[3px] border-muted-foreground pl-4 text-muted-foreground" />
   ),
@@ -232,23 +230,12 @@ const components: Components = {
   img: ({ node: _node, src, alt }) => <MarkdownImage src={src} alt={alt ?? ""} />,
 };
 
-function localImagePathOf(src: string | undefined): string | null {
-  if (!src) return null;
-  const target = linkTarget(src, selectedCwd());
-  return target.kind === "file" ? target.path : null;
-}
-
-function isDirectImageUrl(src: string | undefined): boolean {
-  if (!src) return false;
-  return /^https?:\/\//i.test(src) || /^data:image\/(?:png|jpe?g|gif|webp|bmp|ico|avif|svg\+xml);/i.test(src);
-}
-
 /** Web images the reader asked for, so one scrolled out of view and back does not ask again. */
 const shownRemote = new Set<string>();
 
 /** The site a web image would come from; `null` for one that needs no request. */
 function remoteImageHost(src: string | undefined): string | null {
-  if (!src || !/^https?:\/\//i.test(src)) return null;
+  if (!src || !WEB_URL.test(src)) return null;
   try {
     return new URL(src).host;
   } catch {
@@ -259,9 +246,9 @@ function remoteImageHost(src: string | undefined): string | null {
 function MarkdownImage({ src, alt }: { src?: string; alt: string }) {
   const [open, setOpen] = useState(false);
   const [asked, setAsked] = useState<string | null>(null);
-  const localPath = localImagePathOf(src);
-  const loaded = useImageFile(localPath);
-  const resolvedSrc = localPath !== null ? loaded?.url : isDirectImageUrl(src) ? src : null;
+  const target = linkTarget(src ?? "", selectedCwd());
+  const loaded = useImageFile(target.kind === "file" ? target.path : null);
+  const resolvedSrc = target.kind === "file" ? loaded?.url : src && (WEB_URL.test(src) || DATA_IMAGE.test(src)) ? src : null;
   if (!resolvedSrc) {
     return alt ? <span className="text-[13px] text-muted-foreground">{alt}</span> : null;
   }
@@ -311,10 +298,6 @@ function MarkdownImage({ src, alt }: { src?: string; alt: string }) {
   );
 }
 
-/**
- * A message the user sent: the references the composer drew as badges come back as badges (`referenceLinks` carries
- * them as links), and a quote is the card a citation is in the composer.
- */
 /** The session a sent message belongs to, which its images are looked up in (`composer/sentImages.ts`). */
 const SentIn = createContext<string | null>(null);
 
@@ -332,6 +315,10 @@ function SentBadge({ reference }: { reference: InlineReference }) {
   );
 }
 
+/**
+ * A message the user sent: the references the composer drew as badges come back as badges (`referenceLinks` carries
+ * them as links), and a quote is the card a citation is in the composer.
+ */
 const sentComponents: Components = {
   ...components,
   pre: ({ node: _node, children }) => <CodeFence allowGenerativeUi={false}>{children}</CodeFence>,
@@ -339,8 +326,7 @@ const sentComponents: Components = {
     const reference = referenceFromHref(props.href ?? "");
     return reference === null ? <Anchor {...props} /> : <SentBadge reference={reference} />;
   },
-  blockquote: ({ node, children }) => {
-    void node;
+  blockquote: ({ children }) => {
     // The newlines markdown leaves between a quote's paragraphs would be lines of their own in the card, which keeps
     // the composer's plain-text quote's line breaks.
     const blocks = Children.toArray(children).filter((child) => typeof child !== "string" || child.trim() !== "");
@@ -350,7 +336,7 @@ const sentComponents: Components = {
 
 /** Allow inline `data:image/` URLs and local files (`file://`, `C:/…`) alongside standard web URLs, for images and file links. */
 function markdownUrlTransform(url: string): string {
-  if (/^data:image\/(?:png|jpe?g|gif|webp|bmp|ico|avif|svg\+xml);/i.test(url)) return url;
+  if (DATA_IMAGE.test(url)) return url;
   if (isLocalFileHref(url)) return url;
   return defaultUrlTransform(url);
 }
@@ -376,33 +362,23 @@ function handleLinkClick(event: MouseEvent<HTMLElement>): void {
     return;
   }
   const item = githubItem(target.href);
-  if (item) {
-    const cwd = selectedCwd();
-    if (cwd !== null) {
-      useShellLayout.getState().openSplit({ kind: "github", cwd, repo: item.repo, item: { pull: item.pull, number: item.number } });
-      return;
-    }
+  const cwd = selectedCwd();
+  if (item && cwd !== null) {
+    useShellLayout.getState().openSplit({ kind: "github", cwd, repo: item.repo, item: { pull: item.pull, number: item.number } });
+    return;
   }
   void getPlatform()
     .then((platform) => platform.openExternal(target.href))
     .catch(() => undefined);
 }
 
-/** The folder relative links resolve against: the conversation on screen. Read at click time, not through a hook. */
-function selectedCwd(): string | null {
-  const threadId = useSelection.getState().threadId;
-  return threadId === null ? null : (useAppStore.getState().threads[threadId]?.cwd ?? null);
-}
-
 export const ChatMarkdown = memo(function ChatMarkdown({
   text: source,
-  inline = false,
   streaming = false,
   sentIn = null,
   className,
 }: {
   text: string;
-  inline?: boolean;
   streaming?: boolean;
   /** For the user's own message, the session it was sent in: its references and quotes are drawn as the composer drew them. */
   sentIn?: string | null;
@@ -410,15 +386,6 @@ export const ChatMarkdown = memo(function ChatMarkdown({
 }) {
   const sent = sentIn !== null;
   const text = sent ? referenceLinks(source) : stripSuggestionsFences(source);
-  if (inline) {
-    return (
-      <span onClick={handleLinkClick} className={cn("min-w-0 select-text [&>p]:inline", className)}>
-        <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components} urlTransform={markdownUrlTransform}>
-          {text}
-        </ReactMarkdown>
-      </span>
-    );
-  }
   // One renderer per top-level block, each skipped while its text holds: a streaming reply re-parses only the block
   // still growing. react-markdown renders a fragment, so the blocks' elements stay direct children of this element and
   // its `first:` and `last:` spacing still applies.

@@ -1,16 +1,16 @@
 import { lastPathSegment } from "@/lib/path";
 import { Composer } from "@/composer/Composer";
-import { Check, CircleAlert, Eye, Gauge, PauseCircle } from "lucide-react";
-import { useEffect } from "react";
+import { Check, CircleAlert, Eye, Gauge, PauseCircle, type LucideIcon } from "lucide-react";
 
+import { useFollowThread } from "@/chat/actions";
 import { PendingRequestCard } from "@/chat/dock/PendingRequests";
 import { ChatMarkdown } from "@/chat/markdown/ChatMarkdown";
 import { ChatTimeline } from "@/chat/timeline/ChatTimeline";
 import { labeledOutput, titleInCwd, toolTextContent } from "@/chat/timeline/timeline.logic";
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { harnessColorClass } from "@/lib/harness";
+import { cn } from "@/lib/utils";
 import type { ToolCall } from "@/protocol/ToolCall";
-import { loadThread, releaseThread } from "@/runtime/details";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { SplitPaneFrame, SplitPaneHeader } from "@/shell/SplitPane";
@@ -24,60 +24,31 @@ import { nativeToolPhase, subagentCurrentStep, subagentPhaseOfStatus, type Subag
  * (`toolCallId !== null`).
  */
 
-function StatusPill({ phase }: { phase: SubagentPhase }) {
-  switch (phase) {
-    case "running":
-      return (
-        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-info/15 px-2 text-[12px] font-medium text-info">
-          <Spinner className="size-[11px]" />
-          Running
-        </span>
-      );
-    case "waiting":
-      return (
-        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-warning/15 px-2 text-[12px] font-medium text-warning">
-          Needs input
-        </span>
-      );
-    case "done":
-      return (
-        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-success/15 px-2 text-[12px] font-medium text-success">
-          <Check aria-hidden className="size-[11px]" />
-          Done
-        </span>
-      );
-    case "limited":
-      return (
-        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-warning/15 px-2 text-[12px] font-medium text-warning">
-          <Gauge aria-hidden className="size-[11px]" />
-          Usage limit
-        </span>
-      );
-    case "failed":
-      return (
-        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-destructive/15 px-2 text-[12px] font-medium text-destructive">
-          <CircleAlert aria-hidden className="size-[11px]" />
-          Failed
-        </span>
-      );
-    case "stopped":
-      return (
-        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-muted px-2 text-[12px] font-medium text-muted-foreground">
-          <PauseCircle aria-hidden className="size-[11px]" />
-          Stopped
-        </span>
-      );
-  }
-}
+const PILL = "inline-flex h-5 items-center gap-1 rounded-full px-2 text-[12px] font-medium";
 
-function ReadOnlyBadge() {
+const PHASES: Record<SubagentPhase, { icon?: LucideIcon; label: string; tone: string }> = {
+  running: { label: "Running", tone: "bg-info/15 text-info" },
+  waiting: { label: "Needs input", tone: "bg-warning/15 text-warning" },
+  done: { icon: Check, label: "Done", tone: "bg-success/15 text-success" },
+  limited: { icon: Gauge, label: "Usage limit", tone: "bg-warning/15 text-warning" },
+  failed: { icon: CircleAlert, label: "Failed", tone: "bg-destructive/15 text-destructive" },
+  stopped: { icon: PauseCircle, label: "Stopped", tone: "bg-muted text-muted-foreground" },
+};
+
+function Badges({ phase, readOnly }: { phase: SubagentPhase; readOnly: boolean }) {
+  const { icon: Icon, label, tone } = PHASES[phase];
   return (
-    <span
-      title="Subagent pane is read-only"
-      className="inline-flex h-5 items-center gap-1 rounded-full bg-card px-2 text-[12px] font-medium text-subtle-foreground"
-    >
-      <Eye aria-hidden className="size-[11px]" />
-      Read-only
+    <span className="flex items-center gap-1.5">
+      <span className={cn(PILL, tone)}>
+        {phase === "running" ? <Spinner className="size-[11px]" /> : Icon ? <Icon aria-hidden className="size-[11px]" /> : null}
+        {label}
+      </span>
+      {readOnly ? (
+        <span title="Subagent pane is read-only" className={cn(PILL, "bg-card text-subtle-foreground")}>
+          <Eye aria-hidden className="size-[11px]" />
+          Read-only
+        </span>
+      ) : null}
     </span>
   );
 }
@@ -138,26 +109,15 @@ export function SubagentPane({
 }) {
   const thread = useAppStore((state) => state.threads[threadId]);
   const detail = useAppStore((state) => state.details[threadId]);
-  const isNative = toolCallId !== null;
-
-  // The main chat releases its subscription when changing sessions. Take it over if this pane still
-  // needs the thread, including a native tool call shown from the previous parent.
+  // Held here too while this pane still needs it, including for a native tool call shown from the previous parent.
+  useFollowThread(threadId);
   const selected = useSelection((s) => s.threadId === threadId);
-  useEffect(() => {
-    if (selected) return;
-    void loadThread(threadId);
-    return () => {
-      if (useSelection.getState().threadId !== threadId) {
-        releaseThread(threadId);
-      }
-    };
-  }, [selected, threadId]);
+  const harness = thread?.harness ?? "claude";
 
-  if (isNative) {
+  if (toolCallId !== null) {
     const call = (detail?.entries ?? []).find(
       (entry): entry is { Tool: ToolCall } => "Tool" in entry && entry.Tool.id === toolCallId,
     )?.Tool;
-    const harness = thread?.harness ?? "claude";
     const parentWorking = thread !== undefined && subagentPhaseOfStatus(thread.status) === "running";
     const phase: SubagentPhase = call === undefined ? "stopped" : nativeToolPhase(call, parentWorking);
 
@@ -168,12 +128,7 @@ export function SubagentPane({
             icon={<HarnessLogo harness={harness} size={15} className={harnessColorClass(harness)} />}
             title={call ? titleInCwd(call, thread?.cwd ?? null) : "Subagent"}
             subtitle={call?.subagent ?? undefined}
-            badge={
-              <span className="flex items-center gap-1.5">
-                <StatusPill phase={phase} />
-                <ReadOnlyBadge />
-              </span>
-            }
+            badge={<Badges phase={phase} readOnly />}
             closeLabel="Close subagent pane"
           />
         }
@@ -191,7 +146,6 @@ export function SubagentPane({
 
   // A session of the user's own, opened beside another: it is talked to here as it is in the main pane.
   const own = thread !== undefined && thread.parentId === null;
-  const harness = thread?.harness ?? "claude";
   const phase = thread ? subagentPhaseOfStatus(thread.status, thread.statusReason) : "stopped";
   const step = thread ? subagentCurrentStep(thread, detail) : null;
   const hasEntries = (detail?.entries.length ?? 0) > 0;
@@ -205,12 +159,7 @@ export function SubagentPane({
           icon={<HarnessLogo harness={harness} size={15} className={harnessColorClass(harness)} />}
           title={thread?.title ?? "Subagent"}
           subtitle={own ? lastPathSegment(thread.cwd) : (thread?.model ?? undefined)}
-          badge={
-            <span className="flex items-center gap-1.5">
-              <StatusPill phase={phase} />
-              {pending.length === 0 && !own && <ReadOnlyBadge />}
-            </span>
-          }
+          badge={<Badges phase={phase} readOnly={pending.length === 0 && !own} />}
           closeLabel={own ? "Close this pane" : "Close subagent pane"}
         />
       }

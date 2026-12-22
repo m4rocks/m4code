@@ -4,7 +4,7 @@ import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import type { NoticeEvent } from "@/protocol/NoticeEvent";
 import type { ToolCall } from "@/protocol/ToolCall";
 
-import { classifyNotice, isSubagentReportNotice } from "./notice.logic";
+import { classifyNotice, parseSubagentNotice } from "./notice.logic";
 import { isHiddenPrompt, typedPart } from "./report.logic";
 
 /**
@@ -16,63 +16,25 @@ import { isHiddenPrompt, typedPart } from "./report.logic";
 export type ToolAction = "read" | "edit" | "execute" | "search" | "fetch" | "think" | "other";
 
 /** ACP's tool kinds, plus the near-synonyms some agents use for edits. */
+const TOOL_ACTIONS = new Map<string, ToolAction>([
+  ["read", "read"],
+  ["edit", "edit"],
+  ["write", "edit"],
+  ["delete", "edit"],
+  ["move", "edit"],
+  ["execute", "execute"],
+  ["search", "search"],
+  ["fetch", "fetch"],
+  ["think", "think"],
+]);
+
 export function toolAction(kind: string): ToolAction {
-  switch (kind.toLowerCase()) {
-    case "read":
-      return "read";
-    case "edit":
-    case "write":
-    case "delete":
-    case "move":
-      return "edit";
-    case "execute":
-      return "execute";
-    case "search":
-      return "search";
-    case "fetch":
-      return "fetch";
-    case "think":
-      return "think";
-    default:
-      return "other";
-  }
-}
-
-const ACTION_ORDER: ToolAction[] = ["edit", "execute", "read", "search", "fetch", "think", "other"];
-
-function plural(count: number, one: string, many: string): string {
-  return `${count} ${count === 1 ? one : many}`;
-}
-
-function actionLabel(action: ToolAction, count: number): string {
-  switch (action) {
-    case "read":
-      return `Read ${plural(count, "file", "files")}`;
-    case "edit":
-      return `Changed ${plural(count, "file", "files")}`;
-    case "execute":
-      return `Ran ${plural(count, "command", "commands")}`;
-    case "search":
-      return `Searched code ${plural(count, "time", "times")}`;
-    case "fetch":
-      return `Fetched ${plural(count, "page", "pages")}`;
-    case "think":
-      return count === 1 ? "Thought" : `Thought (×${count})`;
-    case "other":
-      return `Used ${plural(count, "tool", "tools")}`;
-  }
-}
-
-export interface WorkSummary {
-  summary: string;
-  failed: boolean;
+  return TOOL_ACTIONS.get(kind.toLowerCase()) ?? "other";
 }
 
 /** The host's synthetic tool call for a harness adapter starting, drawn like any other tool call. */
-export const HARNESS_START_ID_PREFIX = "m4code:start:";
-
 export function isHarnessStartCall(call: ToolCall): boolean {
-  return call.id.startsWith(HARNESS_START_ID_PREFIX);
+  return call.id.startsWith("m4code:start:");
 }
 
 const M4CODE_UNAMBIGUOUS_PREFIXES = [
@@ -174,26 +136,6 @@ function humanizeToolName(name: string): string {
     .join(" ");
 }
 
-/** `Changed 2 files and ran 1 command`: the two loudest actions, in the order a reader cares about them. */
-export function summarizeTools(calls: ToolCall[]): WorkSummary {
-  const counted = calls.filter((call) => !isHarnessStartCall(call));
-  if (counted.length === 0) return { summary: "", failed: false };
-  const counts = new Map<ToolAction, number>();
-  for (const call of counted) {
-    const action = toolAction(call.kind);
-    counts.set(action, (counts.get(action) ?? 0) + 1);
-  }
-  const clauses = [...counts]
-    .sort(([a], [b]) => ACTION_ORDER.indexOf(a) - ACTION_ORDER.indexOf(b))
-    .slice(0, 2)
-    .map(([action, count]) => actionLabel(action, count));
-  const summary =
-    clauses.length === 1
-      ? clauses[0]
-      : `${clauses[0]} and ${clauses[1].charAt(0).toLowerCase()}${clauses[1].slice(1)}`;
-  return { summary, failed: counted.some((call) => call.status === "Failed") };
-}
-
 /** A tool call has not settled yet. */
 export function toolCallIsLive(call: ToolCall): boolean {
   return call.status === "Pending" || call.status === "Running";
@@ -228,34 +170,7 @@ export type TimelineRow =
       timestamp?: number | null;
     }
   | { kind: "boundary"; key: string; index: number; text: string }
-  | {
-      kind: "work";
-      key: string;
-      index: number;
-      items: WorkItem[];
-      summary: string;
-      failed: boolean;
-      live: boolean;
-    };
-
-function workRow(start: number, items: WorkItem[]): TimelineRow {
-  const calls = items.flatMap((item) => (item.kind === "tool" ? [item.call] : []));
-  const summary =
-    calls.length === 0
-      ? items.length === 1
-        ? "Thought"
-        : `Thought (×${items.length})`
-      : summarizeTools(calls).summary;
-  return {
-    kind: "work",
-    key: `work-${start}`,
-    index: start,
-    items,
-    summary,
-    failed: calls.some((call) => call.status === "Failed"),
-    live: calls.some(toolCallIsLive),
-  };
-}
+  | { kind: "work"; key: string; index: number; items: WorkItem[] };
 
 export function buildTimeline(
   entries: Entry[],
@@ -264,38 +179,30 @@ export function buildTimeline(
 ): TimelineRow[] {
   const rows: TimelineRow[] = [];
 
-  let pending: WorkItem[] = [];
-  let start = 0;
   let seenUsers = 0;
-  const flush = () => {
-    if (pending.length > 0) rows.push(workRow(start, pending));
-    pending = [];
-  };
+  let work: WorkItem[] | null = null;
 
   entries.forEach((entry, index) => {
-    if ("Tool" in entry) {
-      if (pending.length === 0) start = index;
-      pending.push({ kind: "tool", index, call: entry.Tool });
-      return;
-    }
-    if ("Thought" in entry) {
-      if (pending.length === 0) start = index;
-      pending.push({ kind: "thought", index, text: entry.Thought });
+    if ("Tool" in entry || "Thought" in entry) {
+      if (work === null) {
+        work = [];
+        rows.push({ kind: "work", key: `work-${index}`, index, items: work });
+      }
+      work.push("Tool" in entry ? { kind: "tool", index, call: entry.Tool } : { kind: "thought", index, text: entry.Thought });
       return;
     }
 
-    flush();
+    work = null;
     if ("User" in entry) {
       const ordinal = seenUsers;
       seenUsers += 1;
       // Skip hidden system/subagent prompts and strip hand-off transcripts.
       if (!isHiddenPrompt(entry.User)) {
-        const typed = typedPart(entry.User);
         rows.push({
           kind: "user",
           key: `user-${index}`,
           index,
-          text: typed ?? entry.User,
+          text: typedPart(entry.User) ?? entry.User,
           ordinal,
           timestamp: timestamps[index] ?? null,
           origin: origins[index] ?? null,
@@ -311,23 +218,19 @@ export function buildTimeline(
       });
     } else if ("Notice" in entry) {
       // Usage-limit errors live in the status strip above the composer, not as a duplicate timeline card.
-      if (
-        entry.Notice.error &&
-        classifyNotice({ text: entry.Notice.text, error: true, event: entry.Notice.event ?? null }).kind === "limit"
-      ) {
-        return;
-      }
+      const { text, error } = entry.Notice;
+      const event = entry.Notice.event ?? null;
+      if (error && classifyNotice({ text, error, event }).kind === "limit") return;
       // Subagent report-back / limit notices are superseded by the live spawn notice itself.
-      if (!entry.Notice.error && isSubagentReportNotice(entry.Notice.text)) {
-        return;
-      }
+      const action = error ? undefined : parseSubagentNotice(text)?.action;
+      if (action === "reported" || action === "limited") return;
       rows.push({
         kind: "notice",
         key: `notice-${index}`,
         index,
-        text: entry.Notice.text,
-        error: entry.Notice.error,
-        event: entry.Notice.event ?? null,
+        text,
+        error,
+        event,
         threadId: entry.Notice.threadId ?? null,
         timestamp: timestamps[index] ?? null,
       });
@@ -336,11 +239,10 @@ export function buildTimeline(
     }
   });
 
-  flush();
   return rows;
 }
 
-/** `userPromptText` with the entry it is in. */
+/** The user's own message at or before `index`, with the entry it is in. */
 export function userPrompt(entries: Entry[], index: number): { text: string; index: number } | null {
   for (let at = Math.min(index, entries.length - 1); at >= 0; at -= 1) {
     const entry = entries[at];
@@ -363,19 +265,10 @@ export function checkpointForEntry(
   return checkpoints.find((checkpoint) => checkpoint.entryIndex === entryIndex) ?? null;
 }
 
-/** A thought's first line, cleaned of markdown, for the one-line preview a collapsed row shows. */
-export function thoughtPreview(text: string, max = 120): string {
-  const first = text
-    .split("\n")
-    .map((line) => line.trim())
-    .find((line) => line.length > 0);
-  if (!first) return "";
-  const cleaned = first
-    .replace(/^#{1,6}\s+/, "")
-    .replace(/^[-*+]\s+/, "")
-    .replace(/\*\*|__|`/g, "")
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1");
-  return cleaned.length > max ? `${cleaned.slice(0, max).trimEnd()}…` : cleaned;
+/** The folder a session runs in, as the start of the paths under it; null when there is none to cut off. */
+function folderPrefix(cwd: string | null): string | null {
+  const base = (cwd ?? "").replace(/\/+$/, "").replace(/\\/g, "/");
+  return base === "" ? null : `${base}/`;
 }
 
 /** A call's title, humanized for m4code MCP tools and with the session's own folder cut off the paths in it. */
@@ -384,49 +277,30 @@ export function titleInCwd(call: ToolCall, cwd: string | null): string {
   if (m4codeName !== null) {
     return TOOL_IDENTIFIER.test(m4codeName) ? humanizeToolName(m4codeName) : m4codeName;
   }
-  const title = call.title.length > 0 ? call.title : call.kind.length > 0 ? call.kind : "Tool";
-  if (cwd === null || cwd.length === 0) return title;
-  const base = cwd.replace(/\/+$/, "").replace(/\\/g, "/");
-  if (base.length === 0) return title;
-  return title
-    .replaceAll(`file://${base}/`, "")
-    .replaceAll(`${base}/`, "");
+  const title = call.title || call.kind || "Tool";
+  const base = folderPrefix(cwd);
+  return base === null ? title : title.replaceAll(`file://${base}`, "").replaceAll(base, "");
 }
 
-/** A path relative to the session's folder, for the chips beside a tool title. */
-export function relativeToCwd(path: string, cwd: string | null): string {
-  const cleaned = path.replace(/^file:\/\//, "").replace(/\\/g, "/");
-  if (cwd === null || cwd.length === 0) return cleaned;
-  const base = cwd.replace(/\/+$/, "").replace(/\\/g, "/");
-  if (base.length === 0) return cleaned;
-  if (cleaned === base) return cleaned;
-  return cleaned.startsWith(`${base}/`) ? cleaned.slice(base.length + 1) : cleaned;
-}
-
-/** `src/a.ts:L42-L48`, `src/a.ts:L42`, `src/a.ts` — the label of a location chip. */
+/** `src/a.ts:L42-L48`, `src/a.ts:L42`, `src/a.ts`: the label of a location chip, relative to the session's folder. */
 export function locationLabel(
   path: string,
   line: number | null,
   endLine: number | null,
   cwd: string | null,
 ): string {
-  const relative = relativeToCwd(path, cwd);
+  const full = path.replace(/^file:\/\//, "").replace(/\\/g, "/");
+  const base = folderPrefix(cwd);
+  const relative = base !== null && full.startsWith(base) ? full.slice(base.length) : full;
   if (line === null) return relative;
-  if (endLine !== null && endLine > line) return `${relative}:L${line}-L${endLine}`;
-  return `${relative}:L${line}`;
+  return `${relative}:L${line}${endLine !== null && endLine > line ? `-L${endLine}` : ""}`;
 }
 
 /** The text fields of a call's details, labelled as the old app labelled them. */
 export function labeledOutput(call: ToolCall): [string, string][] {
-  const details = call.details;
-  if (!details) return [];
-  const out: [string, string][] = [];
-  if (details.stdout) out.push(["stdout", details.stdout]);
-  if (details.stderr) out.push(["stderr", details.stderr]);
-  if (details.output) out.push(["Output", details.output]);
-  if (details.request) out.push(["Request", details.request]);
-  if (details.response) out.push(["Response", details.response]);
-  return out;
+  const { stdout, stderr, output, request, response } = call.details ?? {};
+  const fields = [["stdout", stdout], ["stderr", stderr], ["Output", output], ["Request", request], ["Response", response]] as const;
+  return fields.flatMap(([label, text]): [string, string][] => (text ? [[label, text]] : []));
 }
 
 /** Whether a call has anything to open: a diff alone is drawn where it belongs, not in the trace. */

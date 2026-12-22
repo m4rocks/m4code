@@ -5,7 +5,7 @@
  */
 import { isAbsolutePath, joinPath } from "@/editor/editor.logic";
 
-export type LinkTarget =
+type LinkTarget =
   | { kind: "external"; href: string }
   | { kind: "file"; path: string }
   /** Nothing to open: an anchor, another scheme, or a relative path with no folder to resolve it against. */
@@ -21,7 +21,7 @@ const ANY_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
  * The path a relative link names, or null when it names no file: an anchor, another scheme, or nothing at all.
  * A trailing `:42` or `:42:7` is a line reference for the reader, not part of the name.
  */
-export function filePathOf(href: string): string | null {
+function filePathOf(href: string): string | null {
   const trimmed = href.trim();
   if (trimmed === "" || trimmed.startsWith("#")) return null;
   if (/^file:\/\//i.test(trimmed)) return pathOfFileUrl(trimmed);
