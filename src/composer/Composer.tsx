@@ -13,6 +13,7 @@ import { config as intelligenceConfig } from "@/intelligence/config";
 import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
 import { rememberSentImages } from "@/composer/sentImages";
 import { useNarrow } from "@/hooks/useMediaQuery";
+import { useNow } from "@/hooks/useNow";
 import { useModifierHeld } from "@/hooks/useModifierHeld";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
@@ -639,14 +640,15 @@ export function Composer({
     ? { choice: nudgeChoice, key: shownNudge.key, text: shownNudge.text }
     : null;
 
+  const now = useNow();
   const left = settingChoice(settings, "usage_display", ["used", "left"] as const, "used") === "left";
   const otherAgents = summary?.status !== "limited" ? [] : modelCatalog(harnesses)
     .filter((model, at, all) => model.harness !== summary.harness && all.findIndex((other) => other.harness === model.harness) === at)
     .map((model) => {
-      const room = agentRoom(usage, model.harness, Date.now());
+      const room = agentRoom(usage, model.harness, now);
       return {
         name: model.harnessName,
-        room: room === null ? null : roomLabel(room, left, (time) => wakeTimeLabel(time, Date.now())),
+        room: room === null ? null : roomLabel(room, left, (time) => wakeTimeLabel(time, now)),
         onSwitch: () => picker.onPickModel(model),
       };
     });

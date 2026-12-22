@@ -320,7 +320,7 @@ function Changes({ cwd, hostId, threadStatus }: ReturnType<typeof useTargetFolde
       )}
       <div className="flex gap-1.5 px-1 pt-1 pb-0.5">
         {dirty && (
-          <Button type="button" size="xs" className="h-7 flex-1" onClick={review}>
+          <Button type="button" size="xs" variant={threadId !== null && own.length === 0 ? "secondary" : "default"} className="h-7 flex-1" onClick={review}>
             Review
           </Button>
         )}
