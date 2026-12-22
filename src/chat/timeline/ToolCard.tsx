@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Brackets, Clock, FileText, Globe, PanelRightOpen, Pencil, Search, Terminal, type LucideIcon } from "lucide-react";
-import { Suspense, useState } from "react";
+import { Suspense, createElement, useState } from "react";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { ImageViewer } from "@/components/ImageViewer";
@@ -60,8 +60,7 @@ export function ToolGlyph({ call, harness }: { call: ToolCall; harness?: Harness
     return <HarnessLogo harness={harness} size={14} className="size-3.5" />;
   }
   if (isM4codeToolCall(call)) return <M4codeLogo />;
-  const Icon = KIND_ICONS.get(call.kind) ?? Brackets;
-  return <Icon aria-hidden />;
+  return createElement(KIND_ICONS.get(call.kind) ?? Brackets, { "aria-hidden": true });
 }
 
 const CHIP = "h-6 shrink-0 rounded-md px-1.5 text-[12.5px] text-subtle-foreground transition-colors hover:text-foreground";
