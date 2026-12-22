@@ -244,11 +244,13 @@ export function registerTerminalHost(id: string, hostId?: string | null): void {
 
 export const api = {
   hello: (identity: ClientIdentity, hostId?: string | null) =>
-    call<Welcome>("host.hello", { ...identity }, hostId),
+    call<Welcome>("host.hello", { ...identity, appends: true }, hostId),
   setVisibility: (visible: boolean, hostId?: string | null) =>
     call<null>("host.visibility", { visible }, hostId),
 
   getThread: (id: string) => call<ThreadDetail>("threads.get", { id }, hostForThread(id)),
+  /** Starts a closed session's agent ahead of the message being written to it. */
+  warmThread: (id: string) => call<null>("threads.warm", { id }, hostForThread(id)),
   unsubscribeThread: (id: string) => call<null>("threads.unsubscribe", { id }, hostForThread(id)),
   createThread: (thread: CreateThread, hostId?: string | null) =>
     call<ThreadSummary>("threads.create", { ...thread }, hostId ?? activeSessionHostId()),

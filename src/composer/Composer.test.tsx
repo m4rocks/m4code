@@ -23,6 +23,7 @@ const createThread = vi.fn();
 const uploadAttachment = vi.fn();
 const setThreadHarness = vi.fn();
 const interruptThread = vi.fn();
+const warmThread = vi.fn();
 const callForSession = vi.fn((..._args: unknown[]) => Promise.resolve(null as unknown));
 let checkpointValue: number | null = null;
 
@@ -41,6 +42,7 @@ vi.mock("@/runtime/api", () => ({
     setThreadPermission: () => Promise.resolve(null),
     setThreadHarness: (...args: unknown[]) => setThreadHarness(...args),
     interruptThread: (...args: unknown[]) => interruptThread(...args),
+    warmThread: (...args: unknown[]) => warmThread(...args),
     branches: () => Promise.resolve({ current: "main", local: ["main"] }),
   },
   callForSession: (...args: unknown[]) => callForSession(...args),
@@ -157,6 +159,7 @@ beforeEach(() => {
   uploadAttachment.mockReset();
   setThreadHarness.mockReset().mockResolvedValue(null);
   interruptThread.mockReset().mockResolvedValue(null);
+  warmThread.mockReset().mockResolvedValue(null);
   checkpointValue = null;
   useComposerDraft.setState({ pending: {}, handoff: {} });
   useNewSessionTarget.setState({ hostId: null, projectId: null, picked: {} });
@@ -459,6 +462,30 @@ describe("Composer", () => {
     const option = await screen.findByRole("option", { name: /main\.ts/ });
     expect(option).toBeTruthy();
     expect(searchFiles).toHaveBeenCalledWith("/work/one", "src", 20);
+  });
+
+  describe("starting a closed session's agent while its message is written", () => {
+    const connect = (hostStatus: "open" | "reconnecting", status: ThreadSummary["status"]) => {
+      seed({ status });
+      useAppStore.getState().upsertEnvironment({ id: "h", status: hostStatus });
+      useAppStore.setState({ threads: { t1: summary({ status }) }, threadHosts: { t1: "h" } });
+      renderComposer();
+      return screen.getByLabelText("Message the agent");
+    };
+    afterEach(() => useAppStore.setState({ environments: {}, threadHosts: {}, primaryHostId: null }));
+
+    it("asks once, on the first thing typed", () => {
+      const box = connect("open", "closed");
+      expect(warmThread).not.toHaveBeenCalled();
+      type(box, "h");
+      type(box, "he");
+      expect(warmThread.mock.calls).toEqual([["t1"]]);
+    });
+
+    it.each([["open", "idle"], ["reconnecting", "closed"]] as const)("leaves it alone with the host %s and the session %s", (host, status) => {
+      type(connect(host, status), `to ${host} ${status}`);
+      expect(warmThread).not.toHaveBeenCalled();
+    });
   });
 
   it("keeps the matches it has, narrowed to what is typed, while the next search is out", async () => {

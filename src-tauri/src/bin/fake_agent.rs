@@ -547,6 +547,8 @@ impl Agent {
             self.turn_approve(&session_id, &cwd)
         } else if text.contains("question") {
             self.turn_question(&session_id, text.contains("long"))
+        } else if text.contains("essay") {
+            self.turn_essay(&session_id)
         } else if text.contains("slow") {
             self.turn_slow(&session_id)
         } else if text.contains("limit") {
@@ -816,6 +818,19 @@ impl Agent {
         };
         self.send_chunk(session_id, "agent", &reply);
         Turn::Done(reply)
+    }
+
+    /// A long reply, a few words at a time, as a model writes one.
+    fn turn_essay(&mut self, session_id: &str) -> Turn {
+        for part in 1..=400 {
+            if self.is_cancelled(session_id) {
+                return Turn::Cancelled;
+            }
+            self.send_chunk(session_id, "agent", &format!("Sentence {part} of a long reply — with some words. "));
+            std::thread::sleep(Duration::from_millis(25));
+            self.pump();
+        }
+        Turn::Done(String::new())
     }
 
     fn turn_slow(&mut self, session_id: &str) -> Turn {

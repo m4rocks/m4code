@@ -43,6 +43,10 @@ pub struct Published {
     pub native_only: bool,
 }
 
+/// How long an agent started ahead of a message waits for one: long enough to write it, short enough that a box typed in
+/// and left does not keep a program running.
+const WARM_FOR: std::time::Duration = std::time::Duration::from_secs(600);
+
 const UPDATE_BUSY: &str = "Finish active sessions, clear queued messages and close terminals before updating.";
 
 pub struct Host {
@@ -795,7 +799,32 @@ impl Host {
     /// The thread's session actor, started when there is none.
     pub fn session(self: &Arc<Self>, id: &str) -> session::Handle {
         let mut sessions = self.sessions.lock().unwrap();
-        sessions.entry(id.to_string()).or_insert_with(|| session::spawn(self.clone(), id.to_string())).clone()
+        sessions.entry(id.to_string()).or_insert_with(|| session::spawn(self.clone(), id.to_string(), false)).clone()
+    }
+
+    /// Start a closed session's agent because a message is being written to it, so the message does not wait for the
+    /// agent to load. One nothing is sent to is stopped again after `WARM_FOR`.
+    pub fn warm(self: &Arc<Self>, thread: &ThreadSummary) {
+        if thread.status != ThreadStatus::Closed || thread.archived_at.is_some() || thread.native || session::queue_stopped(self, &thread.id) {
+            return;
+        }
+        let handle = {
+            let mut sessions = self.sessions.lock().unwrap();
+            if sessions.contains_key(&thread.id) {
+                return;
+            }
+            let handle = session::spawn(self.clone(), thread.id.clone(), true);
+            sessions.insert(thread.id.clone(), handle.clone());
+            handle
+        };
+        let (host, id, since) = (Arc::downgrade(self), thread.id.clone(), thread.last_activity);
+        tokio::spawn(async move {
+            tokio::time::sleep(WARM_FOR).await;
+            let unused = host.upgrade().and_then(|host| host.db.thread(&id)).is_some_and(|thread| thread.last_activity == since);
+            if unused {
+                handle.stop_if_idle().await;
+            }
+        });
     }
 
     /// Hand `command` to the thread's session, started when there is none. An actor that lets go of the thread in

@@ -212,6 +212,17 @@ export function Composer({
     }, 250);
   };
 
+  // Its agent takes seconds to load, which is about as long as the message takes to write. One request per opening: the
+  // host lets go of an agent nothing is sent to, and the send starts it as before.
+  const startedAhead = useRef(false);
+  const startAhead = () => {
+    if (startedAhead.current || threadId === null || staged !== null) return;
+    if (summary?.status !== "closed" || targetEnv?.status !== "open") return;
+    startedAhead.current = true;
+    // A host from before this has no such method.
+    void api.warmThread(threadId).catch(() => undefined);
+  };
+
   const working = isBusy(summary?.status);
   const checkpoint = useCheckpoint(threadId);
   const stopping = useStopping(threadId);
@@ -753,6 +764,7 @@ export function Composer({
                 setAttachmentCount(attachments);
                 setIsSlash(!isEmpty && (editorRef.current?.markdown().trimStart().startsWith("/") ?? false));
                 scheduleDraftSave(isEmpty);
+                if (!isEmpty) startAhead();
               }}
               onTrigger={(trigger) =>
                 setMenu((cur) =>

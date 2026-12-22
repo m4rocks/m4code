@@ -12,7 +12,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `host.hello` | `{ clientKind: ClientKind, clientId: string, deviceName: string }` | `Welcome`. The paired device keeps `clientKind` and `clientId`, the id the client gives every host it pairs with |
+| `host.hello` | `{ clientKind: ClientKind, clientId: string, deviceName: string, appends?: boolean }` | `Welcome`. With `appends`, this socket gets the text added to a growing message as `append` events rather than the whole `entry` each time. The paired device keeps `clientKind` and `clientId`, the id the client gives every host it pairs with |
 | `host.visibility` | `{ visible: boolean }` | `null` |
 | `replicas.list` | `{ known: { [hostId]: { [threadId]: [version, checkpointVersion] } } }` | `{ heads, rows: Replica[], changes: ArchiveChange[] }`. Heads have the same shape as known. Zero means no checkpoint. A null summary records a deletion. |
 | `replicas.snapshot` | `{ id, version }` | `ConversationCheckpoint` for a settled local thread at this content revision. |
@@ -21,6 +21,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `replicas.upload` | `{ hash, data }` | `null`. Stage a verified block of at most 256 KiB. |
 | `replicas.apply` | `{ rows?: Replica[], changes?: ArchiveChange[] }` | `{ stale: string[], unlinked: string[] }`. Commit manifests and triage decisions atomically. Stale operation IDs and unlinked host IDs are skipped. A missing block aborts the transaction. |
 | `replicas.continue` | `{ hostId, id, version, projectId, confirmed? }` | `{ warning: string }` to confirm a checkout mismatch, or `{ thread: ThreadSummary }`. A retry for the same source checkpoint and project returns the same local continuation. |
+| `threads.warm` | `{ id }` | `null`. Starts a closed session's agent because a message is being written to it; it stops again if none is sent |
 | `threads.get` | `{ id }` | `ThreadDetail`; also subscribes this socket to the thread's `entry`/`truncate`/`state` events |
 | `threads.unsubscribe` | `{ id }` | `null` |
 | `threads.create` | `CreateThread`, plus optional `autoEffort: true` to let the first message set the effort, and later messages adjust it | `ThreadSummary`. `worktreeName` starts it in an existing worktree of the project, or makes a new one from `worktreeBase` |

@@ -6,6 +6,7 @@ import type { Event } from "@/protocol/Event";
 
 import { replicaFor } from "./sessionCache";
 import { api } from "./api";
+import { appendTo } from "./eventBatch";
 import { STALE_BUSY, useAppStore, type ThreadDetails } from "./store";
 
 /**
@@ -25,6 +26,7 @@ import { STALE_BUSY, useAppStore, type ThreadDetails } from "./store";
 export function detailThreadId(event: Event): string | null {
   switch (event.type) {
     case "entry":
+    case "append":
     case "truncate":
     case "state":
       return event.threadId;
@@ -209,17 +211,21 @@ async function fetchDetails(id: string, attempt: number): Promise<void> {
   if (missed && useAppStore.getState().openThreads.includes(id)) refetchAfterGap(id);
 }
 
+/** Whether an event builds on something this conversation does not have, so that applying it would file it wrong. */
+function skipsAhead(event: Event, held: ThreadDetails): boolean {
+  if (event.type === "entry") return event.index > held.entries.length;
+  return event.type === "append" && appendTo(held.entries[event.index], event) === null;
+}
+
 /** Applies the buffered events over the fresh snapshot, in arrival order. True when one of them skipped a gap. */
 function replay(id: string): boolean {
   let missed = false;
   for (const event of buffering.get(id) ?? []) {
-    if (event.type === "entry") {
-      const current = useAppStore.getState().details[id];
-      if (current === undefined) break;
-      if (event.index > current.entries.length) {
-        missed = true;
-        continue;
-      }
+    const current = useAppStore.getState().details[id];
+    if (current === undefined) break;
+    if (skipsAhead(event, current)) {
+      missed = true;
+      continue;
     }
     useAppStore.getState().applyEvent(event);
   }
@@ -256,13 +262,11 @@ export function routeEvent(event: Event, hostId?: string): void {
     held.push(event);
     return;
   }
-  if (event.type === "entry") {
-    const current = useAppStore.getState().details[id];
-    if (current !== undefined && event.index > current.entries.length) {
-      // This thread's index names an entry we never received: the conversation is a re-fetch, not a patch.
-      refetchAfterGap(id);
-      return;
-    }
+  const current = useAppStore.getState().details[id];
+  if (current !== undefined && skipsAhead(event, current)) {
+    // It builds on something we never received: the conversation is a re-fetch, not a patch.
+    refetchAfterGap(id);
+    return;
   }
   apply(event);
 }

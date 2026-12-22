@@ -278,6 +278,23 @@ describe("thread details", () => {
     expect(useAppStore.getState().details.t1?.entries).toEqual([user]);
   });
 
+  it("joins streamed text to the message, over the answer of a fetch too, and fetches again when some was lost", async () => {
+    const append = (at: number, text: string) => routeEvent({ type: "append", threadId: "t1", index: 1, at, text });
+    const get = deferred<ThreadDetail>();
+    mocks.getThread.mockReturnValueOnce(get.promise);
+    const loading = loadThread("t1");
+    append(2, " there");
+    get.resolve(detail([user, agent]));
+    await loading;
+    append(8, "!");
+    expect(useAppStore.getState().details.t1?.entries[1]).toEqual({ Agent: "hi there!" });
+    expect(mocks.getThread).toHaveBeenCalledTimes(1);
+    mocks.getThread.mockResolvedValueOnce(detail([user, { Agent: "hi there! And more" }]));
+    append(13, " more");
+    await vi.waitFor(() => expect(useAppStore.getState().details.t1?.entries[1]).toEqual({ Agent: "hi there! And more" }));
+    expect(mocks.getThread).toHaveBeenCalledTimes(2);
+  });
+
   describe("a session whose checkpoint is on this device, with its host connected", () => {
     const held = (contentVersion: number): Replica => ({
       hostId: "source",
