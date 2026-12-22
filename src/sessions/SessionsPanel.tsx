@@ -127,7 +127,8 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
           onClick={newSession}
           aria-current={home ? "page" : undefined}
           className={cn(
-            "flex h-8 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 text-[14px] outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
+            // No colour transition: picked, it takes the sheet's shape at once and has to take its colour with it.
+            "flex h-8 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 text-[14px] outline-none focus-visible:ring-1 focus-visible:ring-ring",
             home
               ? "w-[calc(100%+var(--spacing)*2)] rounded-r-none bg-background pr-[calc(var(--spacing)*4.5)]"
               : "text-muted-foreground hover:bg-row-hover hover:text-foreground",

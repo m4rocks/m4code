@@ -25,7 +25,7 @@ function RailItem({ thread }: { thread: SessionThread }) {
           aria-current={selected ? "true" : undefined}
           onClick={() => useSelection.getState().select(thread.id)}
           className={cn(
-            "flex w-full shrink-0 flex-col gap-1 rounded-lg px-1.5 py-1.5 text-left outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
+            "flex w-full shrink-0 flex-col gap-1 rounded-lg px-1.5 py-1.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring",
             selected ? "w-[calc(100%+var(--spacing)*1.5)] rounded-r-none bg-background" : "hover:bg-row-hover",
           )}
         >

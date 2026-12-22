@@ -224,14 +224,16 @@ export function PaneLayout({
           groupResizeBehavior="preserve-pixel-size"
           className="min-w-0"
         >
-          <div inert={!showLeft} className="h-full min-h-0 overflow-hidden">{left}</div>
+          {/* The rail takes the list's place at once, so the list fades rather than end in a row that meets no sheet. */}
+          <div inert={!showLeft} className={cn("h-full min-h-0 overflow-hidden", rail != null && "opacity-0 transition-opacity duration-100")}>{left}</div>
         </ResizablePanel>
         <ResizableHandle withHandle disabled={!showLeft} className={cn(edgeHandle, !showLeft && "hidden")} />
 
         <ResizablePanel id="center" minSize="30" className="min-w-0">
           {/* The session list runs the window's full height; the sheet beside it holds the top bar and everything under
-              it. The gutter around the sheet is the window's edge, so it drags the window too. */}
-          <div data-tauri-drag-region className={cn("flex h-full min-h-0", !narrow && "py-[var(--panel-gap)]", !narrow && !showRight && "pr-[var(--panel-gap)]", !narrow && !showLeft && rail == null && "pl-[var(--panel-gap)]")}>
+              it. The gutter around the sheet is the window's edge, so it drags the window too. On the left it comes once
+              the list has closed: sooner, the open session's row would part from the sheet while still in view. */}
+          <div data-tauri-drag-region className={cn("flex h-full min-h-0", !narrow && "py-[var(--panel-gap)]", !narrow && !showRight && "pr-[var(--panel-gap)]", !narrow && !showLeft && rail == null && "pl-[var(--panel-gap)] transition-[padding-left] delay-[180ms] duration-[80ms] motion-reduce:transition-none")}>
             {rail == null ? null : <div className="-my-[var(--panel-gap)] flex min-h-0">{rail}</div>}
             <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col bg-background", !narrow && "overflow-hidden rounded-[var(--sheet-radius)]")}>
             {top}

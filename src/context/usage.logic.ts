@@ -90,6 +90,7 @@ function groupName(label: string): string {
 export interface AgentRoom {
   used: number;
   resetsAt: number | null;
+  window: UsageWindow;
 }
 
 export function agentRoom(windows: readonly UsageWindow[], harness: Harness, now: number): AgentRoom | null {
@@ -98,13 +99,13 @@ export function agentRoom(windows: readonly UsageWindow[], harness: Harness, now
     const held = [pool.five, pool.seven].filter((window) => window !== undefined);
     if (held.length === 0) return [];
     const worst = held.reduce((a, b) => ((b.usedPct ?? 0) > (a.usedPct ?? 0) ? b : a));
-    return [{ used: Math.round(windowFraction(worst.usedPct) * 100), resetsAt: worst.resetsAt || null }];
+    return [{ used: Math.round(windowFraction(worst.usedPct) * 100), resetsAt: worst.resetsAt || null, window: worst }];
   });
   return tightest.length === 0 ? null : tightest.reduce((a, b) => (b.used < a.used ? b : a));
 }
 
 /** `62% left` or `38% used`, as the sidebar's meters are set to read; a spent window says when it is back. */
-export function roomLabel(room: AgentRoom, left: boolean, at: (time: number) => string): string {
+export function roomLabel(room: Pick<AgentRoom, "used" | "resetsAt">, left: boolean, at: (time: number) => string): string {
   if (room.used >= 100) return room.resetsAt === null ? "At limit" : `At limit until ${at(room.resetsAt)}`;
   return left ? `${100 - room.used}% left` : `${room.used}% used`;
 }

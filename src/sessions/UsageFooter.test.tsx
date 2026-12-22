@@ -128,9 +128,20 @@ describe("UsageFooter", () => {
   it("counts what is left when set to, with the pace mark turned around", () => {
     useAppStore.setState({ usage: [usageWindow()], settings: { usage_display: "left" } });
     render(<UsageFooter />);
+    const marks = () => document.querySelectorAll("[style*='left: 80%']");
+    // 20% of the window has gone by, so an even pace leaves 80%: on the line itself, and in its details.
+    expect(marks()).toHaveLength(1);
     fireEvent.click(line("Claude Code usage: 55% left"));
-    // 20% of the window has gone by, so an even pace leaves 80%.
-    expect(document.querySelectorAll("[style*='left: 80%']")).toHaveLength(1);
+    expect(marks()).toHaveLength(2);
+  });
+
+  it("marks the pace of the window the line shows", () => {
+    // The week is 80% used and half gone; the 5-hour window, 20% gone, is not what will stop it first.
+    useAppStore.setState({ usage: [usageWindow(), usageWindow({ id: "seven_day", label: "7-day", usedPct: 80, windowDurationMins: 10_080, resetsAt: NOW + 5_040 * MINUTE })] });
+    render(<UsageFooter />);
+    const claude = line("Claude Code usage: 80% used");
+    expect(claude.querySelectorAll("[style*='left: 50%']")).toHaveLength(1);
+    expect(claude.querySelectorAll("[style*='left: 20%']")).toHaveLength(0);
   });
 
   it("warns on the phone's button from 70%", () => {

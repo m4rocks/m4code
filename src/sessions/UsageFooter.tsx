@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
-import { meterAlarm, MeterBar } from "@/components/MeterBar";
+import { meterAlarm, MeterBar, meterTone, MeterTrack } from "@/components/MeterBar";
 import { RefreshButton } from "@/components/RefreshButton";
 import { formatDuration, formatResetIn } from "@/context/format.logic";
 import { agentRoom, usagePools, windowElapsedShare, windowFraction, windowPace, windowPaceMark } from "@/context/usage.logic";
@@ -302,12 +302,12 @@ function AgentLine({ harness, dashboard, usage, left, now }: { harness: Harness;
             </span>
           }
         >
-          <span className="relative h-1 w-full overflow-hidden rounded-full bg-input">
-            <span
-              className={cn("absolute inset-y-0 left-0 rounded-full", alarm === "high" ? "bg-destructive" : alarm === "near" ? "bg-warning" : "bg-muted-foreground")}
-              style={{ width: `${shown ?? 0}%` }}
-            />
-          </span>
+          {/* The tick is where even spending would be by now: a fill past it runs out before the reset. */}
+          <MeterTrack
+            share={shown ?? 0}
+            tone={meterTone(room === null ? null : room.used / 100, "bg-muted-foreground")}
+            mark={room === null ? null : windowPaceMark(room.window, now, left)}
+          />
         </UsageLine>
       </PopoverTrigger>
       <PopoverContent side="right" align="end" aria-label={`${harnessLabel(harness)} usage`} className="flex w-80 flex-col gap-3 p-3 text-xs" {...popover.content}>
