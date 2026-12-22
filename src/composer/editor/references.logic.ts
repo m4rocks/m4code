@@ -1,4 +1,4 @@
-import { quoteBlock } from "@/composer/composerDraft";
+import { clipQuote } from "@/composer/composerDraft";
 
 import { lineLabel } from "../composer.logic";
 
@@ -24,13 +24,16 @@ export function sessionReference(id: string, title: string, device: string | nul
 }
 
 /** `[image 2: shot.png]` for a numbered image, so "image 2" in the message names it; `[file: notes.pdf]` otherwise. */
-export function attachmentMarker(name: string, mime: string, index: number | null = null): string {
+function attachmentMarker(name: string, mime: string, index: number | null): string {
   if (!mime.startsWith("image/")) return `[file: ${name}]`;
   return index === null ? `[image: ${name}]` : `[image ${index}: ${name}]`;
 }
 
+/** A quoted copy of a message, every line marked so the agent reads it as a reference rather than a request. */
 export function citationBlock(text: string): string {
-  return quoteBlock(text);
+  const clipped = clipQuote(text);
+  if (clipped === "") return "";
+  return clipped.split("\n").map((line) => (line.trim() === "" ? ">" : `> ${line}`)).join("\n");
 }
 
 /** An inline item of a message, as the composer draws it while typing and the conversation draws it once sent. */
@@ -39,6 +42,20 @@ export type InlineReference =
   | { kind: "symbol"; path: string; line: number; name: string }
   | { kind: "session"; id: string; title: string; device: string | null }
   | { kind: "attachment"; name: string; mime: string; index: number | null };
+
+/** What a reference sends. */
+export function referenceText(reference: InlineReference): string {
+  switch (reference.kind) {
+    case "file":
+      return fileReference(reference.path, reference.line, reference.endLine);
+    case "symbol":
+      return symbolReference(reference.path, reference.line, reference.name);
+    case "session":
+      return sessionReference(reference.id, reference.title, reference.device);
+    case "attachment":
+      return attachmentMarker(reference.name, reference.mime, reference.index);
+  }
+}
 
 /**
  * The text each serializer above writes, found again in a sent message. A plain code span is matched only so that an

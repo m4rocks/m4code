@@ -10,15 +10,13 @@ export function ProjectChip({
   projects,
   value,
   hostId,
-  disabled,
   locked,
   onPick,
 }: {
   projects: Project[];
   value: string | null;
-  hostId?: string | null;
-  disabled?: boolean;
-  locked?: boolean;
+  hostId: string | null;
+  locked: boolean;
   onPick: (projectId: string) => void;
 }) {
   const chosen = projects.find((project) => project.id === value) ?? null;
@@ -41,7 +39,6 @@ export function ProjectChip({
     <ProjectMenu
       projects={projects}
       value={value}
-      disabled={disabled}
       addHostId={hostId}
       side="top"
       onPick={(projectId) => {

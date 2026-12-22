@@ -6,6 +6,8 @@ import { useEditor } from "@/editor/editorStore";
 import { useSelection } from "@/runtime/selection";
 
 import { ChatMarkdown } from "./ChatMarkdown";
+// Loaded here, so the conversation's own lazy load of it answers at once.
+import "./GenerativeUi";
 import { isFollowUpOnlySpec, parseGenerativeUiSpec } from "./generativeUi.logic";
 import { isGenerativeUiLanguage } from "./markdown.logic";
 import { extractSuggestions } from "./suggestions.logic";

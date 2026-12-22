@@ -11,19 +11,7 @@ import type { Project } from "@/protocol/Project";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { WorktreeBase } from "@/protocol/WorktreeBase";
-
-export interface PermissionChoice {
-  value: Permission;
-  label: string;
-  detail: string;
-}
-
-/** The same words the host uses, so the chip and the agent agree on what a mode means. */
-export const PERMISSION_CHOICES: PermissionChoice[] = [
-  { value: "read-only", label: "Read-only", detail: "Read and plan without editing" },
-  { value: "auto", label: "Auto", detail: "Let the adapter decide when to ask for approval" },
-  { value: "full-access", label: "Full Access", detail: "Approve commands and edits without asking" },
-];
+import { PERMISSIONS } from "@/settings/settings.logic";
 
 const EFFORT_LABELS: Record<Effort, string> = {
   low: "Low",
@@ -45,8 +33,7 @@ export function configOption(state: ThreadState | null, category: string): Confi
 /** The name of a choice value, for showing the current model or thinking level by its label. */
 export function choiceName(option: ConfigOption | null, value: string | null): string | null {
   if (!option || value === null) return null;
-  const found = option.choices.find(([id]) => id === value);
-  return found ? found[1] : value;
+  return option.choices.find(([id]) => id === value)?.[1] ?? value;
 }
 
 /** Harnesses that can actually run: enabled, initialized with models, and without a problem. */
@@ -55,7 +42,6 @@ export function availableHarnesses(harnesses: HarnessInfo[]): HarnessInfo[] {
 }
 
 export function harnessInfo(harnesses: HarnessInfo[], harness: Harness | null): HarnessInfo | null {
-  if (harness === null) return null;
   return harnesses.find((info) => info.harness === harness) ?? null;
 }
 
@@ -79,19 +65,13 @@ export interface NewSessionDraft {
 
 /** The project used most recently, else the newest one, so the picker opens on something plausible. */
 export function recentProjectId(projects: Project[], threads: ThreadSummary[]): string | null {
-  if (projects.length === 0) return null;
   const known = new Set(projects.map((project) => project.id));
   let latest: { projectId: string; at: number } | null = null;
   for (const thread of threads) {
     if (thread.projectId === null || !known.has(thread.projectId)) continue;
-    if (!latest || thread.lastActivity > latest.at) {
-      latest = { projectId: thread.projectId, at: thread.lastActivity };
-    }
+    if (!latest || thread.lastActivity > latest.at) latest = { projectId: thread.projectId, at: thread.lastActivity };
   }
-  if (latest) return latest.projectId;
-  return projects.reduce((newest, project) =>
-    project.addedAt > newest.addedAt ? project : newest,
-  ).id;
+  return latest?.projectId ?? [...projects].sort((a, b) => b.addedAt - a.addedAt)[0]?.id ?? null;
 }
 
 /**
@@ -106,8 +86,7 @@ export function initialNewSession(input: {
   /** The Settings default (`new_session.permission_mode`). */
   permission: unknown;
 }): NewSessionDraft {
-  const available = availableHarnesses(input.harnesses);
-  const harness = available[0] ?? null;
+  const harness = availableHarnesses(input.harnesses)[0] ?? null;
   const preferred = input.preferredProjectId ?? null;
   const projectId =
     preferred !== null && input.projects.some((project) => project.id === preferred)
@@ -137,11 +116,8 @@ export function modelEfforts(harness: HarnessInfo | null | undefined, model: str
  */
 export function defaultEffort(harness: HarnessInfo | null | undefined, preferred: unknown, model: string | null = null): Effort | null {
   const offered = modelEfforts(harness, model);
-  if (offered.length === 0) return null;
-  const chosen = offered.find((effort) => effort === preferred);
-  if (chosen !== undefined) return chosen;
-  if (offered.includes("medium")) return "medium";
-  return offered[Math.floor(offered.length / 2)] ?? null;
+  const wanted = (level: unknown) => offered.find((effort) => effort === level);
+  return wanted(preferred) ?? wanted("medium") ?? offered[Math.floor(offered.length / 2)] ?? null;
 }
 
 /**
@@ -150,9 +126,7 @@ export function defaultEffort(harness: HarnessInfo | null | undefined, preferred
  * Settings one out here would override it.
  */
 export function defaultPermission(harness: HarnessInfo | null | undefined, preferred: unknown): Permission {
-  const offered = harness?.permissions ?? PERMISSION_CHOICES.map((choice) => choice.value);
-  const chosen = offered.find((permission) => permission === preferred);
-  if (chosen !== undefined) return chosen;
-  if (offered.includes("auto")) return "auto";
-  return offered[0] ?? "auto";
+  const offered = harness?.permissions ?? PERMISSIONS;
+  const wanted = (mode: unknown) => offered.find((permission) => permission === mode);
+  return wanted(preferred) ?? wanted("auto") ?? offered[0] ?? "auto";
 }

@@ -9,6 +9,7 @@ import { NARROW_QUERY } from "@/hooks/useMediaQuery";
 import type { Attachment } from "@/protocol/Attachment";
 
 import { detectTrigger, type MenuInsert, type TriggerKind } from "../composer.logic";
+import { attachmentsIn } from "../sentImages";
 import { REFERENCE_NODES } from "./nodes";
 
 /**
@@ -49,13 +50,7 @@ export interface MessageEditorHandle {
  * "image 2" in what the user typed still means the same picture after image 1 is removed.
  */
 export function nextImageNumber(doc: JSONContent | undefined): number {
-  let highest = 0;
-  const walk = (node: JSONContent) => {
-    if (node.type === "attachmentRef" && typeof node.attrs?.index === "number") highest = Math.max(highest, node.attrs.index);
-    node.content?.forEach(walk);
-  };
-  if (doc !== undefined) walk(doc);
-  return highest + 1;
+  return Math.max(0, ...attachmentsIn(doc).map(({ index }) => (typeof index === "number" ? index : 0))) + 1;
 }
 
 /** Uploaded files as the editor's attachment badges, each followed by a space; images numbered from `firstImage`. */
@@ -96,32 +91,30 @@ export function draftContent(saved: string): JSONContent | undefined {
       // Not a document after all: plain text that starts with a brace.
     }
   }
-  return {
-    type: "doc",
-    content: saved.split("\n").map((line) => ({
-      type: "paragraph",
-      content: line === "" ? [] : [{ type: "text", text: line }],
-    })),
-  };
+  return { type: "doc", content: paragraphs(saved) };
 }
 
-/** The text of the caret's block up to the caret, each inline atom standing in as one character so offsets match. */
-function textBeforeCaret(editor: Editor): { text: string; start: number } | null {
-  const { selection } = editor.state;
-  if (!selection.empty) return null;
-  const $from = selection.$from;
-  if (!$from.parent.isTextblock) return null;
-  return { text: $from.parent.textBetween(0, $from.parentOffset, undefined, "￼"), start: $from.start() };
+function paragraphs(text: string): JSONContent[] {
+  return text.split("\n").map((line) => ({ type: "paragraph", content: line === "" ? [] : [{ type: "text", text: line }] }));
 }
 
 function triggerAt(editor: Editor): EditorTrigger | null {
-  const before = textBeforeCaret(editor);
-  if (before === null) return null;
-  const trigger = detectTrigger(before.text, before.text.length);
+  const { $from, empty } = editor.state.selection;
+  if (!empty || !$from.parent.isTextblock) return null;
+  // The caret's block up to the caret, each inline atom standing in as one character so offsets match.
+  const trigger = detectTrigger($from.parent.textBetween(0, $from.parentOffset, undefined, "￼"));
   if (trigger === null) return null;
   // `/` commands only open at the very start of the message, as the agent reads them there.
-  if (trigger.kind === "slash" && editor.state.selection.$from.index(0) !== 0) return null;
-  return { kind: trigger.kind, query: trigger.query, from: before.start + trigger.start, to: before.start + trigger.end };
+  if (trigger.kind === "slash" && $from.index(0) !== 0) return null;
+  return { kind: trigger.kind, query: trigger.query, from: $from.start() + trigger.start, to: $from.pos };
+}
+
+function attachmentIds(editor: Editor): string[] {
+  const ids: string[] = [];
+  editor.state.doc.descendants((node) => {
+    if (node.type.name === "attachmentRef") ids.push(String(node.attrs.id));
+  });
+  return ids;
 }
 
 function insertContent(insert: MenuInsert): JSONContent[] {
@@ -155,17 +148,16 @@ function sendTextAsTyped(editor: Editor): void {
 /** A message's markdown as blocks, so a rewound message comes back formatted; plain paragraphs without a parser. */
 function markdownBlocks(editor: Editor, text: string): JSONContent[] {
   const parsed = editor.markdown?.parse(text).content;
-  if (parsed && parsed.length > 0) return parsed;
-  return text.split("\n").map((line) => ({ type: "paragraph", content: line === "" ? [] : [{ type: "text", text: line }] }));
+  return parsed && parsed.length > 0 ? parsed : paragraphs(text);
 }
 
 export function MessageEditor({
   ref,
   label,
   placeholder,
-  enterKeyHint = "send",
+  enterKeyHint,
   initial,
-  autoFocus = true,
+  autoFocus,
   onChange,
   onTrigger,
   onKeyDown,
@@ -176,10 +168,10 @@ export function MessageEditor({
   ref: Ref<MessageEditorHandle>;
   label: string;
   placeholder: string;
-  enterKeyHint?: "send" | "enter";
+  enterKeyHint: "send" | "enter";
   initial: JSONContent | undefined;
   /** Take the caret when the box appears; a phone never does, or its keyboard would cover the page. */
-  autoFocus?: boolean;
+  autoFocus: boolean;
   /** After every edit: whether the editor is empty, and whether any attachment nodes exist. */
   onChange: (empty: boolean, attachmentCount: number) => void;
   onTrigger: (trigger: EditorTrigger | null) => void;
@@ -187,7 +179,7 @@ export function MessageEditor({
   onKeyDown: (event: KeyboardEvent, editor: Editor) => boolean;
   onFiles: (files: File[]) => void;
   onFocus: () => void;
-  onBlur?: () => void;
+  onBlur: () => void;
 }) {
   // The editor is made once; the props it calls back into change every render, so it reads them through a ref.
   const latest = useRef({ onChange, onTrigger, onKeyDown, onFiles, onFocus, onBlur });
@@ -204,7 +196,7 @@ export function MessageEditor({
       ...REFERENCE_NODES,
     ],
     content: initial,
-    autofocus: typeof window !== "undefined" && (!autoFocus || window.matchMedia(NARROW_QUERY).matches) ? false : "end",
+    autofocus: !autoFocus || window.matchMedia(NARROW_QUERY).matches ? false : "end",
     editorProps: {
       attributes: {
         "aria-label": label,
@@ -222,18 +214,12 @@ export function MessageEditor({
       },
     },
     onUpdate: ({ editor: current }) => {
-      let attachments = 0;
-      if (!current.isEmpty) {
-        current.state.doc.descendants((node) => {
-          if (node.type.name === "attachmentRef") attachments += 1;
-        });
-      }
-      latest.current.onChange(current.isEmpty, attachments);
+      latest.current.onChange(current.isEmpty, attachmentIds(current).length);
       latest.current.onTrigger(triggerAt(current));
     },
     onSelectionUpdate: ({ editor: current }) => latest.current.onTrigger(triggerAt(current)),
     onFocus: () => latest.current.onFocus(),
-    onBlur: () => latest.current.onBlur?.(),
+    onBlur: () => latest.current.onBlur(),
     onCreate: ({ editor: created }) => sendTextAsTyped(created),
   });
   const editorRef = useRef<Editor | null>(null);
@@ -252,18 +238,10 @@ export function MessageEditor({
     ref,
     () => ({
       focus: () => editor.commands.focus(),
-      clear: () => {
-        editor.commands.clearContent(true);
-      },
+      clear: () => void editor.commands.clearContent(true),
       isEmpty: () => editor.isEmpty,
       markdown: () => editor.getMarkdown().trim(),
-      attachmentIds: () => {
-        const ids: string[] = [];
-        editor.state.doc.descendants((node) => {
-          if (node.type.name === "attachmentRef") ids.push(String(node.attrs.id));
-        });
-        return ids;
-      },
+      attachmentIds: () => attachmentIds(editor),
       json: () => editor.getJSON(),
       pick: (trigger, insert) => {
         editor.chain().focus().insertContentAt({ from: trigger.from, to: trigger.to }, insertContent(insert)).run();
@@ -284,11 +262,11 @@ export function MessageEditor({
         // A file or line already referenced in the draft is not added again, so adding a traced path twice is harmless.
         const seen = new Set<string>();
         editor.state.doc.descendants((node) => {
-          if (node.type.name === "fileRef" && !node.attrs.endLine) seen.add(node.attrs.path + ":" + (node.attrs.line ?? ""));
+          if (node.type.name === "fileRef" && !node.attrs.endLine) seen.add(`${node.attrs.path}:${node.attrs.line ?? ""}`);
         });
         const items = received.filter((item) => {
           if (item.kind !== "file") return true;
-          const key = item.path + ":" + (item.line ?? "");
+          const key = `${item.path}:${item.line ?? ""}`;
           if (seen.has(key)) return false;
           seen.add(key);
           return true;

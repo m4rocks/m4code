@@ -6,7 +6,7 @@ import type { JSONContent } from "@tiptap/react";
  * session, in local storage. A picture this page still holds (the blob the upload came from) is kept in memory too.
  */
 
-export interface SentImage {
+interface SentImage {
   id: string;
   /** A blob URL while this page holds the file; empty after a reload. */
   preview: string;
@@ -27,18 +27,20 @@ function stored(): Record<string, Record<string, string>> {
   }
 }
 
+/** The attributes of every attachment badge in a message, in the order they sit in it. */
+export function attachmentsIn(doc: JSONContent | undefined): Record<string, unknown>[] {
+  if (doc?.type === "attachmentRef") return doc.attrs ? [doc.attrs] : [];
+  return doc?.content?.flatMap(attachmentsIn) ?? [];
+}
+
 /** Notes the numbered images in a message the composer is sending to `threadId`. */
 export function rememberSentImages(threadId: string, doc: JSONContent): void {
   const found: Record<string, string> = {};
-  const walk = (node: JSONContent) => {
-    const attrs = node.attrs;
-    if (node.type === "attachmentRef" && typeof attrs?.index === "number" && typeof attrs.id === "string") {
-      found[key(attrs.index, String(attrs.name ?? ""))] = attrs.id;
-      if (typeof attrs.preview === "string" && attrs.preview !== "") previews.set(attrs.id, attrs.preview);
-    }
-    node.content?.forEach(walk);
-  };
-  walk(doc);
+  for (const { index, id, name, preview } of attachmentsIn(doc)) {
+    if (typeof index !== "number" || typeof id !== "string") continue;
+    found[key(index, typeof name === "string" ? name : "")] = id;
+    if (typeof preview === "string" && preview !== "") previews.set(id, preview);
+  }
   if (Object.keys(found).length === 0) return;
   const all = stored();
   all[threadId] = { ...all[threadId], ...found };
