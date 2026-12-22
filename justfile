@@ -79,12 +79,15 @@ check: rust web-check protocol-drift demo
 claude-sdk:
     vp run build:claude-sdk
 
-# Vendor typescript-language-server's self-contained CLI, which the host embeds and runs with Node for the editor.
+# Vendor typescript-language-server's self-contained CLI, minified, which the host embeds and runs with Node for the
+# editor.
 lsp-server version="6.1.0":
     #!/usr/bin/env bash
     set -euo pipefail
     work="$(mktemp -d)"
     (cd "$work" && npm pack "typescript-language-server@{{version}}" --silent >/dev/null && tar -xzf typescript-language-server-*.tgz)
-    cp "$work/package/lib/cli.mjs" src-tauri/src/host/lsp/typescript-language-server.mjs
+    node_modules/.bin/esbuild "$work/package/lib/cli.mjs" --minify --keep-names --format=esm --platform=node \
+        --target=node20 --legal-comments=none --allow-overwrite \
+        --outfile=src-tauri/src/host/lsp/typescript-language-server.mjs
     cp "$work/package/LICENSE" src-tauri/src/host/lsp/typescript-language-server.LICENSE
     rm -rf "$work"

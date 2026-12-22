@@ -10,6 +10,7 @@ import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 
 import { copyText, openFile } from "../actions";
+import { isFollowUpOnlySpec, parseGenerativeUiSpec, stripSendMessageButtons } from "./generativeUi.logic";
 import { linkTarget } from "./link.logic";
 
 /**
@@ -183,19 +184,7 @@ class GenerativeUiBoundary extends Component<{ fallback: ReactNode; children: Re
   }
 }
 
-export function GenerativeUiStreaming() {
-  return (
-    <div
-      role="status"
-      aria-label="Rendering UI"
-      className="my-4 flex items-center gap-2 rounded-lg bg-card px-3.5 py-2.5 text-[13px] text-muted-foreground"
-    >
-      <span className="shimmer">Drawing UI…</span>
-    </div>
-  );
-}
-
-export const GenerativeUiBlock = memo(function GenerativeUiBlock({
+const GenerativeUiBlock = memo(function GenerativeUiBlock({
   spec,
   streaming,
   fallback,
@@ -219,3 +208,12 @@ export const GenerativeUiBlock = memo(function GenerativeUiBlock({
     </GenerativeUiBoundary>
   );
 });
+
+/** A generative UI fence: the UI it describes, `drawing` until there is enough of it, or `fallback` when it is no UI. */
+export function GenerativeUi({ code, drawing, fallback }: { code: string; drawing: ReactNode; fallback: ReactNode }) {
+  const parsed = parseGenerativeUiSpec(code);
+  if (parsed.kind === "streaming") return drawing;
+  if (parsed.kind === "invalid") return fallback;
+  if (isFollowUpOnlySpec(parsed.spec)) return null;
+  return <GenerativeUiBlock spec={stripSendMessageButtons(parsed.spec)} streaming={parsed.streaming} fallback={fallback} />;
+}

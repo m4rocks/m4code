@@ -116,3 +116,10 @@ export function renderedPreview(text: string, max = 120): string {
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1");
   return cleaned.length > max ? `${cleaned.slice(0, max).trimEnd()}…` : cleaned;
 }
+
+const GENERATIVE_UI_LANGUAGES = new Set(["json-render", "spec", "jsonrender"]);
+
+/** Fence languages that `ChatMarkdown` renders with `json-render` instead of a syntax-highlighted code block. */
+export function isGenerativeUiLanguage(language: string): boolean {
+  return GENERATIVE_UI_LANGUAGES.has(language.trim().toLowerCase());
+}

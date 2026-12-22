@@ -1,5 +1,5 @@
 import { Check, Copy, FileCode, Link as LinkIcon, WrapText } from "lucide-react";
-import { Children, createContext, memo, useCallback, useContext, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { Children, createContext, memo, Suspense, useCallback, useContext, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -8,6 +8,7 @@ import { QuoteCard, ReferenceBadge } from "@/components/InlineBadge";
 import { referenceFromHref, referenceLinks, type InlineReference } from "@/composer/editor/references.logic";
 import { sentImage } from "@/composer/sentImages";
 import { cn } from "@/lib/utils";
+import { lazyWarm } from "@/lib/warm";
 import { getPlatform } from "@/platform";
 import { useImageFile } from "@/hooks/useImageFile";
 import { useSelection } from "@/runtime/selection";
@@ -15,16 +16,27 @@ import { useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 
 import { copyText, openFile } from "../actions";
-import { GenerativeUiBlock, GenerativeUiStreaming } from "./GenerativeUi";
-import { isFollowUpOnlySpec, isGenerativeUiLanguage, parseGenerativeUiSpec, stripSendMessageButtons } from "./generativeUi.logic";
 import { stripSuggestionsFences } from "./suggestions.logic";
 import { getCachedHighlight, highlightCode } from "./highlight";
 import { githubItem, isLocalFileHref, linkTarget } from "./link.logic";
-import { markdownBlocks } from "./markdown.logic";
+import { isGenerativeUiLanguage, markdownBlocks } from "./markdown.logic";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { useThemeMode } from "@/hooks/useThemeMode";
 
 const REMARK_PLUGINS = [remarkGfm];
+
+// Few messages draw UI and its libraries are large, so they load once the app is idle, not with every conversation.
+const GenerativeUi = lazyWarm(() => import("./GenerativeUi").then((m) => m.GenerativeUi));
+
+const DRAWING = (
+  <div
+    role="status"
+    aria-label="Rendering UI"
+    className="my-4 flex items-center gap-2 rounded-lg bg-card px-3.5 py-2.5 text-[13px] text-muted-foreground"
+  >
+    <span className="shimmer">Drawing UI…</span>
+  </div>
+);
 
 /**
  * Markdown for messages and thoughts: GFM, Shiki code blocks and a copy button on each block.
@@ -124,18 +136,11 @@ function CodeFence({ children, allowGenerativeUi = true }: { children?: ReactNod
     const language = /language-([\w+#.-]+)/.exec(props.className ?? "")?.[1] ?? "text";
     const code = textOf(props.children).replace(/\n$/, "");
     if (allowGenerativeUi && isGenerativeUiLanguage(language)) {
-      const parsed = parseGenerativeUiSpec(code);
-      if (parsed.kind === "streaming") return <GenerativeUiStreaming />;
-      if (parsed.kind === "spec") {
-        if (isFollowUpOnlySpec(parsed.spec)) return null;
-        return (
-          <GenerativeUiBlock
-            spec={stripSendMessageButtons(parsed.spec)}
-            streaming={parsed.streaming}
-            fallback={<FencedCode language={language} code={code} />}
-          />
-        );
-      }
+      return (
+        <Suspense fallback={DRAWING}>
+          <GenerativeUi code={code} drawing={DRAWING} fallback={<FencedCode language={language} code={code} />} />
+        </Suspense>
+      );
     }
     return <FencedCode language={language} code={code} />;
   }

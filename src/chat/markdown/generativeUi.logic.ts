@@ -1,12 +1,5 @@
 import { autoFixSpec, compileSpecStream, isNonEmptySpec, nestedToFlat, type Spec } from "@json-render/core";
 
-const GENERATIVE_UI_LANGUAGES = new Set(["json-render", "spec", "jsonrender"]);
-
-/** Fence languages that `ChatMarkdown` renders with `json-render` instead of a syntax-highlighted code block. */
-export function isGenerativeUiLanguage(language: string): boolean {
-  return GENERATIVE_UI_LANGUAGES.has(language.trim().toLowerCase());
-}
-
 export type ParsedGenerativeUi =
   | { kind: "spec"; spec: Spec; streaming: boolean }
   | { kind: "streaming" }
