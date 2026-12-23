@@ -46,6 +46,11 @@ export class Mailbox<Command, News> {
     return this.#commands.shift()?.item;
   }
 
+  /** Until a command that `test` holds for is waiting. It stays where it is. */
+  waitFor(test: (command: Command) => boolean): Effect.Effect<void> {
+    return this.#until(() => this.#commands.some(({ item }) => test(item)));
+  }
+
   /** The oldest of both lanes. */
   take(): { readonly command: Command } | { readonly news: News } | undefined {
     const [command, news] = [this.#commands[0], this.#news[0]];

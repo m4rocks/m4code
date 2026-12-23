@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import type { Entry } from "@/protocol/Entry";
 
 import type { Adapter } from "../harness/adapter.ts";
-import { makeBench, testAdapter } from "./bench.ts";
+import { HANGS, makeBench, testAdapter } from "./bench.ts";
 import type { SessionHost } from "./ports.ts";
 
 type Made = ReturnType<typeof makeBench>;
@@ -139,6 +139,95 @@ describe("the user", () => {
     b.send(thread.id, "go on");
     await b.settle();
     expect(b.agent.promptText(1)).toBe("later");
+  });
+
+  it("stops an agent that is still starting, and never sends it the message", async () => {
+    const b = bench();
+    b.onConnect = (agent) => {
+      agent.replies["session/new"] = HANGS;
+    };
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    expect(b.status(thread.id)).toBe("starting");
+    b.session(thread.id).send({ type: "interrupt" });
+    await b.settle();
+    expect(b.status(thread.id)).toBe("stopped");
+    expect(b.agent.terminated).toBe(true);
+    expect(b.agent.prompts).toHaveLength(0);
+    expect(b.db.queued(thread.id).map((message) => message.text)).toEqual(["hello"]);
+    b.onConnect = () => undefined;
+    b.send(thread.id, "go on");
+    await b.settle();
+    expect(b.agents).toHaveLength(2);
+    expect(b.agent.promptText(0)).toMatch(/^hello/);
+  });
+
+  it("sends what came after a stop that hit the start", async () => {
+    const b = bench();
+    b.onConnect = (agent) => {
+      agent.replies["session/new"] = HANGS;
+    };
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    b.onConnect = () => undefined;
+    b.session(thread.id).send({ type: "interrupt" });
+    b.send(thread.id, "changed my mind");
+    await b.settle();
+    expect(b.agents).toHaveLength(2);
+    expect(b.status(thread.id)).toBe("working");
+  });
+
+  it("ends an agent that does not stop when it is told to", async () => {
+    const b = bench();
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    b.send(thread.id, "later");
+    b.session(thread.id).send({ type: "interrupt" });
+    await b.settle();
+    await b.pass("9 seconds");
+    expect(b.status(thread.id)).toBe("working");
+    expect(b.agent.terminated).toBe(false);
+    await b.pass("1 second");
+    expect(b.agent.terminated).toBe(true);
+    expect(b.db.thread(thread.id)).toMatchObject({ status: "stopped", statusReason: "Stopped" });
+    expect(said(b.entries(thread.id)).at(-1)).toMatchObject({ Notice: { text: expect.stringContaining("did not stop") } });
+    expect(b.agents).toHaveLength(1);
+    expect(b.db.queued(thread.id).map((message) => message.text)).toEqual(["later"]);
+    b.send(thread.id, "go on");
+    await b.settle();
+    expect(b.agent.others.map((asked) => asked.method)).toContain("session/load");
+  });
+
+  it("leaves the next turn alone when the stopped one ended in time", async () => {
+    const b = bench();
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    b.session(thread.id).send({ type: "interrupt" });
+    await b.settle();
+    b.agent.prompts[0]?.answer({ stopReason: "cancelled" });
+    await b.settle();
+    b.send(thread.id, "next");
+    await b.settle();
+    await b.pass("1 minute");
+    expect(b.agent.terminated).toBe(false);
+    expect(b.status(thread.id)).toBe("working");
+  });
+
+  it("still stops while a steered message waits for the agent's answer", async () => {
+    const b = bench();
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    b.send(thread.id, "also this", { steer: true });
+    await b.settle();
+    expect(b.agent.steers).toHaveLength(1);
+    b.session(thread.id).send({ type: "interrupt" });
+    await b.settle();
+    expect(b.agent.cancels).toBe(1);
   });
 
   it("answers a permission request, which the agent then gets", async () => {

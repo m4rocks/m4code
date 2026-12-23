@@ -43,6 +43,8 @@ import { Questions } from "./questions.ts";
 import { forgetOpening, isParked, queueStopped, rememberOpening, setQueueStopped } from "./queue-state.ts";
 import { answerMessage, automaticOutcome, currentStepOf, decideSteer, isNativeWorktreeTool, isNewWork, isUnsettled, promptText } from "./rules.ts";
 
+/** How long an agent gets to end a turn it was told to stop. */
+const STOP_PATIENCE = 10_000;
 /** How often a running turn looks at the stored usage windows. */
 const LIMITS_TICK = 60_000;
 /** How long entry changes gather before they go out. An agent streams a reply in tens of chunks a second; each entry
@@ -170,6 +172,8 @@ export class Session {
   #saveDue: number | null = null;
   #limitsDue: number | null = null;
   #idleDue: number | null = null;
+  /** When the turn the user stopped has to be over. */
+  #stopDue: { readonly at: number; readonly turn: Turn } | null = null;
 
   /** The session as the store has it, with no agent yet. */
   constructor(host: SessionHost, summary: ThreadSummary, mailbox: SessionMailbox, clock: Clock.Clock) {
@@ -235,6 +239,8 @@ export class Session {
       const opened = yield* this.#open(summary, startedAhead);
       const { ahead } = opened;
       const failed = opened.outcome === "failed";
+      // A session interrupted at its start may still be followed by one for what was sent since: the stopped queue, not
+      // this, keeps the messages before it.
       let stopping = opened.outcome === "stopped";
       let stopReason = opened.stopReason;
       if (opened.outcome === "open") {
@@ -300,6 +306,14 @@ export class Session {
           yield* this.#mailbox.waitForCommand(() => result !== null);
         } else if (command.type === "stop") {
           return yield* stopped(command.reason);
+        } else if (command.type === "interrupt") {
+          // Nobody waits for an agent started ahead. Otherwise the user stops what they just asked for: the agent never
+          // hears of it, and the messages stay in the queue until they send again. What they send after this starts
+          // the next session.
+          if (ahead) continue;
+          const last = yield* stopped(null);
+          if (host.db.queued(id).length > 0) setQueueStopped(host.db, id, true);
+          return { ...last, outcome: "interrupted" as const };
         } else if (command.type === "stopIfIdle") {
           // An agent started ahead of any message has nothing to lose, so an update may stop it.
           const idle = ahead && early.length === 0 && host.db.queued(id).length === 0;
@@ -383,7 +397,7 @@ export class Session {
 
   #nextDue(): number | null {
     const cache = this.#cacheDeadline !== null && this.#cacheDeadline > this.#now() ? this.#cacheDeadline : null;
-    const due = [this.#publishDue, this.#saveDue, this.#limitsDue, this.#idleDue, this.#holdDue()?.at ?? null, cache];
+    const due = [this.#stopDue?.at ?? null, this.#publishDue, this.#saveDue, this.#limitsDue, this.#idleDue, this.#holdDue()?.at ?? null, cache];
     return due.reduce((first, at) => (first === null || (at !== null && at < first) ? at : first), null);
   }
 
@@ -392,6 +406,8 @@ export class Session {
       const isDue = (when: number | null) => when !== null && this.#now() >= when;
       if (isDue(this.#publishDue)) this.#flushPublish();
       if (isDue(this.#saveDue)) this.#save();
+      if (this.#stopDue !== null && this.#stopDue.turn !== this.#turn) this.#stopDue = null;
+      if (this.#stopDue !== null && isDue(this.#stopDue.at)) return this.#endStuckTurn();
       const hold = this.#holdDue();
       if (hold !== null && isDue(hold.at)) yield* this.#letGo(hold.reason);
       if (isDue(this.#limitsDue)) {
@@ -493,10 +509,11 @@ export class Session {
         case "answer":
           return yield* this.#onAnswer(command.requestId, command.answers);
         case "setOption":
-          return yield* this.#onSetOption(command.category, command.value);
+          yield* this.#unlessStopped(this.#onSetOption(command.category, command.value));
+          return;
         case "setPermission":
           if (this.#agent.connection === null) return;
-          yield* this.#agent.applyPermission(command.permission);
+          yield* this.#unlessStopped(this.#agent.applyPermission(command.permission));
           return this.#agent.syncRow();
         case "compact":
           return yield* this.#compact();
@@ -598,12 +615,30 @@ export class Session {
       // Stopped while the session moves for a queued handoff: the message stays in the queue.
       if (this.#isMoving) setQueueStopped(this.#host.db, this.#id, true);
       this.#interrupt();
-      const hold = this.#turn?.hold;
-      if (!hold || this.#turn === null) return;
+      if (this.#turn === null) return;
+      const { hold } = this.#turn;
+      if (hold === null) {
+        this.#stopDue ??= { at: this.#now() + STOP_PATIENCE, turn: this.#turn };
+        return;
+      }
       // A held turn has no prompt left for the cancel to answer, so it ends here, as stopped.
       this.#turn.hold = { ...hold, result: { stopReason: "cancelled" } };
       yield* this.#letGo("cancelled");
     });
+
+  /** The agent was told to stop and went on regardless. It is ended, and the next message starts it again where the
+   * conversation left off. */
+  #endStuckTurn(): void {
+    this.#stopDue = null;
+    this.#notice("The agent did not stop when asked, so m4code ended it. Your next message starts it again.");
+    if (this.#queue.length > 0) setQueueStopped(this.#host.db, this.#id, true);
+    this.#finished = true;
+  }
+
+  /** Give up on `asking` the agent once the user wants the turn to stop: the stop must not wait behind an agent that takes
+   * its time to answer. Null when it was given up on. */
+  readonly #unlessStopped = <A>(asking: Effect.Effect<A>): Effect.Effect<A | null> =>
+    Effect.raceFirst(asking, Effect.as(this.#mailbox.waitFor((command) => command.type === "interrupt" || command.type === "stop"), null));
 
   readonly #onRedirect = (requestId: string, message: QueuedMessage, accepted: OneShot<boolean>) =>
     Effect.gen({ self: this }, function* () {
@@ -813,7 +848,12 @@ export class Session {
       const prompt = yield* this.#withFiles(prepared.blocks, message, this.#adapter.steeringAcceptsAttachments);
       // Whoever asks for the conversation reads the store while the agent answers.
       this.#save();
-      if (yield* this.#agent.inject(prompt, "90 seconds")) {
+      const taken = yield* this.#unlessStopped(this.#agent.inject(prompt, "90 seconds"));
+      if (taken === null) {
+        if (prepared.advisor !== null) this.#prompting.waiting = prepared.advisor;
+        return this.#deferSteer(message);
+      }
+      if (taken) {
         this.#steered(message, prompt);
         this.#given(prepared);
         return;
