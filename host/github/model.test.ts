@@ -67,6 +67,16 @@ describe("github model", () => {
     expect(pull).toMatchObject({ kind: "pulls", state: "merged", review: "APPROVED", checks: "SUCCESS", head: "fix" });
   });
 
+  it("a draft pull request and a milestone come through as the column draws them", () => {
+    const draft = model.parseItem({
+      __typename: "PullRequest", id: "P2", number: 9, title: "WIP", state: "OPEN", isDraft: true, url: "u",
+      createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-02T00:00:00Z", author: null, comments: { totalCount: 0 },
+      reviewDecision: null, labels: { nodes: [] }, assignees: { nodes: [] }, headRefName: "wip", baseRefName: "main",
+      milestone: { id: "M", title: "1.0" }, commits: { nodes: [] },
+    });
+    expect(draft).toMatchObject({ kind: "pulls", state: "open", draft: true, milestone: { title: "1.0" }, base: "main", checks: null });
+  });
+
   it("skips unknown timeline events", () => {
     const at = "2026-01-01T00:00:00Z";
     const entries = model.parseTimeline(

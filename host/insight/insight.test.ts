@@ -181,3 +181,13 @@ describe("observations", () => {
     expect(h.observations.measuredMinutes(thread)).toBeNull();
   });
 });
+
+  it("a Codex session is cold once its known thirty minutes pass, and not before", async () => {
+    const h = await testHost();
+    const thread = h.add({ harness: "codex", model: "gpt" });
+    const ago = (minutes: number) => h.host.db.updateThreadMeta(thread.id, (meta) => void (meta["lastTurnEnd"] = Date.now() - minutes * 60_000));
+    ago(29);
+    expect(h.advice.isCold(thread)).toBe(false);
+    ago(31);
+    expect(h.advice.isCold(thread)).toBe(true);
+  });

@@ -534,6 +534,12 @@ describe("a socket", () => {
     expect(laneOf("threads.create", {})).toBeNull();
   });
 
+  it("leaving a session and coming back run in order: its get, unsubscribe and hello share one lane", () => {
+    expect(laneOf("threads.get", { id: "t" })).not.toBeNull();
+    expect(laneOf("threads.get", { id: "t" })).toBe(laneOf("threads.unsubscribe", { id: "t" }));
+    expect(laneOf("threads.get", { id: "t" })).toBe(laneOf("host.hello", { id: "t" }));
+  });
+
   it("gets the events of the sessions it follows, its own and everyone's", async () => {
     const { open, events, clients } = await host((client, _method, params) =>
       Effect.sync(() => {

@@ -137,3 +137,9 @@ describe("what other agents have left", () => {
     expect(usage.overview(now)).toContain("- Codex (codex): 5-hour: 12% used");
   });
 });
+
+it("a refused rate limit is stored as a fully used window, with its reset in milliseconds", async () => {
+  const { usage, host } = await testHost();
+  usage.recordRateLimit("claude", "five_hour", 1, 4_000_000_000);
+  expect(host.db.usageWindows()).toMatchObject([{ harness: "claude", id: "five_hour", usedPct: 100, resetsAt: 4_000_000_000_000 }]);
+});

@@ -10,9 +10,11 @@ import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import { refuse } from "../base/errors.ts";
 import { OneShot } from "../base/one-shot.ts";
 import { unsupported } from "../harness/capabilities.ts";
+import type { Entry } from "@/protocol/Entry";
 import { newCall } from "../harness/thread/entry.ts";
 import { HANGS } from "../session/bench.ts";
 import { closeTestHosts, testHost } from "../test-host.ts";
+import { structuredSummary } from "../threads/fresh.ts";
 import { treeOf, isClosed } from "../threads/tree.ts";
 import { scopeOf } from "./scopes.ts";
 
@@ -453,4 +455,21 @@ describe("settings, devices and projects", () => {
     expect(h.host.db.projects()).toEqual([]);
     expect(h.asked.filter((words) => words === "sync skills")).toHaveLength(2);
   });
+});
+
+it("a summary without a model keeps the requests, the key tools and the last reply, and no notices", () => {
+  const entries: Entry[] = [
+    { User: "[m4code notice] hidden" },
+    { User: "Add turn outline\nwith clickable rows" },
+    { Thought: "internal reasoning" },
+    { Tool: { ...newCall("1"), title: "Read timeline.logic.ts", kind: "read" } },
+    { Tool: { ...newCall("2"), title: "Read timeline.logic.ts", kind: "read" } },
+    { Agent: "The outline is in." },
+  ];
+  const summary = structuredSummary("Outline work", entries, 4000);
+  expect(summary).toContain("1. Add turn outline");
+  expect(summary).toContain("- [read] Read timeline.logic.ts");
+  expect(summary.match(/Read timeline\.logic\.ts/g)).toHaveLength(1);
+  expect(summary).toContain("### Latest assistant response\nThe outline is in.");
+  expect(summary).not.toContain("hidden");
 });

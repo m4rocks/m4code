@@ -258,3 +258,48 @@ test("two loopback hosts link both ways, sync settings, invite and revoke both t
     }
   }
 }, 20000);
+
+test("a host back at an address with a new id replaces its old row, and that row's token", async () => {
+  const h = await testHost();
+  const old = h.host.auth.mintDevice("Peer · b");
+  h.host.db.upsertPeer({ hostId: "b-old", hostName: "b", address: "http://127.0.0.1:1", token: "old", returnDeviceId: old.deviceId, lastReachedAt: null, lastError: null });
+  const p = createPeers(h.host, {
+    lock: Effect.runSync(Semaphore.make(1)),
+    targets: [],
+    home: () => h.folder,
+    syncSkills: () => undefined,
+    transport: { request: () => Effect.succeed({ protocolVersion: 2, fromEnvironmentId: "b-new", fromHostName: "b" }) },
+  });
+  await Effect.runPromise(
+    p.paired({
+      deviceId: "new-device",
+      replaced: null,
+      peer: { environmentId: "b-new", hostName: "b", address: "http://127.0.0.1:1", token: "new" },
+    }),
+  );
+  expect(h.host.db.peer("b-old")).toBeNull();
+  expect(h.host.db.peer("b-new")).not.toBeNull();
+  expect(h.host.auth.check(old.token)).toBeNull();
+});
+
+test("a peer discovered through another desktop keeps the reachability it was given", async () => {
+  const h = await testHost();
+  h.host.db.upsertPeer({ hostId: "B", hostName: "B", address: "http://127.0.0.1:1", token: "t", returnDeviceId: null, lastReachedAt: Date.now(), lastError: null });
+  const p = createPeers(h.host, {
+    lock: Effect.runSync(Semaphore.make(1)),
+    targets: [],
+    home: () => h.folder,
+    syncSkills: () => undefined,
+    transport: {
+      request: () =>
+        Effect.succeed({
+          protocolVersion: 2,
+          fromEnvironmentId: "B",
+          fromHostName: "B",
+          peers: [{ hostId: "C", hostName: "c", address: "http://127.0.0.1:10", reachable: false, clients: [], threads: [], machine: null }],
+        }),
+    },
+  });
+  await Effect.runPromise(p.syncPeer("B"));
+  expect(p.list().find((peer) => peer.hostId === "C")).toMatchObject({ reachable: false });
+});

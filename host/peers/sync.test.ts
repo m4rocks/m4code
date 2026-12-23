@@ -5,7 +5,7 @@ import { Effect, Semaphore } from "effect";
 import { afterEach, expect, test } from "vite-plus/test";
 
 import { closeTestHosts, testHost } from "../test-host.ts";
-import { createSharedSync } from "./sync.ts";
+import { createSharedSync, SHARED_SETTINGS } from "./sync.ts";
 
 afterEach(closeTestHosts);
 test("LWW settings propagate shared keys, backfill non-defaults and ignore local keys", async () => {
@@ -70,4 +70,11 @@ test("skills propagate installation, updates and tombstones; future clocks remai
   await Effect.runPromise(sb.apply(incoming));
   sb.recordChange("scale", 120);
   expect(sb.build().settings["scale"]?.updatedAt).toBe(301001);
+});
+
+test("the client lists the same shared settings as the host", () => {
+  const writer = readFileSync(join(import.meta.dirname, "../../src/settings/writer.ts"), "utf8");
+  const list = writer.split("SHARED_SETTING_PATHS = new Set<string>([")[1]!.split("]);")[0]!;
+  const client = [...list.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  expect(client).toEqual(SHARED_SETTINGS);
 });
