@@ -1,4 +1,4 @@
-name: packaging-spike
+name: packaging-spike # terminal module per system
 on:
   push:
     branches: [electron-port]
