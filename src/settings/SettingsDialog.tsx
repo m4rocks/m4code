@@ -105,7 +105,8 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
 
   const rename = () => {
     const name = renaming?.name.trim();
-    if (!renaming || !name) return;
+    if (!renaming) return;
+    if (!name || name === projects.find((project) => project.id === renaming.id)?.name) return setRenaming(null);
     void api
       .updateProject(renaming.id, { name })
       .then(() => setRenaming(null))
@@ -136,7 +137,7 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
                   value={renaming.name}
                   onChange={(e) => setRenaming({ id: project.id, name: e.target.value })}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") rename();
+                    if (e.key === "Enter") e.currentTarget.blur();
                     if (e.key === "Escape") setRenaming(null);
                   }}
                   onBlur={rename}

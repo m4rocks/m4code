@@ -216,6 +216,8 @@ function DraftInput({ value, onCommit, ...props }: Omit<ComponentProps<typeof In
 }) {
   // A draft remembers the host value it was typed against: the host's answer replaces it, not an effect.
   const [draft, setDraft] = useState<{ base: string; text: string } | null>(null);
+  // Dropped for good, so a value that later returns to `base` does not bring the old text back.
+  if (draft !== null && draft.base !== value) setDraft(null);
   return (
     <Input
       {...props}

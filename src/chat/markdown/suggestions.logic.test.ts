@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { markdownBlocks } from "./markdown.logic";
+
 import type { Entry } from "@/protocol/Entry";
 
 import { extractSuggestions, stripSuggestionsFences, suggestionsFromEntries } from "./suggestions.logic";
@@ -87,4 +89,13 @@ describe("suggestions.logic", () => {
     const afterUserReply: Entry[] = [...withSuggestions, { User: "Thanks, now do something else" }];
     expect(suggestionsFromEntries(afterUserReply)).toEqual([]);
   });
+});
+
+it("reads backticks closed on their own line as inline code, not as a fence", () => {
+  expect(markdownBlocks("```foo``` bar\n\n```ts\na\n\nb\n```").at(-1)).toContain("a\n\nb");
+  expect(extractSuggestions('```foo``` bar\n\n```suggestions\n["Go"]\n```')).toEqual([{ label: "Go", text: "Go" }]);
+});
+
+it("closes a block only on a bare fence", () => {
+  expect(markdownBlocks("````md\n````ts\n\nx\n````")).toHaveLength(1);
 });

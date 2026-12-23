@@ -114,6 +114,17 @@ function ranked<T>(items: T[], query: string, value: (item: T) => string): T[] {
   return [...found.filter(({ at }) => at === 0), ...found.filter(({ at }) => at > 0)].slice(0, MENU_LIMIT).map(({ item }) => item);
 }
 
+/** Whether `path` holds the letters of `query` in order, which is how the host finds files. */
+function matchesLoosely(path: string, query: string): boolean {
+  const letters = path.toLowerCase();
+  let at = 0;
+  for (const letter of query.toLowerCase()) {
+    at = letters.indexOf(letter, at) + 1;
+    if (at === 0) return false;
+  }
+  return true;
+}
+
 /**
  * The slash commands a box offers: its session's own once the agent has said what it has, and until then (a new
  * session, or one whose agent is still starting) what the harness's last session advertised.
@@ -200,8 +211,11 @@ export function mentionRows({
     }));
   }
   const at = lineLabel(parsed.line, parsed.endLine);
-  const files: MenuRow[] = ranked(paths, parsed.path, (path) => path)
-    .sort((left, right) => left.length - right.length || left.localeCompare(right))
+  const exact = ranked(paths, parsed.path, (path) => path).sort((left, right) => left.length - right.length || left.localeCompare(right));
+  // The host's loose matches follow, in its own order.
+  const loose = paths.filter((path) => !exact.includes(path) && matchesLoosely(path, parsed.path));
+  const files: MenuRow[] = [...exact, ...loose]
+    .slice(0, MENU_LIMIT)
     .map((path) => {
       const cut = path.lastIndexOf("/");
       const name = cut === -1 ? path : path.slice(cut + 1);

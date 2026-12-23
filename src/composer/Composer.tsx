@@ -1,3 +1,4 @@
+import { isImeKey } from "@/lib/ime";
 import { interruptThread, notifyFailure, respondQuestion, showPending, useStopping } from "@/chat/actions";
 import { ownAnswerField } from "@/chat/dock/question.logic";
 import { PendingRequestCard } from "@/chat/dock/PendingRequests";
@@ -398,7 +399,7 @@ export function Composer({
             result.uploaded.map(({ attachment }) => ({ attachment, preview: "" })),
             nextImageNumber(draftContent(readDraft(drafts, startedOn))),
           );
-          if (chips.length > 0) writeDraft(drafts, startedOn, addToDraft(readDraft(drafts, startedOn), chips, false));
+          if (chips.length > 0) writeDraft(drafts, startedOn, addToDraft(readDraft(drafts, startedOn), [{ type: "paragraph", content: chips }], false));
         } else {
           box.attach(
             result.uploaded.map(({ attachment, file }) => ({
@@ -534,7 +535,7 @@ export function Composer({
   };
 
   const onKeyDown = (event: KeyboardEvent, editor: Editor): boolean => {
-    const composing = event.isComposing || event.key === "Process";
+    const composing = isImeKey(event);
     if (event.key === "Escape" && !event.repeat && !composing && menu === null && stoppable) {
       event.preventDefault();
       void interruptThread(threadId);
@@ -553,7 +554,7 @@ export function Composer({
       enterNewline: narrow,
     };
     let intent = resolveKeyIntent(keyPress);
-    if (intent === "menu" && rows.length === 0) intent = resolveKeyIntent({ ...keyPress, menu: false });
+    if (intent === "menu" && rows.length === 0 && event.key !== "Escape") intent = resolveKeyIntent({ ...keyPress, menu: false });
     if (intent === "none") return false;
     if (intent === "newline") {
       event.preventDefault();

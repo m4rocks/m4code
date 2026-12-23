@@ -59,8 +59,31 @@ function setJsonPath(root: JsonValue | null, segments: string[], value: JsonValu
 function applyEntries(root: JsonValue | null, entries: ReadonlyArray<readonly [string, JsonValue]>): JsonValue {
   let next = root;
   for (const [path, value] of entries) {
-    const segments = path.split(".").filter((part) => part.length > 0);
+    const segments = segmentsOf(path);
     next = setJsonPath(next, segments, value);
+  }
+  return next;
+}
+
+const segmentsOf = (path: string): string[] => path.split(".").filter((part) => part.length > 0);
+
+function readPath(root: JsonValue | null, segments: string[]): JsonValue | undefined {
+  let at: JsonValue | null | undefined = root;
+  for (const segment of segments) {
+    if (at === null || typeof at !== "object" || Array.isArray(at)) return undefined;
+    at = (at as Record<string, JsonValue | undefined>)[segment];
+  }
+  return at;
+}
+
+/** Puts back what `entries` replaced in `before`, except where a later write or the host has already changed it. */
+function revertEntries(root: JsonValue | null, before: JsonValue | null, entries: ReadonlyArray<readonly [string, JsonValue]>): JsonValue | null {
+  let next = root;
+  for (const [path, value] of entries) {
+    const segments = segmentsOf(path);
+    if (JSON.stringify(readPath(next, segments)) !== JSON.stringify(value)) continue;
+    // A setting that was missing goes back to missing: an undefined field reads as one that is not there.
+    next = setJsonPath(next, segments, readPath(before, segments) as JsonValue);
   }
   return next;
 }
@@ -105,14 +128,14 @@ function patchSettingsOptimistic(
   return () => {
     useAppStore.setState((state) => {
       if (prevEnvs.size === 0) {
-        return state.settings === nextTop ? { settings: prevTop } : {};
+        return { settings: revertEntries(state.settings, prevTop, entries) };
       }
       const environments = { ...state.environments };
       let changed = false;
       for (const [id, prevSetting] of prevEnvs) {
         const env = environments[id];
         if (env !== undefined) {
-          environments[id] = { ...env, settings: prevSetting };
+          environments[id] = { ...env, settings: revertEntries(env.settings, prevSetting, entries) };
           changed = true;
         }
       }

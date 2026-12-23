@@ -247,7 +247,7 @@ export function userPrompt(entries: Entry[], index: number): { text: string; ind
   for (let at = Math.min(index, entries.length - 1); at >= 0; at -= 1) {
     const entry = entries[at];
     if ("User" in entry && !isHiddenPrompt(entry.User)) {
-      return { text: entry.User, index: at };
+      return { text: typedPart(entry.User) ?? entry.User, index: at };
     }
   }
   return null;

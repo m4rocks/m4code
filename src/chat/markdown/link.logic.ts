@@ -17,20 +17,23 @@ const EXTERNAL_SCHEME = /^(?:https?:\/\/|mailto:)/i;
 /** Any scheme at all, so `javascript:`, `tel:` and `file:` are recognised as such and left alone. */
 const ANY_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
+/** A file name with a line or a range of lines after it, whose name `ANY_SCHEME` would take for a scheme. */
+const FILE_LINE = /^[^:?#]*\.[^:/?#]+:\d+(?:-\d+|:\d+)?$/;
+
 /**
  * The path a relative link names, or null when it names no file: an anchor, another scheme, or nothing at all.
- * A trailing `:42` or `:42:7` is a line reference for the reader, not part of the name.
+ * A trailing `:42`, `:42:7` or `:42-50` is a line reference for the reader, not part of the name.
  */
 function filePathOf(href: string): string | null {
   const trimmed = href.trim();
   if (trimmed === "" || trimmed.startsWith("#")) return null;
   if (/^file:\/\//i.test(trimmed)) return pathOfFileUrl(trimmed);
   // A Windows path looks like a scheme to the pattern above; it is a path, and the host wants it whole.
-  if (ANY_SCHEME.test(trimmed) && !isAbsolutePath(trimmed)) return null;
+  if (ANY_SCHEME.test(trimmed) && !isAbsolutePath(trimmed) && !FILE_LINE.test(trimmed)) return null;
   let path = trimmed;
   const hash = path.indexOf("#");
   if (hash !== -1) path = path.slice(0, hash);
-  const line = /:(\d+)(?::\d+)?$/.exec(path);
+  const line = /:(\d+)(?:-\d+|:\d+)?$/.exec(path);
   if (line) path = path.slice(0, line.index);
   path = path.replace(/^\.\//, "");
   if (!path) return null;
@@ -57,7 +60,7 @@ function pathOfFileUrl(url: string): string | null {
  * which it would otherwise read as an unknown scheme and blank out.
  */
 export function isLocalFileHref(href: string): boolean {
-  return /^file:\/\//i.test(href) || isAbsolutePath(href);
+  return /^file:\/\//i.test(href) || isAbsolutePath(href) || FILE_LINE.test(href);
 }
 
 /** Where a markdown link points: out of the app, into the editor, or nowhere. */

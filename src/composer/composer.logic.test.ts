@@ -74,3 +74,8 @@ describe("mentionRows", () => {
     });
   });
 });
+
+it("keeps the files the host matched loosely, after the ones that hold the typed text", () => {
+  const rows = mentionRows({ query: "cview", paths: ["src/chat/ChatView.tsx", "src/cview.ts", "src/other.ts"], symbols: [], sessions: [] });
+  expect(rows.map((row) => row.key)).toEqual(["file:src/cview.ts", "file:src/chat/ChatView.tsx"]);
+});

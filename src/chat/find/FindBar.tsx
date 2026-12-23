@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 
+import { isImeKey } from "@/lib/ime";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText } from "@/ui/input-group";
 
 import { useFind } from "./useFind";
@@ -29,6 +30,7 @@ export function FindBar() {
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
+            if (isImeKey(event.nativeEvent)) return;
             if (event.key === "Escape") {
               event.preventDefault();
               close();

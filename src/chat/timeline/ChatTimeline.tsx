@@ -365,7 +365,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
       const typing =
         target !== null &&
         (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable);
-      if (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === "o") {
+      if (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === "o" && !event.defaultPrevented && !overlayOpen()) {
         event.preventDefault();
         dispatch({ type: "detail" });
         return;

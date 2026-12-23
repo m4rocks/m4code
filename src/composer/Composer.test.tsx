@@ -202,6 +202,27 @@ describe("Composer", () => {
     callForSession.mockImplementation(() => Promise.resolve(null));
   });
 
+  it("leaves the Enter that confirms an input method's word to the input method", () => {
+    seed();
+    sendMessage.mockClear();
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "日本");
+    fireEvent.keyDown(box, { key: "Enter", keyCode: 229 });
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(box.textContent).toContain("日本");
+  });
+
+  it("closes a menu that matches nothing on Escape", async () => {
+    seed();
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "/zzzz");
+    await screen.findByText(/No command matches/);
+    fireEvent.keyDown(box, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByText(/No command matches/)).toBeNull());
+  });
+
   it("sends on Enter and empties the box", async () => {
     seed();
     renderComposer();

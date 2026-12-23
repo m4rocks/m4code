@@ -234,7 +234,7 @@ export const SessionRow = memo(function SessionRow({
   const status = sessionStatus(thread);
   // The session on screen is being read as it changes.
   // Each reading of the clock is a primitive, so a tick that changes none of them does not render the row.
-  const unread = useClock((now) => !selected && showsUnreadDot(thread, now));
+  const unread = useClock((now) => !showSelected && showsUnreadDot(thread, now));
   const snoozed = useClock((now) => isSnoozed(thread, now));
   // A snoozed row counts down to its wake instead of up from its last activity; the clock icon says which.
   const timeValue = useClock((now) =>

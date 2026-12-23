@@ -1,6 +1,7 @@
 import { Check, TriangleAlert } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
+import { isImeKey } from "@/lib/ime";
 import { useGitStatus } from "@/context/useGitStatus";
 import { lastPathSegment } from "@/lib/path";
 import { cn } from "@/lib/utils";
@@ -421,7 +422,7 @@ export function PendingRequestCard({
                           });
                         }}
                         onKeyDown={(event) => {
-                          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                          if (event.key === "Enter" && !isImeKey(event.nativeEvent)) {
                             event.preventDefault();
                             submit();
                           }
