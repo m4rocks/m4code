@@ -28,20 +28,9 @@ pub struct CatalogEntry {
 }
 
 impl CatalogEntry {
-    /// Stable identifier for tracking in-flight installs (`source/skill_id`).
-    pub fn key(&self) -> String {
-        format!("{}/{}", self.source, self.skill_id)
-    }
-
     /// Folder name used on disk: prefers `name` if safe, else `skill_id`.
     pub fn folder_name(&self) -> Option<&str> {
-        if valid_skill_name(&self.name) {
-            Some(&self.name)
-        } else if valid_skill_name(&self.skill_id) {
-            Some(&self.skill_id)
-        } else {
-            None
-        }
+        [&self.name, &self.skill_id].into_iter().map(String::as_str).find(|name| valid_skill_name(name))
     }
 }
 
@@ -94,11 +83,7 @@ fn get_bytes(url: &str) -> Result<(u16, Vec<u8>), String> {
 
 /// Top popular skills from `skills.sh`.
 pub fn popular() -> Result<Vec<CatalogEntry>, String> {
-    let (status, body) = get_bytes(SKILLS_SH_POPULAR)?;
-    if status != 200 {
-        return Err(format!("skills.sh returned HTTP {status}"));
-    }
-    parse_skills_response(&body)
+    fetch_skills(SKILLS_SH_POPULAR, "skills.sh")
 }
 
 /// Search `skills.sh` by query, or list skills directly from a GitHub `owner/repo` when the query has that shape.
@@ -116,16 +101,15 @@ pub fn search(query: &str) -> Result<Vec<CatalogEntry>, String> {
     if q.len() < 2 {
         return Err("Type at least 2 characters to search skills.sh.".into());
     }
-    let url = format!("{SKILLS_SH_SEARCH}?q={}&limit=30", percent_encode(q));
-    let (status, body) = get_bytes(&url)?;
-    if status != 200 {
-        return Err(format!("skills.sh search returned HTTP {status}"));
-    }
-    parse_skills_response(&body)
+    fetch_skills(&format!("{SKILLS_SH_SEARCH}?q={}&limit=30", percent_encode(q)), "skills.sh search")
 }
 
-fn parse_skills_response(body: &[u8]) -> Result<Vec<CatalogEntry>, String> {
-    let parsed: SkillsListResponse = serde_json::from_slice(body).map_err(|e| format!("Unexpected response from skills.sh: {e}"))?;
+fn fetch_skills(url: &str, what: &str) -> Result<Vec<CatalogEntry>, String> {
+    let (status, body) = get_bytes(url)?;
+    if status != 200 {
+        return Err(format!("{what} returned HTTP {status}"));
+    }
+    let parsed: SkillsListResponse = serde_json::from_slice(&body).map_err(|e| format!("Unexpected response from skills.sh: {e}"))?;
     Ok(parsed.skills)
 }
 
@@ -148,18 +132,18 @@ fn fetch_repo_blobs(source: &str) -> Result<Vec<String>, String> {
     Ok(tree.tree.into_iter().filter(|item| item.kind == "blob").map(|item| item.path).collect())
 }
 
+/// The folder a `SKILL.md` sits in, `""` for the repository root; `None` for any other file.
+fn package_dir(path: &str) -> Option<&str> {
+    if path == "SKILL.md" { Some("") } else { path.strip_suffix("/SKILL.md") }
+}
+
 /// Build catalog entries for every `SKILL.md` found in a repository's file list.
 pub fn entries_from_tree(source: &str, blob_paths: &[String]) -> Vec<CatalogEntry> {
     let repo_name = source.split_once('/').map_or(source, |(_, r)| r);
     let mut entries: Vec<CatalogEntry> = blob_paths
         .iter()
         .filter_map(|p| {
-            let dir = if p == "SKILL.md" {
-                ""
-            } else {
-                p.strip_suffix("/SKILL.md")?
-            };
-            let id = dir.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(repo_name);
+            let id = package_dir(p)?.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(repo_name);
             valid_skill_name(id).then(|| CatalogEntry {
                 source: source.to_string(),
                 skill_id: id.to_string(),
@@ -177,19 +161,7 @@ pub fn entries_from_tree(source: &str, blob_paths: &[String]) -> Vec<CatalogEntr
 /// Given a repo's blob paths and a `skill_id`, find the directory containing the target `SKILL.md` and every safe
 /// relative file path inside that directory.
 pub fn locate_skill_files(blob_paths: &[String], skill_id: &str) -> Option<(String, Vec<String>)> {
-    let mut candidates: Vec<&str> = blob_paths
-        .iter()
-        .filter_map(|p| {
-            if p == "SKILL.md" {
-                Some("")
-            } else {
-                p.strip_suffix("/SKILL.md")
-            }
-        })
-        .collect();
-    if candidates.is_empty() {
-        return None;
-    }
+    let mut candidates: Vec<&str> = blob_paths.iter().filter_map(|p| package_dir(p)).collect();
     // Prefer exact folder name match, favoring standard `skills/<id>` / `.agents/skills/<id>` paths and shallower dirs.
     candidates.sort_by_key(|dir| {
         let leaf = dir.rsplit('/').next().unwrap_or(dir);
@@ -197,7 +169,7 @@ pub fn locate_skill_files(blob_paths: &[String], skill_id: &str) -> Option<(Stri
         let standard = dir.starts_with("skills/") || dir.starts_with(".agents/skills/") || dir.contains("/skills/");
         (!exact, !standard, dir.matches('/').count(), dir.len())
     });
-    let chosen = candidates[0];
+    let chosen = *candidates.first()?;
     let leaf = chosen.rsplit('/').next().unwrap_or(chosen);
     if !leaf.eq_ignore_ascii_case(skill_id) && candidates.len() > 1 {
         return None;
@@ -221,10 +193,7 @@ pub fn locate_skill_files(blob_paths: &[String], skill_id: &str) -> Option<(Stri
 }
 
 fn is_safe_rel_path(rel: &str) -> bool {
-    if rel.is_empty() || rel.starts_with('/') || rel.starts_with('\\') {
-        return false;
-    }
-    Path::new(rel).components().all(|c| matches!(c, Component::Normal(_)))
+    !rel.is_empty() && !rel.starts_with(['/', '\\']) && Path::new(rel).components().all(|c| matches!(c, Component::Normal(_)))
 }
 
 /// Download `entry` from GitHub into `store_root/<name>/` via a staging directory so failed downloads never leave a
@@ -235,37 +204,43 @@ pub fn install_from_github(store_root: &Path, entry: &CatalogEntry) -> Result<In
     }
     let folder_name = entry.folder_name().ok_or_else(|| format!("Invalid skill name “{}”.", entry.name))?;
     fs::create_dir_all(store_root).map_err(|e| format!("Couldn't create skills folder: {e}"))?;
-    let staging = store_root.join(format!(".staging-{}", crate::store::new_id()));
-    fs::create_dir_all(&staging).map_err(|e| format!("Couldn't create staging folder: {e}"))?;
+    let staging = Staging::new(store_root)?;
+    download_into(&staging.0, &entry.source, &entry.skill_id)?;
+    let skill_md = fs::read_to_string(staging.0.join("SKILL.md")).map_err(|e| format!("Downloaded skill is missing a readable SKILL.md: {e}"))?;
+    staging.place(store_root, folder_name, entry, &skill_md).map_err(|e| format!("Couldn't place skill into {e}"))
+}
 
-    let result = download_into(&staging, &entry.source, &entry.skill_id);
-    if let Err(err) = result {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(err);
+/// The folder a package is downloaded into before it takes its place; whatever is left of it goes when this drops.
+struct Staging(PathBuf);
+
+impl Staging {
+    fn new(store_root: &Path) -> Result<Self, String> {
+        let dir = store_root.join(format!(".staging-{}", crate::store::new_id()));
+        fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create staging folder: {e}"))?;
+        Ok(Self(dir))
     }
 
-    let skill_md = fs::read_to_string(staging.join("SKILL.md")).map_err(|e| {
-        let _ = fs::remove_dir_all(&staging);
-        format!("Downloaded skill is missing a readable SKILL.md: {e}")
-    })?;
-    let (_, description) = parse_frontmatter(&skill_md);
-
-    let final_dir = store_root.join(folder_name);
-    if final_dir.exists() {
-        let _ = fs::remove_dir_all(&final_dir);
+    /// Replace the package at `folder_name` with this one.
+    fn place(self, store_root: &Path, folder_name: &str, entry: &CatalogEntry, skill_md: &str) -> Result<InstalledSkill, String> {
+        let final_dir = store_root.join(folder_name);
+        if final_dir.exists() {
+            let _ = fs::remove_dir_all(&final_dir);
+        }
+        fs::rename(&self.0, &final_dir).map_err(|e| format!("{}: {e}", final_dir.display()))?;
+        Ok(InstalledSkill {
+            name: folder_name.to_string(),
+            source: entry.source.clone(),
+            skill_id: entry.skill_id.clone(),
+            description: parse_frontmatter(skill_md).1.unwrap_or_default(),
+            installed_at: crate::store::now(),
+        })
     }
-    if let Err(e) = fs::rename(&staging, &final_dir) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(format!("Couldn't place skill into {}: {e}", final_dir.display()));
-    }
+}
 
-    Ok(InstalledSkill {
-        name: folder_name.to_string(),
-        source: entry.source.clone(),
-        skill_id: entry.skill_id.clone(),
-        description: description.unwrap_or_default(),
-        installed_at: crate::store::now(),
-    })
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Install every `SKILL.md` package inside a GitHub `owner/repo` using a single Git Trees lookup.
@@ -298,48 +273,15 @@ pub fn install_repo_from_github(store_root: &Path, source: &str, installed: &[In
     for entry in entries {
         let Some(folder_name) = entry.folder_name() else { continue };
         let Some((prefix, files)) = locate_skill_files(&blobs, &entry.skill_id) else { continue };
-        let staging = store_root.join(format!(".staging-{}", crate::store::new_id()));
-        if let Err(e) = fs::create_dir_all(&staging) {
-            last_err = Some(format!("Couldn't create staging folder: {e}"));
-            continue;
-        }
-        let mut ok = true;
-        for rel in files {
-            let repo_path = if prefix.is_empty() { rel.clone() } else { format!("{prefix}/{rel}") };
-            match fetch_raw_file(source, &repo_path).and_then(|bytes| write_staged(&staging, &rel, &bytes)) {
-                Ok(()) => {}
-                Err(e) => {
-                    last_err = Some(e);
-                    ok = false;
-                    break;
-                }
-            }
-        }
-        if !ok {
-            let _ = fs::remove_dir_all(&staging);
-            continue;
-        }
-        let Ok(skill_md) = fs::read_to_string(staging.join("SKILL.md")) else {
-            let _ = fs::remove_dir_all(&staging);
-            continue;
-        };
-        let (_, description) = parse_frontmatter(&skill_md);
-        let final_dir = store_root.join(folder_name);
-        if final_dir.exists() {
-            let _ = fs::remove_dir_all(&final_dir);
-        }
-        if let Err(e) = fs::rename(&staging, &final_dir) {
-            let _ = fs::remove_dir_all(&staging);
-            last_err = Some(format!("Couldn't place {}: {e}", final_dir.display()));
-            continue;
-        }
-        installed.push(InstalledSkill {
-            name: folder_name.to_string(),
-            source: entry.source,
-            skill_id: entry.skill_id,
-            description: description.unwrap_or_default(),
-            installed_at: crate::store::now(),
+        let placed = Staging::new(store_root).and_then(|staging| {
+            download_files(&staging.0, source, &prefix, &files)?;
+            let Ok(skill_md) = fs::read_to_string(staging.0.join("SKILL.md")) else { return Ok(None) };
+            staging.place(store_root, folder_name, &entry, &skill_md).map(Some).map_err(|e| format!("Couldn't place {e}"))
         });
+        match placed {
+            Ok(skill) => installed.extend(skill),
+            Err(e) => last_err = Some(e),
+        }
     }
     if installed.is_empty() {
         return Err(last_err.unwrap_or_else(|| format!("Couldn't install any skills from {source}.")));
@@ -347,16 +289,19 @@ pub fn install_repo_from_github(store_root: &Path, source: &str, installed: &[In
     Ok(installed)
 }
 
+fn download_files(staging: &Path, source: &str, prefix: &str, files: &[String]) -> Result<(), String> {
+    for rel in files {
+        let repo_path = if prefix.is_empty() { rel.clone() } else { format!("{prefix}/{rel}") };
+        write_staged(staging, rel, &fetch_raw_file(source, &repo_path)?)?;
+    }
+    Ok(())
+}
+
 fn download_into(staging: &Path, source: &str, skill_id: &str) -> Result<(), String> {
     if let Ok(blobs) = fetch_repo_blobs(source)
         && let Some((prefix, files)) = locate_skill_files(&blobs, skill_id)
     {
-        for rel in files {
-            let repo_path = if prefix.is_empty() { rel.clone() } else { format!("{prefix}/{rel}") };
-            let bytes = fetch_raw_file(source, &repo_path)?;
-            write_staged(staging, &rel, &bytes)?;
-        }
-        return Ok(());
+        return download_files(staging, source, &prefix, &files);
     }
     // Fallback when GitHub API is rate-limited or doesn't match: probe standard SKILL.md locations via raw.githubusercontent.com.
     let probes = [

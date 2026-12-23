@@ -7,7 +7,7 @@ import { useMobileNavigation, type MobilePage } from "./useMobileNavigation";
 function Harness({ initialPage = "thread", initialOverlay = false }: { initialPage?: MobilePage; initialOverlay?: boolean }) {
   const [page, setPage] = useState<MobilePage>(initialPage);
   const [overlay, setOverlay] = useState(initialOverlay);
-  const { goToSessions, dismissOverlay } = useMobileNavigation({
+  const { goToSessions } = useMobileNavigation({
     narrow: true,
     mobilePage: page,
     setMobilePage: setPage,
@@ -26,7 +26,7 @@ function Harness({ initialPage = "thread", initialOverlay = false }: { initialPa
       <button type="button" onClick={() => setOverlay(true)}>
         open-overlay
       </button>
-      <button type="button" onClick={dismissOverlay}>
+      <button type="button" onClick={() => setOverlay(false)}>
         dismiss-overlay
       </button>
     </div>
@@ -57,6 +57,23 @@ describe("useMobileNavigation", () => {
     expect(surface.dataset.page).toBe("sessions");
   });
 
+  it("leaves no history entry behind when the overlay closes by itself", () => {
+    const backSpy = vi.spyOn(window.history, "back").mockImplementation(() => {});
+    try {
+      render(<Harness initialPage="thread" />);
+      fireEvent.click(screen.getByText("open-overlay"));
+      fireEvent(window, new PopStateEvent("popstate"));
+      // A back gesture already took the entry; taking another would leave the thread.
+      expect(backSpy).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByText("open-overlay"));
+      fireEvent.click(screen.getByText("dismiss-overlay"));
+      expect(backSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      backSpy.mockRestore();
+    }
+  });
+
   it("keeps the thread open when dismissing an overlay triggers an async popstate", () => {
     const backSpy = vi.spyOn(window.history, "back").mockImplementation(() => {});
     try {
@@ -66,7 +83,7 @@ describe("useMobileNavigation", () => {
       fireEvent.click(screen.getByText("open-overlay"));
       expect(surface.dataset.overlay).toBe("true");
 
-      // Programmatic dismiss calls closeOverlay() and history.back(), whose async popstate must not step back to sessions.
+      // Closing it by any means calls history.back(), whose async popstate must not step back to sessions.
       fireEvent.click(screen.getByText("dismiss-overlay"));
       expect(backSpy).toHaveBeenCalledTimes(1);
       expect(surface.dataset.overlay).toBe("false");

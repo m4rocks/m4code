@@ -1,9 +1,8 @@
 import { Check, ChevronDown, Plus, WifiOff } from "lucide-react";
 import { useState } from "react";
-import { toast } from "sonner";
 
+import { notifyFailure } from "@/chat/actions";
 import { DeviceIcon } from "@/components/DeviceIcon";
-import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { continueOnDevice, hasDestinationCheckpoint, SESSION_REPLICATION_CAPABILITY, useCheckpoint } from "@/runtime/relay";
 import type { EnvironmentState } from "@/runtime/store";
@@ -22,27 +21,31 @@ import { Spinner } from "@/ui/spinner";
 
 import { ComposerChip } from "@/components/ComposerChip";
 
+const cannotReplicate = (env: EnvironmentState | undefined) =>
+  env?.welcome != null && !env.welcome.host.capabilities.includes(SESSION_REPLICATION_CAPABILITY);
+
 export function DeviceChip({
   environments,
   value,
   locked,
   remoteName,
-  disabled,
   onPick,
   threadId,
   working,
+  compact = false,
 }: {
   environments: readonly EnvironmentState[];
   value: string | null;
   locked: boolean;
   /** The owning device's name when it is not among `environments`: a desktop this client is not connected to. */
   remoteName?: string | null;
-  disabled?: boolean;
   onPick?: (hostId: string) => void;
   /** The open session, for continuing it on another device; null before a session starts. */
   threadId?: string | null;
   /** Whether the session is mid-turn, which blocks continuing it elsewhere. */
   working?: boolean;
+  /** In the box's own toolbar on a phone, where the top bar already names the device. */
+  compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [continuing, setContinuing] = useState<string | null>(null);
@@ -65,7 +68,7 @@ export function DeviceChip({
     try {
       await continueOnDevice(threadId, id);
     } catch (cause) {
-      toast.error("Could not continue on that device", { description: messageOf(cause) });
+      notifyFailure("Could not continue on that device", cause);
     } finally {
       setContinuing(null);
     }
@@ -76,15 +79,14 @@ export function DeviceChip({
     if (!locked || env.id === value) return null;
     if (working && !offline) return "Session is working";
     if (offline && checkpoint === null && !(threadId && hasDestinationCheckpoint(env.id, threadId))) return "No checkpoint cached";
-    if ((env.welcome && !env.welcome.host.capabilities.includes(SESSION_REPLICATION_CAPABILITY)) ||
-      (!offline && owner?.welcome && !owner.welcome.host.capabilities.includes(SESSION_REPLICATION_CAPABILITY))) return "Update m4code";
+    if (cannotReplicate(env) || (!offline && cannotReplicate(owner))) return "Update m4code";
     if (env.welcome && !env.peers.some((peer) => peer.hostId === value && peer.linked)) return "Link these desktops first";
     return null;
   };
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild disabled={disabled || continuing !== null}>
+      <PopoverTrigger asChild disabled={continuing !== null}>
         {missing ? (
           <ComposerChip tone="strip" aria-label="Device unavailable" title="The picked device is not connected">
             <WifiOff aria-hidden className="size-[13px] shrink-0" />
@@ -95,8 +97,12 @@ export function DeviceChip({
           <ComposerChip tone="strip" aria-label={`Device: ${name!}`} title={locked ? "Continue on another device" : `Run session on ${name!}`}>
             {continuing ? <Spinner className="size-[13px] shrink-0" /> :
               <DeviceIcon name={name!} isLocal={chosen?.isLocal ?? false} className="size-[13px] shrink-0" />}
-            <span className="max-w-36 truncate">{name!}</span>
-            <ChevronDown aria-hidden className="size-[11px] opacity-70" />
+            {compact ? null : (
+              <>
+                <span className="max-w-36 truncate">{name!}</span>
+                <ChevronDown aria-hidden className="size-[11px] opacity-70" />
+              </>
+            )}
           </ComposerChip>
         )}
       </PopoverTrigger>

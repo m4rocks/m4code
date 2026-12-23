@@ -4,7 +4,8 @@ import { Select as SelectPrimitive } from "radix-ui"
 
 import { useNarrow } from "@/hooks/useMediaQuery"
 import { cn } from "@/lib/utils"
-import { Drawer, DrawerContent, DrawerTrigger } from "@/ui/drawer"
+import { Drawer, DrawerContent, DrawerTrigger, useOpenState } from "@/ui/drawer"
+import { popupClassName, withoutPlacement } from "@/ui/popup"
 
 interface SelectDrawerContextValue {
   value: string | undefined
@@ -42,18 +43,8 @@ function Select({
 }: React.ComponentProps<typeof SelectPrimitive.Root>) {
   const narrow = useNarrow()
   const [uncontrolledValue, setUncontrolledValue] = React.useState(defaultValue)
-  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen)
-
+  const [open, setOpen] = useOpenState(controlledOpen, defaultOpen, onOpenChange)
   const value = controlledValue ?? uncontrolledValue
-  const open = controlledOpen ?? uncontrolledOpen
-
-  const setOpen = React.useCallback(
-    (next: boolean) => {
-      if (controlledOpen === undefined) setUncontrolledOpen(next)
-      onOpenChange?.(next)
-    },
-    [controlledOpen, onOpenChange],
-  )
 
   const pick = React.useCallback(
     (next: string) => {
@@ -184,22 +175,12 @@ function SelectContent({
   className,
   children,
   position = "item-aligned",
-  align = "center",
-  alignOffset,
-  side,
-  sideOffset,
-  avoidCollisions,
-  collisionBoundary,
-  collisionPadding,
-  arrowPadding,
-  sticky,
-  hideWhenDetached,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {
   const drawer = React.useContext(SelectDrawerContext)
   if (drawer !== null) {
     return (
-      <DrawerContent className={cn("p-2", className)} {...props}>
+      <DrawerContent className={cn("p-2", className)} {...withoutPlacement(props)}>
         <div role="listbox" className="flex flex-col gap-0.5">
           {children}
         </div>
@@ -211,25 +192,21 @@ function SelectContent({
       <SelectPrimitive.Content
         data-slot="select-content"
         className={cn(
-          "scroll-thumb relative z-50 max-h-(--radix-select-content-available-height) min-w-[8rem] origin-(--radix-select-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-md bg-popover text-popover-foreground shadow-xl ring-1 ring-foreground/10 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
+          popupClassName,
+          "scroll-thumb relative max-h-(--radix-popper-available-height) min-w-[8rem] overflow-x-hidden overflow-y-auto",
           position === "popper" &&
             "data-[side=bottom]:translate-y-1 data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=top]:-translate-y-1",
           className
         )}
         position={position}
-        align={align}
-        alignOffset={alignOffset}
-        side={side}
-        sideOffset={sideOffset}
-        avoidCollisions={avoidCollisions}
-        collisionBoundary={collisionBoundary}
-        collisionPadding={collisionPadding}
-        arrowPadding={arrowPadding}
-        sticky={sticky}
-        hideWhenDetached={hideWhenDetached}
         {...props}
       >
-        <SelectScrollUpButton />
+        <SelectPrimitive.ScrollUpButton
+          data-slot="select-scroll-up-button"
+          className="flex cursor-default items-center justify-center py-1"
+        >
+          <ChevronUpIcon className="size-[17px]" />
+        </SelectPrimitive.ScrollUpButton>
         <SelectPrimitive.Viewport
           className={cn(
             "p-1",
@@ -239,7 +216,12 @@ function SelectContent({
         >
           {children}
         </SelectPrimitive.Viewport>
-        <SelectScrollDownButton />
+        <SelectPrimitive.ScrollDownButton
+          data-slot="select-scroll-down-button"
+          className="flex cursor-default items-center justify-center py-1"
+        >
+          <ChevronDownIcon className="size-[17px]" />
+        </SelectPrimitive.ScrollDownButton>
       </SelectPrimitive.Content>
     </SelectPrimitive.Portal>
   )
@@ -308,42 +290,6 @@ function SelectItem({
       </span>
       <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
     </SelectPrimitive.Item>
-  )
-}
-
-function SelectScrollUpButton({
-  className,
-  ...props
-}: React.ComponentProps<typeof SelectPrimitive.ScrollUpButton>) {
-  return (
-    <SelectPrimitive.ScrollUpButton
-      data-slot="select-scroll-up-button"
-      className={cn(
-        "flex cursor-default items-center justify-center py-1",
-        className
-      )}
-      {...props}
-    >
-      <ChevronUpIcon className="size-[17px]" />
-    </SelectPrimitive.ScrollUpButton>
-  )
-}
-
-function SelectScrollDownButton({
-  className,
-  ...props
-}: React.ComponentProps<typeof SelectPrimitive.ScrollDownButton>) {
-  return (
-    <SelectPrimitive.ScrollDownButton
-      data-slot="select-scroll-down-button"
-      className={cn(
-        "flex cursor-default items-center justify-center py-1",
-        className
-      )}
-      {...props}
-    >
-      <ChevronDownIcon className="size-[17px]" />
-    </SelectPrimitive.ScrollDownButton>
   )
 }
 

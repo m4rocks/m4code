@@ -15,9 +15,6 @@ export interface PlatformWindow {
   minimize(): Promise<void>;
   toggleMaximize(): Promise<void>;
   close(): Promise<void>;
-  /** Starts a native window drag, for a custom top bar. */
-  startDragging(): Promise<void>;
-  isMaximized(): Promise<boolean>;
 }
 
 export type PlatformKind = "desktop" | "browser" | "mobile";

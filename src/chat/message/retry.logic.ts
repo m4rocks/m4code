@@ -1,3 +1,4 @@
+import { effortLabel } from "@/composer/controls.logic";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import type { Effort } from "@/protocol/Effort";
 import type { EntryOrigin } from "@/protocol/EntryOrigin";
@@ -8,21 +9,20 @@ import type { ModelInfo } from "@/protocol/ModelInfo";
  * older prefixes first, so a second retry does not stack quotes; the same rules apply here.
  */
 
-export interface ThinkingLevel {
-  id: string;
+interface ThinkingLevel {
   /** The ACP category `threads.setOption` addresses, usually `thought_level`. */
   category: string;
   value: string;
   label: string;
 }
 
-export type NextThinking =
+type NextThinking =
   | { kind: "higher"; level: ThinkingLevel }
   | { kind: "at-max" }
   | { kind: "unsupported" };
 
 /** The live `thought_level` option, by id or by ACP category. */
-export function thoughtLevelOption(config: ConfigOption[]): ConfigOption | null {
+function thoughtLevelOption(config: ConfigOption[]): ConfigOption | null {
   return (
     config.find((option) => option.id === "thought_level") ??
     config.find((option) => option.category === "thought_level") ??
@@ -41,12 +41,11 @@ export function nextThinkingLevel(config: ConfigOption[]): NextThinking {
   if (levels.length === 0) return { kind: "unsupported" };
   const current = levels.findIndex(([value]) => value === option.current);
   const medium = levels.findIndex(([value]) => value.toLowerCase() === "medium");
-  const index = current >= 0 ? current : medium >= 0 ? medium : Math.min(1, levels.length - 1);
-  const next = levels[index + 1];
+  const next = levels[(current >= 0 ? current : medium >= 0 ? medium : 1) + 1];
   if (!next) return { kind: "at-max" };
   return {
     kind: "higher",
-    level: { id: option.id, category: option.category, value: next[0], label: next[1] },
+    level: { category: option.category, value: next[0], label: next[1] },
   };
 }
 
@@ -60,42 +59,37 @@ export function nextThinkingLevel(config: ConfigOption[]): NextThinking {
 export function withHarnessOptions(
   config: ConfigOption[],
   harness: { efforts: Effort[]; models: ModelInfo[] } | undefined,
-  thread: { effort: string | null; model: string | null } | undefined,
-  labelOf: (effort: Effort) => string,
+  thread: { effort: string | null; model: string | null },
 ): ConfigOption[] {
   if (harness === undefined) return config;
   const allowedModels = harness.models.length > 0 ? new Set(harness.models.map((model) => model.id)) : null;
+  const isModel = (option: ConfigOption) => option.category === "model" || option.id === "model";
   // A live session's `model` option lists every model the agent offers, including ones excluded in Settings.
-  let filtered = false;
   const base = config.map((option) => {
-    if (allowedModels === null || (option.category !== "model" && option.id !== "model")) return option;
+    if (allowedModels === null || !isModel(option)) return option;
     const kept = option.choices.filter(([id]) => allowedModels.has(id));
-    if (kept.length === 0 || kept.length === option.choices.length) return option;
-    filtered = true;
-    return { ...option, choices: kept };
+    return kept.length === 0 || kept.length === option.choices.length ? option : { ...option, choices: kept };
   });
-  const extra: ConfigOption[] = [];
+  const offersModels = base.some(isModel);
   if (thoughtLevelOption(base) === null && harness.efforts.length > 0) {
-    extra.push({
+    base.push({
       id: "thought_level",
       name: "Thinking",
       category: "thought_level",
-      current: thread?.effort ?? "",
-      choices: harness.efforts.map((effort) => [effort, labelOf(effort)]),
+      current: thread.effort ?? "",
+      choices: harness.efforts.map((effort) => [effort, effortLabel(effort)]),
     });
   }
-  const hasModel = base.some((option) => option.category === "model" || option.id === "model");
-  if (!hasModel && harness.models.length > 0) {
-    extra.push({
+  if (!offersModels && harness.models.length > 0) {
+    base.push({
       id: "model",
       name: "Model",
       category: "model",
-      current: thread?.model ?? "",
+      current: thread.model ?? "",
       choices: harness.models.map((model) => [model.id, model.name]),
     });
   }
-  if (extra.length === 0) return filtered ? base : config;
-  return [...base, ...extra];
+  return base;
 }
 
 const RETRY_HIGHER_PREFIX = "Please retry this request with higher thinking:";
@@ -109,7 +103,7 @@ function unquoteBlock(text: string): string {
 }
 
 /** Strips the retry framing older retries left behind, including a quoted copy of it. */
-export function stripRetryPrefix(text: string): string {
+function stripRetryPrefix(text: string): string {
   let rest = text.trim();
   for (;;) {
     const body = unquoteBlock(rest).trim();
@@ -128,7 +122,5 @@ export function shownText(text: string, origin: EntryOrigin | null | undefined):
 
 /** The message a retry sends: the user's own words, framed so the agent treats it as a second attempt. */
 export function buildRetryPrompt(text: string, higher: boolean): string {
-  const body = stripRetryPrefix(text).trim();
-  const prefix = higher ? RETRY_HIGHER_PREFIX : RETRY_PREFIX;
-  return `${prefix}\n\n${body}`;
+  return `${higher ? RETRY_HIGHER_PREFIX : RETRY_PREFIX}\n\n${stripRetryPrefix(text)}`;
 }

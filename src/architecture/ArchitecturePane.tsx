@@ -22,7 +22,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/ui/tabs";
 import { ComponentsView } from "./ComponentsView";
 import { DependencyGraph } from "./DependencyGraph";
 import { connections, contents, expand, ranked, search, startingScope, trace } from "./map";
-import { Evidence, Excerpt, Section, label, row, type Point } from "./parts";
+import { Crumbs, Evidence, Excerpt, Inspector, Section, label, row, type Point } from "./parts";
 
 export default function ArchitecturePane() {
   const id = useSelection((s) => s.threadId);
@@ -92,9 +92,8 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
   }
 
   function select(point: Point) {
-    setPicked((old) => old.some((p) => p.path === point.path && p.line === point.line)
-      ? old.filter((p) => p.path !== point.path || p.line !== point.line)
-      : [...old, point]);
+    const same = (p: Point) => p.path === point.path && p.line === point.line;
+    setPicked((old) => old.some(same) ? old.filter((p) => !same(p)) : [...old, point]);
   }
 
   function add(point: Point) {
@@ -122,7 +121,7 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
   const body = (
     <div className="mx-auto flex h-full min-h-0 w-full max-w-5xl flex-col text-[13px]">
       <Tabs value={mode} onValueChange={(value) => setMode(value === "folders" ? "folders" : "components")} className="border-b px-2 pt-2 pb-1">
-        <TabsList variant="line" aria-label="Architecture view">
+        <TabsList aria-label="Architecture view">
           <TabsTrigger value="components" className="text-xs">Components</TabsTrigger>
           <TabsTrigger value="folders" className="text-xs">Folders</TabsTrigger>
         </TabsList>
@@ -171,31 +170,16 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
           )} />
         ) : (
           <>
-            <nav aria-label="Folder path" className={label + " mb-3 flex-wrap gap-1"}>
-              <button onClick={() => visit("")} className="flex items-center gap-1 hover:text-foreground">
-                <Network size={14} />{basename(root)}
-              </button>
-              {ancestors(scope).map((path) => (
-                <span key={path} className="flex items-center gap-1">
-                  <ChevronRight size={12} />
-                  <button onClick={() => visit(path)} aria-current={path === scope ? "location" : undefined}
-                    className={path === scope ? "text-foreground" : "hover:text-foreground"}>
-                    {basename(path.replace(/\/$/, ""))}
-                  </button>
-                </span>
-              ))}
+            <Crumbs name="Folder path" root={root} className="mb-3" onGo={(path) => visit(path ?? "")}
+              steps={ancestors(scope).map((path) => ({ key: path, label: basename(path.replace(/\/$/, "")) }))}>
               <span className="ml-1 font-normal">· {map.files.length} files</span>
-            </nav>
+            </Crumbs>
             <DependencyGraph scope={scope} graph={graph} visit={visit} inspect={(path, incoming) => setDetail({ path, incoming })} />
             {detail && (
-              <div className="mb-3 rounded-xl border border-info/50 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="min-w-0 [overflow-wrap:anywhere]">{detail.incoming ? "Imported by" : "Imports"} {detail.path}</span>
-                  <Button size="icon-xs" variant="ghost" aria-label="Close references" onClick={() => setDetail(null)}><X /></Button>
-                </div>
-                <Evidence key={detail.path + String(detail.incoming)} expanded root={root} host={host}
-                  edges={(detail.incoming ? graph.incoming : graph.outgoing).get(detail.path) ?? []} add={add} />
-              </div>
+              <Inspector key={detail.path + String(detail.incoming)} className="mb-3"
+                title={<>{detail.incoming ? "Imported by" : "Imports"} {detail.path}</>}
+                closeLabel="Close references" onClose={() => setDetail(null)} root={root} host={host} add={add}
+                edges={(detail.incoming ? graph.incoming : graph.outgoing).get(detail.path) ?? []} />
             )}
             <div className="rounded-xl border bg-background/60 p-3">
               <div className="flex items-center gap-2">

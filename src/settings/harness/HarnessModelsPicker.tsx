@@ -1,19 +1,15 @@
 import { Check } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import type { Harness } from "@/protocol/Harness";
-import type { HarnessModelRow } from "@/protocol/HarnessModelRow";
 import { cn } from "@/lib/utils";
 import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from "@/ui/command";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
-import { catalogIds, pickerRows, tick } from "./harness.logic";
+import { catalogIds, isTicked, pickerRows, tick } from "./harness.logic";
 import { readHarnessModels, writeHarnessModels } from "./harnessApi";
-
-function sameList(a: readonly string[], b: readonly string[]): boolean {
-  return a.length === b.length && a.every((id, at) => id === b[at]);
-}
 
 /**
  * The models picker: a search box and rows that tick and untick without closing (arrow keys move, Enter ticks), drawn
@@ -35,8 +31,14 @@ export function HarnessModelsPicker({
   hostId?: string | null;
   onChanged: () => void;
 }) {
-  const [rows, setRows] = useState<HarnessModelRow[] | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
+  // Asked again each time the picker opens.
+  const { data, error } = useQuery({
+    queryKey: ["harnessModels", hostId, harness],
+    queryFn: () => readHarnessModels(harness, hostId),
+    retry: false,
+    gcTime: 0,
+    refetchOnReconnect: false,
+  });
   const [query, setQuery] = useState("");
 
   // A draft remembers the host value it was ticked against: the host's answer replaces it, not an effect.
@@ -44,35 +46,17 @@ export function HarnessModelsPicker({
   const [draft, setDraft] = useState<{ base: string; list: string[] } | null>(null);
   const ticked = draft !== null && draft.base === base ? draft.list : (picked ?? []);
 
-  useEffect(() => {
-    let live = true;
-    readHarnessModels(harness, hostId)
-      .then((next) => {
-        if (!live) return;
-        setRows(next);
-        setFailure(null);
-      })
-      .catch((error: unknown) => {
-        if (!live) return;
-        setRows([]);
-        setFailure(String(error));
-      });
-    return () => {
-      live = false;
-    };
-  }, [harness, hostId]);
-
-  const catalog = useMemo(() => catalogIds(rows ?? []), [rows]);
-  const visible = useMemo(() => pickerRows(rows ?? [], query), [rows, query]);
+  const catalog = useMemo(() => catalogIds(data ?? []), [data]);
+  const visible = useMemo(() => pickerRows(data ?? [], query), [data, query]);
 
   const toggle = (id: string) => {
     const next = tick(ticked, catalog, id);
-    if (sameList(next, ticked)) return;
+    // The last ticked model stays ticked; every other tick changes the count.
+    if (next.length === ticked.length) return;
     const previous = draft;
     setDraft({ base, list: next });
-    const write = hostId ? writeHarnessModels(harness, next, hostId) : writeHarnessModels(harness, next);
-    void write
-      .then(() => onChanged())
+    void writeHarnessModels(harness, next, hostId)
+      .then(onChanged)
       .catch((error: unknown) => {
         setDraft(previous);
         toast.error("Those models were not saved", { description: String(error) });
@@ -80,11 +64,11 @@ export function HarnessModelsPicker({
   };
 
   const note =
-    failure !== null
-      ? `Couldn't read the models: ${failure}`
-      : rows === null
+    error !== null
+      ? `Couldn't read the models: ${String(error)}`
+      : data === undefined
         ? "Loading models…"
-        : rows.length === 0
+        : data.length === 0
           ? `${name} lists its models once it is enabled.`
           : visible.length === 0
             ? "No models match."
@@ -97,7 +81,7 @@ export function HarnessModelsPicker({
       <CommandList className="max-h-[260px]">
         <CommandGroup heading="Models in the picker">
           {visible.map((row) => {
-            const on = ticked.length === 0 || ticked.includes(row.id);
+            const on = isTicked(ticked, row.id);
             return (
               <CommandItem key={row.id} value={row.id} data-ticked={on} onSelect={() => toggle(row.id)}>
                 <HarnessLogo harness={harness} size={11.5} mono={!on} className={on ? "text-primary" : "text-subtle-foreground"} />
@@ -111,7 +95,7 @@ export function HarnessModelsPicker({
           })}
         </CommandGroup>
         {note === null ? null : (
-          <p className={cn("px-3 py-2 text-[13px]", failure === null ? "text-subtle-foreground" : "text-warning")}>{note}</p>
+          <p className={cn("px-3 py-2 text-[13px]", error === null ? "text-subtle-foreground" : "text-warning")}>{note}</p>
         )}
       </CommandList>
     </Command>

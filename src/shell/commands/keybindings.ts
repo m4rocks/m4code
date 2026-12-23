@@ -50,25 +50,11 @@ export function parseCombo(combo: string): Combo {
   };
 }
 
-/**
- * The combo key a physical key is, from `event.code` (KeyB, Digit1, ArrowDown). Only the names a shortcut can
- * use are mapped; anything else falls back to `event.key`.
- */
+/** Physical keys that `event.code` and a combo call the same. */
+const NAMED_KEY = /^(arrow(up|down|left|right)|escape|enter|tab|backspace|delete|home|end|page(up|down))$/;
+
 const KEY_BY_CODE: Record<string, string> = {
-  arrowup: "arrowup",
-  arrowdown: "arrowdown",
-  arrowleft: "arrowleft",
-  arrowright: "arrowright",
-  escape: "escape",
-  enter: "enter",
-  tab: "tab",
   space: " ",
-  backspace: "backspace",
-  delete: "delete",
-  home: "home",
-  end: "end",
-  pageup: "pageup",
-  pagedown: "pagedown",
   comma: ",",
   period: ".",
   slash: "/",
@@ -82,17 +68,14 @@ const KEY_BY_CODE: Record<string, string> = {
   backquote: "`",
 };
 
+/**
+ * The combo key a physical key is, from `event.code` (KeyB, Digit1, ArrowDown). Only the names a shortcut can
+ * use are mapped; anything else falls back to `event.key`.
+ */
 export function keyOfCode(code: string): string | null {
-  if (code === "") return null;
-  const named = KEY_BY_CODE[code.toLowerCase()];
-  if (named !== undefined) return named;
-  const letter = /^key([a-z])$/i.exec(code);
-  if (letter !== null) return letter[1].toLowerCase();
-  const digit = /^(?:digit|numpad)([0-9])$/i.exec(code);
-  if (digit !== null) return digit[1];
-  const fn = /^f([0-9]{1,2})$/i.exec(code);
-  if (fn !== null) return `f${fn[1]}`;
-  return null;
+  const name = code.toLowerCase();
+  if (NAMED_KEY.test(name)) return name;
+  return KEY_BY_CODE[name] ?? /^(?:key([a-z])|(?:digit|numpad)([0-9])|(f[0-9]{1,2}))$/.exec(name)?.slice(1).find(Boolean) ?? null;
 }
 
 /**

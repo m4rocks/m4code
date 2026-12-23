@@ -19,6 +19,20 @@ type View =
   | { kind: "problem"; problem: FileProblem; size: number }
   | { kind: "ready"; text: string };
 
+/** The bar over an unsaved edit whose file changed or went away: what happened, and what can stay. */
+function Notice({ children, choices }: { children: string; choices: [label: string, choose: () => void][] }) {
+  return (
+    <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 bg-inset px-3 py-1.5 text-xs text-foreground">
+      <span className="min-w-0 flex-1">{children}</span>
+      {choices.map(([label, choose]) => (
+        <Button key={label} size="xs" variant="outline" onClick={choose}>
+          {label}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
 /** The save under way for each file, so two quick ones land in the order they were made. */
 const saving = new Map<string, Promise<void>>();
 
@@ -57,19 +71,17 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
         setGone(false);
         const problem = fileProblem(file);
         if (problem !== null) {
-          const next: Exclude<View, { kind: "loading" }> = { kind: "problem", problem, size: file.size };
           previous.current = null;
-          setView(next);
+          setView({ kind: "problem", problem, size: file.size });
           return;
         }
         const nextText = file.text ?? "";
         const unchanged = previous.current === nextText;
         previous.current = nextText;
-        const next: Exclude<View, { kind: "loading" }> = { kind: "ready", text: nextText };
         // The disk copy always lands in the view, even with an unsaved edit in front of it: the draft is what the
         // reader sees, and the view is the baseline a save leaves behind. Skipping it here used to leave the tab
         // on "Reading file…" forever once the draft was saved away.
-        setView(next);
+        setView({ kind: "ready", text: nextText });
         // Someone else wrote exactly what is unsaved here: there is nothing left to save.
         if (useEditor.getState().drafts[key] === nextText) useEditor.getState().saved(key, nextText);
         // A draft keeps the mounted editor as it is, and an unchanged SWR revalidation does not remount Monaco.
@@ -160,47 +172,33 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
   return (
     <div className="flex h-full min-h-0 flex-col">
       {gone && draft !== undefined ? (
-        <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 bg-inset px-3 py-1.5 text-xs text-foreground">
-          <span className="min-w-0 flex-1">This file was deleted while you were editing it.</span>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => {
+        <Notice
+          choices={[
+            ["Discard mine", () => {
               setDraft(key, null);
               setReread((current) => current + 1);
-            }}
-          >
-            Discard mine
-          </Button>
-          <Button size="xs" variant="outline" onClick={() => save(draft, true)}>
-            Save it again
-          </Button>
-        </div>
+            }],
+            ["Save it again", () => save(draft, true)],
+          ]}
+        >
+          This file was deleted while you were editing it.
+        </Notice>
       ) : null}
       {conflict ? (
-        <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 bg-inset px-3 py-1.5 text-xs text-foreground">
-          <span className="min-w-0 flex-1">This file changed on disk while you were editing it.</span>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => {
+        <Notice
+          choices={[
+            ["Discard mine and reload", () => {
               setDraft(key, null);
               setGeneration((current) => current + 1);
-            }}
-          >
-            Discard mine and reload
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => {
+            }],
+            ["Overwrite with mine", () => {
               useEditor.getState().rebase(key, baseline);
               save(draft);
-            }}
-          >
-            Overwrite with mine
-          </Button>
-        </div>
+            }],
+          ]}
+        >
+          This file changed on disk while you were editing it.
+        </Notice>
       ) : null}
       <div className="min-h-0 flex-1">{editor}</div>
     </div>

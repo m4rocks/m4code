@@ -3,174 +3,57 @@ import { AlertDialog as AlertDialogPrimitive } from "radix-ui"
 
 import { useNarrow } from "@/hooks/useMediaQuery"
 import { cn } from "@/lib/utils"
-import { backdropClassName } from "@/ui/backdrop"
 import { Button } from "@/ui/button"
-import { DrawerHandle, drawerSurfaceClassName, useSwipeToDismiss } from "@/ui/drawer"
+import { ModalContent } from "@/ui/dialog"
+import { SheetRoot } from "@/ui/drawer"
+import { part } from "@/ui/part"
 
-const AlertDialogDismissContext = React.createContext<(() => void) | null>(null)
-
-function AlertDialog({
-  open: controlledOpen,
-  defaultOpen = false,
-  onOpenChange,
-  children,
-  ...props
-}: React.ComponentProps<typeof AlertDialogPrimitive.Root>) {
-  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen)
-  const open = controlledOpen ?? uncontrolledOpen
-
-  const setOpen = React.useCallback(
-    (next: boolean) => {
-      if (controlledOpen === undefined) setUncontrolledOpen(next)
-      onOpenChange?.(next)
-    },
-    [controlledOpen, onOpenChange],
-  )
-
-  const dismiss = React.useCallback(() => setOpen(false), [setOpen])
-
-  return (
-    <AlertDialogDismissContext.Provider value={dismiss}>
-      <AlertDialogPrimitive.Root
-        data-slot="alert-dialog"
-        open={open}
-        onOpenChange={setOpen}
-        {...props}
-      >
-        {children}
-      </AlertDialogPrimitive.Root>
-    </AlertDialogDismissContext.Provider>
-  )
+function AlertDialog(props: React.ComponentProps<typeof AlertDialogPrimitive.Root>) {
+  const narrow = useNarrow()
+  return <SheetRoot primitive={AlertDialogPrimitive} data-slot="alert-dialog" closesOnBack={narrow} {...props} />
 }
 
 function AlertDialogContent({
-  className,
   size = "default",
-  children,
-  style,
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Content> & {
   size?: "default" | "sm"
 }) {
-  const narrow = useNarrow()
-  const dismiss = React.useContext(AlertDialogDismissContext)
-  const { dragY, handleProps } = useSwipeToDismiss(() => dismiss?.())
-
-  if (narrow) {
-    return (
-      <AlertDialogPrimitive.Portal data-slot="alert-dialog-portal">
-        <AlertDialogPrimitive.Overlay
-          data-slot="alert-dialog-overlay"
-          className={cn("fixed inset-0 z-50", backdropClassName)}
-        />
-        <AlertDialogPrimitive.Content
-          data-slot="alert-dialog-content"
-          data-drawer="true"
-          data-size={size}
-          style={{
-            ...style,
-            ...(dragY > 0 ? { transform: `translateY(${dragY}px)`, transition: "none" } : undefined),
-          }}
-          className={cn("group/alert-dialog-content", drawerSurfaceClassName, "bg-background")}
-          {...props}
-        >
-          <DrawerHandle dragHandleProps={handleProps} />
-          <div
-            className={cn(
-              "grid min-h-0 flex-1 gap-4 overflow-x-hidden overflow-y-auto overscroll-contain p-6 pt-3",
-              className,
-              "w-full max-w-none max-h-none",
-            )}
-          >
-            {children}
-          </div>
-        </AlertDialogPrimitive.Content>
-      </AlertDialogPrimitive.Portal>
-    )
-  }
-
   return (
-    <AlertDialogPrimitive.Portal data-slot="alert-dialog-portal">
-      <AlertDialogPrimitive.Overlay
-        data-slot="alert-dialog-overlay"
-        className={cn("fixed inset-0 z-50", backdropClassName)}
-      />
-      <AlertDialogPrimitive.Content
-        data-slot="alert-dialog-content"
-        data-size={size}
-        style={style}
-        className={cn(
-          "group/alert-dialog-content fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg bg-background p-6 shadow-xl ring-1 ring-foreground/10 duration-200 data-[size=sm]:max-w-xs data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[size=default]:sm:max-w-lg",
-          className
-        )}
-        {...props}
-      >
-        {children}
-      </AlertDialogPrimitive.Content>
-    </AlertDialogPrimitive.Portal>
-  )
-}
-
-function AlertDialogHeader({
-  className,
-  ...props
-}: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="alert-dialog-header"
-      className={cn(
-        "grid grid-rows-[auto_1fr] place-items-center gap-1.5 text-center has-data-[slot=alert-dialog-media]:grid-rows-[auto_auto_1fr] has-data-[slot=alert-dialog-media]:gap-x-6 sm:group-data-[size=default]/alert-dialog-content:place-items-start sm:group-data-[size=default]/alert-dialog-content:text-left sm:group-data-[size=default]/alert-dialog-content:has-data-[slot=alert-dialog-media]:grid-rows-[auto_1fr]",
-        className
-      )}
+    <ModalContent
+      primitive={AlertDialogPrimitive}
+      slot="alert-dialog"
+      sheet={useNarrow()}
+      data-size={size}
+      boxClassName="data-[size=sm]:max-w-xs data-[size=default]:sm:max-w-lg"
       {...props}
     />
   )
 }
 
-function AlertDialogFooter({
-  className,
-  ...props
-}: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="alert-dialog-footer"
-      className={cn(
-        "flex flex-col-reverse gap-2 group-data-[size=sm]/alert-dialog-content:grid group-data-[size=sm]/alert-dialog-content:grid-cols-2 sm:flex-row sm:justify-end",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const AlertDialogHeader = part(
+  "div",
+  "alert-dialog-header",
+  "grid grid-rows-[auto_1fr] place-items-center gap-1.5 text-center sm:group-data-[size=default]/alert-dialog-content:place-items-start sm:group-data-[size=default]/alert-dialog-content:text-left",
+)
 
-function AlertDialogTitle({
-  className,
-  ...props
-}: React.ComponentProps<typeof AlertDialogPrimitive.Title>) {
-  return (
-    <AlertDialogPrimitive.Title
-      data-slot="alert-dialog-title"
-      className={cn(
-        "text-lg font-semibold sm:group-data-[size=default]/alert-dialog-content:group-has-data-[slot=alert-dialog-media]/alert-dialog-content:col-start-2",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const AlertDialogFooter = part(
+  "div",
+  "alert-dialog-footer",
+  "flex flex-col-reverse gap-2 group-data-[size=sm]/alert-dialog-content:grid group-data-[size=sm]/alert-dialog-content:grid-cols-2 sm:flex-row sm:justify-end",
+)
 
-function AlertDialogDescription({
-  className,
-  ...props
-}: React.ComponentProps<typeof AlertDialogPrimitive.Description>) {
-  return (
-    <AlertDialogPrimitive.Description
-      data-slot="alert-dialog-description"
-      className={cn("text-sm text-muted-foreground", className)}
-      {...props}
-    />
-  )
-}
+const AlertDialogTitle = part(
+  AlertDialogPrimitive.Title,
+  "alert-dialog-title",
+  "text-lg font-semibold",
+)
+
+const AlertDialogDescription = part(
+  AlertDialogPrimitive.Description,
+  "alert-dialog-description",
+  "text-sm text-muted-foreground",
+)
 
 function AlertDialogAction({
   className,

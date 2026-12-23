@@ -10,13 +10,7 @@ import { useFind } from "./useFind";
  * anywhere in the session; Esc closes it before the session's own Esc does.
  */
 export function FindBar() {
-  const open = useFind((state) => state.open);
-  const query = useFind((state) => state.query);
-  const cursor = useFind((state) => state.cursor);
-  const count = useFind((state) => state.count);
-  const setQuery = useFind((state) => state.setQuery);
-  const step = useFind((state) => state.step);
-  const close = useFind((state) => state.close);
+  const { open, query, cursor, count, setQuery, step, close } = useFind();
   const field = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -51,13 +45,13 @@ export function FindBar() {
           <InputGroupText className="text-[13px] tabular-nums">
             {count === 0 ? "0 matches" : `${cursor + 1} of ${count}`}
           </InputGroupText>
-          <InputGroupButton size="icon-xs" aria-label="Previous match" disabled={count === 0} onClick={() => step(-1)}>
+          <InputGroupButton aria-label="Previous match" disabled={count === 0} onClick={() => step(-1)}>
             <ChevronUp aria-hidden />
           </InputGroupButton>
-          <InputGroupButton size="icon-xs" aria-label="Next match" disabled={count === 0} onClick={() => step(1)}>
+          <InputGroupButton aria-label="Next match" disabled={count === 0} onClick={() => step(1)}>
             <ChevronDown aria-hidden />
           </InputGroupButton>
-          <InputGroupButton size="icon-xs" aria-label="Close find" onClick={close}>
+          <InputGroupButton aria-label="Close find" onClick={close}>
             <X aria-hidden />
           </InputGroupButton>
         </InputGroupAddon>

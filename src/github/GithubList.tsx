@@ -35,11 +35,11 @@ import {
   rowMeta,
   stateStyle,
   type Chip,
+  type ChipId,
   type ListQuery,
   type QueryAction,
-  type ValueFilter,
 } from "./pane.logic";
-import { EmptyState, LabelPill, StateGlyph } from "./parts";
+import { EmptyState, LabelPill, StateGlyph, Tag } from "./parts";
 
 /**
  * The pane's list column: the search box and the filters over it, then one row per issue or pull request. It shows
@@ -142,7 +142,7 @@ export function GithubList({
 
       {items.length > 0 && page ? (
         <div className="flex shrink-0 items-center justify-between bg-card-header/60 px-3 py-1.5 text-[12.5px] text-subtle-foreground">
-          {page.next === null ? `${plural(page.total, "result")}` : `Showing ${items.length} of ${page.total}`}
+          {page.next === null ? plural(page.total, "result") : `Showing ${items.length} of ${page.total}`}
           {page.next && onLoadMore ? (
             <Button size="sm" variant="outline" className="h-7" disabled={loadingMore} onClick={onLoadMore}>
               {loadingMore ? "Loading..." : error ? "Retry loading more" : "Load more"}
@@ -213,7 +213,8 @@ function StateTabs({ query, page, onAction }: { query: ListQuery; page: GithubPa
   );
 }
 
-const ANY_LABELS: Record<ValueFilter, string> = {
+/** The option that clears a filter, for those whose own choices do not name one. */
+const ANY_LABELS: Partial<Record<ChipId, string>> = {
   author: "Any author",
   label: "Any label",
   assignee: "Anyone",
@@ -222,34 +223,30 @@ const ANY_LABELS: Record<ValueFilter, string> = {
 
 /** The choices a filter offers: what the loaded page already shows, plus `@me` where GitHub understands it. */
 function optionsFor(chip: Chip, page: GithubPage | undefined): Option[] {
-  if (chip.id === "review") return REVIEW_CHOICES.map((choice) => ({ value: choice.value, label: choice.label }));
-  if (chip.id === "checks") return CHECKS_CHOICES.map((choice) => ({ value: choice.value, label: choice.label }));
-  if (chip.id === "sort") return SORT_CHOICES.map((choice) => ({ value: choice.value, label: choice.label }));
+  if (chip.id === "review") return REVIEW_CHOICES;
+  if (chip.id === "checks") return CHECKS_CHOICES;
+  if (chip.id === "sort") return SORT_CHOICES;
 
   const found = new Map<string, Option>();
-  const add = (value: string, label: string, color?: string) => {
-    if (value !== "" && !found.has(value)) found.set(value, { value, label, ...(color === undefined ? {} : { color }) });
+  const add = (value: string, color?: string) => {
+    if (value !== "" && !found.has(value)) found.set(value, { value, label: value, color });
   };
-  if (chip.id === "author" || chip.id === "assignee") add("@me", "@me");
+  if (chip.id === "author" || chip.id === "assignee") add("@me");
   for (const item of page?.items ?? []) {
-    if (chip.id === "author") add(item.author, item.author);
-    if (chip.id === "assignee") for (const user of item.assignees) add(user.login, user.login);
-    if (chip.id === "label") for (const label of item.labels) add(label.name, label.name, label.color);
-    if (chip.id === "milestone" && item.milestone) add(item.milestone.title, item.milestone.title);
+    if (chip.id === "author") add(item.author);
+    if (chip.id === "assignee") for (const user of item.assignees) add(user.login);
+    if (chip.id === "label") for (const label of item.labels) add(label.name, label.color);
+    if (chip.id === "milestone" && item.milestone) add(item.milestone.title);
   }
   return [...found.values()];
 }
 
 function ChipButton({ chip, query, page, onAction }: { chip: Chip; query: ListQuery; page: GithubPage | undefined; onAction: (action: QueryAction) => void }) {
   const [open, setOpen] = useState(false);
-  const options = optionsFor(chip, page);
-  const current = chip.id === "review" ? query.review : chip.id === "checks" ? query.checks : chip.id === "sort" ? query.sort : query[chip.id];
-
+  const current = query[chip.id];
+  const anyLabel = ANY_LABELS[chip.id];
   const pick = (value: string) => {
-    if (chip.id === "review") onAction({ type: "review", value: value as ListQuery["review"] });
-    else if (chip.id === "checks") onAction({ type: "checks", value: value as ListQuery["checks"] });
-    else if (chip.id === "sort") onAction({ type: "sort", value: value as ListQuery["sort"] });
-    else onAction({ type: "filter", field: chip.id, value });
+    onAction({ type: "filter", field: chip.id, value });
     setOpen(false);
   };
 
@@ -274,10 +271,10 @@ function ChipButton({ chip, query, page, onAction }: { chip: Chip; query: ListQu
           <CommandInput aria-label={`Filter ${chip.id}`} placeholder="Filter" className="text-xs" />
           <CommandList className="max-h-[280px]">
             <CommandEmpty className="py-3 text-center text-[13px] text-subtle-foreground">Nothing matches</CommandEmpty>
-            {chip.id === "review" || chip.id === "checks" || chip.id === "sort" ? null : (
-              <MenuRow label={ANY_LABELS[chip.id]} checked={current === ""} onSelect={() => pick("")} />
+            {anyLabel === undefined ? null : (
+              <MenuRow label={anyLabel} checked={current === ""} onSelect={() => pick("")} />
             )}
-            {options.map((option) => (
+            {optionsFor(chip, page).map((option) => (
               <MenuRow
                 key={option.value}
                 label={option.label}
@@ -323,11 +320,7 @@ function ItemRow({ item, now, selected, onOpen }: { item: GithubItem; now: numbe
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="flex min-w-0 items-center gap-1.5">
           <span className="min-w-0 flex-1 text-[13.5px] font-medium wrap-anywhere text-foreground">{item.title}</span>
-          {item.draft ? (
-            <span className="shrink-0 rounded-full bg-secondary px-[7px] py-px text-[12.5px] font-medium text-muted-foreground">
-              Draft
-            </span>
-          ) : null}
+          {item.draft ? <Tag>Draft</Tag> : null}
         </span>
         <span className="flex flex-wrap items-center gap-1.5">
           <span className="text-[13px] text-subtle-foreground">{rowMeta(item, now)}</span>

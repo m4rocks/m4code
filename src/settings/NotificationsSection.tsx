@@ -7,11 +7,8 @@ import { isInstalledApp, isIos } from "@/lib/pwa";
 import { usePlatform } from "@/platform/usePlatform";
 import { disablePush, enablePush, pushState, type PushState } from "@/runtime/push";
 import { useAppStore } from "@/runtime/store";
-import { Switch } from "@/ui/switch";
 
-import { ScopeBadge, SettingRow, SettingsSection } from "./rows";
-import { settingFlag } from "./settings.logic";
-import { writeSetting } from "./writer";
+import { FlagRow, ScopeBadge, SettingsSection, SwitchRow } from "./rows";
 
 function pushDescription(state: PushState): string {
   switch (state) {
@@ -48,20 +45,23 @@ function ThisDeviceRow({ onChange }: { onChange: () => void }) {
   };
 
   return (
-    <SettingRow
+    <SwitchRow
       label="This device"
+      name="Notifications on this device"
       description={pushDescription(state)}
-      control={
-        <Switch
-          aria-label="Notifications on this device"
-          checked={state === "on"}
-          disabled={busy || state === "unsupported" || state === "denied"}
-          onCheckedChange={(next) => void toggle(next)}
-        />
-      }
+      checked={state === "on"}
+      disabled={busy || state === "unsupported" || state === "denied"}
+      onChange={(next) => void toggle(next)}
     />
   );
 }
+
+const NOTICES = [
+  { path: "notify_finished", label: "A session finishes", description: "A turn ended and nothing is waiting on you." },
+  { path: "notify_needs_you", label: "A session needs you", description: "The agent asked a question or wants a tool approved." },
+  { path: "notify_failed", label: "A session fails", description: "A turn ended with an error." },
+  { path: "notify_limited", label: "A usage limit runs out", description: "The window is spent and the session stops until it resets." },
+];
 
 /**
  * The notices the host sends, one switch each: every row here is read by the host (`Host::notify`), so nothing on this
@@ -73,47 +73,16 @@ export function NotificationsSection() {
   const envCount = useAppStore((state) => Object.keys(state.environments).length);
   const platform = usePlatform();
   const showLocalPush = platform !== null && platform.kind !== "desktop";
-  const multiDevice = envCount > 1;
   // Heard nowhere here until this browser is allowed to: the switches under it say so rather than look in force.
   const [heard, setHeard] = useState(() => pushState() === "on");
   const silent = showLocalPush && !heard;
-
-  const rows = [
-    {
-      key: "notify_finished",
-      label: "A session finishes",
-      description: "A turn ended and nothing is waiting on you.",
-    },
-    {
-      key: "notify_needs_you",
-      label: "A session needs you",
-      description: "The agent asked a question or wants a tool approved.",
-    },
-    {
-      key: "notify_failed",
-      label: "A session fails",
-      description: "A turn ended with an error.",
-    },
-    {
-      key: "notify_limited",
-      label: "A usage limit runs out",
-      description: "The window is spent and the session stops until it resets.",
-    },
-  ] as const;
 
   return (
     <div>
       {showLocalPush ? (
         <SettingsSection
           title="On this device"
-          action={
-            <ScopeBadge
-              kind="local"
-              compact
-              label="Local only"
-              title="Only affects notifications in this browser"
-            />
-          }
+          action={<ScopeBadge title="Only affects notifications in this browser" />}
         >
           <ThisDeviceRow onChange={() => setHeard(pushState() === "on")} />
         </SettingsSection>
@@ -121,36 +90,12 @@ export function NotificationsSection() {
       <SettingsSection
         title="What to hear about"
         footnote={silent ? "Notifications are off on this device. These still apply to your others." : showLocalPush ? "These apply to every device that has notifications on." : undefined}
-        action={
-          showLocalPush && multiDevice ? (
-            <ScopeBadge
-              kind="synced"
-              compact
-              label={`Synced to ${envCount} devices`}
-              title="These settings are the same on every connected device"
-            />
-          ) : undefined
-        }
+        action={showLocalPush && envCount > 1 ? <ScopeBadge synced={envCount} /> : undefined}
       >
         <div className={cn(silent && "opacity-60")}>
-        {rows.map((row) => {
-          const checked = settingFlag(settings, row.key, true);
-          return (
-            <SettingRow
-              key={row.key}
-              label={row.label}
-              description={row.description}
-              onReset={!checked ? () => writeSetting(row.key, true) : undefined}
-              control={
-                <Switch
-                  aria-label={row.label}
-                  checked={checked}
-                  onCheckedChange={(next) => writeSetting(row.key, next)}
-                />
-              }
-            />
-          );
-        })}
+          {NOTICES.map((notice) => (
+            <FlagRow key={notice.path} settings={settings} {...notice} />
+          ))}
         </div>
       </SettingsSection>
     </div>

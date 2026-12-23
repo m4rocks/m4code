@@ -9,7 +9,6 @@ use super::subagents::Provider;
 use super::subagents::Agent;
 
 use super::{Adapter, Reopen};
-use self::background::{background_update, task_finished};
 
 /// Text generation uses the unmodified harness with supported hooks denying every tool.
 fn text_generation_launch(launch: &mut super::acp::Launch, data: &std::path::Path) -> Result<serde_json::Value, String> {
@@ -20,7 +19,14 @@ fn text_generation_launch(launch: &mut super::acp::Launch, data: &std::path::Pat
     Ok(serde_json::Value::Null)
 }
 
-const ANTIGRAVITY_TERMS: super::capabilities::Terms = super::capabilities::Terms::Allowed {
+/// Read-only runs from a Gemini folder whose hook refuses every tool but reading (`read_only.rs`).
+fn read_only_args() -> Result<Vec<String>, String> {
+    let m4code = crate::platform::own_exe().map_err(|e| format!("m4code couldn't find itself to keep Antigravity read-only ({e})"))?;
+    let gemini = read_only::prepare(&crate::datadir::data_dir(), &m4code).map_err(|e| format!("m4code couldn't set up Antigravity's read-only folder ({e})"))?;
+    Ok(vec!["--gemini-dir".into(), gemini.to_string_lossy().into_owned()])
+}
+
+const ANTIGRAVITY_TERMS: super::capabilities::Terms = super::capabilities::Terms {
     url: "https://antigravity.google/terms",
     sentence: "Running the unmodified Antigravity harness through its supported interfaces (ACP, subagent, headless CLI, MCP, skills, and hooks) is permitted.",
 };
@@ -29,19 +35,12 @@ const ANTIGRAVITY_CAPABILITIES: super::capabilities::Capabilities = {
     use super::capabilities::{Capabilities, Fact};
     Capabilities {
         models: Fact::supported(ANTIGRAVITY_TERMS, "antigravity::models_catalog"),
-        modes: Fact::supported(ANTIGRAVITY_TERMS, "permission::each_harness_runs_the_three_permissions_in_these_modes"),
         effort: Fact::supported(ANTIGRAVITY_TERMS, "runner::tests::catalog_reads_efforts_for_each_model"),
         mcp: Fact::supported(ANTIGRAVITY_TERMS, "antigravity::configure_mcp"),
-        images: Fact::supported(ANTIGRAVITY_TERMS, "session::image_attachments"),
-        steering: Fact::supported(ANTIGRAVITY_TERMS, "session::decide_steer"),
-        compaction: Fact::supported(ANTIGRAVITY_TERMS, "session::compact"),
         usage: Fact::supported(ANTIGRAVITY_TERMS, "antigravity::limits::reads_usage"),
-        windowing: Fact::supported(ANTIGRAVITY_TERMS, "session::context_usage"),
-        rewind: Fact::supported(ANTIGRAVITY_TERMS, "rpc::rewind"),
-        fork: Fact::supported(ANTIGRAVITY_TERMS, "rpc::fork"),
         subagents: Fact::supported(ANTIGRAVITY_TERMS, "capabilities::antigravity_allows_conversation_actions_and_cross_harness_work"),
         text_generation: Fact::supported(ANTIGRAVITY_TERMS, "antigravity::text_generation_launch"),
-        plans: Fact::supported(ANTIGRAVITY_TERMS, "thread::plan_updates"),
+        ..Capabilities::shared(ANTIGRAVITY_TERMS)
     }
 };
 
@@ -54,8 +53,8 @@ pub const ADAPTER: Adapter = Adapter {
     probe_each_model: true,
     delete_model_session: false,
     prepare: |input, plan| {
-        if let Some(edits) = input.child_edits {
-            plan.args = super::runner::antigravity_args(&super::child_request(Agent::Antigravity, input, edits))?;
+        if input.child_edits == Some(false) {
+            plan.args = read_only_args()?;
         }
         Ok(())
     },
@@ -75,12 +74,9 @@ pub const ADAPTER: Adapter = Adapter {
     config_root: |home| home.join(".gemini").join("config"),
     global_skills: |home| home.join(".gemini/config/skills"),
     project_skills: ".agents/skills",
-    hidden_commands: &["grill-me", "browser", "goal", "schedule", "learn", "boost"],
     reset_commands: &["clear"],
     worktree: super::WorktreeHooks::DEFAULT,
     protocol: super::ProtocolHooks {
-        background: Some(super::BackgroundHooks { from_update: background_update, finished: task_finished }),
-        live_execute_tools: true,
         session_meta: system_prompt_append,
         live_steering: |init| {
             if steers_with_prompt(init) {
@@ -103,7 +99,6 @@ pub const ADAPTER: Adapter = Adapter {
         read: |_| limits::read(&super::runner::locate(Agent::Antigravity).ok_or("agy was not found")?, &crate::datadir::data_dir()),
         every: Some(std::time::Duration::from_secs(120)),
         after_turn: true,
-        live: None,
     }),
     text_generation_launch,
     probe_session_meta: None,
@@ -114,9 +109,6 @@ pub const ADAPTER: Adapter = Adapter {
     steering_accepts_attachments: true,
     steering_reason: None,
     mcp_off: &[crate::mcp::PREFER_OWN_TOOLS],
-    reports: None,
-    native_sessions: None,
-    tidy: || {},
 };
 
 /// The release from which agy treats a concurrent `session/prompt` during a running turn as a mid-turn steer.
@@ -164,71 +156,12 @@ pub(crate) fn spawned_subagent_id(text: &str) -> Option<String> {
         .map(String::from)
 }
 
-mod background {
-    use super::super::{BackgroundTask, BackgroundUpdate, background_output_texts, background_task_label, tool_output_texts};
-    use serde_json::Value;
-    use std::path::PathBuf;
-    const BG_TASK_PREFIX: &str = "Tool is running as a background task with task id:";
-    const BG_TASK_LOG_PREFIX: &str = "Task logs are available at:";
-
-    fn background_task_from_tool(call: &super::super::thread::ToolCall) -> Option<BackgroundTask> {
-        let texts = tool_output_texts(call);
-        let task_id = texts.iter().find_map(|text| {
-            let rest = text.split_once(BG_TASK_PREFIX)?.1.trim_start();
-            let id = rest.split_whitespace().next()?.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | '.'));
-            (!id.is_empty()).then(|| id.to_string())
-        })?;
-        let log_path = texts.iter().find_map(|text| {
-            let rest = text.split_once(BG_TASK_LOG_PREFIX)?.1.trim_start();
-            let raw = rest.lines().next()?.trim();
-            let path = raw.strip_prefix("file://").unwrap_or(raw);
-            (!path.is_empty()).then(|| PathBuf::from(path))
-        });
-        let label = background_task_label(call);
-        Some(BackgroundTask { id: task_id, label, log_path })
-    }
-
-    pub(super) fn background_update(call: &super::super::thread::ToolCall, update: &Value) -> BackgroundUpdate {
-        if update.get("rawOutput").is_none() && update.get("content").is_none() {
-            return BackgroundUpdate::default();
-        }
-        let started = (call.kind == "execute").then(|| background_task_from_tool(call)).flatten();
-        let output = background_output_texts(call, update);
-        BackgroundUpdate { started, finished: Vec::new(), output }
-    }
-
-    pub(super) fn task_finished(text: &str, task_id: &str) -> bool {
-        if text.contains("No background tasks are currently running")
-            || text.contains("All your subagents and background tasks have been stopped")
-        {
-            return true;
-        }
-        text.lines().any(|line| {
-            let Some((_, rest)) = line.split_once(task_id) else { return false };
-            let status = rest.trim_start_matches(['"', '\'', ')', ']', ':', ' ']).to_ascii_lowercase();
-            ["finished", "canceled", "cancelled", "killed", "exited"].iter()
-                .any(|word| status.strip_prefix(word).is_some_and(|tail| tail.is_empty() || tail.starts_with([' ', '.', ':'])))
-        })
-    }
-
-}
-
 /// How this agent runs as a custom subagent (`harness/subagents.rs`).
 pub const PROVIDER: Provider = Provider {
-    dashboard_url: Some("https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models"),
-    task_name: "Google Antigravity",
-    triggers: "Antigravity, Gemini",
     program: "agy",
     args: &["acp"],
     windows_fallback: Some("agy/bin/agy.exe"),
-    server: "agy",
     missing: "agy was not found. Antigravity subagents need the Antigravity CLI installed.",
-    cross_harness_default: true,
-    task_args: super::runner::antigravity_args,
-    environment: super::runner::no_env,
-    config_options: super::runner::antigravity_options,
-    steering: super::SteeringMode::QueueOnly,
-    deferred_tool_target: false,
     // agy gives a command about ten seconds, then moves it to the background and ends the turn.
     resumes_after_background: true,
 };
@@ -260,14 +193,7 @@ mod tests {
         let group = &hooks["m4code-read-only"]["PreToolUse"][0];
         assert_eq!(group["matcher"], "*");
         let script = group["hooks"][0]["command"].as_str().unwrap().trim_matches('"');
-        let mut command = if cfg!(windows) {
-            let mut command = std::process::Command::new("cmd");
-            command.arg("/c").arg(script);
-            command
-        } else {
-            std::process::Command::new(script)
-        };
-        let output = command.stdin(std::process::Stdio::null()).output().unwrap();
+        let output = read_only::tests::run_script(std::path::Path::new(script));
         assert!(output.status.success());
         let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(answer["decision"], "deny");

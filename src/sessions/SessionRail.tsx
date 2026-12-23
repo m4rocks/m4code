@@ -11,8 +11,6 @@ import { buildSessionList, placementTime, showsUnreadDot, type SessionThread } f
 import { StatusIndicator } from "./SessionRow";
 import { useClock } from "./useClock";
 
-const NOTHING_OPEN = { childrenOpen: {}, shelves: { snoozed: false, closed: false } };
-
 function RailItem({ thread }: { thread: SessionThread }) {
   const selected = useSelection((state) => state.threadId === thread.id);
   const unread = useClock((now) => !selected && showsUnreadDot(thread, now));
@@ -25,15 +23,15 @@ function RailItem({ thread }: { thread: SessionThread }) {
           aria-current={selected ? "true" : undefined}
           onClick={() => useSelection.getState().select(thread.id)}
           className={cn(
-            "flex w-full shrink-0 flex-col gap-1 rounded-lg px-1.5 py-1.5 text-left outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
+            "flex w-full shrink-0 flex-col gap-1 rounded-lg px-1.5 py-1.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring",
             selected ? "w-[calc(100%+var(--spacing)*1.5)] rounded-r-none bg-background" : "hover:bg-row-hover",
           )}
         >
           <span className="flex items-center gap-1.5">
-            <StatusIndicator thread={thread} unread={unread} />
             <HarnessLogo harness={thread.harness} className="size-3" />
+            <StatusIndicator thread={thread} />
           </span>
-          <span className={cn("line-clamp-3 text-[12.5px] leading-[1.3] wrap-anywhere", selected ? "text-foreground" : "text-muted-foreground")}>{thread.title}</span>
+          <span className={cn("line-clamp-3 text-[12.5px] leading-[1.3] wrap-anywhere", selected ? "text-foreground" : unread ? "font-semibold text-foreground" : "text-muted-foreground")}>{thread.title}</span>
         </button>
       </TooltipTrigger>
       <TooltipContent side="right" className="max-w-72">
@@ -50,12 +48,12 @@ export function SessionRail() {
   const threads = useAppStore((state) => state.threads);
   const list = useMemo(() => Object.values(threads), [threads]);
   const placedAt = useClock((now) => placementTime(list, now));
-  const rows = useMemo(() => buildSessionList(list, placedAt, NOTHING_OPEN), [list, placedAt]);
+  const live = useMemo(() => buildSessionList(list, placedAt).live, [list, placedAt]);
   return (
     <TooltipProvider delayDuration={150}>
       {/* It reaches the window's top edge, where macOS keeps its window buttons. */}
       <nav aria-label="Sessions" className={cn("scroll-thin flex w-[112px] shrink-0 flex-col gap-1 overflow-x-hidden overflow-y-auto px-1.5 pt-2 pb-1", mac && "mt-7")}>
-        {rows.flatMap((row) => (row.kind === "thread" && row.depth === 0 ? [<RailItem key={row.thread.id} thread={row.thread} />] : []))}
+        {live.map((thread) => <RailItem key={thread.id} thread={thread} />)}
       </nav>
     </TooltipProvider>
   );

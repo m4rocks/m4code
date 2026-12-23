@@ -41,19 +41,19 @@ const MAX_WAIT_MS = 50;
 const MAX_BATCH = 500;
 
 interface Queued {
-  hostId: string | undefined;
+  hostId: string;
   event: Event;
 }
 
 export interface EventBatcher {
-  push(hostId: string | undefined, event: Event): void;
+  push(hostId: string, event: Event): void;
   /** Apply everything queued now: before a resync, and in tests. */
   flush(): void;
   /** Discard one host's pending events without applying them or disturbing other hosts. */
-  drop(hostId: string | undefined): void;
+  drop(hostId: string): void;
 }
 
-export function createEventBatcher(apply: (hostId: string | undefined, event: Event) => void): EventBatcher {
+export function createEventBatcher(apply: (hostId: string, event: Event) => void): EventBatcher {
   let queue: (Queued | null)[] = [];
   /** Where each thread's queued entries sit, by `host|thread|index`, since the last other event about that thread. */
   let entries = new Map<string, number>();
@@ -61,7 +61,7 @@ export function createEventBatcher(apply: (hostId: string | undefined, event: Ev
   let frame: number | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
 
-  const threadKey = (hostId: string | undefined, threadId: string) => `${hostId ?? ""}\u0000${threadId}`;
+  const threadKey = (hostId: string, threadId: string) => `${hostId}\u0000${threadId}`;
 
   const forgetThread = (key: string) => {
     for (const entryKey of byThread.get(key) ?? []) entries.delete(entryKey);
@@ -88,7 +88,7 @@ export function createEventBatcher(apply: (hostId: string | undefined, event: Ev
     if (typeof requestAnimationFrame === "function") frame = requestAnimationFrame(flush);
   };
 
-  const append = (hostId: string | undefined, event: Event) => {
+  const append = (hostId: string, event: Event) => {
     if (event.type === "entry" || event.type === "append") {
       const thread = threadKey(hostId, event.threadId);
       const key = `${thread}\u0000${event.index}`;
@@ -111,7 +111,7 @@ export function createEventBatcher(apply: (hostId: string | undefined, event: Ev
     queue.push({ hostId, event });
   };
 
-  const drop = (hostId: string | undefined) => {
+  const drop = (hostId: string) => {
     const remaining = queue.filter((item) => item === null || item.hostId !== hostId);
     queue = [];
     entries = new Map();
@@ -121,7 +121,7 @@ export function createEventBatcher(apply: (hostId: string | undefined, event: Ev
     }
   };
 
-  const push = (hostId: string | undefined, event: Event) => {
+  const push = (hostId: string, event: Event) => {
     append(hostId, event);
     if (queue.length >= MAX_BATCH) flush();
     else schedule();

@@ -19,7 +19,6 @@ import {
   normalizeHostUrl,
   pageCanReach,
   reachableSocketUrl,
-  savedHostToken,
   useHosts,
   type SavedHost,
 } from "./hosts";
@@ -39,7 +38,6 @@ import { useAppStore } from "./store";
  */
 
 export interface Runtime {
-  connection: Connection;
   platform: Platform;
   reconnectAll(): void;
   stop(): void;
@@ -57,6 +55,7 @@ interface MountedHost {
   url: string;
   token: string | null;
   connection: Connection;
+  platform: Platform;
   resyncing: Promise<void> | null;
   /** A resync asked for while one was running, which may have read the host before what it was asked for. */
   resyncAgain: boolean;
@@ -77,28 +76,28 @@ let running: Runtime | null = null;
 
 /** Every host's events, applied once a frame (`eventBatch.ts`). */
 const hostEvents = createEventBatcher((hostId, event) => {
-  if (runtimePlatform !== null) receiveForHost(runtimePlatform, hostId, event);
+  routeEvent(event, hostId);
+  if (event.type === "notify") notify(event.title, event.body, event.kind, event.threadId);
+  // Nothing is selected rather than a thread that no longer exists.
+  if (event.type === "threadRemoved" && useSelection.getState().threadId === event.id) {
+    useSelection.getState().select(null);
+  }
 });
 
-function helloFailed(connection: Connection, error: unknown, context: string, entry?: MountedHost): void {
+function helloFailed(entry: MountedHost, error: unknown, context: string): void {
   if (error instanceof ProtocolMismatchError) {
-    connection.close();
+    entry.connection.close();
+    hostEvents.drop(entry.realId);
+    if (entry.slotId !== entry.realId) hostEvents.drop(entry.slotId);
     const store = useAppStore.getState();
-    if (entry) {
-      hostEvents.drop(entry.realId);
-      if (entry.slotId !== entry.realId) hostEvents.drop(entry.slotId);
-      store.removeEnvironment(entry.realId);
-      store.upsertEnvironment({
-        id: entry.realId,
-        name: entry.name,
-        url: entry.url,
-        isLocal: entry.isLocal,
-        status: "offline",
-      });
-    } else {
-      store.removeEnvironment(store.primaryHostId ?? "local");
-      store.setStatus("offline");
-    }
+    store.removeEnvironment(entry.realId);
+    store.upsertEnvironment({
+      id: entry.realId,
+      name: entry.name,
+      url: entry.url,
+      isLocal: entry.isLocal,
+      status: "offline",
+    });
     toast.error("Update m4code", {
       description: `This client uses protocol ${PROTOCOL_VERSION}, but the host uses ${error.hostVersion}.`,
     });
@@ -118,20 +117,6 @@ export function subscribeHostEvents(listener: HostEventListener): () => void {
   eventListeners.add(listener);
   return () => {
     eventListeners.delete(listener);
-  };
-}
-
-/**
- * Events from every connected host, the pooled hosts and this window's own connection, with the id of the host that
- * sent each (the primary host's for the window's own connection).
- */
-export function subscribeEveryHostEvent(listener: (method: string, params: unknown, hostId: string | null) => void): () => void {
-  const unsubscribePool = subscribeHostEvents(listener);
-  const unsubscribeRuntime = currentRuntime()?.connection.onEvent((method, params) =>
-    listener(method, params, useAppStore.getState().primaryHostId));
-  return () => {
-    unsubscribePool();
-    unsubscribeRuntime?.();
   };
 }
 
@@ -163,15 +148,15 @@ function localEnvironmentId(): string | null {
   return null;
 }
 
-async function reloadHost(entry: MountedHost, platform: Platform): Promise<void> {
+async function reloadHost(entry: MountedHost): Promise<void> {
   const early: Sequenced[] = [];
   entry.early = early;
   const welcome = await api
     .hello(
       {
-        clientKind: platform.kind,
+        clientKind: entry.platform.kind,
         clientId: clientId(),
-        deviceName: deviceName(platform),
+        deviceName: deviceName(entry.platform),
       },
       entry.realId,
     )
@@ -249,7 +234,7 @@ async function reloadHost(entry: MountedHost, platform: Platform): Promise<void>
   }
 }
 
-function resyncHost(entry: MountedHost, platform: Platform): Promise<void> {
+function resyncHost(entry: MountedHost): Promise<void> {
   if (entry.resyncing !== null) {
     entry.resyncAgain = true;
     return entry.resyncing;
@@ -258,7 +243,7 @@ function resyncHost(entry: MountedHost, platform: Platform): Promise<void> {
     // One more pass for a resync asked for mid-way: the pass running may already hold a snapshot from before it.
     do {
       entry.resyncAgain = false;
-      await reloadHost(entry, platform);
+      await reloadHost(entry);
     } while (entry.resyncAgain && findMounted(entry.realId) === entry);
   })().finally(() => {
     entry.resyncing = null;
@@ -363,17 +348,11 @@ export async function connectDiscoveredPeer(
       platform.kind === "desktop"
         ? desktopLinkName(useAppStore.getState().environments[localEnvironmentId() ?? ""]?.name ?? platform.platformName)
         : deviceName(platform);
-    const outcome = await pair(normalized.wsUrl, invite.code, label, savedHostToken(normalized.wsUrl, invite.hostId));
+    const outcome = await pair(normalized.wsUrl, invite.code, label, { id: invite.hostId, name: invite.hostName });
     if (!outcome.ok) return fail(`Could not connect to ${invite.hostName}`, outcome.message);
-    const saved: SavedHost = {
-      id: outcome.environmentId ?? invite.hostId,
-      name: outcome.hostName ?? invite.hostName,
-      url: normalized.wsUrl,
-      token: outcome.token,
-    };
     peerBackoff.delete(peerHostId);
-    useHosts.getState().addHost(saved);
-    connectSavedHost(saved);
+    useHosts.getState().addHost(outcome.host);
+    connectSavedHost(outcome.host);
     return true;
   } catch (error) {
     return fail("Could not connect to that desktop", messageOf(error));
@@ -384,19 +363,17 @@ export async function connectDiscoveredPeer(
 
 function mountHost(
   platform: Platform,
-  opts: { id: string; name: string; url: string; token: string | null; isLocal: boolean },
-): MountedHost {
-  const existing = findMounted(opts.id);
-  if (existing) return existing;
+  { id, ...host }: { id: string; name: string; url: string; token: string | null; isLocal: boolean },
+): void {
+  if (findMounted(id)) return;
 
-  const connection = new Connection({ url: opts.url, token: opts.token });
+  const { name, url, token, isLocal } = host;
+  const connection = new Connection({ url, token });
   const entry: MountedHost = {
-    slotId: opts.id,
-    realId: opts.id,
-    isLocal: opts.isLocal,
-    name: opts.name,
-    url: opts.url,
-    token: opts.token,
+    ...host,
+    slotId: id,
+    realId: id,
+    platform,
     connection,
     resyncing: null,
     resyncAgain: false,
@@ -405,14 +382,14 @@ function mountHost(
     detach: () => {},
   };
 
-  mounted.set(opts.id, entry);
-  registerConnection(opts.id, connection, { url: opts.url, token: opts.token, primary: opts.isLocal });
+  mounted.set(id, entry);
+  registerConnection(id, connection, { url, token, primary: isLocal });
   useAppStore.getState().upsertEnvironment({
-    id: opts.id,
-    name: opts.name,
-    url: opts.url,
-    address: opts.url ? displayHostAddress(opts.url) : null,
-    isLocal: opts.isLocal,
+    id,
+    name,
+    url,
+    address: url ? displayHostAddress(url) : null,
+    isLocal,
     status: connection.getStatus(),
   });
 
@@ -420,12 +397,10 @@ function mountHost(
     useAppStore.getState().setEnvironmentStatus(entry.realId, status);
     if (status === "open") {
       entry.probingAuth = false;
-      resyncHost(entry, platform)
+      resyncHost(entry)
         // After the hello, which settles the host's real id: each paired host learns where this browser hears notices.
         .then(() => (entry.isLocal ? undefined : registerPush(entry.realId)))
-        .catch((error: unknown) => {
-          helloFailed(entry.connection, error, "host.hello", entry);
-        });
+        .catch((error: unknown) => helloFailed(entry, error, "host.hello"));
       return;
     }
     // Check if a remote host revoked our pairing token so we don't spin forever on a 401.
@@ -453,9 +428,7 @@ function mountHost(
     if (method === "resync") {
       // What came before the resync lands first, so the fresh snapshot is what stays.
       hostEvents.flush();
-      resyncHost(entry, platform).catch((error: unknown) => {
-        helloFailed(entry.connection, error, "resync", entry);
-      });
+      resyncHost(entry).catch((error: unknown) => helloFailed(entry, error, "resync"));
       return;
     }
     if (method !== "event") return;
@@ -473,7 +446,6 @@ function mountHost(
   };
 
   connection.connect();
-  return entry;
 }
 
 /** Connects to a newly paired or saved remote desktop host alongside every already-connected host. */
@@ -486,13 +458,7 @@ export function connectSavedHost(host: SavedHost): void {
     if (existing.url === host.url && existing.token === host.token) return;
     unmountHost(existing);
   }
-  mountHost(platform, {
-    id: host.id,
-    name: host.name,
-    url: host.url,
-    token: host.token,
-    isLocal: false,
-  });
+  mountHost(platform, { ...host, isLocal: false });
 }
 
 function unmountHost(entry: MountedHost): void {
@@ -619,32 +585,19 @@ async function start(): Promise<Runtime> {
   const platform = await getPlatform();
   runtimePlatform = platform;
 
-  let primaryConnection: Connection | null = null;
   if (platform.kind === "desktop") {
     const local = await platform.connection();
-    const localEntry = mountHost(platform, {
+    mountHost(platform, {
       id: LOCAL_SLOT,
       name: "This computer",
       url: local.url,
       token: local.token,
       isLocal: true,
     });
-    primaryConnection = localEntry.connection;
   }
-
-  for (const saved of useHosts.getState().hosts) {
-    const entry = mountHost(platform, {
-      id: saved.id,
-      name: saved.name,
-      url: saved.url,
-      token: saved.token,
-      isLocal: false,
-    });
-    primaryConnection ??= entry.connection;
-  }
-
+  for (const saved of useHosts.getState().hosts) mountHost(platform, { ...saved, isLocal: false });
   if (mounted.size === 0) {
-    useAppStore.getState().setStatus("offline");
+    useAppStore.setState({ status: "offline" });
   }
 
   // A phone freezes a backgrounded page's sockets; on its way back every host's socket proves it is alive or is
@@ -666,9 +619,7 @@ async function start(): Promise<Runtime> {
       // Back after a while on a socket that still looks open: reload what it shows anyway, as a fresh launch would.
       // A socket that is not open reloads on its own once it opens again.
       if (wasAway && entry.connection.getStatus() === "open") {
-        resyncHost(entry, platform).catch((error: unknown) => {
-          helloFailed(entry.connection, error, "resync on resume", entry);
-        });
+        resyncHost(entry).catch((error: unknown) => helloFailed(entry, error, "resync on resume"));
       }
     }
   };
@@ -684,9 +635,7 @@ async function start(): Promise<Runtime> {
   const detachMemory = rememberSessions();
   const detachRelay = startRelay();
 
-  const fallbackConnection = primaryConnection ?? new Connection({ url: "", token: null });
   const runtime: Runtime = {
-    connection: fallbackConnection,
     platform,
     reconnectAll: () => {
       for (const entry of mounted.values()) {
@@ -714,71 +663,15 @@ async function start(): Promise<Runtime> {
   return runtime;
 }
 
-/**
- * Single-connection attach helper kept for unit tests (`boot.test.ts`).
- */
-export function attachRuntime(platform: Platform, connection: Connection): () => void {
-  let resyncing: Promise<void> | null = null;
-  const doResync = () => {
-    resyncing ??= (async () => {
-      const welcome = await api.hello({
-        clientKind: platform.kind,
-        clientId: clientId(),
-        deviceName: deviceName(platform),
-      });
-      useAppStore.getState().applyWelcome(welcome);
-      tryRestoreSelection();
-      const open = [...useAppStore.getState().openThreads];
-      await Promise.all(open.map((id) => loadThread(id, { refresh: true })));
-    })().finally(() => {
-      resyncing = null;
-    });
-    return resyncing;
-  };
-
-  const detachStatus = connection.onStatus((status) => {
-    useAppStore.getState().setStatus(status);
-    if (status !== "open") return;
-    doResync().catch((error: unknown) => {
-      helloFailed(connection, error, "host.hello");
-    });
-  });
-
-  const detachEvents = connection.onEvent((method, params) => {
-    if (method === "resync") {
-      doResync().catch((error: unknown) => {
-        helloFailed(connection, error, "resync");
-      });
-      return;
-    }
-    if (method !== "event") return;
-    receiveForHost(platform, undefined, params as Event);
-  });
-
-  return () => {
-    detachStatus();
-    detachEvents();
-  };
-}
-
-function receiveForHost(platform: Platform, hostId: string | undefined, event: Event): void {
-  routeEvent(event, hostId);
-  if (event.type === "notify") notify(platform, event.title, event.body, event.kind, event.threadId);
-  // Nothing is selected rather than a thread that no longer exists.
-  if (event.type === "threadRemoved" && useSelection.getState().threadId === event.id) {
-    useSelection.getState().select(null);
-  }
-}
-
-function notify(platform: Platform, title: string, body: string, kind: NotifyKind, threadId: string | null): void {
+function notify(title: string, body: string, kind: NotifyKind, threadId: string | null): void {
   // The Tauri shell shows `notify` events itself while its window is unfocused; showing them here too doubles them.
-  if (platform.kind === "desktop") return;
+  if (runtimePlatform === null || runtimePlatform.kind === "desktop") return;
   if (kind === "info") return;
   // Don't pop notifications on mobile/web while the app is open in the foreground.
   if (typeof document !== "undefined" && document.visibilityState === "visible") return;
   // With push on, every host pushes this notice too, and the worker shows that one.
   if (pushEnabled()) return;
-  platform.notify(title, body, threadId).catch(() => {
+  runtimePlatform.notify(title, body, threadId).catch(() => {
     // A refused notification must never take the app down.
   });
 }

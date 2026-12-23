@@ -12,8 +12,6 @@ describe("classifyNotice", () => {
       }),
     ).toEqual({
       kind: "limit",
-      tone: "limit",
-      eyebrow: "Usage limit",
       active: false,
     });
   });
@@ -27,8 +25,6 @@ describe("classifyNotice", () => {
       }),
     ).toEqual({
       kind: "info",
-      tone: "info",
-      eyebrow: null,
       active: false,
     });
   });

@@ -4,6 +4,7 @@
  */
 import type { WorktreeLeftovers } from "@/protocol/WorktreeLeftovers";
 
+import { plural } from "@/chat/markdown/markdown.logic";
 import { lastPathSegment } from "@/lib/path";
 
 export interface Question {
@@ -14,8 +15,6 @@ export interface Question {
   danger: boolean;
 }
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-
 /**
  * The removal dialog's words. Only changed and new files are thrown away: commits no remote has stay on the branch,
  * which is kept when it is not merged or when m4code did not make the worktree.
@@ -24,11 +23,11 @@ export function removalQuestion(left: WorktreeLeftovers): Question {
   const name = lastPathSegment(left.folder);
   const lines: string[] = [];
   if (!left.createdByM4code) lines.push(`Folder: ${left.folder}. Its branch will be kept.`);
-  if (left.files > 0) lines.push(`${plural(left.files, "uncommitted file", "uncommitted files")} will be deleted.`);
+  if (left.files > 0) lines.push(`${plural(left.files, "uncommitted file")} will be deleted.`);
   if (left.unpushed > 0) {
     const verb = left.unpushed === 1 ? "stays" : "stay";
     lines.push(
-      `${plural(left.unpushed, "commit", "commits")} that no remote branch has ${verb} on the worktree's branch, which is kept.`,
+      `${plural(left.unpushed, "commit")} that no remote branch has ${verb} on the worktree's branch, which is kept.`,
     );
   }
   if (left.files === 0 && left.unpushed === 0) {
@@ -40,10 +39,9 @@ export function removalQuestion(left: WorktreeLeftovers): Question {
 
 /** Asked before a session moves and leaves uncommitted files where it was. */
 export function switchQuestion(files: number, from: string, to: string): Question {
-  const stay = files === 1 ? "1 uncommitted file stays" : `${files} uncommitted files stay`;
   return {
     title: "Switch worktree?",
-    body: `${stay} in ${from}. The agent restarts in ${to} and the conversation carries on there.`,
+    body: `${plural(files, "uncommitted file stays", "uncommitted files stay")} in ${from}. The agent restarts in ${to} and the conversation carries on there.`,
     confirm: "Switch",
     danger: false,
   };

@@ -10,16 +10,22 @@ export function httpBase(wsUrl: string): string {
   return `${scheme}//${parsed.host}`;
 }
 
+/** One request to a host over HTTP, with its bearer token, or the page's own cookie where there is none. */
+async function hostFetch(path: string, refusal: string, hostId: string | null | undefined, init: { method?: string; headers?: Record<string, string>; body?: BodyInit } = {}): Promise<Response> {
+  const endpoint = getConnectionEndpoint(hostId) ?? (await (await getPlatform()).connection());
+  const headers: Record<string, string> = { ...init.headers };
+  if (endpoint.token) headers.Authorization = `Bearer ${endpoint.token}`;
+  const response = await fetch(`${httpBase(endpoint.url)}${path}`, { ...init, headers });
+  if (!response.ok) throw new Error(`the host ${refusal} (${response.status})`);
+  return response;
+}
+
 /**
  * `GET /attachments/<id>`: an attachment already on the host, with its name, type and bytes, to put it back in a
  * composer.
  */
 export async function downloadAttachment(id: string, hostId?: string | null): Promise<{ attachment: Attachment; blob: Blob }> {
-  const endpoint = getConnectionEndpoint(hostId) ?? (await (await getPlatform()).connection());
-  const headers: Record<string, string> = {};
-  if (endpoint.token) headers.Authorization = `Bearer ${endpoint.token}`;
-  const response = await fetch(`${httpBase(endpoint.url)}/attachments/${encodeURIComponent(id)}`, { headers });
-  if (!response.ok) throw new Error(`the host could not send attachment ${id} (${response.status})`);
+  const response = await hostFetch(`/attachments/${encodeURIComponent(id)}`, `could not send attachment ${id}`, hostId);
   const blob = await response.blob();
   // Form-encoded by the host, where a space is a `+`.
   const name = new URLSearchParams(`n=${response.headers.get("X-File-Name") ?? ""}`).get("n") || "file";
@@ -28,31 +34,22 @@ export async function downloadAttachment(id: string, hostId?: string | null): Pr
 
 /**
  * `POST /attachments` (CONTRACT.md, "HTTP besides /ws"). Uploads go to the target host — the owning host of the
- * selected session or the device chosen in the new-session composer — with its bearer token.
+ * selected session or the device chosen in the new-session composer.
  */
 export async function uploadAttachment(file: File, hostId?: string | null): Promise<Attachment> {
-  const endpoint = getConnectionEndpoint(hostId) ?? (await (await getPlatform()).connection());
-  const headers: Record<string, string> = {
-    "Content-Type": file.type || "application/octet-stream",
-    // The host percent-decodes this header, so the name survives spaces, quotes and non-ASCII.
-    "X-File-Name": encodeURIComponent(file.name),
-  };
-  if (endpoint.token) headers.Authorization = `Bearer ${endpoint.token}`;
-  const response = await fetch(`${httpBase(endpoint.url)}/attachments`, {
+  const response = await hostFetch("/attachments", `refused ${file.name}`, hostId, {
     method: "POST",
-    headers,
+    headers: {
+      "Content-Type": file.type || "application/octet-stream",
+      // The host percent-decodes this header, so the name survives spaces, quotes and non-ASCII.
+      "X-File-Name": encodeURIComponent(file.name),
+    },
     body: file,
   });
-  if (!response.ok) throw new Error(`the host refused ${file.name} (${response.status})`);
   return (await response.json()) as Attachment;
 }
 
 /** `GET /files/image?path=<path>`: a workspace or local image referenced in Markdown. */
 export async function downloadImageFile(path: string, hostId?: string | null): Promise<Blob> {
-  const endpoint = getConnectionEndpoint(hostId) ?? (await (await getPlatform()).connection());
-  const headers: Record<string, string> = {};
-  if (endpoint.token) headers.Authorization = `Bearer ${endpoint.token}`;
-  const response = await fetch(`${httpBase(endpoint.url)}/files/image?path=${encodeURIComponent(path)}`, { headers });
-  if (!response.ok) throw new Error(`the host could not send image ${path} (${response.status})`);
-  return response.blob();
+  return (await hostFetch(`/files/image?path=${encodeURIComponent(path)}`, `could not send image ${path}`, hostId)).blob();
 }

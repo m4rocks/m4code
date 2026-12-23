@@ -47,14 +47,12 @@ function panelOf(list: HTMLElement): ParentNode {
   return list.parentElement ?? document;
 }
 
-/** The live list's element for session `id`: its whole group (with any subagent rows) when it is a root. */
+/** The live list's element for session `id`: its draggable group when it has one. */
 function leaving(id: string): { source: HTMLElement; list: HTMLElement } | null {
   const list = visibleList();
   const row = list?.querySelector<HTMLElement>(`[data-session-id="${id.replace(/["\\]/g, "\\$&")}"]`) ?? null;
   if (list === null || row === null) return null;
-  const group = row.closest<HTMLElement>("[data-session-group]");
-  const source = group !== null && group.firstElementChild?.contains(row) ? group : row;
-  return { source, list };
+  return { source: row.closest<HTMLElement>("[data-session-group]") ?? row, list };
 }
 
 /** Where the copy drops: its shelf's header, else the shelves, else the foot of the list. */

@@ -9,33 +9,13 @@ pub use super::Agent;
 
 /// How an agent runs as a custom subagent and shows in the sidebar. Each adapter holds its own.
 pub struct Provider {
-    /// External usage dashboard URL shown in the sidebar when live limits polling is unavailable.
-    pub dashboard_url: Option<&'static str>,
-    /// The name Claude reads in the agent type's description.
-    pub task_name: &'static str,
-    /// What the user asks for, besides the model, when Claude should pick this agent.
-    pub triggers: &'static str,
     /// The ACP server: a program on the PATH and its arguments.
     pub program: &'static str,
     pub args: &'static [&'static str],
     /// Where the installer puts `program` on Windows, under `%LOCALAPPDATA%`, for when it isn't on the PATH.
     pub windows_fallback: Option<&'static str>,
-    /// The program as failures name it.
-    pub server: &'static str,
     /// The failure when `program` can't be found.
     pub missing: &'static str,
-    /// Where "Allow cross-harness subagents" starts, before the user changes it.
-    pub cross_harness_default: bool,
-    /// Arguments after `args` for one task's server, made ready here.
-    pub task_args: fn(&super::runner::Request) -> Result<Vec<String>, String>,
-    /// The environment the server starts with, for agents that take the model, effort and edits that way.
-    pub environment: fn(&super::runner::Request) -> Vec<(&'static str, String)>,
-    /// ACP config options (`session/set_config_option`) set before the task, for agents that take them that way.
-    pub config_options: fn(&super::runner::Request) -> Vec<(&'static str, String)>,
-    /// How this agent handles messages sent mid-task (`Active`, `FollowUp`, or `QueueOnly`).
-    pub steering: super::SteeringMode,
-    /// Whether a tool call can start with only the tool's name, its target arriving in the first update.
-    pub deferred_tool_target: bool,
     /// Whether the agent can end its turn while a command runs on in the background, then carry on by itself once it
     /// finishes, with no new prompt and no second stop reason.
     pub resumes_after_background: bool,
@@ -56,12 +36,6 @@ impl<T> AgentMap<T> {
 
     pub fn get_mut(&mut self, agent: Agent) -> &mut T {
         &mut self.0[agent as usize]
-    }
-}
-
-impl<T: Default> Default for AgentMap<T> {
-    fn default() -> Self {
-        Self::from_fn(|_| T::default())
     }
 }
 
@@ -106,11 +80,7 @@ pub struct CustomSubagents(pub AgentMap<AgentChoice>);
 
 impl Default for CustomSubagents {
     fn default() -> Self {
-        Self(AgentMap::from_fn(|agent| {
-            let cross_harness = agent.provider().cross_harness_default;
-            let enabled = cross_harness;
-            AgentChoice { on: enabled, edits: enabled, cross_harness, ..Default::default() }
-        }))
+        Self(AgentMap::from_fn(|_| AgentChoice { on: true, edits: true, cross_harness: true, ..Default::default() }))
     }
 }
 

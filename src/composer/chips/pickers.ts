@@ -1,13 +1,5 @@
-import { toast } from "sonner";
-
-import {
-  modelCatalog,
-  stepChoice,
-  type Choice,
-  type ChoiceRow,
-  type ModelChoice,
-  type PickerModel,
-} from "@/components/ModelPicker";
+import { notifyFailure } from "@/chat/actions";
+import { modelCatalog, type Choice, type ChoiceRow, type PickerModel } from "@/components/ModelPicker";
 import type { Effort } from "@/protocol/Effort";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { ThreadState } from "@/protocol/ThreadState";
@@ -33,14 +25,12 @@ import {
  * An open session writes each pick to the host; a session not started yet keeps them in its draft.
  */
 
-export { stepChoice, type Choice, type ChoiceRow, type ModelChoice, type PickerModel };
-
-/** A rejected pick leaves the setting where it was and says so; the host's message is the useful part. */
-function report(what: string) {
-  return (error: unknown) => {
-    toast.error(what, { description: error instanceof Error ? error.message : String(error) });
-  };
+/** The thinking slider: a step per level, or none selected for a level the agent keeps to itself. */
+function thinkingRow(value: string, choices: Choice[], onPick: (value: string) => void): ChoiceRow {
+  return { id: "thinking", label: "Thinking level", value, choices, onPick };
 }
+
+const effortChoices = (efforts: Effort[]): Choice[] => efforts.map((effort) => ({ value: effort, label: effortLabel(effort) }));
 
 /** The model value an agent uses for "whatever the account defaults to". */
 const AGENT_DEFAULT = "default";
@@ -54,8 +44,7 @@ function keepAllowedModels(
   allowed: readonly { id: string }[] | undefined,
 ): Array<[string, string]> {
   const visible = choices.filter(([id]) => id !== AGENT_DEFAULT);
-  if (!allowed || allowed.length === 0) return visible;
-  const ids = new Set(allowed.map((model) => model.id));
+  const ids = new Set(allowed?.map((model) => model.id));
   const kept = visible.filter(([id]) => ids.has(id));
   return kept.length > 0 ? kept : visible;
 }
@@ -65,15 +54,15 @@ export function threadPicker({
   summary,
   state,
   harnesses,
-  staged = null,
+  staged,
   onStageHandoff,
 }: {
   threadId: string;
   summary: ThreadSummary | undefined;
   state: ThreadState | null;
   harnesses: HarnessInfo[];
-  staged?: StagedHandoff | null;
-  onStageHandoff?: (next: StagedHandoff | null) => void;
+  staged: StagedHandoff | null;
+  onStageHandoff: (next: StagedHandoff | null) => void;
 }): PickerModel {
   const current = summary?.harness ?? null;
   const activeStaged = staged !== null && staged.harness !== current ? staged : null;
@@ -102,55 +91,41 @@ export function threadPicker({
         "Model");
 
   const thought = activeStaged ? null : configOption(state, "thought_level");
-  const fallbackEfforts: Choice[] = modelEfforts(info, modelValue).map((effort) => ({
-    value: effort, label: effortLabel(effort),
-  }));
   // As with the model, the agent's `default` level names no level of its own, so it is no choice here.
   const thinkingChoices: Choice[] = thought && modelValue === reported
     ? thought.choices.filter(([value]) => value !== AGENT_DEFAULT).map(([value, label]) => ({ value, label }))
-    : fallbackEfforts;
+    : effortChoices(modelEfforts(info, modelValue));
   const reportedThinking = thought?.current === AGENT_DEFAULT ? null : (thought?.current ?? null);
   // Unknown (the agent's own default, nothing chosen) shows no level rather than claiming the first one.
   const selectedThinking = activeStaged
     ? (activeStaged.effort ?? "")
-    : ((summary?.effort ?? null) ?? reportedThinking ?? (thought ? "" : (thinkingChoices[0]?.value ?? "")));
-  const thinkingValue = thinkingChoices.some((choice) => choice.value === selectedThinking) ? selectedThinking : "";
-  const thinking: ChoiceRow | null =
+    : (summary?.effort ?? reportedThinking ?? (thought ? "" : (thinkingChoices[0]?.value ?? "")));
+  const level = thinkingChoices.find((choice) => choice.value === selectedThinking);
+  const thinking =
     info || thought
-      ? {
-          id: "thinking",
-          label: "Thinking level",
-          value: thinkingValue,
-          choices: thinkingChoices,
-          onPick: (value) => {
-            if (activeStaged && onStageHandoff) {
-              onStageHandoff({ ...activeStaged, effort: value as Effort });
-              return;
-            }
-            const rollback = patchThreadOptimistic(threadId, { effort: value });
-            void api.setThreadOption(threadId, "thought_level", value).catch((error) => {
-              rollback?.();
-              report("Could not change the thinking level")(error);
-            });
-          },
-        }
-      : null;
-  const effortName =
-    thinking !== null && thinkingValue !== ""
-      ? (thinkingChoices.find((choice) => choice.value === thinkingValue)?.label ??
-        effortLabel(thinkingValue as Effort))
+      ? thinkingRow(level?.value ?? "", thinkingChoices, (value) => {
+          if (activeStaged) {
+            onStageHandoff({ ...activeStaged, effort: value as Effort });
+            return;
+          }
+          const rollback = patchThreadOptimistic(threadId, { effort: value });
+          void api.setThreadOption(threadId, "thought_level", value).catch((error: unknown) => {
+            rollback?.();
+            notifyFailure("Could not change the thinking level", error);
+          });
+        })
       : null;
 
   return {
     models: modelCatalog(harnesses, current ? { harness: current, models: ownModels } : undefined),
     selected: { harness: displayHarness, model: modelValue },
     modelName,
-    effortName,
+    effortName: thinking !== null && level !== undefined ? level.label : null,
     onPickModel: (choice) => {
       // Picking a model on another harness stages the handoff until the next message is sent, leaving the current
       // session untouched if the user changes their mind or is still reading/typing.
-      if (choice.harness !== current && onStageHandoff) {
-        if (activeStaged && activeStaged.harness === choice.harness && activeStaged.model === choice.id) return;
+      if (choice.harness !== current) {
+        if (activeStaged?.harness === choice.harness && activeStaged.model === choice.id) return;
         // The level travels with the conversation wherever the other harness offers it; the handoff clears it
         // otherwise, so the new harness starts at its own.
         const level = activeStaged ? activeStaged.effort : (summary?.effort ?? null);
@@ -162,22 +137,16 @@ export function threadPicker({
         });
         return;
       }
-      if (activeStaged && onStageHandoff) {
-        onStageHandoff(null);
-      }
-      if (choice.harness === current && choice.id === currentModelValue) return;
-      const rollback = patchThreadOptimistic(threadId, {
-        harness: choice.harness,
-        model: choice.id,
-      });
-      // The session's own option when it has one; a harness switch otherwise, which carries the model along.
-      const request =
-        choice.harness === current && modelOption
-          ? api.setThreadOption(threadId, "model", choice.id)
-          : api.setThreadHarness(threadId, choice.harness, choice.id);
-      request.catch((error) => {
+      if (activeStaged) onStageHandoff(null);
+      if (choice.id === currentModelValue) return;
+      const rollback = patchThreadOptimistic(threadId, { harness: choice.harness, model: choice.id });
+      // The session's own option when it has one; the harness's otherwise, which carries the model along.
+      const request = modelOption
+        ? api.setThreadOption(threadId, "model", choice.id)
+        : api.setThreadHarness(threadId, choice.harness, choice.id);
+      request.catch((error: unknown) => {
         rollback?.();
-        report("Could not change the model")(error);
+        notifyFailure("Could not change the model", error);
       });
     },
     thinking,
@@ -197,7 +166,6 @@ export function newSessionPicker({
   defaults: { effort: unknown; permission: unknown };
 }): PickerModel {
   const info = harnessInfo(harnesses, value.harness);
-  const efforts = modelEfforts(info, value.model);
   const permission = value.permission ?? defaultPermission(info, defaults.permission);
 
   return {
@@ -221,17 +189,8 @@ export function newSessionPicker({
         permission: next.permissions.includes(permission) ? permission : defaultPermission(next, defaults.permission),
       });
     },
-    thinking:
-      info
-        ? {
-            id: "thinking",
-            label: "Thinking level",
-            value: value.effort ?? "",
-            choices: efforts.map((effort) => ({ value: effort, label: effortLabel(effort) })),
-            onPick: (effort) => onChange({ effort: effort as Effort }),
-          }
-        : null,
+    thinking: info
+      ? thinkingRow(value.effort ?? "", effortChoices(modelEfforts(info, value.model)), (effort) => onChange({ effort: effort as Effort }))
+      : null,
   };
 }
-
-

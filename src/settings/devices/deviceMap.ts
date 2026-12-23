@@ -2,26 +2,22 @@ import type { ClientKind } from "@/protocol/ClientKind";
 import type { Device } from "@/protocol/Device";
 import type { PeerSummary } from "@/protocol/PeerSummary";
 import { api } from "@/runtime/api";
-import { clientId, displayHostAddress, linkedHostName } from "@/runtime/hosts";
+import { clientId, displayHostAddress } from "@/runtime/hosts";
 import type { EnvironmentState } from "@/runtime/store";
-
-export type HostConnectionStatus = EnvironmentState["status"];
-
-export type TransportKind = "local" | "tailscale" | "lan" | "remote";
 
 export interface ScannedHost {
   id: string;
   name: string;
   address: string | null;
-  transport: TransportKind;
+  /** How it is reached: `local`, `tailscale`, `lan` or `remote`. */
+  transport: string;
   isLocal: boolean;
   connected: boolean;
   discovered: boolean;
-  status: HostConnectionStatus | "discovered";
+  status: EnvironmentState["status"] | "discovered";
   reachable: boolean;
   viaHostId: string | null;
   viaHostName: string | null;
-  lastError: string | null;
 }
 
 /** One host a client is paired with, as the device that host lists it under. */
@@ -46,7 +42,6 @@ export interface ScannedClient {
   current: boolean;
   pairedAt: number;
   lastSeenAt: number | null;
-  scopes: string[];
 }
 
 export interface ScannedPeerLink {
@@ -68,7 +63,7 @@ export interface NetworkScanSnapshot {
 const CACHE_KEY = "m4code:device-map-cache:v2";
 const CACHE_TTL_MS = 1000 * 60 * 60 * 24;
 
-export function classifyTransport(address: string | null, isLocal = false): TransportKind {
+function classifyTransport(address: string | null, isLocal: boolean): string {
   if (isLocal) return "local";
   if (!address) return "remote";
   const cleaned = address
@@ -91,20 +86,7 @@ export function classifyTransport(address: string | null, isLocal = false): Tran
   return "remote";
 }
 
-export function transportLabel(kind: TransportKind): string {
-  switch (kind) {
-    case "local":
-      return "Local";
-    case "tailscale":
-      return "Tailscale";
-    case "lan":
-      return "LAN";
-    case "remote":
-      return "Remote";
-  }
-}
-
-export function inferClientKind(device: Pick<Device, "name" | "clientKind">): ClientKind {
+function inferClientKind(device: Device): ClientKind {
   if (device.clientKind) return device.clientKind;
   const lower = device.name.toLowerCase();
   if (/iphone|ipad|android|mobile|phone/.test(lower)) return "mobile";
@@ -119,7 +101,7 @@ function cleanAddress(raw: string | null | undefined, url?: string): string | nu
   return url ? displayHostAddress(url) : null;
 }
 
-export function loadDeviceMapCache(): NetworkScanSnapshot | null {
+function loadDeviceMapCache(): NetworkScanSnapshot | null {
   try {
     const raw = window.localStorage.getItem(CACHE_KEY);
     if (!raw) return null;
@@ -147,7 +129,7 @@ export function saveDeviceMapCache(snapshot: NetworkScanSnapshot): void {
   }
 }
 
-export interface HostScanInput {
+interface HostScanInput {
   env: EnvironmentState;
   devices: Device[] | null;
   peers: PeerSummary[];
@@ -183,7 +165,6 @@ export function buildNetworkSnapshot(
       reachable: env.status === "open",
       viaHostId: null,
       viaHostName: null,
-      lastError: null,
     });
     hostNamesLower.add(env.name.trim().toLowerCase());
   }
@@ -196,7 +177,7 @@ export function buildNetworkSnapshot(
       if (!peer.hostId) continue;
       hostNamesLower.add(peer.hostName.trim().toLowerCase());
 
-      if (peer.clients && !directConnectedIds.has(peer.hostId) && (peer.reachable || peer.clients.length > 0)) {
+      if (!directConnectedIds.has(peer.hostId) && (peer.reachable || peer.clients.length > 0)) {
         const existing = peerReportedClients.get(peer.hostId);
         if (!existing || (peer.reachable && !existing.reachable) || peer.clients.length > existing.clients.length) {
           peerReportedClients.set(peer.hostId, { clients: peer.clients, reachable: peer.reachable });
@@ -217,7 +198,6 @@ export function buildNetworkSnapshot(
           reachable: peer.reachable,
           viaHostId: peer.viaHostId ?? env.id,
           viaHostName: env.name,
-          lastError: peer.lastError ?? null,
         });
       }
 
@@ -229,8 +209,8 @@ export function buildNetworkSnapshot(
           id: linkId,
           source: a,
           target: b,
-          linked: Boolean(prev?.linked || peer.linked),
-          reachable: Boolean(prev?.reachable || peer.reachable),
+          linked: prev?.linked || peer.linked,
+          reachable: prev?.reachable || peer.reachable,
         });
       }
     }
@@ -241,25 +221,23 @@ export function buildNetworkSnapshot(
 
   const pushClient = (hostId: string, hostName: string, device: Device, canRevoke: boolean) => {
     // Linking two desktops leaves each host holding the other's callback token (`peerLink`) and the other's window,
-    // which are the host-to-host link the map already draws. When `peerLink` is explicitly `false`, only desktop window
-    // links are filtered by name so an ordinary client cannot hide itself by naming itself `Peer · <host>`.
+    // which are the host-to-host link the map already draws. Only the window is told by its name, so an ordinary
+    // client cannot hide itself by naming itself `Peer · <host>`.
     if (device.peerLink) return;
-    const linked =
-      device.peerLink === false
-        ? (/^m4code Desktop \((.+)\)$/.exec(device.name.trim())?.[1]?.trim() ?? null)
-        : linkedHostName(device.name);
-    if (linked !== null && hostNamesLower.has(linked.toLowerCase())) return;
+    const linked = /^m4code Desktop \((.+)\)$/.exec(device.name.trim())?.[1]?.trim();
+    if (linked !== undefined && hostNamesLower.has(linked.toLowerCase())) return;
     // A client that pairs with several hosts gives each the same id, so it is one client with several pairings.
     const key = device.clientId ?? `${hostId}:${device.id}`;
-    const lastSeenAt = device.lastSeenAt === null ? null : Number(device.lastSeenAt);
+    const { lastSeenAt, pairedAt } = device;
+    const online = device.online || device.current;
     const pairing: ClientPairing = { hostId, hostName, deviceId: device.id, canRevoke };
     const known = byKey.get(key);
     if (known !== undefined) {
       if (known.pairings.some((p) => p.hostId === hostId)) return;
       known.pairings.push(pairing);
-      known.online ||= Boolean(device.online || device.current);
-      known.current ||= Boolean(device.current);
-      known.pairedAt = Math.min(known.pairedAt, Number(device.pairedAt));
+      known.online ||= online;
+      known.current ||= device.current;
+      known.pairedAt = Math.min(known.pairedAt, pairedAt);
       if (lastSeenAt !== null && (known.lastSeenAt === null || lastSeenAt > known.lastSeenAt)) known.lastSeenAt = lastSeenAt;
       return;
     }
@@ -270,11 +248,10 @@ export function buildNetworkSnapshot(
       pairings: [pairing],
       name: device.name,
       kind: inferClientKind(device),
-      online: Boolean(device.online || device.current),
-      current: Boolean(device.current || key === selfId),
-      pairedAt: Number(device.pairedAt),
+      online,
+      current: device.current || key === selfId,
+      pairedAt,
       lastSeenAt,
-      scopes: device.scopes ?? [],
     };
     byKey.set(key, client);
     clients.push(client);
@@ -286,9 +263,7 @@ export function buildNetworkSnapshot(
   for (const { env, devices } of inputs) {
     if (devices !== null) {
       liveHosts.add(env.id);
-      for (const device of devices) {
-        pushClient(env.id, env.name, device, env.status === "open");
-      }
+      for (const device of devices) pushClient(env.id, env.name, device, env.status === "open");
     }
   }
 
@@ -298,9 +273,7 @@ export function buildNetworkSnapshot(
     const host = hostMap.get(peerHostId);
     if (!host) continue;
     reportedHosts.add(peerHostId);
-    for (const device of reported) {
-      pushClient(peerHostId, host.name, device, false);
-    }
+    for (const device of reported) pushClient(peerHostId, host.name, device, false);
   }
 
   if (cachedFallback) {
@@ -353,27 +326,19 @@ export function buildNetworkSnapshot(
 }
 
 /**
- * Scans every connected host in the mesh in parallel (optionally triggering a live `peers.sync` first so peer-reported
- * web/mobile clients are fresh), builds the unified network graph, and persists it to localStorage cache.
+ * Scans every connected host in the mesh in parallel (after a live `peers.sync`, so peer-reported web/mobile clients
+ * are fresh), builds the unified network graph, and persists it to localStorage cache.
  */
-export async function scanNetwork(
-  environments: Record<string, EnvironmentState>,
-  options: { forceSync?: boolean } = {},
-): Promise<NetworkScanSnapshot> {
+export async function scanNetwork(environments: Record<string, EnvironmentState>): Promise<NetworkScanSnapshot> {
   const envs = Object.values(environments);
-  if (envs.length === 0) {
-    const empty: NetworkScanSnapshot = { scannedAt: Date.now(), hosts: [], clients: [], peerLinks: [] };
-    return empty;
-  }
+  if (envs.length === 0) return { scannedAt: Date.now(), hosts: [], clients: [], peerLinks: [] };
 
   const inputs: HostScanInput[] = await Promise.all(
     envs.map(async (env) => {
       if (env.status !== "open") {
         return { env, devices: null, peers: env.peers };
       }
-      if (options.forceSync) {
-        await api.syncPeers(env.id).catch(() => undefined);
-      }
+      await api.syncPeers(env.id).catch(() => undefined);
       const [devices, peers] = await Promise.all([
         api.devices(env.id).catch(() => null),
         api.peers(env.id).catch(() => env.peers),

@@ -6,7 +6,7 @@ import { useAppStore } from "@/runtime/store";
 import { useSelection } from "@/runtime/selection";
 import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
 import { useShellLayout } from "@/shell/layout";
-import { Button } from "@/ui/button";
+import { IconButton } from "@/ui/button";
 
 import { ImageTab } from "./tabs/ImageTab";
 import { DiffTab } from "./tabs/DiffTab";
@@ -71,34 +71,27 @@ export function EditorPane() {
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <div className="flex h-9 shrink-0 items-stretch bg-card-header">
           <div className={cn("flex shrink-0 items-center pl-1.5", review && "hidden")}>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
+            <IconButton
               data-touch="off"
-              aria-label="Toggle files"
+              label="Toggle files"
               aria-pressed={tree}
               title={tree ? "Hide files" : "Show files"}
               onClick={() => useEditor.getState().toggleTree()}
-              className="size-6 rounded-[5px] text-muted-foreground hover:text-foreground"
+              className="size-6 rounded-[5px]"
             >
               <PanelLeft aria-hidden className="size-[14px]" />
-            </Button>
+            </IconButton>
           </div>
           <EditorTabs />
           <div className="flex shrink-0 items-center px-1.5">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
+            <IconButton
               data-touch="off"
-              aria-label="Close editor pane"
-              title="Close editor pane"
+              label="Close editor pane"
               onClick={() => useShellLayout.getState().closeSplit()}
-              className="size-6 rounded-[5px] text-muted-foreground hover:text-foreground"
+              className="size-6 rounded-[5px]"
             >
               <X aria-hidden className="size-[14px]" />
-            </Button>
+            </IconButton>
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-hidden">

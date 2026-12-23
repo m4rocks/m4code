@@ -16,8 +16,9 @@ import {
   Scissors,
   SquareTerminal,
   Trash2,
+  type LucideIcon,
 } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 
 import { copyText, notifyFailure } from "@/chat/actions";
 import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
@@ -94,6 +95,15 @@ function indent(depth: number) {
 const row =
   "flex h-[24px] w-full min-w-0 items-center gap-1.5 rounded-sm pr-2 text-left text-[13.5px] outline-none hover:bg-row-hover focus-visible:bg-row-hover";
 
+function Entry({ icon: Icon, children, ...props }: ComponentProps<typeof ContextMenuItem> & { icon: LucideIcon }) {
+  return (
+    <ContextMenuItem {...props}>
+      <Icon aria-hidden />
+      {children}
+    </ContextMenuItem>
+  );
+}
+
 function EntryMenu({
   root,
   entry,
@@ -122,10 +132,8 @@ function EntryMenu({
     keepFocus.current = true;
     useComposerDraft.getState().insert(threadId ?? NEW_SESSION_DRAFT, { kind: "file", path: relative });
   };
-  const terminal = () => {
-    openTerminalIn(folder);
-  };
-  const ask = useFileTreeUi.getState().ask;
+  const { ask, setClipboard } = useFileTreeUi.getState();
+  const take = (cut: boolean) => setClipboard({ hostId: activeSessionHostId(), path: entry.path, cut });
 
   return (
     <ContextMenu>
@@ -138,76 +146,42 @@ function EntryMenu({
           event.preventDefault();
         }}
       >
-        <ContextMenuItem onSelect={() => ask({ kind: "new", folder, dir: false })}>
-          <FilePlus aria-hidden />
-          New file…
-        </ContextMenuItem>
-        <ContextMenuItem onSelect={() => ask({ kind: "new", folder, dir: true })}>
-          <FolderPlus aria-hidden />
-          New folder…
-        </ContextMenuItem>
+        <Entry icon={FilePlus} onSelect={() => ask({ kind: "new", folder, dir: false })}>New file…</Entry>
+        <Entry icon={FolderPlus} onSelect={() => ask({ kind: "new", folder, dir: true })}>New folder…</Entry>
         <ContextMenuSeparator />
         {entry.dir ? null : (
-          <ContextMenuItem onSelect={() => useEditor.getState().open({ kind: "file", path: entry.path })}>
-            <FileText aria-hidden />
-            Open
-          </ContextMenuItem>
+          <Entry icon={FileText} onSelect={() => useEditor.getState().open({ kind: "file", path: entry.path })}>Open</Entry>
         )}
         {isRoot ? null : (
-          <ContextMenuItem onSelect={mention}>
-            <AtSign aria-hidden />
-            Add to message
-          </ContextMenuItem>
+          <Entry icon={AtSign} onSelect={mention}>Add to message</Entry>
         )}
-        <ContextMenuItem onSelect={terminal}>
-          <SquareTerminal aria-hidden />
-          Open terminal here
-        </ContextMenuItem>
+        <Entry icon={SquareTerminal} onSelect={() => openTerminalIn(folder)}>Open terminal here</Entry>
         <ContextMenuSeparator />
         {isRoot ? null : (
           <>
-            <ContextMenuItem onSelect={() => useFileTreeUi.getState().setClipboard({ hostId: activeSessionHostId(), path: entry.path, cut: true })}>
-              <Scissors aria-hidden />
-              Cut
-            </ContextMenuItem>
-            <ContextMenuItem onSelect={() => useFileTreeUi.getState().setClipboard({ hostId: activeSessionHostId(), path: entry.path, cut: false })}>
-              <Copy aria-hidden />
-              Copy
-            </ContextMenuItem>
+            <Entry icon={Scissors} onSelect={() => take(true)}>Cut</Entry>
+            <Entry icon={Copy} onSelect={() => take(false)}>Copy</Entry>
           </>
         )}
-        <ContextMenuItem disabled={clipboard === null} onSelect={() => void pasteInto(folder, refresh)}>
-          <ClipboardPaste aria-hidden />
+        <Entry icon={ClipboardPaste} disabled={clipboard === null} onSelect={() => void pasteInto(folder, refresh)}>
           {clipboard === null ? "Paste" : `Paste ${basename(clipboard.path)}`}
-        </ContextMenuItem>
+        </Entry>
         <ContextMenuSeparator />
-        <ContextMenuItem onSelect={() => copyText(entry.path)}>
-          <Link aria-hidden />
-          Copy path
-        </ContextMenuItem>
+        <Entry icon={Link} onSelect={() => copyText(entry.path)}>Copy path</Entry>
         {isRoot ? null : (
-          <ContextMenuItem onSelect={() => copyText(relative)}>
-            <Link aria-hidden />
-            Copy relative path
-          </ContextMenuItem>
+          <Entry icon={Link} onSelect={() => copyText(relative)}>Copy relative path</Entry>
         )}
-        <ContextMenuItem
+        <Entry
+          icon={FolderSearch}
           onSelect={() => void api.revealFolder(folder).catch((error: unknown) => notifyFailure("Could not open the folder", error))}
         >
-          <FolderSearch aria-hidden />
           {revealLabel}
-        </ContextMenuItem>
+        </Entry>
         {isRoot ? null : (
           <>
             <ContextMenuSeparator />
-            <ContextMenuItem onSelect={() => ask({ kind: "rename", entry })}>
-              <Pencil aria-hidden />
-              Rename…
-            </ContextMenuItem>
-            <ContextMenuItem variant="destructive" onSelect={() => ask({ kind: "delete", entry })}>
-              <Trash2 aria-hidden />
-              Delete…
-            </ContextMenuItem>
+            <Entry icon={Pencil} onSelect={() => ask({ kind: "rename", entry })}>Rename…</Entry>
+            <Entry icon={Trash2} variant="destructive" onSelect={() => ask({ kind: "delete", entry })}>Delete…</Entry>
           </>
         )}
       </ContextMenuContent>

@@ -1,10 +1,12 @@
 import type { Layout } from "react-resizable-panels";
 import { create } from "zustand";
 
+import { readStoredJson, writeStored } from "@/lib/storage";
+
 /**
  * Where the panels sit, remembered per device. Sizes come from `react-resizable-panels` as a percentage map per
- * group; visibility is plain flags. The terminal is not here: each session opens and closes its own (`tabs.logic`). Every read and write of `localStorage` is guarded: a
- * browser in private mode throws instead of returning null.
+ * group; visibility is plain flags. The terminal is not here: each session opens and closes its own
+ * (`tabs.logic`).
  */
 
 /**
@@ -75,24 +77,18 @@ export interface ShellLayoutState {
   leftOpen: boolean;
   rightOpen: boolean;
   split: SplitPane | null;
-  /** The usage block shows both windows of every agent rather than one line each. */
-  usageOpen: boolean;
 
-  toggleUsage: () => void;
   toggleLeft: () => void;
   toggleRight: () => void;
   openSplit: (pane: SplitPane) => void;
   toggleSplit: (pane: SplitPane) => void;
   closeSplit: () => void;
-  setLeftOpen: (open: boolean) => void;
-  setRightOpen: (open: boolean) => void;
 }
 
 interface StoredLayout {
   leftOpen: boolean;
   rightOpen: boolean;
   split: SplitPane | null;
-  usageOpen?: boolean;
   /** Legacy key written before `split` replaced `expanded`. */
   expanded?: string | null;
 }
@@ -116,23 +112,16 @@ export const CHAT_MIN_WIDTH = 440;
 /** A column's remembered width, held to its limits. */
 export function loadWidth(column: SideColumn): number {
   const { initial, min, max } = COLUMN_WIDTHS[column];
-  try {
-    const stored = (JSON.parse(localStorage.getItem(WIDTHS_KEY) ?? "{}") as Partial<Record<SideColumn, unknown>>)[column];
-    return typeof stored === "number" && Number.isFinite(stored) ? Math.min(max, Math.max(min, Math.round(stored))) : initial;
-  } catch {
-    return initial;
-  }
+  const stored = readWidths()[column];
+  return typeof stored === "number" && Number.isFinite(stored) ? Math.min(max, Math.max(min, Math.round(stored))) : initial;
+}
+
+function readWidths(): Partial<Record<SideColumn, unknown>> {
+  return (readStoredJson(WIDTHS_KEY) ?? {}) as Partial<Record<SideColumn, unknown>>;
 }
 
 export function saveWidth(column: SideColumn, width: number): void {
-  if (!(width > 0)) return;
-  try {
-    const all = JSON.parse(localStorage.getItem(WIDTHS_KEY) ?? "{}") as Record<string, number>;
-    all[column] = Math.round(width);
-    localStorage.setItem(WIDTHS_KEY, JSON.stringify(all));
-  } catch {
-    // No storage, no memory.
-  }
+  if (width > 0) writeStored(WIDTHS_KEY, JSON.stringify({ ...readWidths(), [column]: Math.round(width) }));
 }
 
 export const DEFAULT_LAYOUT: StoredLayout = {
@@ -141,29 +130,12 @@ export const DEFAULT_LAYOUT: StoredLayout = {
   split: null,
 };
 
-function readJson<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    return { ...fallback, ...(JSON.parse(raw) as T) };
-  } catch {
-    return fallback;
-  }
-}
-
-function restoreSplit(stored: StoredLayout): SplitPane | null {
-  if (stored.split?.kind === "editor") return { kind: "editor" };
-  if (stored.expanded === "editor") return { kind: "editor" };
-  return null;
-}
-
-function persisted(): Pick<ShellLayoutState, "leftOpen" | "rightOpen" | "split" | "usageOpen"> {
-  const stored = readJson<StoredLayout>(SHELL_KEY, DEFAULT_LAYOUT);
+function persisted(): Pick<ShellLayoutState, "leftOpen" | "rightOpen" | "split"> {
+  const stored: StoredLayout = { ...DEFAULT_LAYOUT, ...(readStoredJson(SHELL_KEY) as Partial<StoredLayout> | null) };
   return {
     leftOpen: Boolean(stored.leftOpen),
     rightOpen: Boolean(stored.rightOpen),
-    split: restoreSplit(stored),
-    usageOpen: Boolean(stored.usageOpen),
+    split: stored.split?.kind === "editor" || stored.expanded === "editor" ? { kind: "editor" } : null,
   };
 }
 
@@ -172,24 +144,17 @@ function saveLayout(state: ShellLayoutState): void {
     leftOpen: state.leftOpen,
     rightOpen: state.rightOpen,
     split: state.split !== null && SPLIT_PANE_CONFIG[state.split.kind].persisted ? state.split : null,
-    usageOpen: state.usageOpen,
   };
-  try {
-    localStorage.setItem(SHELL_KEY, JSON.stringify(stored));
-  } catch {
-    // A device that refuses storage simply forgets the layout.
-  }
+  writeStored(SHELL_KEY, JSON.stringify(stored));
 }
 
 export const useShellLayout = create<ShellLayoutState>()((set, get) => {
-  const initial = persisted();
   const patch = (next: Partial<ShellLayoutState>) => {
     set(next);
     saveLayout({ ...get(), ...next });
   };
   return {
-    ...initial,
-    toggleUsage: () => patch({ usageOpen: !get().usageOpen }),
+    ...persisted(),
     // A split pane that borrows the left sidebar yields it when the user asks for sessions; other split panes leave
     // the left sidebar toggleable in place.
     toggleLeft: () =>
@@ -201,20 +166,13 @@ export const useShellLayout = create<ShellLayoutState>()((set, get) => {
     openSplit: (pane) => patch({ split: pane }),
     toggleSplit: (pane) => patch({ split: sameSplitPane(get().split, pane) ? null : pane }),
     closeSplit: () => patch({ split: null }),
-    setLeftOpen: (open) => patch({ leftOpen: open }),
-    setRightOpen: (open) => patch({ rightOpen: open }),
   };
 });
 
 type Sizes = Record<string, Layout>;
 
 function readSizes(): Sizes {
-  try {
-    const raw = localStorage.getItem(SIZES_KEY);
-    return raw ? (JSON.parse(raw) as Sizes) : {};
-  } catch {
-    return {};
-  }
+  return (readStoredJson(SIZES_KEY) ?? {}) as Sizes;
 }
 
 /** The remembered sizes of one pane group, if this device has any. */
@@ -251,11 +209,5 @@ export function withoutCollapsed(layout: Layout): Layout {
 }
 
 export function saveSizes(group: string, layout: Layout): void {
-  const all = readSizes();
-  all[group] = layout;
-  try {
-    localStorage.setItem(SIZES_KEY, JSON.stringify(all));
-  } catch {
-    // See above: no storage, no memory.
-  }
+  writeStored(SIZES_KEY, JSON.stringify({ ...readSizes(), [group]: layout }));
 }

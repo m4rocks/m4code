@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { api, registerConnection, setConnection } from "./api";
+import { api, connectedHostIds, registerConnection, unregisterConnection } from "./api";
 import { ProtocolMismatchError, type Connection } from "./rpc";
 import { useAppStore } from "./store";
 
@@ -10,7 +10,7 @@ function fakeConnection() {
 }
 
 afterEach(() => {
-  setConnection(null);
+  for (const id of connectedHostIds()) unregisterConnection(id);
   useAppStore.setState({ threadHosts: {}, primaryHostId: null, activeSessionHostId: null });
 });
 
@@ -49,7 +49,7 @@ describe("protocol negotiation", () => {
     const attempt = api.hello(identity);
     await expect(attempt).rejects.toBeInstanceOf(ProtocolMismatchError);
     await expect(attempt).rejects.toThrow("Update m4code");
-    expect(local.request).toHaveBeenCalledWith("host.hello", { ...identity, appends: true, protocolVersion: 2 });
+    expect(local.request).toHaveBeenCalledWith("host.hello", { ...identity, appends: true, lazyImages: true, protocolVersion: 2 });
 
     const welcome = { host: { protocolVersion: 2 } };
     local.request.mockResolvedValue(welcome);

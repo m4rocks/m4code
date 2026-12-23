@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 
+import { pushHistoryEntry } from "@/lib/backEntries";
+
 export type MobilePage = "sessions" | "thread";
 
 type NavMarker = "thread" | "overlay";
@@ -28,16 +30,7 @@ function currentNavMarker(): NavMarker | null {
 }
 
 function pushNavMarker(marker: NavMarker): void {
-  try {
-    if (currentNavMarker() === marker) return;
-    const base =
-      window.history.state && typeof window.history.state === "object"
-        ? (window.history.state as Record<string, unknown>)
-        : {};
-    window.history.pushState({ ...base, m4codeNav: marker }, "");
-  } catch {
-    // Restricted history environment.
-  }
+  if (currentNavMarker() !== marker) pushHistoryEntry({ m4codeNav: marker });
 }
 
 /**
@@ -66,6 +59,10 @@ export function useMobileNavigation({
     stateRef.current = { narrow, mobilePage, hasOverlay, setMobilePage, closeOverlay };
   });
 
+  // Whether the overlay's history entry is already gone, because a back gesture is what closed it.
+  const overlayPoppedRef = useRef(false);
+  const hadOverlayRef = useRef(false);
+
   const popNavMarker = useCallback((marker: NavMarker) => {
     try {
       if (currentNavMarker() !== marker) return;
@@ -82,9 +79,19 @@ export function useMobileNavigation({
   }, [narrow, mobilePage]);
 
   useEffect(() => {
-    if (!narrow || !hasOverlay) return;
-    pushNavMarker("overlay");
-  }, [narrow, hasOverlay]);
+    if (!narrow) return;
+    if (hasOverlay) {
+      hadOverlayRef.current = true;
+      overlayPoppedRef.current = false;
+      pushNavMarker("overlay");
+      return;
+    }
+    // However it closed (its own button, a command, its content going away), its history entry goes with it, or the
+    // next back gesture would seem to do nothing.
+    if (!hadOverlayRef.current) return;
+    hadOverlayRef.current = false;
+    if (!overlayPoppedRef.current) popNavMarker("overlay");
+  }, [narrow, hasOverlay, popNavMarker]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -106,6 +113,7 @@ export function useMobileNavigation({
       const current = stateRef.current;
       if (!current.narrow) return;
       if (current.hasOverlay) {
+        overlayPoppedRef.current = true;
         current.closeOverlay();
         return;
       }
@@ -122,10 +130,5 @@ export function useMobileNavigation({
     if (stateRef.current.narrow) popNavMarker("thread");
   }, [setMobilePage, popNavMarker]);
 
-  const dismissOverlay = useCallback(() => {
-    closeOverlay();
-    if (stateRef.current.narrow) popNavMarker("overlay");
-  }, [closeOverlay, popNavMarker]);
-
-  return { goToSessions, dismissOverlay };
+  return { goToSessions };
 }

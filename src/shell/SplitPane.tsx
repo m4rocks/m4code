@@ -3,7 +3,7 @@ import { lazy, Suspense, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 import { lazyWarm } from "@/lib/warm";
-import { Button } from "@/ui/button";
+import { IconButton } from "@/ui/button";
 
 import { useShellLayout } from "./layout";
 
@@ -41,7 +41,6 @@ export function SplitPaneHeader({
   subtitle,
   badge,
   actions,
-  onClose,
   closeLabel = "Close pane",
 }: {
   icon?: ReactNode;
@@ -49,10 +48,8 @@ export function SplitPaneHeader({
   subtitle?: ReactNode;
   badge?: ReactNode;
   actions?: ReactNode;
-  onClose?: () => void;
   closeLabel?: string;
 }) {
-  const close = onClose ?? (() => useShellLayout.getState().closeSplit());
   return (
     <div className="flex min-h-9 shrink-0 items-center gap-2 bg-card-header px-2.5 py-1">
       {icon ? <span className="flex shrink-0 items-center text-muted-foreground">{icon}</span> : null}
@@ -62,17 +59,13 @@ export function SplitPaneHeader({
         {badge ? <span className="shrink-0">{badge}</span> : null}
       </div>
       {actions ? <div className="flex shrink-0 items-center gap-1">{actions}</div> : null}
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        aria-label={closeLabel}
-        title={closeLabel}
-        onClick={close}
-        className="size-6 shrink-0 rounded-[5px] max-md:hidden text-muted-foreground hover:text-foreground"
+      <IconButton
+        label={closeLabel}
+        onClick={() => useShellLayout.getState().closeSplit()}
+        className="size-6 shrink-0 rounded-[5px] max-md:hidden"
       >
         <X aria-hidden className="size-[14px]" />
-      </Button>
+      </IconButton>
     </div>
   );
 }
@@ -100,27 +93,17 @@ export function SplitPaneRoot() {
         </div>
       ) : null}
 
-      {split?.kind === "architecture" ? (
-        <Suspense fallback={null}>
-          <ArchitecturePane />
-        </Suspense>
-      ) : null}
-
-      {split?.kind === "github" ? (
-        <Suspense fallback={null}>
-          <GithubView />
-        </Suspense>
-      ) : null}
-
-      {split?.kind === "subagent" ? (
-        <Suspense fallback={null}>
+      <Suspense fallback={null}>
+        {split?.kind === "architecture" ? <ArchitecturePane /> : null}
+        {split?.kind === "github" ? <GithubView /> : null}
+        {split?.kind === "subagent" ? (
           <SubagentPane
             key={`${split.threadId}:${split.toolCallId ?? ""}`}
             threadId={split.threadId}
             toolCallId={split.toolCallId ?? null}
           />
-        </Suspense>
-      ) : null}
+        ) : null}
+      </Suspense>
     </div>
   );
 }

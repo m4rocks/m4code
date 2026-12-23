@@ -1,7 +1,10 @@
 import type { ComponentProps, ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
+import { useNow } from "@/hooks/useNow";
 import { Button } from "@/ui/button";
+
+import { formatDuration } from "./timeline/status.logic";
 
 export function MessageActionButton({
   label,
@@ -32,24 +35,20 @@ export function MessageActionButton({
 export function DockChip({
   children,
   lead,
-  open = false,
   onClick,
 }: {
   children: ReactNode;
   lead: ReactNode;
-  open?: boolean;
   onClick: () => void;
 }) {
   return (
     <button
       type="button"
-      aria-expanded={open}
+      aria-expanded={false}
       onClick={onClick}
       className={cn(
         "flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] shadow-xl ring-1 ring-foreground/10 outline-none transition-colors",
-        open
-          ? "bg-accent text-foreground"
-          : "bg-popover text-muted-foreground hover:text-foreground",
+        "bg-popover text-muted-foreground hover:text-foreground",
         // Kept opaque under a pointer or focus: `row-hover` is translucent and would show the conversation through it.
         "focus-visible:text-foreground focus-visible:ring-ring",
       )}
@@ -59,5 +58,28 @@ export function DockChip({
         {children}
       </span>
     </button>
+  );
+}
+
+/** How long ago `startedAt` was, ticking every second. */
+export function LiveElapsed({ startedAt }: { startedAt: number }) {
+  return <>{formatDuration(Math.max(0, useNow(1000) - startedAt))}</>;
+}
+
+/** Whether a dialog or overlay is open: it owns the keyboard, so a key there must never reach the conversation behind. */
+export function overlayOpen(): boolean {
+  return document.querySelector('[role="dialog"], [role="alertdialog"], [data-slot="backdrop"], [data-slot="dialog-overlay"]') !== null;
+}
+
+/** Stands for generated UI that is still being written, or whose renderer is still loading. */
+export function DrawingUi() {
+  return (
+    <div
+      role="status"
+      aria-label="Rendering UI"
+      className="my-4 flex items-center gap-2 rounded-lg bg-card px-3.5 py-2.5 text-[13px] text-muted-foreground"
+    >
+      <span className="shimmer">Drawing UI…</span>
+    </div>
   );
 }

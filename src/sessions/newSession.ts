@@ -4,7 +4,7 @@ import { recentProjectId, type NewSessionDraft } from "@/composer/controls.logic
 import type { Project } from "@/protocol/Project";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useSelection } from "@/runtime/selection";
-import { useAppStore, type EnvironmentState } from "@/runtime/store";
+import { orderEnvironments, useAppStore, type EnvironmentState } from "@/runtime/store";
 
 /**
  * The device, project and chip choices the next session starts with. The Home composer reads this when no session
@@ -84,9 +84,7 @@ export function resolveNewSessionTarget(input: {
   preferredHostId: string | null;
   preferredProjectId: string | null;
 }): ResolvedNewSessionTarget {
-  const orderedEnvironments = Object.values(input.environments).sort(
-    (a, b) => Number(b.isLocal) - Number(a.isLocal) || a.name.localeCompare(b.name),
-  );
+  const orderedEnvironments = orderEnvironments(input.environments);
   // A host the user picked stays the target even while it is offline or reconnecting; only no preference at all
   // falls back to the primary host.
   const hostId =

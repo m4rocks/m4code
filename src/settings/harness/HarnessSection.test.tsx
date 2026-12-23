@@ -194,10 +194,10 @@ describe("HarnessSection", () => {
     setup([claude, codex]);
     fireEvent.click(await screen.findByRole("button", { name: "Configure Claude Code" }));
     fireEvent.click(screen.getByRole("switch", { name: "Claude in Chrome" }));
-    await waitFor(() => expect(writeHarness).toHaveBeenCalledWith("claude", "chrome_default", false));
+    await waitFor(() => expect(writeHarness).toHaveBeenCalledWith("claude", "chrome_default", false, undefined));
     fireEvent.click(screen.getByRole("switch", { name: "Start other agents" }));
     await waitFor(() =>
-      expect(writeHarness).toHaveBeenCalledWith("claude", "claude_subagents.cross_harness", false),
+      expect(writeHarness).toHaveBeenCalledWith("claude", "claude_subagents.cross_harness", false, undefined),
     );
   });
 
@@ -205,7 +205,7 @@ describe("HarnessSection", () => {
     setup([claude, codex]);
     await screen.findByRole("button", { name: "Configure Claude Code" });
     fireEvent.click(screen.getByRole("switch", { name: "Disable Claude Code" }));
-    await waitFor(() => expect(writeHarness).toHaveBeenCalledWith("claude", "enabled_harnesses", ["codex"]));
+    await waitFor(() => expect(writeHarness).toHaveBeenCalledWith("claude", "enabled_harnesses", ["codex"], undefined));
   });
 
   it("offers install, sign in, switch account, and sign out actions", async () => {

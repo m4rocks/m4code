@@ -1,5 +1,6 @@
 import { create } from "zustand";
 
+import { without } from "@/lib/utils";
 import { activeSessionHostId } from "@/runtime/api";
 import { useShellLayout } from "@/shell/layout";
 
@@ -47,24 +48,34 @@ interface EditorState {
   setQuickOpen: (open: boolean) => void;
 }
 
+/** The store without the unsaved text of one tab. */
+function withoutDraft(state: EditorState, key: string): Pick<EditorState, "drafts" | "bases"> {
+  return { drafts: without(state.drafts, key), bases: without(state.bases, key) };
+}
+
 /** The store after one tab closes: its draft goes with it, and a neighbour takes the front. */
 function afterClose(state: EditorState, index: number): Partial<EditorState> {
   const closing = state.tabs[index];
   if (!closing) return {};
   const tabs = state.tabs.filter((_, at) => at !== index);
-  const drafts = { ...state.drafts };
-  const bases = { ...state.bases };
-  if (closing.kind === "file") {
-    delete drafts[tabKey(closing)];
-    delete bases[tabKey(closing)];
-  }
-  return { tabs, drafts, bases, active: Math.min(state.active > index ? state.active - 1 : state.active, Math.max(0, tabs.length - 1)), closing: null };
+  return {
+    tabs,
+    ...(closing.kind === "file" ? withoutDraft(state, tabKey(closing)) : {}),
+    active: Math.min(state.active > index ? state.active - 1 : state.active, Math.max(0, tabs.length - 1)),
+    closing: null,
+  };
 }
 
 /** Whether closing this tab would throw away text the reader typed. */
 function hasDraft(state: EditorState, index: number): boolean {
   const tab = state.tabs[index];
   return tab !== undefined && tab.kind === "file" && state.drafts[tabKey(tab)] !== undefined;
+}
+
+/** Opens the editor beside the conversation, unless it is there. */
+export function showEditor(): void {
+  const layout = useShellLayout.getState();
+  if (layout.split?.kind !== "editor") layout.openSplit({ kind: "editor" });
 }
 
 export const useEditor = create<EditorState>()((set) => ({
@@ -80,7 +91,7 @@ export const useEditor = create<EditorState>()((set) => ({
 
   open: (input) => {
     const tab = input.kind === "file" ? { ...input, hostId: input.hostId ?? activeSessionHostId() } : input;
-    if (useShellLayout.getState().split?.kind !== "editor") useShellLayout.getState().openSplit({ kind: "editor" });
+    showEditor();
     set((state) => {
       const key = tabKey(tab);
       const at = state.tabs.findIndex((candidate) => tabKey(candidate) === key);
@@ -100,8 +111,7 @@ export const useEditor = create<EditorState>()((set) => ({
   closeTab: (tab) =>
     set((state) => {
       const at = state.tabs.findIndex((candidate) => tabKey(candidate) === tabKey(tab));
-      if (at < 0) return {};
-      return afterClose(state, at);
+      return at < 0 ? {} : afterClose(state, at);
     }),
 
   requestClose: (index) =>
@@ -113,16 +123,11 @@ export const useEditor = create<EditorState>()((set) => ({
 
   setDraft: (key, text, base) =>
     set((state) => {
-      const drafts = { ...state.drafts };
-      const bases = { ...state.bases };
-      if (text === null) {
-        delete drafts[key];
-        delete bases[key];
-      } else {
-        drafts[key] = text;
-        if (base !== undefined && bases[key] === undefined) bases[key] = base;
-      }
-      return { drafts, bases };
+      if (text === null) return withoutDraft(state, key);
+      return {
+        drafts: { ...state.drafts, [key]: text },
+        ...(base !== undefined && state.bases[key] === undefined ? { bases: { ...state.bases, [key]: base } } : {}),
+      };
     }),
 
   rebase: (key, base) => set((state) => ({ bases: { ...state.bases, [key]: base } })),
@@ -132,11 +137,7 @@ export const useEditor = create<EditorState>()((set) => ({
       if (state.drafts[key] === undefined) return state;
       // Typed on while it saved: what is left unsaved started from the text that just landed.
       if (state.drafts[key] !== text) return { bases: { ...state.bases, [key]: text } };
-      const drafts = { ...state.drafts };
-      const bases = { ...state.bases };
-      delete drafts[key];
-      delete bases[key];
-      return { drafts, bases };
+      return withoutDraft(state, key);
     }),
 
   moveFiles: (hostId, from, to) =>

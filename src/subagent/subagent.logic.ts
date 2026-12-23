@@ -107,6 +107,13 @@ function nativeToolStep(call: ToolCall, phase: SubagentPhase, cwd: string | null
   return "Stopped";
 }
 
+/** The sessions m4code started for `parentId`, oldest first. */
+export function childThreads(parentId: string, threads: Record<string, ThreadSummary>): ThreadSummary[] {
+  return Object.values(threads)
+    .filter((thread) => thread.parentId === parentId && !thread.side)
+    .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+}
+
 /**
  * Collects every subagent belonging to `parentId`: first the child sessions m4code started (oldest first), then any
  * native harness subagent tool calls (`call.subagent !== null`) recorded in the parent's conversation.
@@ -118,11 +125,7 @@ export function subagentsForThread(
 ): SubagentItem[] {
   if (parentId === null) return [];
   const parent = threads[parentId];
-  const children = Object.values(threads)
-    .filter((thread) => thread.parentId === parentId && !thread.side)
-    .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
-
-  const items: SubagentItem[] = children.map((child) => ({
+  const items: SubagentItem[] = childThreads(parentId, threads).map((child) => ({
     key: `session:${child.id}`,
     threadId: child.id,
     toolCallId: null,

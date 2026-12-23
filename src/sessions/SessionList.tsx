@@ -5,33 +5,22 @@ import { CSS } from "@dnd-kit/utilities";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { memo, useCallback, useDeferredValue, useMemo, useRef, useState, type ReactNode } from "react";
 
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { cn } from "@/lib/utils";
 import { hostOffline, useAppStore, type HostAway } from "@/runtime/store";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/ui/context-menu";
 import { ScrollArea } from "@/ui/scroll-area";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/ui/alert-dialog";
 
 import { deleteSession, moveSession, runSessionMenuAction } from "./sessionActions";
-import { SessionMenuEntries, contextMenuPrimitives } from "./SessionMenu";
+import { SessionMenuEntries } from "./SessionMenu";
 import { buildSessionMenu } from "./sessionMenu.logic";
 import {
   buildSessionList,
   dropPlace,
   placementTime,
-  type SessionRow as Row,
   type SessionShelf,
   type SessionThread,
-  type SessionThreadRow,
 } from "./sessionList.logic";
 import { SessionRow } from "./SessionRow";
 import { SessionShelfRow } from "./SessionShelfRow";
@@ -47,35 +36,17 @@ function rowUnder(target: EventTarget): string | null {
   return (target as HTMLElement).closest("[data-session-id]")?.getAttribute("data-session-id") ?? null;
 }
 
-/** Two renders of a group draw the same rows: the same sessions, at the same depth, folded the same way. */
-function sameRows(a: SessionThreadRow[], b: SessionThreadRow[]): boolean {
-  if (a === b) return true;
-  if (a.length !== b.length) return false;
-  return a.every((row, index) => {
-    const other = b[index]!;
-    return (
-      row.thread === other.thread &&
-      row.depth === other.depth &&
-      row.childCount === other.childCount &&
-      row.childrenOpen === other.childrenOpen
-    );
-  });
-}
-
-/** One draggable root session together with any visible subagent rows tucked beneath it. */
-const SortableSessionGroup = memo(
-  function SortableSessionGroup({
-    id,
-    disabled,
-    rows,
-    draw,
-  }: {
-    id: string;
-    disabled: boolean;
-    rows: SessionThreadRow[];
-    draw: (row: Row) => ReactNode;
-  }) {
-  const { setNodeRef, listeners, transform, transition, isDragging } = useSortable({ id, disabled });
+/** One draggable session. */
+const SortableSession = memo(function SortableSession({
+  thread,
+  disabled,
+  draw,
+}: {
+  thread: SessionThread;
+  disabled: boolean;
+  draw: (thread: SessionThread) => ReactNode;
+}) {
+  const { setNodeRef, listeners, transform, transition, isDragging } = useSortable({ id: thread.id, disabled });
   const style =
     transform !== null || transition !== undefined
       ? {
@@ -91,26 +62,22 @@ const SortableSessionGroup = memo(
       className={cn("flex flex-col gap-1 rounded-md", isDragging && "relative z-10 mr-2 bg-sidebar/95 opacity-90 shadow-sm")}
       {...listeners}
     >
-      {rows.map(draw)}
+      {draw(thread)}
     </div>
   );
-  },
-  // A search that keeps a group's rows, or a list rebuilt around it, leaves the group alone.
-  (prev, next) =>
-    prev.id === next.id && prev.disabled === next.disabled && prev.draw === next.draw && sameRows(prev.rows, next.rows),
-);
+});
 
 /**
  * An open shelf's sessions. The Closed shelf grows with every closed session, so it scrolls in a capped box and only
  * draws the rows in view; the cap leaves the live list most of the sidebar, on a phone too.
  */
-function ShelfSessions({ rows, draw }: { rows: SessionThreadRow[]; draw: (row: Row) => ReactNode }) {
+function ShelfSessions({ threads, draw }: { threads: SessionThread[]; draw: (thread: SessionThread) => ReactNode }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const virtualizer = useVirtualizer({
-    count: rows.length,
+    count: threads.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 78,
-    getItemKey: (index) => rows[index]?.thread.id ?? index,
+    getItemKey: (index) => threads[index]?.id ?? index,
     overscan: 8,
   });
   return (
@@ -128,7 +95,7 @@ function ShelfSessions({ rows, draw }: { rows: SessionThreadRow[]; draw: (row: R
             className="absolute inset-x-0 top-0 pb-0.5"
             style={{ transform: `translateY(${item.start}px)` }}
           >
-            {draw(rows[item.index]!)}
+            {draw(threads[item.index]!)}
           </div>
         ))}
       </div>
@@ -170,11 +137,7 @@ export function SessionList({
   // Typing in the search box stays responsive while the list filters behind it.
   const query = useDeferredValue(typedQuery);
 
-  const [childrenOpen, setChildrenOpen] = useState<Record<string, boolean>>({});
-  const [shelves, setShelves] = useState<Record<SessionShelf, boolean>>({
-    snoozed: false,
-    closed: false,
-  });
+  const [openShelf, setOpenShelf] = useState<SessionShelf | null>(null);
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   /** The row the right-click menu is open for. One menu serves the whole list rather than one per row. */
@@ -213,12 +176,9 @@ export function SessionList({
   const threadList = useMemo(() => Object.values(threads), [threads]);
   // The list moves with the clock only when a snooze runs out; each row keeps its own time (`useClock`).
   const placedAt = useClock((now) => placementTime(threadList, now));
-  const rows = useMemo(
-    () => buildSessionList(threadList, placedAt, { childrenOpen, shelves }),
-    [threadList, placedAt, childrenOpen, shelves],
-  );
+  const { live, shelves } = useMemo(() => buildSessionList(threadList, placedAt), [threadList, placedAt]);
 
-  const { visible, blocks, folded, sortableKey } = useMemo(() => {
+  const { visible, folded, sortableKey } = useMemo(() => {
     const waits = new Set<string>();
     if (waitingOnly) {
       for (let thread of threadList) {
@@ -229,164 +189,81 @@ export function SessionList({
         }
       }
     }
-    const holds = (thread: SessionThread) => {
-      if (query === "") return true;
-      const title = thread.title.toLowerCase();
-      if (title.includes(query)) return true;
-      const project = (thread.projectId === null ? "" : (projectNames.get(thread.projectId) ?? "")).toLowerCase();
-      if (project.includes(query)) return true;
-      const owner = threadHosts[thread.id];
-      const device = (owner ? (envMeta.get(owner)?.name ?? "") : "").toLowerCase();
-      if (device.includes(query)) return true;
-      return thread.cwd.toLowerCase().includes(query);
-    };
-
     const keeps = (thread: SessionThread): boolean => {
       if (waitingOnly && !waits.has(thread.id)) return false;
-      let current: SessionThread | undefined = thread;
-      const seen = new Set<string>();
-      while (current !== undefined && !seen.has(current.id)) {
-        if (holds(current)) return true;
-        if (query === "") return false;
-        seen.add(current.id);
-        current = current.parentId === null ? undefined : threads[current.parentId];
-      }
-      return false;
+      if (query === "") return true;
+      const owner = threadHosts[thread.id];
+      return [
+        thread.title,
+        thread.projectId === null ? "" : (projectNames.get(thread.projectId) ?? ""),
+        owner ? (envMeta.get(owner)?.name ?? "") : "",
+        thread.cwd,
+      ].some((text) => text.toLowerCase().includes(query));
     };
-
-    // The rows keep the order the logic gave them: the sessions first, then each shelf with the sessions it holds.
-    const groups: { shelf: Extract<Row, { kind: "shelf" }>; rows: Row[] }[] = [];
-    const top: Row[] = [];
-    for (const row of rows) {
-      if (row.kind === "shelf") groups.push({ shelf: row, rows: [] });
-      else if (groups.length === 0) top.push(row);
-      else groups[groups.length - 1]!.rows.push(row);
-    }
-
-    const nextVisible = top.filter((row): row is SessionThreadRow =>
-      row.kind === "thread" ? keeps(row.thread) : false,
-    );
-    // Group each top-level session with its visible descendants so dragging a parent moves its subtree together.
-    const nextBlocks: { root: SessionThreadRow; rows: SessionThreadRow[] }[] = [];
-    for (const row of nextVisible) {
-      if (row.depth === 0 || nextBlocks.length === 0) nextBlocks.push({ root: row, rows: [row] });
-      else nextBlocks[nextBlocks.length - 1]!.rows.push(row);
-    }
-    const shelved = groups.map((group) => ({
-      shelf: group.shelf,
-      rows: group.rows.filter((row): row is SessionThreadRow => row.kind === "thread" && keeps(row.thread)),
-    }));
-    // A folded shelf still shows its header and count; only a search that nothing in it holds hides it. The logic only
-    // lists an open shelf's rows, so a folded one is kept while the search is empty.
-    const nextFolded = shelved.filter((group) => (query === "" && !waitingOnly) || group.rows.length > 0);
+    const nextVisible = live.filter(keeps);
     return {
       visible: nextVisible,
-      blocks: nextBlocks,
-      folded: nextFolded,
-      sortableKey: nextBlocks.map((block) => block.root.thread.id).join("\u0000"),
+      // A folded shelf still shows its header and count, but not in a search; an open one hides from a search that
+      // nothing in it answers.
+      folded: shelves
+        .map(({ shelf, threads }) => ({ shelf, count: threads.length, held: shelf === openShelf ? threads.filter(keeps) : [] }))
+        .filter(({ held }) => (query === "" && !waitingOnly) || held.length > 0),
+      sortableKey: nextVisible.map((thread) => thread.id).join("\u0000"),
     };
-  }, [rows, query, waitingOnly, threadList, threadHosts, projectNames, envMeta, threads]);
-  // The same ids in the same order are the same list to the sortable context, which re-renders every group when it
+  }, [live, shelves, openShelf, query, waitingOnly, threadList, threadHosts, projectNames, envMeta, threads]);
+  // The same ids in the same order are the same list to the sortable context, which re-renders every row when it
   // is handed a new array.
   const sortableIds = useMemo(() => (sortableKey === "" ? [] : sortableKey.split("\u0000")), [sortableKey]);
 
   const handleDragEnd = ({ active, over }: DragEndEvent) => {
     if (!over || active.id === over.id) return;
-    const oldIndex = blocks.findIndex((block) => block.root.thread.id === active.id);
-    const newIndex = blocks.findIndex((block) => block.root.thread.id === over.id);
+    const oldIndex = visible.findIndex((thread) => thread.id === active.id);
+    const newIndex = visible.findIndex((thread) => thread.id === over.id);
     if (oldIndex === -1 || newIndex === -1) return;
-    const reordered = arrayMove(blocks, oldIndex, newIndex);
-    const moved = reordered[newIndex]!.root.thread;
-    const place = dropPlace(reordered[newIndex - 1]?.root.thread, reordered[newIndex + 1]?.root.thread);
+    const reordered = arrayMove(visible, oldIndex, newIndex);
+    const moved = reordered[newIndex]!;
+    const place = dropPlace(reordered[newIndex - 1], reordered[newIndex + 1]);
     if (!place) return;
     const wasPinned = moved.pinnedAt !== null;
     moveSession(moved.id, place.position, place.pinned !== wasPinned ? place.pinned : undefined);
   };
 
-  const toggleChildren = useCallback((id: string) => {
-    // A parent with no explicit state follows the default: open while active, folded once closed.
-    const closed = useAppStore.getState().threads[id]?.closedAt != null;
-    setChildrenOpen((previous) => ({ ...previous, [id]: !(previous[id] ?? !closed) }));
-  }, []);
-
-  const handleStartRename = useCallback((thread: SessionThread) => setRenamingThreadId(thread.id), []);
   const handleEndRename = useCallback(() => setRenamingThreadId(null), []);
-  const handleRequestDelete = useCallback(
-    (thread: SessionThread) => setConfirmation({ id: thread.id, title: thread.title }),
-    [],
-  );
-  const handleToggleShelf = useCallback(
-    (shelf: SessionShelf) =>
-      setShelves((previous) => ({ snoozed: false, closed: false, [shelf]: !previous[shelf] })),
-    [],
-  );
 
   const menuThread = menuFor === null ? undefined : threads[menuFor];
   const onMenuAction = (entryId: string) => {
     if (menuThread === undefined) return;
-    if (entryId === "rename") handleStartRename(menuThread);
-    else if (entryId === "delete") handleRequestDelete(menuThread);
+    if (entryId === "rename") setRenamingThreadId(menuThread.id);
+    else if (entryId === "delete") setConfirmation({ id: menuThread.id, title: menuThread.title });
     else runSessionMenuAction(menuThread, entryId);
   };
 
-  const confirm = () => {
-    const pending = confirmation;
-    setConfirmation(null);
-    if (pending !== null) deleteSession(pending.id);
-  };
-
-  const draw = useCallback((row: Row) => {
-    if (row.kind === "shelf") {
-      return (
-        <SessionShelfRow
-          key={`shelf:${row.shelf}`}
-          row={row}
-          // One shelf open at a time, so the open one can have the room its cap allows.
-          onToggle={handleToggleShelf}
-        />
-      );
-    }
-    const ownerId = threadHosts[row.thread.id];
+  const draw = useCallback((thread: SessionThread) => {
+    const ownerId = threadHosts[thread.id];
     const owner = ownerId ? envMeta.get(ownerId) : undefined;
-    const projectName = row.thread.projectId === null ? "" : (projectNames.get(row.thread.projectId) ?? "");
     const sessionRow = (
       <SessionRow
-        key={`thread:${row.thread.id}`}
-        thread={row.thread}
-        depth={row.depth}
-        childCount={row.childCount}
-        childrenOpen={row.childrenOpen}
-        renaming={renamingThreadId === row.thread.id}
-        projectName={projectName}
+        key={thread.id}
+        thread={thread}
+        renaming={renamingThreadId === thread.id}
+        projectName={thread.projectId === null ? "" : (projectNames.get(thread.projectId) ?? "")}
         // With one device every row would name the same one.
         hostName={envMeta.size > 1 || owner?.away ? (owner?.name ?? null) : null}
         isLocalHost={owner?.isLocal ?? false}
         hostAway={owner?.away ?? null}
-        onToggleChildren={toggleChildren}
         onEndRename={handleEndRename}
         onSelect={onOpenSession}
       />
     );
     // Under a finger a row also swipes sideways to triage it; not while its title is being edited.
-    return coarse && renamingThreadId !== row.thread.id ? (
-      <SwipeActions key={`thread:${row.thread.id}`} thread={row.thread} disabled={dragging}>
+    return coarse && renamingThreadId !== thread.id ? (
+      <SwipeActions key={thread.id} thread={thread} disabled={dragging}>
         {sessionRow}
       </SwipeActions>
     ) : (
       sessionRow
     );
-  }, [
-    coarse,
-    dragging,
-    envMeta,
-    handleEndRename,
-    handleToggleShelf,
-    onOpenSession,
-    projectNames,
-    renamingThreadId,
-    threadHosts,
-    toggleChildren,
-  ]);
+  }, [coarse, dragging, envMeta, handleEndRename, onOpenSession, projectNames, renamingThreadId, threadHosts]);
 
   return (
     <ContextMenu
@@ -413,7 +290,7 @@ export function SessionList({
       >
         <div className="flex h-full min-h-0 flex-1 flex-col">
           <ScrollArea aria-label="Sessions" className="min-h-0 flex-1" viewportClassName="px-2 pb-2">
-            {rows.length === 0 ? (
+            {live.length === 0 && shelves.length === 0 ? (
               loaded ? (
                 <p className="px-2 py-3 text-[13px] text-subtle-foreground">
                   {projects.length === 0 ? "Add a project to start a session." : "No sessions yet."}
@@ -435,14 +312,11 @@ export function SessionList({
               >
                 <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
                   <div className="flex flex-col gap-1">
-                    {blocks.map((block) => (
-                      <SortableSessionGroup
-                        key={block.root.thread.id}
-                        id={block.root.thread.id}
-                        disabled={
-                          blocks.length < 2 || block.rows.some((row) => row.thread.id === renamingThreadId)
-                        }
-                        rows={block.rows}
+                    {visible.map((thread) => (
+                      <SortableSession
+                        key={thread.id}
+                        thread={thread}
+                        disabled={visible.length < 2 || thread.id === renamingThreadId}
                         draw={draw}
                       />
                     ))}
@@ -452,37 +326,32 @@ export function SessionList({
             )}
           </ScrollArea>
 
-          {rows.length === 0 || folded.length === 0 ? null : (
+          {folded.length === 0 ? null : (
             <div aria-label="Shelves" className="flex shrink-0 flex-col px-2 py-1">
-              {folded.map((group) => (
-                <div key={`shelf:${group.shelf.shelf}`} className="flex min-h-0 flex-col">
-                  {draw(group.shelf)}
-                  {group.shelf.expanded && group.rows.length > 0 ? <ShelfSessions rows={group.rows} draw={draw} /> : null}
+              {folded.map(({ shelf, count, held }) => (
+                <div key={shelf} className="flex min-h-0 flex-col">
+                  {/* One shelf open at a time, so the open one can have the room its cap allows. */}
+                  <SessionShelfRow
+                    shelf={shelf}
+                    count={count}
+                    expanded={shelf === openShelf}
+                    onToggle={() => setOpenShelf(shelf === openShelf ? null : shelf)}
+                  />
+                  {held.length > 0 ? <ShelfSessions threads={held} draw={draw} /> : null}
                 </div>
               ))}
             </div>
           )}
 
           {confirmation !== null ? (
-            <AlertDialog
-              open
-              onOpenChange={(open) => {
-                if (!open) setConfirmation(null);
-              }}
+            <ConfirmDialog
+              title={`Delete ${confirmation.title}?`}
+              action="Delete"
+              onConfirm={() => deleteSession(confirmation.id)}
+              onCancel={() => setConfirmation(null)}
             >
-              <AlertDialogContent>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>{`Delete ${confirmation.title}?`}</AlertDialogTitle>
-                  <AlertDialogDescription>
-                    The conversation and its history are deleted from the host. This cannot be undone.
-                  </AlertDialogDescription>
-                </AlertDialogHeader>
-                <AlertDialogFooter>
-                  <AlertDialogCancel>Cancel</AlertDialogCancel>
-                  <AlertDialogAction onClick={confirm}>Delete</AlertDialogAction>
-                </AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>
+              The conversation and its history are deleted from the host. This cannot be undone.
+            </ConfirmDialog>
           ) : null}
         </div>
       </ContextMenuTrigger>
@@ -491,7 +360,6 @@ export function SessionList({
           <SessionMenuEntries
             entries={buildSessionMenu(menuThread, clockNow())}
             onAction={onMenuAction}
-            primitives={contextMenuPrimitives}
           />
         </ContextMenuContent>
       ) : null}

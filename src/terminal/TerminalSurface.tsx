@@ -2,8 +2,10 @@ import "@xterm/xterm/css/xterm.css";
 
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { subscribeTheme } from "@/hooks/useThemeMode";
 import { cn } from "@/lib/utils";
 import type { Event } from "@/protocol/Event";
 import { api } from "@/runtime/api";
@@ -11,6 +13,7 @@ import { subscribeHostEvents } from "@/runtime/boot";
 import { appTakesKeyFromTerminal, isMac, keyOfCode } from "@/shell/commands/keybindings";
 
 import { linkTerminal } from "./links";
+import { TerminalKeys, withCtrl } from "./TerminalKeys";
 import { TERMINAL_FONT_FAMILY, terminalFontReady, xtermTheme } from "./theme.logic";
 
 // Loaded only when a terminal opens, so it holds that terminal back until its face is in (`terminalFontReady`).
@@ -56,20 +59,8 @@ function clipboardKey(event: KeyboardEvent, hasSelection: boolean): "copy" | "pa
   return null;
 }
 
-/** Re-themes on a `data-theme` change or a system appearance change; returns the uninstaller. */
-function observeTheme(apply: () => void): () => void {
-  const mutation = new MutationObserver(apply);
-  mutation.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-  const media = window.matchMedia("(prefers-color-scheme: dark)");
-  media.addEventListener("change", apply);
-  return () => {
-    mutation.disconnect();
-    media.removeEventListener("change", apply);
-  };
-}
-
 /** Default notice written into the terminal when the host process exits or the connection drops. */
-export function defaultExitNotice(code: number | null | "disconnected"): string {
+function defaultExitNotice(code: number | null | "disconnected"): string {
   const reason =
     code === "disconnected"
       ? "the connection to the host dropped, which closed this terminal"
@@ -79,7 +70,7 @@ export function defaultExitNotice(code: number | null | "disconnected"): string 
   return `\r\n[${reason}]\r\n`;
 }
 
-export interface TerminalSurfaceProps {
+interface TerminalSurfaceProps {
   /** Starts the host PTY and returns its terminal id. Called once per mount. */
   open: (size: { cols: number; rows: number }) => Promise<string>;
   /** Called once `open` resolves with the host terminal id. */
@@ -109,7 +100,8 @@ export interface TerminalSurfaceProps {
 /**
  * Shared interactive xterm surface backed by a host PTY (`terminals.rs`). Used by both the shell `TerminalPane`
  * and `HarnessTerminalDialog` so shells, harness installers and sign-in prompts share the exact same terminal
- * implementation, theme, font, clipboard, link handling, resize sync and early-output buffering.
+ * implementation, theme, font, clipboard, link handling, resize sync and early-output buffering. On a touch screen
+ * it carries a row of the keys a soft keyboard lacks (`TerminalKeys`).
  */
 export function TerminalSurface({
   open,
@@ -129,30 +121,22 @@ export function TerminalSurface({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
-  const hostIdRef = useRef<string | null>(null);
-  const exitedRef = useRef(false);
-  const unsubRef = useRef<(() => void) | null>(null);
+  /** Ends the terminal that is running, if one is: the process exited, or its connection went. */
+  const endRef = useRef<((code: number | null | "disconnected") => void) | null>(null);
+  const touch = useMediaQuery("(pointer: coarse)");
+  // Read by xterm's own listener as it types, and shown on the key.
+  const ctrlRef = useRef(false);
+  const [ctrl, setCtrl] = useState(false);
+  const holdCtrl = (held: boolean) => {
+    ctrlRef.current = held;
+    setCtrl(held);
+  };
 
-  const openRef = useRef(open);
-  const onOpenRef = useRef(onOpen);
-  const onExitRef = useRef(onExit);
-  const onErrorRef = useRef(onError);
-  const formatExitRef = useRef(formatExit);
-  const formatErrorRef = useRef(formatError);
-  const shouldFocusRef = useRef(shouldFocus);
-  const allowAppShortcutsRef = useRef(allowAppShortcuts);
-  const autoFocusRef = useRef(autoFocus);
-
+  // Read when the terminal needs them, so a caller's new functions never start it over.
+  const props = { open, onOpen, onExit, onError, formatExit, formatError, shouldFocus, allowAppShortcuts, autoFocus };
+  const latest = useRef(props);
   useEffect(() => {
-    openRef.current = open;
-    onOpenRef.current = onOpen;
-    onExitRef.current = onExit;
-    onErrorRef.current = onError;
-    formatExitRef.current = formatExit;
-    formatErrorRef.current = formatError;
-    shouldFocusRef.current = shouldFocus;
-    allowAppShortcutsRef.current = allowAppShortcuts;
-    autoFocusRef.current = autoFocus;
+    latest.current = props;
   });
 
   useEffect(() => {
@@ -174,32 +158,33 @@ export function TerminalSurface({
     linkTerminal(term);
     term.open(element);
     fitQuietly(addon, element);
-    if (autoFocusRef.current) term.focus();
+    if (latest.current.autoFocus) term.focus();
     terminalRef.current = term;
     fitRef.current = addon;
-    hostIdRef.current = null;
-    exitedRef.current = false;
 
     let closed = false;
+    /** The host's terminal, once `open` has answered. */
+    let hostId: string | null = null;
+    let exited = false;
     const earlyOutput = new Map<string, string>();
     const earlyExit = new Map<string, number | null>();
 
-    const handleExit = (code: number | null, id: string) => {
-      if (exitedRef.current) return;
-      exitedRef.current = true;
-      api.forgetTerminal(id);
-      unsubRef.current?.();
-      unsubRef.current = null;
-      term.write(formatExitRef.current(code));
-      onExitRef.current?.(code, id);
+    const end = (code: number | null | "disconnected") => {
+      if (exited || hostId === null) return;
+      exited = true;
+      api.forgetTerminal(hostId);
+      unsubscribe();
+      term.write(latest.current.formatExit(code));
+      latest.current.onExit?.(code, hostId);
     };
+    endRef.current = end;
 
     // Subscribing before `open` buffers any output or fast exit that arrives before the RPC response returns.
-    const unsub = subscribeHostEvents((method: string, params: unknown) => {
+    const unsubscribe = subscribeHostEvents((method: string, params: unknown) => {
       if (method !== "event") return;
       const event = params as Event;
       if (event.type === "terminal") {
-        if (hostIdRef.current === null) {
+        if (hostId === null) {
           const prev = earlyOutput.get(event.id) ?? "";
           const combined = prev + event.data;
           earlyOutput.set(
@@ -208,22 +193,23 @@ export function TerminalSurface({
           );
           return;
         }
-        if (event.id === hostIdRef.current) term.write(event.data);
+        if (event.id === hostId) term.write(event.data);
       } else if (event.type === "terminalExit") {
-        if (hostIdRef.current === null) {
+        if (hostId === null) {
           earlyExit.set(event.id, event.code);
           return;
         }
-        if (event.id === hostIdRef.current) handleExit(event.code, event.id);
+        if (event.id === hostId) end(event.code);
       }
     });
-    unsubRef.current = unsub;
 
     const typed = term.onData((chunk) => {
-      const id = hostIdRef.current;
-      if (id !== null && !exitedRef.current) {
-        void api.terminalInput(id, chunk).catch(ignoreHostFailure);
+      const input = ctrlRef.current ? withCtrl(chunk) : chunk;
+      if (ctrlRef.current) {
+        ctrlRef.current = false;
+        setCtrl(false);
       }
+      if (hostId !== null && !exited) void api.terminalInput(hostId, input).catch(ignoreHostFailure);
     });
 
     // Dragging a pane edge fits on every frame; debounce resize notifications so the PTY redraws once settled.
@@ -231,15 +217,12 @@ export function TerminalSurface({
     const resized = term.onResize(({ cols, rows }) => {
       window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(() => {
-        const id = hostIdRef.current;
-        if (id !== null && !exitedRef.current) {
-          void api.resizeTerminal(id, cols, rows).catch(ignoreHostFailure);
-        }
+        if (hostId !== null && !exited) void api.resizeTerminal(hostId, cols, rows).catch(ignoreHostFailure);
       }, 100);
     });
 
     term.attachCustomKeyEventHandler((event) => {
-      if (allowAppShortcutsRef.current && appTakesKeyFromTerminal(event)) return false;
+      if (latest.current.allowAppShortcuts && appTakesKeyFromTerminal(event)) return false;
       const clipboard = clipboardKey(event, term.hasSelection());
       // The copy event that follows reads the selection, so it is cleared only after it, ready for the next Ctrl+C
       // to interrupt again.
@@ -249,7 +232,7 @@ export function TerminalSurface({
 
     const sizes = new ResizeObserver(() => fitQuietly(addon, element));
     sizes.observe(element);
-    const stopTheme = observeTheme(() => {
+    const stopTheme = subscribeTheme(() => {
       term.options.theme = cssTheme();
     });
 
@@ -260,40 +243,35 @@ export function TerminalSurface({
       fitQuietly(addon, element);
       const openedCols = term.cols || 80;
       const openedRows = term.rows || 24;
-      void openRef
-        .current({ cols: openedCols, rows: openedRows })
+      void latest.current
+        .open({ cols: openedCols, rows: openedRows })
         .then((id) => {
           if (closed) {
             // The view went away while the host was starting the PTY: never leave it running.
             void api.closeTerminal(id).catch(ignoreHostFailure);
             return;
           }
-          hostIdRef.current = id;
+          hostId = id;
           // The container may have been fitted while the host was starting the process, at a size it never heard.
           if (openedCols !== term.cols || openedRows !== term.rows) {
             void api.resizeTerminal(id, term.cols, term.rows).catch(ignoreHostFailure);
           }
-          onOpenRef.current?.(id);
+          latest.current.onOpen?.(id);
           const queued = earlyOutput.get(id);
           if (queued !== undefined) term.write(queued);
           earlyOutput.clear();
-          if (earlyExit.has(id)) {
-            const code = earlyExit.get(id) ?? null;
-            earlyExit.clear();
-            handleExit(code, id);
-          } else {
-            earlyExit.clear();
-          }
+          const code = earlyExit.get(id);
+          earlyExit.clear();
+          if (code !== undefined) end(code);
         })
         .catch((error: unknown) => {
           if (closed) return;
-          exitedRef.current = true;
-          unsubRef.current?.();
-          unsubRef.current = null;
+          exited = true;
+          unsubscribe();
           earlyOutput.clear();
           earlyExit.clear();
-          term.write(formatErrorRef.current(error));
-          onErrorRef.current?.(error);
+          term.write(latest.current.formatError(error));
+          latest.current.onError?.(error);
         });
     }, 0);
 
@@ -305,44 +283,40 @@ export function TerminalSurface({
       stopTheme();
       typed.dispose();
       resized.dispose();
-      unsubRef.current?.();
-      unsubRef.current = null;
-      const id = hostIdRef.current;
-      if (id !== null && !exitedRef.current) {
-        void api.closeTerminal(id).catch(ignoreHostFailure);
-      }
+      unsubscribe();
+      if (hostId !== null && !exited) void api.closeTerminal(hostId).catch(ignoreHostFailure);
       term.dispose();
       terminalRef.current = null;
       fitRef.current = null;
-      hostIdRef.current = null;
+      endRef.current = null;
     };
   }, []);
 
   useEffect(() => {
     if (!active) return;
     if (fitRef.current !== null) fitQuietly(fitRef.current, containerRef.current);
-    if (autoFocus || shouldFocusRef.current?.()) terminalRef.current?.focus();
+    if (autoFocus || latest.current.shouldFocus?.()) terminalRef.current?.focus();
   }, [active, autoFocus]);
 
   // The host closes a socket's PTYs when the socket drops, so reflect the disconnect in the terminal.
   useEffect(() => {
-    if (connected) return;
-    const id = hostIdRef.current;
-    if (id === null || exitedRef.current) return;
-    exitedRef.current = true;
-    api.forgetTerminal(id);
-    unsubRef.current?.();
-    unsubRef.current = null;
-    terminalRef.current?.write(formatExitRef.current("disconnected"));
-    onExitRef.current?.("disconnected", id);
+    if (!connected) endRef.current?.("disconnected");
   }, [connected]);
 
   return (
-    <div
-      ref={containerRef}
-      aria-label={ariaLabel}
-      aria-hidden={!active}
-      className={cn("overflow-hidden bg-card px-2 py-1", !active && "invisible", className)}
-    />
+    <div aria-hidden={!active} className={cn("flex flex-col overflow-hidden bg-card", !active && "invisible", className)}>
+      <div ref={containerRef} aria-label={ariaLabel} className="min-h-0 flex-1 overflow-hidden px-2 py-1" />
+      {touch ? (
+        <TerminalKeys
+          ctrl={ctrl}
+          onCtrl={holdCtrl}
+          onText={(text) => terminalRef.current?.input(text)}
+          onCursor={(key) => {
+            const term = terminalRef.current;
+            term?.input(`\u001b${term.modes.applicationCursorKeysMode ? "O" : "["}${key}`);
+          }}
+        />
+      ) : null}
+    </div>
   );
 }

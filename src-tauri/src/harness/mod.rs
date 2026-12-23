@@ -192,7 +192,6 @@ pub struct Adapter {
     pub config_root: fn(&Path) -> PathBuf,
     pub global_skills: fn(&Path) -> PathBuf,
     pub project_skills: &'static str,
-    pub hidden_commands: &'static [&'static str],
     /// Slash commands, without the slash, that start an empty context, leaving no cache worth keeping.
     pub reset_commands: &'static [&'static str],
     pub worktree: WorktreeHooks,
@@ -217,51 +216,6 @@ pub struct Adapter {
     pub steering_reason: Option<&'static str>,
     /// Parts of m4code's MCP server its sessions and subagents never get, such as `mcp::PREFER_OWN_TOOLS`.
     pub mcp_off: &'static [&'static str],
-    /// Reads the figures its sessions report outside ACP, such as the files Claude Code's mod writes.
-    pub reports: Option<fn() -> Vec<SessionReport>>,
-    /// The agent's own record of its running sessions, for an agent that keeps one.
-    pub native_sessions: Option<NativeSessions>,
-    /// Start-up housekeeping: deletes the old files the adapter left in m4code's data folder.
-    pub tidy: fn(),
-}
-
-/// What an agent keeps about its own sessions outside ACP.
-pub struct NativeSessions {
-    /// Each session's status (`busy`, `idle` or `waiting`) by its agent session id. Runs off the UI thread once a
-    /// second.
-    pub statuses: fn() -> std::collections::HashMap<String, String>,
-    /// Whether the agent saved a conversation under this session id.
-    pub has_transcript: fn(&str) -> bool,
-}
-
-/// One session's figures, as its agent reported them outside ACP. A missing figure keeps the one stored before.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SessionReport {
-    pub session_id: String,
-    pub five_hour: Option<crate::store::RateLimit>,
-    pub seven_day: Option<crate::store::RateLimit>,
-    /// 0.0..=1.0 (tokens over the window).
-    pub context_fraction: Option<f32>,
-    pub context_tokens: Option<u64>,
-    pub context_window: Option<u64>,
-    pub model: Option<String>,
-    pub captured_at: i64,
-    /// Whether the agent compacts on its own.
-    #[serde(default)]
-    pub auto_compact: Option<bool>,
-    /// Whether the agent compacts in the background; `None` while it does not offer it.
-    #[serde(default)]
-    pub precompute_compact: Option<bool>,
-    /// The advisor model setting (`opus`, `sonnet`, ...); `None` when the advisor is off.
-    #[serde(default)]
-    pub advisor: Option<String>,
-    /// The advisor the current conversation declared; it follows `advisor` on `/clear` or `/compact` and when the
-    /// advisor is switched off or on, but not when only the model changes mid-conversation.
-    #[serde(default)]
-    pub advisor_active: Option<String>,
-    /// Tokens at which auto-compaction runs; `None` while it is off or not yet known.
-    #[serde(default)]
-    pub compact_at: Option<u64>,
 }
 
 /// Where an agent's 5-hour and weekly limits come from. No reading costs tokens.
@@ -272,14 +226,6 @@ pub struct UsageSource {
     pub every: Option<std::time::Duration>,
     /// Whether the end of a turn asks again.
     pub after_turn: bool,
-    pub live: Option<LiveUsage>,
-}
-
-/// A local reading cheap enough to take every few seconds, such as Codex's rollout logs.
-#[derive(Clone, Copy)]
-pub struct LiveUsage {
-    pub read: fn() -> Option<crate::store::UsageLimits>,
-    pub every: std::time::Duration,
 }
 
 /// How the user signs in to an agent's CLI, and what m4code says when the agent is signed out.
@@ -297,9 +243,7 @@ pub struct SignIn {
 }
 
 pub struct SessionInput<'a> {
-    pub record: &'a str,
     pub cwd: &'a Path,
-    pub session_id: Option<&'a str>,
     pub name: Option<String>,
     pub child_edits: Option<bool>,
     pub settings: &'a crate::store::Settings,
@@ -327,95 +271,7 @@ impl SessionPlan {
     }
 }
 
-pub struct AsyncOption {
-    pub label: String,
-    pub description: Option<String>,
-}
-
-pub struct AsyncQuestion {
-    pub title: String,
-    pub options: Vec<AsyncOption>,
-    pub multi_select: bool,
-}
-
-pub struct AsyncAsk {
-    pub questions: Vec<AsyncQuestion>,
-    pub echoed_text: String,
-}
-
-pub struct BackgroundTask {
-    pub id: String,
-    pub label: String,
-    pub log_path: Option<PathBuf>,
-}
-
-pub struct BackgroundHooks {
-    pub from_update: fn(&thread::ToolCall, &Value) -> BackgroundUpdate,
-    pub finished: fn(&str, &str) -> bool,
-}
-
-#[derive(Default)]
-pub struct BackgroundUpdate {
-    pub started: Option<BackgroundTask>,
-    /// Task ids explicitly retired by this tool call (e.g. Codex `write_stdin` reporting exit for `rawInput.session_id`).
-    pub finished: Vec<String>,
-    pub output: Vec<String>,
-}
-
-/// Collect plain-text output surfaces from a tool call (`details.output`, `stdout`, `stderr`, and text content).
-pub(crate) fn tool_output_texts(call: &thread::ToolCall) -> Vec<&str> {
-    let mut texts = Vec::new();
-    if let Some(out) = call.details.output.as_deref() {
-        texts.push(out);
-    }
-    if let Some(out) = call.details.stdout.as_deref() {
-        texts.push(out);
-    }
-    if let Some(out) = call.details.stderr.as_deref() {
-        texts.push(out);
-    }
-    for content in &call.content {
-        if let thread::ToolContent::Text(text) = content {
-            texts.push(text.as_str());
-        }
-    }
-    texts
-}
-
-/// Human-readable single-line label for a background task started by `call`.
-pub(crate) fn background_task_label(call: &thread::ToolCall) -> String {
-    call.details
-        .command
-        .as_deref()
-        .or(Some(call.title.as_str()))
-        .and_then(|s| s.lines().find(|l| !l.trim().is_empty()))
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Background task".into())
-}
-
-/// Output text snapshots from `call` and `update["rawOutput"]`, used to detect background task completion notices.
-pub(crate) fn background_output_texts(call: &thread::ToolCall, update: &Value) -> Vec<String> {
-    let mut output = tool_output_texts(call).into_iter().map(str::to_string).collect::<Vec<_>>();
-    if let Some(raw) = update.get("rawOutput") {
-        if let Some(text) = raw.as_str() {
-            output.push(text.to_string());
-        } else {
-            for key in ["formatted_output", "output", "stdout", "stderr"] {
-                if let Some(text) = raw.get(key).and_then(Value::as_str) {
-                    output.push(text.to_string());
-                }
-            }
-        }
-    }
-    output
-}
-
 pub struct ProtocolHooks {
-    pub async_ask: Option<fn(&Value) -> Option<AsyncAsk>>,
-    pub background: Option<BackgroundHooks>,
-    /// Execute tools can continue after a prompt response, until their completion update.
-    pub live_execute_tools: bool,
     /// Replies that decline a compact command even though ACP returns end_turn.
     pub compact_refusals: &'static [&'static str],
     pub ignore_update: fn(&Value) -> bool,
@@ -438,9 +294,6 @@ pub struct ProtocolHooks {
 
 impl ProtocolHooks {
     const DEFAULT: Self = Self {
-        async_ask: None,
-        background: None,
-        live_execute_tools: false,
         compact_refusals: &[],
         ignore_update: |_| false,
         client_meta: || Value::Null,
@@ -453,9 +306,8 @@ impl ProtocolHooks {
 }
 
 pub struct WorktreeHooks {
-    pub inspect: fn(&str) -> (Option<bool>, Option<PathBuf>),
-    pub can_resume: fn(&Path) -> Result<bool, String>,
-    pub has_history: fn(Option<&str>, bool) -> bool,
+    /// Whether the agent's stored session with this id still opens after it moved to another folder.
+    pub can_resume: fn(&str) -> bool,
     /// For an agent that moves into worktrees itself: after it did, the folder session `.0` is in now, given the main
     /// checkout `.1`.
     pub followed: Option<fn(&str, &Path) -> Option<PathBuf>>,
@@ -463,9 +315,7 @@ pub struct WorktreeHooks {
 
 impl WorktreeHooks {
     const DEFAULT: Self = Self {
-        inspect: |_| (None, None),
-        can_resume: |_| Ok(true),
-        has_history: |id, _| id.is_some(),
+        can_resume: |_| true,
         followed: None,
     };
 }
@@ -481,27 +331,6 @@ fn no_probe_env(_: Option<&Path>) -> Result<Vec<(String, String)>, String> {
 
 fn no_launch_args(_: Option<&str>) -> Vec<String> {
     Vec::new()
-}
-
-fn child_request(agent: Agent, input: &SessionInput<'_>, edits: bool) -> runner::Request {
-    runner::Request {
-        agent, model: None, effort: None, edits, cwd: input.cwd.to_path_buf(),
-        prompt: String::new(), live_messages: false,
-    }
-}
-
-/// One value per harness, indexed exhaustively without hashing.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct HarnessMap<T>([T; Harness::ALL.len()]);
-
-impl<T> HarnessMap<T> {
-    pub fn get(&self, harness: Harness) -> &T {
-        &self.0[harness as usize]
-    }
-
-    pub fn get_mut(&mut self, harness: Harness) -> &mut T {
-        &mut self.0[harness as usize]
-    }
 }
 
 /// Models and permission modes reported by a harness's ACP adapter.
@@ -544,13 +373,6 @@ impl Harness {
     pub fn name(self) -> &'static str {
         self.adapter().name
     }
-
-    /// m4code owns session naming and navigation, model controls, permissions, and status across harnesses.
-    /// Provider-specific entries below are terminal controls or settings already managed by the app.
-    pub fn hides_command(self, name: &str) -> bool {
-        matches!(name, "rename" | "model" | "effort" | "permissions" | "resume" | "status" | "quit" | "exit")
-            || self.adapter().hidden_commands.contains(&name)
-    }
 }
 
 /// The server of a harness that shares its ACP server with a subagent provider.
@@ -580,6 +402,8 @@ pub fn stdio_server(name: &str, command: &Path, args: &[&str], env: &[(&str, Str
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn absent_subagent_permissions_default_on_and_explicit_choices_survive() {
         let defaults: SubagentAccess = serde_json::from_value(json!({})).unwrap();
@@ -588,18 +412,6 @@ mod tests {
         assert!(!explicit.on && !explicit.edits);
         assert_eq!(serde_json::from_value::<SubagentAccess>(serde_json::to_value(explicit).unwrap()).unwrap(), explicit);
     }
-
-    #[test]
-    fn the_menu_leaves_out_commands_m4code_does_itself() {
-        assert!(super::Harness::Claude.hides_command("rename"));
-        assert!(super::Harness::Claude.hides_command("autocompact"));
-        assert!(!super::Harness::Claude.hides_command("review"));
-        assert!(!super::Harness::Claude.hides_command("mcp"));
-        assert!(super::Harness::Codex.hides_command("approvals"));
-        assert!(!super::Harness::Claude.hides_command("compact"), "compacting stays");
-    }
-
-    use super::*;
 
     #[test]
     fn an_mcp_server_lists_its_environment_by_name() {

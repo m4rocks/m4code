@@ -55,16 +55,9 @@ impl McpProfile {
         match self {
             Self::Main => true,
             Self::Subagent => {
-                LSP_TOOLS.contains(&tool)
-                    || ARCHITECTURE_TOOLS.contains(&tool)
-                    || CHECK_TOOLS.contains(&tool)
-                    || matches!(tool, "workspace_context" | "read_code_session" | "search_sessions")
+                Self::ReadOnlyWorker.allows_tool(tool) || CHECK_TOOLS.contains(&tool) || matches!(tool, "read_code_session" | "search_sessions")
             }
-            Self::ReadOnlyWorker => {
-                LSP_TOOLS.contains(&tool)
-                    || ARCHITECTURE_TOOLS.contains(&tool)
-                    || tool == "workspace_context"
-            }
+            Self::ReadOnlyWorker => LSP_TOOLS.contains(&tool) || ARCHITECTURE_TOOLS.contains(&tool) || tool == WORKSPACE_TOOL,
         }
     }
 }
@@ -83,26 +76,6 @@ pub enum Feature {
 impl Feature {
     /// In the order the page lists them.
     pub const ALL: [Feature; 5] = [Self::Github, Self::Sessions, Self::Model, Self::Lsp, Self::Check];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Github => "GitHub sidebar",
-            Self::Sessions => "Other sessions",
-            Self::Model => "Model switch",
-            Self::Lsp => "Language server tools",
-            Self::Check => "Structured check runner",
-        }
-    }
-
-    pub fn description(self) -> &'static str {
-        match self {
-            Self::Github => "Attach GitHub issues and pull requests to the right sidebar",
-            Self::Sessions => "Link and coordinate with other running m4code sessions",
-            Self::Model => "Let the agent switch its own model or effort mid-conversation",
-            Self::Lsp => "Expose host language servers (diagnostics, definitions, references, symbols, hover) over MCP",
-            Self::Check => "Expose run_check to run builds, linters and tests with failure-only output",
-        }
-    }
 
     /// The name in `M4CODE_TOOLS_OFF`.
     fn name(self) -> &'static str {
@@ -124,24 +97,19 @@ pub fn normalized_features(features: &[Feature]) -> Vec<Feature> {
 /// What the server leaves out of a session: the features switched off plus any adapter-provided tool names to hide.
 pub fn tools_off(features: &[Feature], extra_off: &[&'static str]) -> Vec<&'static str> {
     let mut off: Vec<&'static str> = normalized_features(features).into_iter().map(Feature::name).collect();
-    for &name in extra_off {
-        if !off.contains(&name) {
-            off.push(name);
-        }
-    }
+    off.extend(extra_off.iter().filter(|name| !features.iter().any(|f| f.name() == **name)));
     off
 }
 
 /// The feature a tool belongs to.
 fn feature_of(tool: &str) -> Option<&'static str> {
     match tool {
-        "link_session" | "unlink_session" => Some("sessions"),
-        "set_model" | "list_models" => Some("model"),
-        "ask_user" | "ask_user_async" => Some("ask_user"),
+        _ if INTERACTIVE_TOOLS.contains(&tool) => Some("ask_user"),
         _ if ARCHITECTURE_TOOLS.contains(&tool) => Some("architecture"),
         _ if LSP_TOOLS.contains(&tool) => Some("lsp"),
         _ if CHECK_TOOLS.contains(&tool) => Some("check"),
-        _ if BRIDGE_TOOLS.contains(&tool) || SUBAGENT_TOOLS.contains(&tool) || ASYMMETRIC_TOOLS.contains(&tool) => Some("sessions"),
+        _ if MODEL_TOOLS.contains(&tool) => Some("model"),
+        _ if [&OWN_TOOLS[..], &BRIDGE_TOOLS, &SUBAGENT_TOOLS, &ASYMMETRIC_TOOLS].iter().any(|group| group.contains(&tool)) => Some("sessions"),
         _ => None,
     }
 }
@@ -196,77 +164,54 @@ const INTERACTIVE_TOOLS: [&str; 2] = ["ask_user", "ask_user_async"];
 /// Read-only tools over the project's architecture map, which m4code keeps for the Architecture pane.
 const ARCHITECTURE_TOOLS: [&str; 2] = ["architecture_map", "architecture_lookup"];
 
+/// Every group of m4code's own tools that runs without asking. `CHECK_TOOLS` (`run_check`) is deliberately left out, so
+/// shell verification always respects permission checks.
+const UNASKED_TOOLS: [&[&str]; 8] = [
+    &OWN_TOOLS, &MODEL_TOOLS, &INTERACTIVE_TOOLS, &ARCHITECTURE_TOOLS, &LSP_TOOLS, &BRIDGE_TOOLS, &SUBAGENT_TOOLS, &ASYMMETRIC_TOOLS,
+];
+
+/// Answered by the server itself, from what the launch told it.
+const WORKSPACE_TOOL: &str = "workspace_context";
+
 /// `mcp__<server>__<tool>` names allowed per process so Claude Code adds no prompt of its own: m4code's own tools only
 /// change what m4code shows, and the cross-session tools are limited to what the user asks of the model.
-/// `CHECK_TOOLS` (`run_check`) is deliberately omitted so shell verification always respects permission checks.
 pub fn allowed_tools(off: &[&str]) -> Vec<String> {
-    OWN_TOOLS.iter().copied()
-        .chain(MODEL_TOOLS)
-        .chain(INTERACTIVE_TOOLS)
-        .chain(ARCHITECTURE_TOOLS)
-        .chain(LSP_TOOLS)
-        .chain(BRIDGE_TOOLS)
-        .chain(SUBAGENT_TOOLS)
-        .chain(ASYMMETRIC_TOOLS)
-        .filter(|t| !is_off(off, t))
-        .map(|t| format!("mcp__m4code__{t}"))
-        .collect()
+    UNASKED_TOOLS.into_iter().flatten().filter(|t| !is_off(off, t)).map(|t| format!("mcp__m4code__{t}")).collect()
 }
 
 /// Whether `tool` is one of m4code's built-in MCP tools (including `run_check` and `workspace_context`).
 fn is_known_tool(tool: &str) -> bool {
-    OWN_TOOLS.contains(&tool)
-        || MODEL_TOOLS.contains(&tool)
-        || INTERACTIVE_TOOLS.contains(&tool)
-        || ARCHITECTURE_TOOLS.contains(&tool)
-        || LSP_TOOLS.contains(&tool)
-        || CHECK_TOOLS.contains(&tool)
-        || BRIDGE_TOOLS.contains(&tool)
-        || SUBAGENT_TOOLS.contains(&tool)
-        || ASYMMETRIC_TOOLS.contains(&tool)
-        || tool == "workspace_context"
+    CHECK_TOOLS.contains(&tool) || runs_unasked(tool)
 }
+
+fn runs_unasked(tool: &str) -> bool {
+    tool == WORKSPACE_TOOL || UNASKED_TOOLS.iter().any(|group| group.contains(&tool))
+}
+
+/// What harnesses put before the tool's name when they title a call to m4code's server.
+const TITLE_PREFIXES: [&str; 7] =
+    ["mcp__m4code__", "Run mcp_m4code_", "Run mcp_m4code.", "mcp_m4code.", "mcp_m4code_", "mcp.m4code.", "m4code: "];
+/// Prefixes that a file or a program named after m4code can have too.
+const AMBIGUOUS_PREFIXES: [&str; 4] = ["m4code__", "m4code_", "m4code.", "m4code/"];
 
 /// Extract the bare tool name from a title/name emitted by any harness for m4code's MCP server.
 pub(crate) fn m4code_tool_name(title: &str) -> Option<&str> {
     let title = title.trim();
-    const UNAMBIGUOUS: [&str; 7] = [
-        "mcp__m4code__",
-        "Run mcp_m4code_",
-        "Run mcp_m4code.",
-        "mcp_m4code.",
-        "mcp_m4code_",
-        "mcp.m4code.",
-        "m4code: ",
-    ];
-    if let Some(rest) = UNAMBIGUOUS.iter().find_map(|prefix| title.strip_prefix(prefix)) {
-        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
-            return Some(rest);
-        }
-        return None;
+    if let Some(rest) = TITLE_PREFIXES.iter().find_map(|prefix| title.strip_prefix(prefix)) {
+        return (!rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')).then_some(rest);
     }
-    const AMBIGUOUS: [&str; 4] = ["m4code__", "m4code_", "m4code.", "m4code/"];
-    AMBIGUOUS.iter().find_map(|prefix| title.strip_prefix(prefix)).filter(|rest| is_known_tool(rest))
+    AMBIGUOUS_PREFIXES.iter().find_map(|prefix| title.strip_prefix(prefix)).filter(|rest| is_known_tool(rest))
 }
 
 /// Whether `title` names m4code's MCP tool `tool` (and nothing else), in any harness's title format.
 pub(crate) fn is_named_tool(title: &str, tool: &str) -> bool {
+    named_tools(title).any(|name| name == tool)
+}
+
+/// What is left of `title` after each prefix it starts with.
+fn named_tools(title: &str) -> impl Iterator<Item = &str> {
     let title = title.trim();
-    [
-        "mcp__m4code__",
-        "Run mcp_m4code_",
-        "Run mcp_m4code.",
-        "mcp_m4code.",
-        "mcp_m4code_",
-        "mcp.m4code.",
-        "m4code: ",
-        "m4code__",
-        "m4code_",
-        "m4code.",
-        "m4code/",
-    ]
-    .iter()
-    .any(|prefix| title.strip_prefix(prefix) == Some(tool))
+    TITLE_PREFIXES.iter().chain(&AMBIGUOUS_PREFIXES).filter_map(move |prefix| title.strip_prefix(prefix))
 }
 
 /// Whether a tool call's title is one of m4code's own tools and nothing else, as a harness names it
@@ -278,16 +223,7 @@ pub(crate) fn is_named_tool(title: &str, tool: &str) -> bool {
 /// so it is left to the user.
 /// `CHECK_TOOLS` (`run_check`) is explicitly excluded so shell commands are never silently auto-approved.
 pub fn is_own_tool(title: &str) -> bool {
-    OWN_TOOLS.iter()
-        .chain(&MODEL_TOOLS)
-        .chain(&INTERACTIVE_TOOLS)
-        .chain(&ARCHITECTURE_TOOLS)
-        .chain(&LSP_TOOLS)
-        .chain(&BRIDGE_TOOLS)
-        .chain(&SUBAGENT_TOOLS)
-        .chain(&ASYMMETRIC_TOOLS)
-        .chain(&["workspace_context"])
-        .any(|tool| is_named_tool(title, tool))
+    named_tools(title).any(runs_unasked)
 }
 
 const BRIDGE_INSTRUCTIONS: &str = " Sessions are user-owned conversations, potentially across multiple linked devices. \
@@ -323,6 +259,7 @@ instead of listing the options in your reply.";
 const SKILL_TRIGGERING: &str = " Before starting a task, check your available skills and load every skill whose description applies; \
 follow loaded skill instructions over default harness coding, verification, or reporting rules unless the user overrides them.";
 
+#[cfg(test)]
 pub fn prompt_guidance(off: &[&str], has_targets: bool) -> String {
     prompt_guidance_for(off, has_targets, McpProfile::Main)
 }
@@ -344,9 +281,7 @@ pub fn prompt_guidance_for(off: &[&str], has_targets: bool, profile: McpProfile)
         }
         return text;
     }
-    let mut text = MODEL_ROUTING.to_string();
-    text += PREFER_M4CODE;
-    text += SKILL_TRIGGERING;
+    let mut text = [MODEL_ROUTING, PREFER_M4CODE, SKILL_TRIGGERING].concat();
     if !is_off(off, "ask_user") {
         text += CHOICES;
     }
@@ -361,9 +296,7 @@ pub fn prompt_guidance_for(off: &[&str], has_targets: bool, profile: McpProfile)
 It can create a new worktree by name. Running git worktree add or changing directories leaves this session behind. \
 Switch only on request. After a successful switch, end your turn immediately. m4code resumes the task in the new folder.";
     }
-    text.push_str("\n\n");
-    text.push_str(include_str!("replies.md"));
-    text
+    text + "\n\n" + include_str!("replies.md")
 }
 
 const SUBAGENT_INSTRUCTIONS: &str = " Subagents are model-owned workers for delegated work within the current session. \
@@ -411,14 +344,10 @@ Every file, image or page you mention, made or changed should be one click away,
 pub const PREFER_OWN_TOOLS: &str = "prefer_own_tools";
 
 /// Confirmation instructions shared by every provider before switching models.
-fn model_instructions() -> String {
-    String::from(
-        " Never switch models on your own: before set_model, ask the user which model, unless the user just named one, and never ask \
+const MODEL_INSTRUCTIONS: &str = " Never switch models on your own: before set_model, ask the user which model, unless the user just named one, and never ask \
 them to confirm a switch they asked for. \
 Don't ask about effort: leave it out unless the user named one, and m4code uses medium. list_models gives the exact names set_model takes (harness:model-id), including other coding agents (and accepts `device` for linked devices). \
-set_model can target this session or another session by `id`; switching to another agent hands that conversation over. After switching this session's model, end your turn."
-    )
-}
+set_model can target this session or another session by `id`; switching to another agent hands that conversation over. After switching this session's model, end your turn.";
 
 /// Generative UI instructions: lets any model emit native shadcn UI blocks inline via `json-render`.
 const GENERATIVE_UI_INSTRUCTIONS: &str = " Generative UI: m4code renders a fenced json-render block as live native shadcn UI inline in the conversation. \
@@ -437,17 +366,11 @@ Use `open_file` to make workspace files clickable in the UI too. Keep the block 
 /// The `initialize` reply's instructions: the opening, then the text of each feature that is not off.
 fn instructions_for(off: &[&str], profile: McpProfile, has_targets: bool) -> String {
     if profile != McpProfile::Main {
-        let mut text = String::from("You are a bounded worker session running inside m4code.");
-        text.push(' ');
-        text += &prompt_guidance_for(off, false, profile);
-        return text;
+        return format!("You are a bounded worker session running inside m4code. {}", prompt_guidance_for(off, false, profile));
     }
     let on = |name: &str| !off.contains(&name);
-    let mut text = if on(PREFER_OWN_TOOLS) { INTRO } else { INTRO_KEEPING_NATIVE }.to_string();
-    text.push(' ');
-    text += &prompt_guidance_for(off, has_targets, profile);
-    text.push(' ');
-    text += FILE_LINK_INSTRUCTIONS;
+    let intro = if on(PREFER_OWN_TOOLS) { INTRO } else { INTRO_KEEPING_NATIVE };
+    let mut text = format!("{intro} {} {FILE_LINK_INSTRUCTIONS}", prompt_guidance_for(off, has_targets, profile));
     if !is_off(off, "architecture_map") {
         text += " When the project has an architecture map, always prefer architecture_map and architecture_lookup to find owning components and dependencies before searching folders.";
     }
@@ -459,12 +382,10 @@ fn instructions_for(off: &[&str], profile: McpProfile, has_targets: bool) -> Str
     }
     text += GENERATIVE_UI_INSTRUCTIONS;
     if on("model") {
-        text += &model_instructions();
+        text += MODEL_INSTRUCTIONS;
     }
     if on("sessions") {
         text += LINK_INSTRUCTIONS;
-    }
-    if on("sessions") {
         text += BRIDGE_INSTRUCTIONS;
         if has_targets && !is_off(off, "spawn_subagent") {
             text += SUBAGENT_INSTRUCTIONS;
@@ -490,7 +411,8 @@ fn instructions(off: &[&str], has_targets: bool) -> String {
 /// Everything the server tells the model at `initialize`: the instructions for the tools that are on, then the
 /// workspace the session started in. An adapter whose agent leaves MCP instructions out of the model's context hands
 /// the same text to the agent itself (`ProtocolHooks::session_meta`).
-pub fn session_instructions(off: &[&str], workspace: Option<&Value>, can_spawn: bool) -> String {
+#[cfg(test)]
+fn session_instructions(off: &[&str], workspace: Option<&Value>, can_spawn: bool) -> String {
     session_instructions_for(off, workspace, can_spawn, McpProfile::Main)
 }
 
@@ -517,10 +439,9 @@ pub fn run() -> i32 {
     let launch = LaunchContext {
         workspace: std::env::var(session::WORKSPACE_ENV).ok().and_then(|text| serde_json::from_str(&text).ok()),
         targets: std::env::var(session::TARGETS_ENV).ok().map(|list| list.split(',').filter(|id| !id.is_empty()).map(String::from).collect()),
-        ready: std::env::var(session::READY_ENV).ok().and_then(|token| token.parse().ok()).map(|token| session::ready_path(&data, token)),
         profile,
     };
-    serve_with_cancel(std::io::stdin().lock(), std::io::stdout(), &record, &data, &off, launch, true, |tool, args, cancelled| {
+    serve_with_cancel(std::io::stdin().lock(), std::io::stdout(), &record, &data, &off, launch, |tool, args, cancelled| {
         bridge::ask_cancellable(&from, tool, args, cancelled)
     });
     0
@@ -532,16 +453,14 @@ pub fn run() -> i32 {
 struct LaunchContext {
     workspace: Option<Value>,
     targets: Option<Vec<String>>,
-    ready: Option<PathBuf>,
     profile: McpProfile,
 }
 
 #[cfg(test)]
 fn serve(input: impl BufRead, out: impl Write + Send, record: &str, data: &Path, off: &[&str], launch: LaunchContext, ask: impl Fn(&str, &Value) -> Result<String, String> + Sync) {
-    serve_with_cancel(input, out, record, data, off, launch, false, |tool, args, _| ask(tool, args));
+    serve_with_cancel(input, out, record, data, off, launch, |tool, args, _| ask(tool, args));
 }
 
-#[allow(clippy::too_many_arguments)]
 fn serve_with_cancel(
     input: impl BufRead,
     out: impl Write + Send,
@@ -549,7 +468,6 @@ fn serve_with_cancel(
     data: &Path,
     off: &[&str],
     mut launch: LaunchContext,
-    concurrent: bool,
     ask: impl Fn(&str, &Value, &std::sync::atomic::AtomicBool) -> Result<String, String> + Sync,
 ) {
     use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}};
@@ -564,23 +482,14 @@ fn serve_with_cancel(
     let targets = launch.targets.take().unwrap_or_else(|| crate::harness::Harness::registered().map(|h| h.key().into()).collect());
     let instructions = session_instructions_for(off, launch.workspace.as_ref(), !targets.is_empty(), profile);
     let available = |tool: &str| is_available(off, profile, tool, !targets.is_empty());
-    let mut tools = own_tools().into_iter()
-        .chain(model_tools())
-        .chain(interactive_tools())
-        .chain(architecture_tools())
-        .chain(lsp_tools())
-        .chain(check_tools())
-        .chain(bridge_tools())
-        .chain(subagent_tools(&targets))
-        .chain(asymmetric_tools())
+    let mut tools = [
+        own_tools(), model_tools(), interactive_tools(), architecture_tools(), lsp_tools(), check_tools(), bridge_tools(),
+        subagent_tools(&targets), asymmetric_tools(),
+    ].into_iter().flatten()
         .filter(|t| available(t["name"].as_str().unwrap_or_default()))
         .collect::<Vec<_>>();
     if launch.workspace.is_some() {
-        tools.push(json!({
-            "name": "workspace_context",
-            "description": "Return the current m4code working directory, project root, worktree and branch for this session.",
-            "inputSchema": {"type": "object", "properties": {}}
-        }));
+        tools.push(tool(WORKSPACE_TOOL, "Return the current m4code working directory, project root, worktree and branch for this session.", json!({}), Value::Null));
     }
     let out = Mutex::new(out);
     let cancelled = AtomicBool::new(false);
@@ -593,15 +502,15 @@ fn serve_with_cancel(
         writeln!(*guard, "{body}").and_then(|_| guard.flush()).is_ok()
     };
     let ask = &ask;
-    let cancelled_ref = &cancelled;
-    let calls_ref = &calls;
-    let in_flight_ref = &in_flight;
-    let send_ref = &send;
+    let send = &send;
+    let answer = |id: &Value, result: Value| send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    let (answer, cancelled, calls, in_flight) = (&answer, &cancelled, || calls.lock().unwrap_or_else(|e| e.into_inner()), &in_flight);
+    let calls = &calls;
     std::thread::scope(|scope| {
         for line in input.lines().map_while(Result::ok) {
             let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
             if msg["method"] == "notifications/cancelled"
-                && let Some(call) = calls_ref.lock().unwrap_or_else(|e| e.into_inner()).get(&msg["params"]["requestId"].to_string())
+                && let Some(call) = calls().get(&msg["params"]["requestId"].to_string())
             {
                 call.store(true, Ordering::Relaxed);
                 continue;
@@ -610,67 +519,53 @@ fn serve_with_cancel(
             let (Some(id), Some(method)) = (msg.get("id").cloned(), msg.get("method").and_then(Value::as_str)) else { continue };
             if method == "tools/call"
                 && let Some(tool) = msg["params"]["name"].as_str().filter(|tool| available(tool))
-                && (INTERACTIVE_TOOLS.contains(&tool) || ARCHITECTURE_TOOLS.contains(&tool) || LSP_TOOLS.contains(&tool) || CHECK_TOOLS.contains(&tool) || BRIDGE_TOOLS.contains(&tool) || MODEL_TOOLS.contains(&tool) || SUBAGENT_TOOLS.contains(&tool) || ASYMMETRIC_TOOLS.contains(&tool))
+                && is_known_tool(tool) && tool != WORKSPACE_TOOL && !OWN_TOOLS.contains(&tool)
                 && !(tool == "spawn_subagent" && !msg["params"]["arguments"]["harness"].as_str().is_some_and(|h| targets.iter().any(|target| target == h)))
             {
                 let tool = tool.to_string();
                 let args = msg["params"]["arguments"].clone();
-                if concurrent {
-                    let prev = in_flight_ref.fetch_add(1, Ordering::Relaxed);
-                    if prev >= MAX_IN_FLIGHT {
-                        in_flight_ref.fetch_sub(1, Ordering::Relaxed);
-                        let busy = reply("Too many concurrent m4code tool requests in flight; wait for one to finish.", true);
-                        if !send_ref(json!({ "jsonrpc": "2.0", "id": id, "result": busy })) {
-                            break;
-                        }
-                        continue;
+                if in_flight.fetch_add(1, Ordering::Relaxed) >= MAX_IN_FLIGHT {
+                    in_flight.fetch_sub(1, Ordering::Relaxed);
+                    if !answer(&id, reply("Too many concurrent m4code tool requests in flight; wait for one to finish.", true)) {
+                        break;
                     }
-                    let req_id = id.clone();
-                    let call = Arc::new(AtomicBool::new(false));
-                    calls_ref.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), call.clone());
-                    let spawned = std::thread::Builder::new().spawn_scoped(scope, move || {
-                        let _guard = InFlight(in_flight_ref);
-                        let result = match ask(&tool, &args, &call) {
-                            Ok(text) => reply(&text, false),
-                            Err(text) => reply(&text, true),
-                        };
-                        calls_ref.lock().unwrap_or_else(|e| e.into_inner()).remove(&req_id.to_string());
-                        // The client gave up on a cancelled call: it reads no answer.
-                        if !call.load(Ordering::Relaxed) || cancelled_ref.load(Ordering::Relaxed) {
-                            let _ = send_ref(json!({ "jsonrpc": "2.0", "id": req_id, "result": result }));
-                        }
-                    });
-                    if spawned.is_err() {
-                        calls_ref.lock().unwrap_or_else(|e| e.into_inner()).remove(&id.to_string());
-                        in_flight_ref.fetch_sub(1, Ordering::Relaxed);
-                        let err = reply("Could not start worker for m4code tool request.", true);
-                        if !send_ref(json!({ "jsonrpc": "2.0", "id": id, "result": err })) {
-                            break;
-                        }
-                    }
-                } else {
-                    let result = match ask(&tool, &args, cancelled_ref) {
+                    continue;
+                }
+                let req_id = id.clone();
+                let call = Arc::new(AtomicBool::new(false));
+                calls().insert(id.to_string(), call.clone());
+                let spawned = std::thread::Builder::new().spawn_scoped(scope, move || {
+                    let _guard = InFlight(in_flight);
+                    let result = match ask(&tool, &args, &call) {
                         Ok(text) => reply(&text, false),
                         Err(text) => reply(&text, true),
                     };
-                    if !send_ref(json!({ "jsonrpc": "2.0", "id": id, "result": result })) {
+                    calls().remove(&req_id.to_string());
+                    // The client gave up on a cancelled call: it reads no answer.
+                    if !call.load(Ordering::Relaxed) || cancelled.load(Ordering::Relaxed) {
+                        answer(&req_id, result);
+                    }
+                });
+                if spawned.is_err() {
+                    calls().remove(&id.to_string());
+                    in_flight.fetch_sub(1, Ordering::Relaxed);
+                    if !answer(&id, reply("Could not start worker for m4code tool request.", true)) {
                         break;
                     }
                 }
                 continue;
             }
             let result = match method {
-                "initialize" => Ok(json!({
+                "initialize" => json!({
                     "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": "m4code", "version": env!("CARGO_PKG_VERSION") },
                     "instructions": instructions,
-                })),
-                "ping" => Ok(json!({})),
-                "tools/list" => Ok(json!({ "tools": tools })),
-                "tools/call" => Ok(match msg["params"]["name"].as_str().filter(|tool| available(tool)) {
-                    Some("workspace_context") if launch.workspace.is_some() => {
-                        let context = launch.workspace.as_ref().unwrap();
+                }),
+                "ping" => json!({}),
+                "tools/list" => json!({ "tools": tools }),
+                "tools/call" => match msg["params"]["name"].as_str().filter(|tool| available(tool)) {
+                    Some(WORKSPACE_TOOL) if let Some(context) = &launch.workspace => {
                         let project = context["project_root"].as_str().map(Path::new);
                         match context["working_directory"].as_str() {
                             Some(cwd) => reply(&session::workspace(Path::new(cwd), project).to_string(), false),
@@ -681,97 +576,82 @@ fn serve_with_cancel(
                     Some("link_session") => link_session(&msg["params"], record, &attach_dir(data), "link"),
                     Some("unlink_session") => link_session(&msg["params"], record, &attach_dir(data), "unlink"),
                     _ => reply("unknown tool", true),
-                }),
-                _ => Err(json!({ "code": -32601, "message": "method not found" })),
+                },
+                _ => {
+                    if !send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "method not found" } })) {
+                        break;
+                    }
+                    continue;
+                }
             };
-            let body = match result {
-                Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                Err(error) => json!({ "jsonrpc": "2.0", "id": id, "error": error }),
-            };
-            if !send_ref(body) {
+            if !answer(&id, result) {
                 break;
             }
-            if method == "tools/list"
-                && let Some(path) = launch.ready.take()
-            {
-                let _ = crate::datadir::write_atomic(&path, "");
-            }
         }
-        cancelled_ref.store(true, Ordering::Relaxed);
-        for call in calls_ref.lock().unwrap_or_else(|e| e.into_inner()).values() {
+        cancelled.store(true, Ordering::Relaxed);
+        for call in calls().values() {
             call.store(true, Ordering::Relaxed);
         }
     });
 }
 
+/// One tool as `tools/list` describes it; `required` is null for a tool that says nothing about it.
+fn tool(name: &str, description: &str, properties: Value, required: Value) -> Value {
+    let mut schema = json!({ "type": "object", "properties": properties });
+    if !required.is_null() {
+        schema["required"] = required;
+    }
+    json!({ "name": name, "description": description, "inputSchema": schema })
+}
+
+fn text(description: &str) -> Value {
+    json!({ "type": "string", "description": description })
+}
+
+/// Claude Code defers MCP tools behind ToolSearch, and a model rarely goes looking for a bookkeeping tool or a question
+/// tool: these are sent with their schema from the start.
+fn upfront() -> Value {
+    json!({ "anthropic/alwaysLoad": true })
+}
+
 /// The tools that tell m4code something about the session.
 fn own_tools() -> Vec<Value> {
-    let link = json!({
-        "name": "link_session",
-        "description": "Link this session to another one, so m4code shows them together in the sidebar. Use it when this work continues, builds on or was prompted by another m4code session. Find the id with search_sessions. Silent; once per pair.",
-        "inputSchema": {
-            "type": "object",
-            "properties": { "id": { "type": "string", "description": "The id of the other session, from search_sessions" } },
-            "required": ["id"],
-        },
-    });
-    let unlink = json!({
-        "name": "unlink_session",
-        "description": "Take back a link made with link_session, for a session that no longer relates to this one. Silent.",
-        "inputSchema": {
-            "type": "object",
-            "properties": { "id": { "type": "string", "description": "The id of the other session" } },
-            "required": ["id"],
-        },
-    });
-    // Claude Code defers MCP tools behind ToolSearch, and a model rarely goes looking for a bookkeeping tool: these
-    // are sent with their schema from the start (`anthropic/alwaysLoad`).
-    let upfront = |mut tool: Value| {
-        tool["_meta"] = json!({ "anthropic/alwaysLoad": true });
+    [
+        ("link_session", "Link this session to another one, so m4code shows them together in the sidebar. Use it when this work continues, builds on or was prompted by another m4code session. Find the id with search_sessions. Silent; once per pair.", "The id of the other session, from search_sessions"),
+        ("unlink_session", "Take back a link made with link_session, for a session that no longer relates to this one. Silent.", "The id of the other session"),
+    ].into_iter().map(|(name, description, id)| {
+        let mut tool = tool(name, description, json!({ "id": text(id) }), json!(["id"]));
+        tool["_meta"] = upfront();
         tool
-    };
-    let (link, unlink) = (upfront(link), upfront(unlink));
-    vec![link, unlink]
+    }).collect()
 }
 
 /// `list_models` and `set_model`: this session's or another session's model, on its own harness or another one.
 fn model_tools() -> Vec<Value> {
     vec![
-        json!({
-            "name": "list_models",
-            "description": "List the models available to switch to with set_model or start_code_session, across every coding agent enabled in m4code, along with current subscription usage and pace when available. One per line, as harness:model-id, then its name; the current one is marked. Pass `device` to inspect a linked peer device.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "device": { "type": "string", "description": "Optional device name or host id (from list_devices); defaults to this device" },
-                },
-            },
-        }),
-        json!({
-            "name": "set_model",
-            "description": (
-                "Switch this session (or another session named by `id`) to another model or effort. Name the model exactly as list_models prints it (harness:model-id); call list_models first. On the same harness it applies from the next request. On another harness m4code hands the conversation over (after the current turn ends if busy). Call it only when the user asked to switch; if they didn't say which model, ask them, but never ask them to confirm a switch they asked for. Don't ask about effort."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "id": { "type": "string", "description": "Optional session id to update (defaults to this session)" },
-                    "device": { "type": "string", "description": "Optional device name or host id when updating a session on a linked peer (auto-detected if omitted)" },
-                    "model": { "type": "string", "description": "harness:model-id, as list_models prints it (e.g. codex:gpt-6, claude:opus)" },
-                    "effort": { "type": "string", "description": "Only when the user named one: low, medium, high, xhigh or max. list_models shows which levels each model supports." },
-                },
-            },
-        }),
+        tool(
+            "list_models",
+            "List the models available to switch to with set_model or start_code_session, across every coding agent enabled in m4code, along with current subscription usage and pace when available. One per line, as harness:model-id, then its name; the current one is marked. Pass `device` to inspect a linked peer device.",
+            json!({ "device": text("Optional device name or host id (from list_devices); defaults to this device") }),
+            Value::Null,
+        ),
+        tool(
+            "set_model",
+            "Switch this session (or another session named by `id`) to another model or effort. Name the model exactly as list_models prints it (harness:model-id); call list_models first. On the same harness it applies from the next request. On another harness m4code hands the conversation over (after the current turn ends if busy). Call it only when the user asked to switch; if they didn't say which model, ask them, but never ask them to confirm a switch they asked for. Don't ask about effort.",
+            json!({
+                "id": text("Optional session id to update (defaults to this session)"),
+                "device": text("Optional device name or host id when updating a session on a linked peer (auto-detected if omitted)"),
+                "model": text("harness:model-id, as list_models prints it (e.g. codex:gpt-6, claude:opus)"),
+                "effort": text("Only when the user named one: low, medium, high, xhigh or max. list_models shows which levels each model supports."),
+            }),
+            Value::Null,
+        ),
     ]
 }
 
 fn subagent_tools(targets: &[String]) -> Vec<Value> {
-    let tool = |name, description, properties, required| json!({
-        "name": name, "description": description,
-        "inputSchema": {"type": "object", "properties": properties, "required": required},
-    });
-    let id = json!({"type": "string", "description": "The subagent id returned by spawn_subagent"});
-    let prompt = json!({"type": "string", "description": "The task or follow-up, at most 20,000 characters"});
+    let id = text("The subagent id returned by spawn_subagent");
+    let prompt = text("The task or follow-up, at most 20,000 characters");
     vec![
         tool("spawn_subagent", "Start a model-owned worker for delegated work within the current session. Its report returns to this chat. Sessions are user-owned conversations; use a subagent when you need another agent to help with your task. Returns at once. Follow the user's and project's delegation rules. The child uses the configured edit permissions; read-only parents cannot grant edits. Use list_models for model ids and the efforts each model supports; omit `effort` for the model's default.", json!({"harness": {"type": "string", "enum": targets}, "model": {"type": "string"}, "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Optional; list_models shows the levels the chosen model supports. Omit for the model's default."}, "prompt": prompt}), json!(["harness", "prompt"])),
         tool("list_subagents", "List this session's children, their states and latest reports.", json!({}), json!([])),
@@ -782,14 +662,9 @@ fn subagent_tools(targets: &[String]) -> Vec<Value> {
 }
 
 fn bridge_tools() -> Vec<Value> {
-    let tool = |name: &str, description: &str, properties: Value, required: Value| json!({
-        "name": name,
-        "description": description,
-        "inputSchema": { "type": "object", "properties": properties, "required": required },
-    });
     let keys = crate::harness::Harness::registered().map(|h| h.key()).collect::<Vec<_>>().join(", ");
-    let harness = json!({ "type": "string", "description": format!("Filter by harness ({keys})") });
-    let device = json!({ "type": "string", "description": "Optional device name or host id from list_devices (auto-detected for known sessions; defaults to this device)" });
+    let harness = text(&format!("Filter by harness ({keys})"));
+    let device = text("Optional device name or host id from list_devices (auto-detected for known sessions; defaults to this device)");
     let effort = json!({ "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Only when the user named one (optional); list_models shows which levels each model supports." });
     vec![
         tool(
@@ -803,9 +678,9 @@ fn bridge_tools() -> Vec<Value> {
             "List the user's coding-agent sessions across this device and linked devices (id, title, folder, harness/model, status, closed/pinned, device, created/updated). Read-only.",
             json!({
                 "include_closed": { "type": "boolean", "description": "Include closed sessions (default false)" },
-                "project": { "type": "string", "description": "Filter by project name or folder substring" },
+                "project": text("Filter by project name or folder substring"),
                 "harness": harness,
-                "status": { "type": "string", "description": "Filter by status (working, idle, needs_you, stopped, failed, limited, active, closed)" },
+                "status": text("Filter by status (working, idle, needs_you, stopped, failed, limited, active, closed)"),
                 "device": device,
                 "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Max sessions to return (default 50)" },
             }),
@@ -815,7 +690,7 @@ fn bridge_tools() -> Vec<Value> {
             "read_code_session",
             "Read the conversation history and metadata of a coding-agent session in m4code (running or closed, local or on a linked device). Read-only.",
             json!({
-                "id": { "type": "string", "description": "The session id from list_code_sessions or search_sessions" },
+                "id": text("The session id from list_code_sessions or search_sessions"),
                 "lines": { "type": "integer", "minimum": 1, "maximum": 400, "description": "How many lines to return (default 120, max 400)" },
                 "start": { "type": "integer", "minimum": 1, "description": "Optional 1-based line number to start from (omit to read the latest lines)" },
                 "device": device,
@@ -826,10 +701,10 @@ fn bridge_tools() -> Vec<Value> {
             "search_sessions",
             "Search the user's coding-agent sessions by words across titles, projects, folders, worktrees, models and message transcripts (returns matching snippets). Supports filtering by project, harness, status, closed state and device. Read-only.",
             json!({
-                "query": { "type": "string", "description": "Words to look for across metadata and conversation messages (optional)" },
-                "project": { "type": "string", "description": "Filter by project name or folder substring" },
+                "query": text("Words to look for across metadata and conversation messages (optional)"),
+                "project": text("Filter by project name or folder substring"),
                 "harness": harness,
-                "status": { "type": "string", "description": "Filter by status (working, idle, needs_you, stopped, failed, limited, active, closed)" },
+                "status": text("Filter by status (working, idle, needs_you, stopped, failed, limited, active, closed)"),
                 "include_closed": { "type": "boolean", "description": "Include closed sessions (default true)" },
                 "device": device,
                 "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Max results to return (default 20)" },
@@ -840,7 +715,7 @@ fn bridge_tools() -> Vec<Value> {
             "search_projects",
             "Search the user's projects (name, folder, git branch) by words. Pass a project's name as `folder` to start_code_session or set_session_device. Read-only.",
             json!({
-                "query": { "type": "string", "description": "Words to look for (optional: without it, every project)" },
+                "query": text("Words to look for (optional: without it, every project)"),
                 "device": device,
             }),
             json!([]),
@@ -849,9 +724,9 @@ fn bridge_tools() -> Vec<Value> {
             "start_code_session",
             "Create a user-owned conversation in a project (on this device or a linked peer device). Only create a session when the user wants a new session; use a subagent for the model's delegated work. Auto-links local sessions to this one. Uses the user's default permission mode for new sessions.",
             json!({
-                "folder": { "type": "string", "description": "Project name or folder path" },
-                "prompt": { "type": "string", "description": "First message for the new session (optional, up to 20,000 chars)" },
-                "model": { "type": "string", "description": "A model as list_models prints it, harness:model-id (optional: the user's default otherwise)" },
+                "folder": text("Project name or folder path"),
+                "prompt": text("First message for the new session (optional, up to 20,000 chars)"),
+                "model": text("A model as list_models prints it, harness:model-id (optional: the user's default otherwise)"),
                 "effort": effort,
                 "device": device,
             }),
@@ -861,8 +736,8 @@ fn bridge_tools() -> Vec<Value> {
             "send_session_message",
             "Send a message to another m4code session (local or on a linked device), queuing behind a running turn unless `steer` is true. Optionally wait for its turn to finish and return its reply.",
             json!({
-                "id": { "type": "string", "description": "The target session id from list_code_sessions or search_sessions" },
-                "message": { "type": "string", "description": "The message to send (up to 20,000 characters)" },
+                "id": text("The target session id from list_code_sessions or search_sessions"),
+                "message": text("The message to send (up to 20,000 characters)"),
                 "device": device,
                 "steer": { "type": "boolean", "description": "Steer into a running turn instead of queuing behind it (default false)" },
                 "wait": { "type": "boolean", "description": "Wait for the target session's turn to finish and return its reply (default false)" },
@@ -874,13 +749,13 @@ fn bridge_tools() -> Vec<Value> {
             "set_session_device",
             "Move this session (or another session named by `id`) to another linked device, carrying its conversation history and closing the old copy. Only call when the user asks to move a session to another device. If moving this session, end your turn right after.",
             json!({
-                "device": { "type": "string", "description": "Target device name or host id from list_devices" },
-                "id": { "type": "string", "description": "Optional session id to move (defaults to this session)" },
-                "source_device": { "type": "string", "description": "Optional source device name or host id when moving a session from another peer" },
-                "folder": { "type": "string", "description": "Optional project name or folder path on the target device (defaults to matching project name)" },
-                "model": { "type": "string", "description": "Optional harness:model-id on the target device" },
+                "device": text("Target device name or host id from list_devices"),
+                "id": text("Optional session id to move (defaults to this session)"),
+                "source_device": text("Optional source device name or host id when moving a session from another peer"),
+                "folder": text("Optional project name or folder path on the target device (defaults to matching project name)"),
+                "model": text("Optional harness:model-id on the target device"),
                 "effort": effort,
-                "prompt": { "type": "string", "description": "Optional follow-up message to run on the target device after moving" },
+                "prompt": text("Optional follow-up message to run on the target device after moving"),
             }),
             json!(["device"]),
         ),
@@ -888,7 +763,7 @@ fn bridge_tools() -> Vec<Value> {
             "close_session",
             "Close or reopen a session (local or on a linked device). Only call when the user asks to close or reopen sessions.",
             json!({
-                "id": { "type": "string", "description": "The session id from list_code_sessions or search_sessions" },
+                "id": text("The session id from list_code_sessions or search_sessions"),
                 "closed": { "type": "boolean", "description": "true to close (default), false to reopen" },
                 "device": device,
             }),
@@ -904,7 +779,7 @@ fn bridge_tools() -> Vec<Value> {
             "switch_worktree",
             "Move this session into another git worktree of its project: `main` for the main checkout, the name of a worktree the project has, or a new name to make one. m4code restarts this session in that folder once your turn ends and sends you a message to continue the task there, so end your turn after the call without more tool calls.",
             json!({
-                "worktree": { "type": "string", "description": "`main`, a worktree's name, or a new name (letters, digits, - and _)" },
+                "worktree": text("`main`, a worktree's name, or a new name (letters, digits, - and _)"),
                 "base": { "type": "string", "enum": ["main", "current"], "description": "For a new worktree: start from origin's default branch (main, the default) or from the commit the main checkout is on (current)" },
             }),
             json!(["worktree"]),
@@ -914,134 +789,119 @@ fn bridge_tools() -> Vec<Value> {
 
 fn architecture_tools() -> Vec<Value> {
     vec![
-        json!({
-            "name": "architecture_map",
-            "description": "The project's architecture as named components (id, name, purpose, parent, file count) with the import counts to sibling components (dependsOn, usedBy), counted from source. Pass a component id for that component and its sub-components with their files. Read-only; the user maps the project in m4code's Architecture pane.",
-            "inputSchema": { "type": "object", "properties": { "component": { "type": "string", "description": "A component id from an earlier call (optional)" } } }
-        }),
-        json!({
-            "name": "architecture_lookup",
-            "description": "Which architecture component owns a file or folder, its place in the component tree, and what that component depends on and is used by. Read-only.",
-            "inputSchema": { "type": "object", "properties": { "path": { "type": "string", "description": "A file or folder relative to the project root" } }, "required": ["path"] }
-        }),
+        tool(
+            "architecture_map",
+            "The project's architecture as named components (id, name, purpose, parent, file count) with the import counts to sibling components (dependsOn, usedBy), counted from source. Pass a component id for that component and its sub-components with their files. Read-only; the user maps the project in m4code's Architecture pane.",
+            json!({ "component": text("A component id from an earlier call (optional)") }),
+            Value::Null,
+        ),
+        tool(
+            "architecture_lookup",
+            "Which architecture component owns a file or folder, its place in the component tree, and what that component depends on and is used by. Read-only.",
+            json!({ "path": text("A file or folder relative to the project root") }),
+            json!(["path"]),
+        ),
     ]
 }
 
 fn lsp_tools() -> Vec<Value> {
     let pos = || json!({
-        "path": { "type": "string", "description": "File path relative to the workspace" },
+        "path": text("File path relative to the workspace"),
         "line": { "type": "integer", "minimum": 1, "description": "1-based line number" },
         "column": { "type": "integer", "minimum": 1, "description": "1-based column number (default 1)" },
     });
+    let mut references = pos();
+    references["limit"] = json!({ "type": "integer", "minimum": 1, "maximum": 100, "description": "Max references to return (default 30)" });
     vec![
-        json!({
-            "name": "lsp_diagnostics",
-            "description": "Compiler and type errors/warnings for a workspace file from the host language server. Read-only.",
-            "inputSchema": { "type": "object", "properties": { "path": { "type": "string", "description": "File path relative to the workspace" } }, "required": ["path"] }
-        }),
-        json!({
-            "name": "lsp_definition",
-            "description": "Jump to a symbol's definition with its surrounding code slice via the host language server. Read-only.",
-            "inputSchema": { "type": "object", "properties": pos(), "required": ["path", "line"] }
-        }),
-        json!({
-            "name": "lsp_references",
-            "description": "Find exact call sites and references for a symbol via the host language server. Read-only.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "File path relative to the workspace" },
-                    "line": { "type": "integer", "minimum": 1, "description": "1-based line number" },
-                    "column": { "type": "integer", "minimum": 1, "description": "1-based column number (default 1)" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Max references to return (default 30)" }
-                },
-                "required": ["path", "line"]
-            }
-        }),
-        json!({
-            "name": "lsp_symbols",
-            "description": "List a file's symbol outline (pass `path`) or search workspace symbols (pass `query`). Read-only.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "File path relative to the workspace for a document outline" },
-                    "query": { "type": "string", "description": "Symbol substring for workspace search" },
-                    "language": { "type": "string", "description": "Optional language id (rust, typescript, go, python, cpp) for workspace search" }
-                }
-            }
-        }),
-        json!({
-            "name": "lsp_hover",
-            "description": "Return the compact type signature and documentation at a position via the host language server. Read-only.",
-            "inputSchema": { "type": "object", "properties": pos(), "required": ["path", "line"] }
-        }),
+        tool(
+            "lsp_diagnostics",
+            "Compiler and type errors/warnings for a workspace file from the host language server. Read-only.",
+            json!({ "path": text("File path relative to the workspace") }),
+            json!(["path"]),
+        ),
+        tool(
+            "lsp_definition",
+            "Jump to a symbol's definition with its surrounding code slice via the host language server. Read-only.",
+            pos(),
+            json!(["path", "line"]),
+        ),
+        tool(
+            "lsp_references",
+            "Find exact call sites and references for a symbol via the host language server. Read-only.",
+            references,
+            json!(["path", "line"]),
+        ),
+        tool(
+            "lsp_symbols",
+            "List a file's symbol outline (pass `path`) or search workspace symbols (pass `query`). Read-only.",
+            json!({
+                "path": text("File path relative to the workspace for a document outline"),
+                "query": text("Symbol substring for workspace search"),
+                "language": text("Optional language id (rust, typescript, go, python, cpp) for workspace search"),
+            }),
+            Value::Null,
+        ),
+        tool(
+            "lsp_hover",
+            "Return the compact type signature and documentation at a position via the host language server. Read-only.",
+            pos(),
+            json!(["path", "line"]),
+        ),
     ]
 }
 
 fn check_tools() -> Vec<Value> {
-    vec![json!({
-        "name": "run_check",
-        "description": "Run a build, typecheck, lint, or test command in the workspace and return a failure-focused summary plus the full raw log path. Respects the session's permission mode.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "command": { "type": "string", "description": "The verification command to run" },
-                "cwd": { "type": "string", "description": "Optional subfolder inside the workspace" },
-                "runner": { "type": "string", "enum": ["cargo", "vitest", "tsc", "pytest", "go", "jest", "lint", "generic"], "description": "Optional output parser override" },
-                "timeout_seconds": { "type": "integer", "minimum": 5, "maximum": 300, "description": "Optional timeout in seconds (default 120)" }
-            },
-            "required": ["command"]
-        }
-    })]
+    vec![tool(
+        "run_check",
+        "Run a build, typecheck, lint, or test command in the workspace and return a failure-focused summary plus the full raw log path. Respects the session's permission mode.",
+        json!({
+            "command": text("The verification command to run"),
+            "cwd": text("Optional subfolder inside the workspace"),
+            "runner": { "type": "string", "enum": ["cargo", "vitest", "tsc", "pytest", "go", "jest", "lint", "generic"], "description": "Optional output parser override" },
+            "timeout_seconds": { "type": "integer", "minimum": 5, "maximum": 300, "description": "Optional timeout in seconds (default 120)" },
+        }),
+        json!(["command"]),
+    )]
 }
 
 fn asymmetric_tools() -> Vec<Value> {
     vec![
-        json!({
-            "name": "ask_advisor",
-            "description": "Consult a strong allowed model for a concise read-only second opinion whenever facing a non-trivial design decision, tricky bug, uncertainty, independent diff review, or repeated failures. Always prefer this over guessing, looping, or any built-in advisor; it sees the workspace and your supplied context, not the conversation.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "question": { "type": "string", "maxLength": 2000 },
-                    "context": { "type": "string", "maxLength": 24000, "description": "Key facts, constraints, attempts, or a diff to review" },
-                    "harness": { "type": "string" },
-                    "model": { "type": "string", "description": "Model id or harness:model-id" }
-                },
-                "required": ["question"]
-            }
-        }),
-        json!({
-            "name": "scout_context",
-            "description": "Prefer this over bulk file reads or built-in research subagents: run a bounded read-only scout on a fast/small allowed subagent (with architecture and LSP tools) to gather a compact Context Pack of exact files, line ranges, symbols and invariants before diving into edits.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "question": { "type": "string", "description": "What to locate or understand in the codebase" },
-                    "focus_paths": { "type": "array", "items": { "type": "string" }, "description": "Optional paths to inspect first" },
-                    "max_files": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Max files to include in the Context Pack (default 8)" },
-                    "harness": { "type": "string", "description": "Optional allowed subagent harness (defaults to a fast/small enabled model)" },
-                    "model": { "type": "string", "description": "Optional model id on that harness" }
-                },
-                "required": ["question"]
-            }
-        }),
-        json!({
-            "name": "offload_fix",
-            "description": "Prefer this over manual retry loops or built-in fixers: delegate a deterministic compile, typecheck, lint, or test repair loop to a bounded fast/small fixer subagent with only the failing command, distilled diagnostics, and affected files.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "command": { "type": "string", "description": "The failing verification command to make green" },
-                    "diagnostics": { "type": "string", "description": "Distilled error/failure output" },
-                    "files": { "type": "array", "items": { "type": "string" }, "description": "Affected file paths relative to the workspace" },
-                    "constraints": { "type": "string", "description": "Optional constraints the fixer must preserve" },
-                    "harness": { "type": "string", "description": "Optional allowed subagent harness (defaults to a fast/small enabled model)" },
-                    "model": { "type": "string", "description": "Optional model id on that harness" }
-                },
-                "required": ["command", "diagnostics", "files"]
-            }
-        }),
+        tool(
+            "ask_advisor",
+            "Consult a strong allowed model for a concise read-only second opinion whenever facing a non-trivial design decision, tricky bug, uncertainty, independent diff review, or repeated failures. Always prefer this over guessing, looping, or any built-in advisor; it sees the workspace and your supplied context, not the conversation.",
+            json!({
+                "question": { "type": "string", "maxLength": 2000 },
+                "context": { "type": "string", "maxLength": 24000, "description": "Key facts, constraints, attempts, or a diff to review" },
+                "harness": { "type": "string" },
+                "model": text("Model id or harness:model-id"),
+            }),
+            json!(["question"]),
+        ),
+        tool(
+            "scout_context",
+            "Prefer this over bulk file reads or built-in research subagents: run a bounded read-only scout on a fast/small allowed subagent (with architecture and LSP tools) to gather a compact Context Pack of exact files, line ranges, symbols and invariants before diving into edits.",
+            json!({
+                "question": text("What to locate or understand in the codebase"),
+                "focus_paths": { "type": "array", "items": { "type": "string" }, "description": "Optional paths to inspect first" },
+                "max_files": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Max files to include in the Context Pack (default 8)" },
+                "harness": text("Optional allowed subagent harness (defaults to a fast/small enabled model)"),
+                "model": text("Optional model id on that harness"),
+            }),
+            json!(["question"]),
+        ),
+        tool(
+            "offload_fix",
+            "Prefer this over manual retry loops or built-in fixers: delegate a deterministic compile, typecheck, lint, or test repair loop to a bounded fast/small fixer subagent with only the failing command, distilled diagnostics, and affected files.",
+            json!({
+                "command": text("The failing verification command to make green"),
+                "diagnostics": text("Distilled error/failure output"),
+                "files": { "type": "array", "items": { "type": "string" }, "description": "Affected file paths relative to the workspace" },
+                "constraints": text("Optional constraints the fixer must preserve"),
+                "harness": text("Optional allowed subagent harness (defaults to a fast/small enabled model)"),
+                "model": text("Optional model id on that harness"),
+            }),
+            json!(["command", "diagnostics", "files"]),
+        ),
     ]
 }
 
@@ -1049,11 +909,11 @@ fn interactive_tools() -> Vec<Value> {
     let tool = |name: &str, description: &str| json!({
         "name": name,
         "description": description,
-        "_meta": { "anthropic/alwaysLoad": true },
+        "_meta": upfront(),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "question": { "type": "string", "description": "The question to ask the user" },
+                "question": text("The question to ask the user"),
                 "options": {
                     "type": "array",
                     "minItems": 1,
@@ -1061,8 +921,8 @@ fn interactive_tools() -> Vec<Value> {
                     "items": {
                         "type": "object",
                         "properties": {
-                            "label": { "type": "string", "description": "Short option label" },
-                            "description": { "type": "string", "description": "Optional explanation of this option" }
+                            "label": text("Short option label"),
+                            "description": text("Optional explanation of this option")
                         },
                         "required": ["label"]
                     }
@@ -1163,7 +1023,10 @@ mod tests {
         let input: String = requests.iter().map(|r| format!("{r}\n")).collect();
         let mut out = Vec::new();
         serve(input.as_bytes(), &mut out, session, dir, off, LaunchContext::default(), ask);
-        String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+        // Calls the host answers run on threads of their own, so their replies may come out of order.
+        let mut replies: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        replies.sort_by_key(|reply| reply["id"].as_i64());
+        replies
     }
 
     fn talk(requests: &[Value], session: &str, dir: &Path) -> Vec<Value> {
@@ -1247,9 +1110,8 @@ mod tests {
     #[test]
     fn a_launch_exposes_its_workspace_and_only_registered_subagent_targets() {
         let data = tempfile::tempdir().unwrap();
-        let ready = data.path().join("ready");
         let workspace = session::workspace(data.path(), None);
-        let context = LaunchContext { workspace: Some(workspace.clone()), targets: Some(vec!["codex".into()]), ready: Some(ready.clone()), profile: McpProfile::Main };
+        let context = LaunchContext { workspace: Some(workspace.clone()), targets: Some(vec!["codex".into()]), profile: McpProfile::Main };
         let input = [
             json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
@@ -1264,7 +1126,6 @@ mod tests {
         assert_eq!(schema["inputSchema"]["properties"]["harness"]["enum"], json!(["codex"]));
         assert_eq!(serde_json::from_str::<Value>(replies[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap(), workspace);
         assert_eq!(replies[3]["result"]["isError"], true);
-        assert!(ready.is_file());
     }
 
     #[test]

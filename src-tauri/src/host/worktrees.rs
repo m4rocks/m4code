@@ -14,13 +14,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::Host;
-use super::rpc::{HANDOFF_PATIENCE, HANDOFF_POLL, turn_ends};
+use super::rpc::{HANDOFF_PATIENCE, HANDOFF_POLL, params, parse, turn_ends};
 use crate::git::worktree::{self, Base};
 use crate::git::{GitInfo, detect};
 use crate::harness::thread::Entry;
 use crate::platform::path_key;
 use crate::protocol::{
-    ErrorCode, Event, RpcError, StoredWorktree, ThreadStatus, ThreadSummary, WorktreeBase, WorktreeInfo, WorktreeLeftovers, WorktreeList,
+    ErrorCode, RpcError, StoredWorktree, ThreadSummary, WorktreeBase, WorktreeInfo, WorktreeLeftovers, WorktreeList,
     WorktreeSession, WorktreeSwitch,
 };
 
@@ -31,11 +31,7 @@ const REMOVE_GRACE: Duration = Duration::from_secs(3);
 pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
     match method {
         "worktrees.list" => {
-            #[derive(Deserialize)]
-            struct P {
-                cwd: String,
-            }
-            let P { cwd } = parse(params)?;
+            params!(params => cwd: String);
             let cwd = PathBuf::from(cwd);
             guard(host, &cwd)?;
             let threads = host.db.threads();
@@ -64,15 +60,7 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             Ok(serde_json::to_value(found)?)
         }
         "worktrees.remove" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct P {
-                folder: PathBuf,
-                main_checkout: Option<PathBuf>,
-                #[serde(default)]
-                discard: bool,
-            }
-            let P { folder, main_checkout, discard } = parse(params)?;
+            params!(params => folder: PathBuf, main_checkout: Option<PathBuf>, #[serde(default)] discard: bool);
             guard(host, &folder)?;
             if let Some(main) = &main_checkout {
                 guard(host, main)?;
@@ -92,18 +80,7 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             Ok(Value::String(message))
         }
         "worktrees.switch" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct P {
-                thread_id: String,
-                #[serde(default)]
-                worktree: String,
-                #[serde(default)]
-                base: WorktreeBase,
-                #[serde(default)]
-                force: bool,
-            }
-            let P { thread_id, worktree, base, force } = parse(params)?;
+            params!(params => thread_id: String, #[serde(default)] worktree: String, #[serde(default)] base: WorktreeBase, #[serde(default)] force: bool);
             let done = switch(host, &thread_id, &worktree, base, force).await?;
             Ok(serde_json::to_value(done)?)
         }
@@ -130,15 +107,8 @@ fn guard(host: &Host, folder: &Path) -> Result<(), RpcError> {
     }
 }
 
-fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, RpcError> {
-    serde_json::from_value(params).map_err(|e| RpcError::new(ErrorCode::BadRequest, format!("Bad parameters: {e}")))
-}
-
 async fn blocking<T: Send + 'static>(job: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, RpcError> {
-    tokio::task::spawn_blocking(job)
-        .await
-        .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
-        .map_err(|e| RpcError::new(ErrorCode::Failed, e))
+    Ok(tokio::task::spawn_blocking(job).await??)
 }
 
 fn name_of(folder: &Path) -> String {
@@ -150,10 +120,6 @@ pub fn base_of(base: WorktreeBase) -> Base {
         WorktreeBase::Main => Base::Main,
         WorktreeBase::Current => Base::Current,
     }
-}
-
-fn is_busy(status: ThreadStatus) -> bool {
-    matches!(status, ThreadStatus::Working | ThreadStatus::Starting | ThreadStatus::NeedsYou)
 }
 
 /// Whether `cwd` is in the working tree `folder` of the repository, not in another one nested inside it.
@@ -191,7 +157,7 @@ fn live_in(host: &Host, folder: &Path) -> Vec<ThreadSummary> {
 /// A session mid-turn in `folder`, which has to finish, leave or stop before the folder can go. An idle agent (say,
 /// of a closed session) does not count: removal stops it.
 fn busy_in(host: &Host, folder: &Path) -> Option<WorktreeSession> {
-    live_in(host, folder).into_iter().filter(|t| is_busy(t.status)).max_by_key(|t| t.last_activity).map(|t| session_of(&t))
+    live_in(host, folder).into_iter().filter(|t| t.status.busy()).max_by_key(|t| t.last_activity).map(|t| session_of(&t))
 }
 
 /// Make `folder` free to delete: refused while a session works there, else every idle agent in it is stopped.
@@ -323,7 +289,7 @@ pub fn start_in(cwd: &Path, wanted: &str, base: Base) -> Result<PathBuf, String>
 /// uncommitted files behind answers `Uncommitted` and nothing moves.
 pub async fn switch(host: &Arc<Host>, id: &str, wanted: &str, base: WorktreeBase, force: bool) -> Result<WorktreeSwitch, RpcError> {
     let thread = host.db.thread(id).ok_or_else(|| RpcError::new(ErrorCode::NotFound, "No such thread."))?;
-    if is_busy(thread.status) {
+    if thread.status.busy() {
         return Err(RpcError::new(ErrorCode::Conflict, BUSY));
     }
     let cwd = PathBuf::from(&thread.cwd);
@@ -341,15 +307,14 @@ pub async fn switch(host: &Arc<Host>, id: &str, wanted: &str, base: WorktreeBase
         blocking(move || worktree::add(&main, &folder, base_of(base)).map_err(|why| format!("Couldn't make the worktree: {}", why.trim()))).await?;
     }
     // A harness that wrote a worktree of its own into its session cannot resume it elsewhere.
-    let hooks = &thread.harness.adapter().worktree;
+    let can_resume = thread.harness.adapter().worktree.can_resume;
     let session_id = host.db.session_id(id);
-    let (inspect, can_resume) = (hooks.inspect, hooks.can_resume);
     let can_resume = match session_id.clone() {
-        Some(session) => blocking(move || Ok(inspect(&session).1.is_none_or(|transcript| can_resume(&transcript).unwrap_or(false)))).await?,
+        Some(session) => blocking(move || Ok(can_resume(&session))).await?,
         None => true,
     };
     // A turn may have started while the checks or worktree creation ran; a busy session keeps its folder.
-    if host.db.thread(id).is_some_and(|t| is_busy(t.status)) {
+    if host.db.thread(id).is_some_and(|t| t.status.busy()) {
         return Err(RpcError::new(ErrorCode::Conflict, BUSY));
     }
     let was_running = host.running_session(id).is_some();
@@ -374,7 +339,7 @@ pub async fn switch(host: &Arc<Host>, id: &str, wanted: &str, base: WorktreeBase
         (false, None) => format!("Moved into {made} {label}."),
     };
     // The boundary keeps the earlier entries' relative paths on the folder they were written in.
-    add_entries(host, id, vec![Entry::WorkspaceBoundary(from), Entry::notice(notice, false)]);
+    host.append_entries(id, vec![Entry::WorkspaceBoundary(from), Entry::notice(notice, false)]);
     host.publish_row(id);
     if was_running {
         host.session(id);
@@ -384,28 +349,6 @@ pub async fn switch(host: &Arc<Host>, id: &str, wanted: &str, base: WorktreeBase
 
 fn label_of(git: &GitInfo, folder: &Path) -> String {
     worktree::label(git, folder).unwrap_or_else(|| name_of(folder))
-}
-
-/// A line in the conversation: routed through the live actor when one is running so its entry list stays in sync.
-fn add_notice(host: &Host, id: &str, text: String) {
-    if let Some(session) = host.running_session(id) {
-        session.send(super::session::Command::Notice(text));
-        return;
-    }
-    add_entries(host, id, vec![Entry::notice(text, false)]);
-}
-
-/// Entries at the end of a stopped session's conversation.
-fn add_entries(host: &Host, id: &str, added: Vec<Entry>) {
-    let mut entries = host.db.entries(id);
-    let start = entries.len();
-    entries.extend(added);
-    let len = entries.len();
-    let changed: Vec<(usize, &Entry)> = entries.iter().enumerate().skip(start).collect();
-    host.db.save_entries(id, &changed, len);
-    for (index, entry) in entries.iter().enumerate().skip(start) {
-        host.publish_thread(Event::Entry { thread_id: id.to_string(), index: index as u32, entry: entry.clone(), origin: None }, id);
-    }
 }
 
 /// `switch_worktree`, the model's own tool: checked now, done once the turn that asked for it ends, since the switch
@@ -428,19 +371,19 @@ pub async fn switch_after_turn(host: &Arc<Host>, id: &str, wanted: &str, base: W
             // The agent ended its turn only so the move could happen; it carries on in the new folder silently.
             Some(Ok(WorktreeSwitch::Switched { folder, label })) => {
                 let text = format!("[m4code notice] This session now works in {label} ({folder}). Continue the task where you left off.");
-                let message = crate::protocol::QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text, attachments: vec![], created_at: crate::store::db::now_ms(), origin: None };
+                let message = crate::protocol::QueuedMessage::new(text, None);
                 if !host.session(&id).send(super::session::Command::Release(Some(message))) {
                     host.release_queue(&id);
                 }
                 return;
             }
             Some(Err(why)) => {
-                add_notice(&host, &id, format!("Couldn't switch worktrees: {}", why.message));
+                host.add_notice(&id, format!("Couldn't switch worktrees: {}", why.message));
                 host.publish_row(&id);
             }
             Some(Ok(WorktreeSwitch::Uncommitted { .. })) | None => {}
         }
-        if !host.running_session(&id).is_some_and(|session| session.send(super::session::Command::Release(None))) {
+        if !host.tell_running(&id, super::session::Command::Release(None)) {
             host.release_queue(&id);
         }
     });
@@ -557,7 +500,7 @@ pub async fn remove_if_merged(host: &Arc<Host>, id: &str) {
     }
     if let Some(first) = ignored.first() {
         let more = if ignored.len() > 1 { format!(" and {} more", ignored.len() - 1) } else { String::new() };
-        add_notice(host, id, format!("Closed with its changes merged. Kept the worktree {}: git ignores files in it that exist nowhere else ({first}{more}).", name_of(&folder)));
+        host.add_notice(id, format!("Closed with its changes merged. Kept the worktree {}: git ignores files in it that exist nowhere else ({first}{more}).", name_of(&folder)));
         host.publish_row(id);
         return;
     }
@@ -565,7 +508,7 @@ pub async fn remove_if_merged(host: &Arc<Host>, id: &str) {
         Ok(message) => format!("Closed with its changes merged. {message}"),
         Err(why) => format!("Couldn't remove the merged worktree: {}", why.message),
     };
-    add_notice(host, id, text);
+    host.add_notice(id, text);
     host.publish_row(id);
 }
 
@@ -596,8 +539,7 @@ mod tests {
         crate::datadir::use_throwaway_folders();
         let dir = repo();
         let root = dunce::canonicalize(dir.path()).unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let host = Host::open(data.path().to_path_buf()).unwrap();
+        let (_data, host) = crate::host::test_host();
         let thread = ThreadSummary { id: "t".into(), cwd: root.to_string_lossy().into_owned(), title: "work".into(), ..Default::default() };
         host.db.insert_thread(&thread).unwrap();
         // The repository is a project, so the host works in it wherever the system keeps temporary folders.
@@ -645,8 +587,7 @@ mod tests {
         std::fs::write(root.join(".env"), "SHARED=1").unwrap();
         git(&root, &["add", ".gitignore"]);
         git(&root, &["commit", "-q", "-m", "ignore"]);
-        let data = tempfile::tempdir().unwrap();
-        let host = Host::open(data.path().to_path_buf()).unwrap();
+        let (_data, host) = crate::host::test_host();
         host.db.insert_thread(&ThreadSummary { id: "t".into(), cwd: root.to_string_lossy().into_owned(), ..Default::default() }).unwrap();
         host.db.add_project(&root.to_string_lossy(), "repo", true).unwrap();
         let WorktreeSwitch::Switched { folder, .. } = switch(&host, "t", "keeps-env", WorktreeBase::Current, false).await.unwrap() else { panic!() };
@@ -673,9 +614,8 @@ mod tests {
         crate::datadir::use_throwaway_folders();
         let dir = repo();
         let root = dunce::canonicalize(dir.path()).unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let host = Host::open(data.path().to_path_buf()).unwrap();
-        let thread = ThreadSummary { id: "t".into(), cwd: root.to_string_lossy().into_owned(), status: ThreadStatus::Working, ..Default::default() };
+        let (_data, host) = crate::host::test_host();
+        let thread = ThreadSummary { id: "t".into(), cwd: root.to_string_lossy().into_owned(), status: crate::protocol::ThreadStatus::Working, ..Default::default() };
         host.db.insert_thread(&thread).unwrap();
         let error = switch(&host, "t", "", WorktreeBase::Main, true).await.unwrap_err();
         assert_eq!(error.message, BUSY);

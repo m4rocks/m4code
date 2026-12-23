@@ -2,10 +2,8 @@ import {
   AlarmClock,
   MessageSquareX,
   MessageSquareReply,
-  ChevronRight,
   CircleAlert,
-  Circle,
-  CircleDotDashed,
+  CircleDashed,
   CircleQuestionMark,
   Clock,
   GitBranch,
@@ -31,7 +29,7 @@ import { harnessLabel } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import { useSelection } from "@/runtime/selection";
 import type { HostAway } from "@/runtime/store";
-import { Button } from "@/ui/button";
+import { IconButton } from "@/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 
 import { renameSession, setClosed, setSnoozed } from "./sessionActions";
@@ -50,9 +48,6 @@ import { clockNow, useClock } from "./useClock";
 
 export interface SessionRowProps {
   thread: SessionThread;
-  depth: number;
-  childCount: number;
-  childrenOpen: boolean;
   renaming: boolean;
   projectName: string;
   /** The device to name under the title, or null when naming it would tell nothing. */
@@ -60,7 +55,6 @@ export interface SessionRowProps {
   isLocalHost: boolean;
   /** Its device is down, or up but out of this client's reach: the session is listed as last heard. */
   hostAway: HostAway | null;
-  onToggleChildren: (id: string) => void;
   onEndRename: () => void;
   onSelect?: () => void;
 }
@@ -74,60 +68,39 @@ const STATUS_LABEL: Record<SessionStatus, string> = {
   stopped: "stopped",
 };
 
-/** Lines up with the title: the agent's mark (14px) and its gap. */
-const UNDER_TITLE = "ps-[calc(14px+var(--spacing)*2.5)]";
-
-/** Said in the time's place, for the states where what happened matters more than when. */
+/** Said in the time's place, for the states where what is happening matters more than when. */
 const STATE_PHRASE: Partial<Record<SessionStatus, { text: string; className: string }>> = {
-  needsYou: { text: "Needs you", className: "text-info" },
+  working: { text: "Working", className: "shimmer text-muted-foreground" },
+  needsYou: { text: "Needs you", className: "font-medium text-info" },
   failed: { text: "Failed", className: "text-destructive" },
   limited: { text: "At limit", className: "text-warning" },
 };
 
-/**
- * The one mark a row gets: a slowly turning dotted circle while it works, a filled question mark when it waits on you,
- * an alert or a clock for trouble, a green dot once it finished something you have not seen, and a faint dot otherwise.
- */
-function statusMark(thread: SessionThread, unread: boolean): { icon: LucideIcon; className: string } {
-  const status = sessionStatus(thread);
-  switch (status) {
-    case "working":
-      // A full turn in three seconds: the default second-long spin reads as busy rather than at work.
-      return { icon: CircleDotDashed, className: "animate-[spin_3s_linear_infinite] text-foreground" };
-    case "needsYou":
-      // The one coloured mark that asks for the user, so a waiting session stands out from a busy list.
-      return { icon: CircleQuestionMark, className: "fill-info text-sidebar" };
-    case "failed":
-      return { icon: CircleAlert, className: "text-destructive" };
-    case "limited":
-      return { icon: Clock, className: "text-warning" };
-    default:
-      return { icon: Circle, className: unread ? "scale-50 fill-success text-success" : "scale-[0.35] fill-subtle-foreground text-subtle-foreground" };
-  }
-}
+/** The narrow rail has no room for the words, so it says the same states with a mark; a session at rest gets none. */
+const STATE_MARK: Partial<Record<SessionStatus, { icon: LucideIcon; className: string }>> = {
+  // A full turn in three seconds: the default second-long spin reads as busy rather than at work.
+  working: { icon: CircleDashed, className: "animate-[spin_3s_linear_infinite] text-foreground" },
+  needsYou: { icon: CircleQuestionMark, className: "fill-info text-sidebar" },
+  failed: { icon: CircleAlert, className: "text-destructive" },
+  limited: { icon: Clock, className: "text-warning" },
+};
 
-export function StatusIndicator({ thread, unread }: { thread: SessionThread; unread: boolean }) {
-  const { icon: Icon, className } = statusMark(thread, unread);
-  return <Icon aria-hidden className={cn("size-[14px] shrink-0", className)} />;
+export function StatusIndicator({ thread }: { thread: SessionThread }) {
+  const mark = STATE_MARK[sessionStatus(thread)];
+  return mark === undefined ? null : <mark.icon aria-hidden className={cn("size-[14px] shrink-0", mark.className)} />;
 }
 
 /** One of a row's hover actions: a ghost icon button, small enough for the row's second line. */
 function RowAction({
-  label,
   pressed,
   className,
   ...props
-}: ComponentProps<typeof Button> & { label: string; pressed?: boolean }) {
+}: ComponentProps<typeof IconButton> & { pressed?: boolean }) {
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-xs"
-      aria-label={label}
+    <IconButton
       aria-pressed={pressed}
-      title={label}
       className={cn(
-        "size-6 rounded-md text-muted-foreground hover:text-foreground [&_svg:not([class*='size-'])]:size-[15px]",
+        "size-6 rounded-md [&_svg:not([class*='size-'])]:size-[15px]",
         pressed && "text-foreground",
         className,
       )}
@@ -246,21 +219,18 @@ function TitleEditor({
 
 export const SessionRow = memo(function SessionRow({
   thread,
-  depth,
-  childCount,
-  childrenOpen,
   renaming,
   projectName,
   hostName,
   isLocalHost,
   hostAway,
-  onToggleChildren,
   onEndRename,
   onSelect,
 }: SessionRowProps) {
   const selected = useSelection((state) => state.threadId === thread.id);
   // On narrow screens the session list is its own page, so highlighting the last-opened session looks like a stuck tap.
-  const showSelected = selected && onSelect === undefined;
+  const phone = onSelect !== undefined;
+  const showSelected = selected && !phone;
   const status = sessionStatus(thread);
   // The session on screen is being read as it changes.
   // Each reading of the clock is a primitive, so a tick that changes none of them does not render the row.
@@ -305,7 +275,7 @@ export const SessionRow = memo(function SessionRow({
         setClosed(thread.id, true);
       }}
       onKeyDown={(event) => {
-        // Keys pressed in what the row holds (the name being edited, the toggle) are theirs.
+        // Keys pressed in what the row holds (the name being edited, its two actions) are theirs.
         if (event.target !== event.currentTarget) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
@@ -313,74 +283,28 @@ export const SessionRow = memo(function SessionRow({
           onSelect?.();
         }
       }}
-      style={{ paddingLeft: `${10 + depth * 14}px` }}
       className={cn(
-        "group/session relative flex min-w-0 flex-col justify-center gap-0.5 rounded-lg py-2 pr-2.5 text-left outline-none select-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
+        "group/session relative flex min-w-0 flex-col justify-center gap-0.5 rounded-lg py-2 pr-2.5 pl-2.5 text-left outline-none select-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
         // The open session is the sheet's colour and runs on through the list's edge into it.
         showSelected ? "-mr-2 rounded-r-none bg-background pr-[calc(var(--spacing)*4.5)]" : "[@media(hover:hover)]:hover:bg-row-hover",
       )}
     >
-      <div className="flex min-w-0 items-start gap-2.5">
-        <HarnessLogo harness={thread.harness} className="mt-[3px] size-3.5" />
-        {renaming ? (
-          <TitleEditor
-            title={thread.title}
-            onCommit={(title) => {
-              renameSession(thread.id, title);
-              onEndRename();
-            }}
-            onCancel={onEndRename}
-          />
-        ) : (
-          <span className="line-clamp-2 min-w-0 flex-1 text-[14px] leading-5 font-medium wrap-anywhere text-foreground">
-            {thread.title}
-          </span>
-        )}
-        <span className="mt-[3px] flex shrink-0"><StatusIndicator thread={thread} unread={unread} /></span>
-      </div>
-
-      {step !== null && !renaming && (
-        <div title={step} className={cn(UNDER_TITLE, "truncate text-[13px] leading-[18px] text-muted-foreground")}>{step}</div>
-      )}
-
-      <div className={cn(UNDER_TITLE, "flex min-w-0 items-center gap-1.5 text-[12.5px] leading-[18px] text-subtle-foreground")}>
+      {/* Where it works and how it is doing, small, over the title. */}
+      <div className="flex h-[18px] min-w-0 items-center gap-1.5 text-[12.5px] text-subtle-foreground">
+        <HarnessLogo harness={thread.harness} className="size-3" />
         <span className="min-w-0 truncate">{project}</span>
-        {childCount > 0 && (
-          <button
-            type="button"
-            aria-label={childrenOpen ? `Hide sessions under ${thread.title}` : `Show sessions under ${thread.title}`}
-            aria-expanded={childrenOpen}
-            onClick={(event) => {
-              event.stopPropagation();
-              onToggleChildren(thread.id);
-            }}
-            className="flex shrink-0 items-center gap-0.5 rounded-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            <ChevronRight
-              aria-hidden
-              className={cn("size-[13px] transition-transform", childrenOpen && "rotate-90")}
-            />
-            {childCount}
-          </button>
-        )}
-        {worktree && (
-          <span title={thread.worktree ?? undefined} className="flex min-w-0 items-center gap-1 truncate">
-            <GitBranch aria-hidden className="size-[11px] shrink-0" />
-            <span className="truncate">{worktree}</span>
-          </span>
-        )}
-        {/* The line ends in the time; under the pointer the two triage actions a row is most often given take its place.
-            The box keeps the line's height, so the row does not grow. */}
+        {/* The line ends in the state or the time; under the pointer the two triage actions a row is most often given take
+            its place. The line keeps its height, so the row does not grow. */}
         <span
           className={cn(
             "ml-auto shrink-0 tabular-nums",
-            onSelect === undefined &&
-              "group-hover/session:hidden group-focus-within/session:hidden group-has-[[data-state=open]]/session:hidden",
+            !snoozed && STATE_PHRASE[status]?.className,
+            !phone && "group-hover/session:hidden group-focus-within/session:hidden group-has-[[data-state=open]]/session:hidden",
           )}
         >
-          {!snoozed && STATE_PHRASE[status] ? <span className={STATE_PHRASE[status].className}>{STATE_PHRASE[status].text}</span> : timeValue}
+          {(snoozed ? undefined : STATE_PHRASE[status]?.text) ?? timeValue}
         </span>
-        {onSelect === undefined && (
+        {!phone && (
           <span
             className="ml-auto hidden h-4 shrink-0 items-center gap-0.5 group-hover/session:flex group-focus-within/session:flex has-[[data-state=open]]:flex"
             onClick={(event) => event.stopPropagation()}
@@ -398,16 +322,48 @@ export const SessionRow = memo(function SessionRow({
         )}
       </div>
 
-      {/* The device the session runs on, under its title. */}
-      {hostName && (
-        <div
-          title={hostName}
-          className={cn(UNDER_TITLE, "flex min-w-0 items-center gap-1 text-[12.5px] text-subtle-foreground")}
+      {renaming ? (
+        <TitleEditor
+          title={thread.title}
+          onCommit={(title) => {
+            renameSession(thread.id, title);
+            onEndRename();
+          }}
+          onCancel={onEndRename}
+        />
+      ) : (
+        // What you have not read yet stands out by its weight alone.
+        <span
+          className={cn(
+            "line-clamp-2 min-w-0 leading-5 wrap-anywhere",
+            phone ? "text-[15px]" : "text-[14px]",
+            unread || status === "needsYou" ? "font-semibold text-foreground" : showSelected ? "text-foreground" : "text-foreground/85",
+          )}
         >
-          <DeviceIcon name={hostName} isLocal={isLocalHost} className="size-[11px] shrink-0" />
-          <span className="truncate">{hostName}</span>
-          {hostAway !== null && (
-            <span className="shrink-0 text-subtle-foreground/70">· {hostAway === "offline" ? "offline" : "not connected"}</span>
+          {thread.title}
+        </span>
+      )}
+
+      {step !== null && !renaming && (
+        <div title={step} className="truncate text-[13px] leading-[18px] text-muted-foreground">{step}</div>
+      )}
+
+      {(worktree !== null || hostName !== null) && (
+        <div className="flex min-w-0 items-center gap-2.5 text-[12.5px] leading-[18px] text-subtle-foreground">
+          {worktree !== null && (
+            <span title={thread.worktree ?? undefined} className="flex min-w-0 items-center gap-1">
+              <GitBranch aria-hidden className="size-[11px] shrink-0" />
+              <span className="truncate">{worktree}</span>
+            </span>
+          )}
+          {hostName !== null && (
+            <span title={hostName} className="flex min-w-0 items-center gap-1">
+              <DeviceIcon name={hostName} isLocal={isLocalHost} className="size-[11px] shrink-0" />
+              <span className="truncate">{hostName}</span>
+              {hostAway !== null && (
+                <span className="shrink-0 text-subtle-foreground/70">· {hostAway === "offline" ? "offline" : "not connected"}</span>
+              )}
+            </span>
           )}
         </div>
       )}

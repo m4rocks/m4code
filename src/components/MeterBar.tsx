@@ -19,6 +19,35 @@ export interface MeterBarProps extends Omit<ComponentPropsWithRef<"div">, "child
   mark?: number | null;
 }
 
+/** How close a share of a limit is to running out: `near` from 70%, `high` from 90%. */
+export function meterAlarm(level: number | null): "near" | "high" | null {
+  if (level === null || level < 0.7) return null;
+  return level >= 0.9 ? "high" : "near";
+}
+
+/** A meter's track: how full it is, and an optional tick (even pace, a threshold) as a percentage in `0..100`. */
+export function MeterTrack({ share, tone, dimmed = false, mark = null }: { share: number; tone: string; dimmed?: boolean; mark?: number | null }) {
+  // The tick stands a pixel proud of the track on both sides, so it reads over the fill and off it.
+  return (
+    <span className="relative block h-1 w-full rounded-full bg-input">
+      <span className={cn("absolute inset-y-0 left-0 rounded-full", tone, dimmed && "opacity-40")} style={{ width: `${share}%` }} />
+      {mark === null ? null : (
+        <span
+          aria-hidden
+          className="absolute -inset-y-px w-[2px] -translate-x-1/2 rounded-full bg-foreground ring-1 ring-card"
+          style={{ left: `${Math.min(100, Math.max(0, mark))}%` }}
+        />
+      )}
+    </span>
+  );
+}
+
+/** A meter's colour: the caller's own until the share comes close to running out. */
+export function meterTone(level: number | null, tone: string): string {
+  const alarm = meterAlarm(level);
+  return alarm === "high" ? "bg-destructive" : alarm === "near" ? "bg-warning" : tone;
+}
+
 /**
  * Compact horizontal meter: its primary reading on the left, an optional detail on the right, and the bar under them,
  * so neither the fill nor the tick ever runs through the text.
@@ -38,10 +67,7 @@ export function MeterBar({
 }: MeterBarProps) {
   const clamped = fraction === null ? null : Math.min(1, Math.max(0, fraction));
   const level = severity === undefined ? clamped : severity;
-  const fillTone =
-    level !== null && level >= 0.9 ? "bg-destructive" : level !== null && level >= 0.7 ? "bg-warning" : tone;
   const label = value ?? (clamped === null ? "—" : `${Math.round(clamped * 100)}%`);
-  const clampedMark = mark === null ? null : Math.min(100, Math.max(0, mark));
 
   return (
     <div
@@ -57,20 +83,7 @@ export function MeterBar({
           <span className="truncate text-[12px] tracking-tight text-muted-foreground">{detail}</span>
         )}
       </div>
-      {/* The tick stands a pixel proud of the track on both sides, so it reads over the fill and off it. */}
-      <div className="relative h-1 rounded-full bg-input">
-        <div
-          className={cn("absolute inset-y-0 left-0 rounded-full", fillTone, dimmed && "opacity-40")}
-          style={{ width: `${Math.round((clamped ?? 0) * 100)}%` }}
-        />
-        {clampedMark === null ? null : (
-          <div
-            aria-hidden
-            className="absolute -inset-y-px w-[2px] -translate-x-1/2 rounded-full bg-foreground ring-1 ring-card"
-            style={{ left: `${clampedMark}%` }}
-          />
-        )}
-      </div>
+      <MeterTrack share={Math.round((clamped ?? 0) * 100)} tone={meterTone(level, tone)} dimmed={dimmed} mark={mark} />
     </div>
   );
 }

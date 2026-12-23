@@ -4,7 +4,8 @@
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Params, Row, params};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::protocol::github::{AttachedGithub, GithubState};
@@ -433,7 +434,6 @@ pub fn now_ms() -> i64 {
 #[derive(Clone, Debug)]
 pub struct PushSubscription {
     pub endpoint: String,
-    pub device_id: String,
     pub p256dh: Vec<u8>,
     pub auth: Vec<u8>,
     pub vapid_private: Vec<u8>,
@@ -510,6 +510,7 @@ impl Db {
         Self::init(connection)
     }
 
+    #[cfg(test)]
     pub fn in_memory() -> Self {
         Self::init(Connection::open_in_memory().expect("sqlite in memory")).expect("migrations")
     }
@@ -523,6 +524,25 @@ impl Db {
 
     pub fn lock(&self) -> MutexGuard<'_, Connection> {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Run one write and return how many rows it changed: 0 when it failed.
+    fn write(&self, sql: &str, params: impl Params) -> usize {
+        self.lock().execute(sql, params).unwrap_or(0)
+    }
+
+    /// The query's first row, `None` when there is none or it does not read.
+    fn row<T>(&self, sql: &str, params: impl Params, read: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>) -> Option<T> {
+        self.lock().query_row(sql, params, read).ok()
+    }
+
+    /// Every row of the query that reads.
+    fn rows<T>(&self, sql: &str, params: impl Params, read: impl FnMut(&Row<'_>) -> rusqlite::Result<T>) -> Vec<T> {
+        Self::rows_in(&self.lock(), sql, params, read)
+    }
+
+    fn rows_in<T>(connection: &Connection, sql: &str, params: impl Params, read: impl FnMut(&Row<'_>) -> rusqlite::Result<T>) -> Vec<T> {
+        connection.prepare(sql).unwrap().query_map(params, read).unwrap().filter_map(Result::ok).collect()
     }
 
     // ---- events and receipts ------------------------------------------------------------------------------------
@@ -539,34 +559,33 @@ impl Db {
 
     /// The result a command id already produced, or `None` while its call is still running (or never ran).
     pub fn receipt(&self, command_id: &str) -> Option<(i64, Value)> {
-        self.lock().query_row("SELECT result_sequence, result FROM command_receipts WHERE command_id = ?1 AND result_sequence > 0", [command_id], |r| {
+        self.row("SELECT result_sequence, result FROM command_receipts WHERE command_id = ?1 AND result_sequence > 0", [command_id], |r| {
             Ok((r.get::<_, i64>(0)?, serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or(Value::Null)))
-        }).optional().ok().flatten()
+        })
     }
 
     /// Take a command id for this call; false when another call already runs it or holds its result.
     pub fn claim_command(&self, command_id: &str, thread_id: Option<&str>) -> bool {
-        let connection = self.lock();
-        connection.execute(
+        self.write(
             "INSERT OR IGNORE INTO command_receipts (command_id, thread_id, result_sequence, result, created_at) VALUES (?1, ?2, 0, 'null', ?3)",
             params![command_id, thread_id, now_ms()],
-        ).map(|added| added > 0).unwrap_or(false)
+        ) > 0
     }
 
     /// Whether a claim on this id is still open, its call neither finished nor released.
+    #[cfg(test)]
     pub fn command_pending(&self, command_id: &str) -> bool {
-        self.lock().query_row("SELECT result_sequence FROM command_receipts WHERE command_id = ?1", [command_id], |r| r.get::<_, i64>(0))
-            .optional().ok().flatten().is_some_and(|sequence| sequence == 0)
+        self.row("SELECT result_sequence FROM command_receipts WHERE command_id = ?1", [command_id], |r| r.get::<_, i64>(0)) == Some(0)
     }
 
     /// Drop a claim whose call did not finish, so a retry may run it.
     pub fn release_command(&self, command_id: &str) {
-        let _ = self.lock().execute("DELETE FROM command_receipts WHERE command_id = ?1 AND result_sequence = 0", [command_id]);
+        self.write("DELETE FROM command_receipts WHERE command_id = ?1 AND result_sequence = 0", [command_id]);
     }
 
     /// Drop every open claim, as the host starts: the calls that held them died with the last one.
     pub fn release_all_commands(&self) {
-        let _ = self.lock().execute("DELETE FROM command_receipts WHERE result_sequence = 0", []);
+        self.write("DELETE FROM command_receipts WHERE result_sequence = 0", []);
     }
 
     /// Record a command's event and its receipt in one transaction, so a retry of `command_id` returns this result.
@@ -589,7 +608,7 @@ impl Db {
     /// Drop the results of commands about no thread once nobody can still be retrying them. A thread's own receipts
     /// stay until it goes.
     pub fn prune_receipts(&self, before: i64) {
-        let _ = self.lock().execute(
+        self.write(
             "DELETE FROM command_receipts WHERE thread_id IS NULL AND result_sequence > 0 AND created_at < ?1",
             [before],
         );
@@ -598,9 +617,7 @@ impl Db {
     // ---- projects -----------------------------------------------------------------------------------------------
 
     pub fn projects(&self) -> Vec<Project> {
-        let connection = self.lock();
-        let mut statement = connection.prepare("SELECT id, name, path, remote, trusted_at, added_at FROM projects ORDER BY position, added_at").unwrap();
-        statement.query_map([], |r| Ok(Project {
+        self.rows("SELECT id, name, path, remote, trusted_at, added_at FROM projects ORDER BY position, added_at", [], |r| Ok(Project {
             id: r.get(0)?,
             name: r.get(1)?,
             path: r.get(2)?,
@@ -608,7 +625,7 @@ impl Db {
             remote: r.get(3)?,
             trusted: r.get::<_, Option<i64>>(4)?.is_some(),
             added_at: r.get(5)?,
-        })).unwrap().filter_map(Result::ok).collect()
+        }))
     }
 
     pub fn add_project(&self, path: &str, name: &str, trusted: bool) -> Result<String, String> {
@@ -626,17 +643,15 @@ impl Db {
     }
 
     pub fn remove_project(&self, id: &str) {
-        let _ = self.lock().execute("DELETE FROM projects WHERE id = ?1", [id]);
+        self.write("DELETE FROM projects WHERE id = ?1", [id]);
     }
 
     pub fn set_project(&self, id: &str, name: Option<&str>, trusted: Option<bool>) {
-        let connection = self.lock();
-        if let Some(name) = name {
-            let _ = connection.execute("UPDATE projects SET name = ?2 WHERE id = ?1", params![id, name]);
-        }
-        if let Some(trusted) = trusted {
-            let _ = connection.execute("UPDATE projects SET trusted_at = ?2 WHERE id = ?1", params![id, trusted.then(now_ms)]);
-        }
+        // One statement, so two devices changing a project at once never leave the name of one with the trust of the other.
+        self.write(
+            "UPDATE projects SET name = COALESCE(?2, name), trusted_at = CASE WHEN ?3 THEN ?4 ELSE trusted_at END WHERE id = ?1",
+            params![id, name, trusted.is_some(), trusted.unwrap_or_default().then(now_ms)],
+        );
     }
 
     // ---- threads ------------------------------------------------------------------------------------------------
@@ -645,18 +660,17 @@ impl Db {
         last_activity, last_visited_at, snoozed_until, pinned_at, closed_at, parent_id, side, worktree, tokens, cost_usd, \
         context_used, context_size, position, native";
 
-    pub(crate) fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadSummary> {
-        let text = |value: Option<String>| value.map(Value::String);
+    pub(crate) fn thread_row(r: &Row<'_>) -> rusqlite::Result<ThreadSummary> {
         Ok(ThreadSummary {
             id: r.get(0)?,
             project_id: r.get(1)?,
             cwd: r.get(2)?,
             title: r.get(3)?,
-            harness: text(r.get(4)?).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default(),
+            harness: from_wire_name(r.get(4)?).unwrap_or_default(),
             model: r.get(5)?,
             effort: r.get(6)?,
-            permission: text(r.get(7)?).and_then(|v| serde_json::from_value(v).ok()),
-            status: text(r.get(8)?).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default(),
+            permission: from_wire_name(r.get(7)?),
+            status: from_wire_name(r.get(8)?).unwrap_or_default(),
             status_reason: r.get(9)?,
             created_at: r.get(10)?,
             last_activity: r.get(11)?,
@@ -682,27 +696,17 @@ impl Db {
     }
 
     pub fn threads(&self) -> Vec<ThreadSummary> {
-        let connection = self.lock();
-        let sql = format!("SELECT {} FROM threads ORDER BY last_activity DESC", Self::THREAD_COLUMNS);
-        let mut statement = connection.prepare(&sql).unwrap();
-        statement.query_map([], Self::thread_row).unwrap().filter_map(Result::ok).collect()
+        self.rows(&format!("SELECT {} FROM threads ORDER BY last_activity DESC", Self::THREAD_COLUMNS), [], Self::thread_row)
     }
 
     /// The most recent top-level sessions (including closed): what a sidebar lists, without the subagents under them.
     pub fn recent_threads(&self, limit: usize) -> Vec<ThreadSummary> {
-        let connection = self.lock();
-        let sql = format!(
-            "SELECT {} FROM threads WHERE parent_id IS NULL ORDER BY last_activity DESC LIMIT ?1",
-            Self::THREAD_COLUMNS
-        );
-        let mut statement = connection.prepare(&sql).unwrap();
-        statement.query_map([limit as i64], Self::thread_row).unwrap().filter_map(Result::ok).collect()
+        let sql = format!("SELECT {} FROM threads WHERE parent_id IS NULL ORDER BY last_activity DESC LIMIT ?1", Self::THREAD_COLUMNS);
+        self.rows(&sql, [limit as i64], Self::thread_row)
     }
 
     pub fn thread(&self, id: &str) -> Option<ThreadSummary> {
-        let connection = self.lock();
-        let sql = format!("SELECT {} FROM threads WHERE id = ?1", Self::THREAD_COLUMNS);
-        connection.query_row(&sql, [id], Self::thread_row).optional().ok().flatten()
+        self.row(&format!("SELECT {} FROM threads WHERE id = ?1", Self::THREAD_COLUMNS), [id], Self::thread_row)
     }
 
     pub fn insert_thread(&self, thread: &ThreadSummary) -> Result<(), String> {
@@ -710,16 +714,15 @@ impl Db {
     }
 
     pub(crate) fn insert_thread_in(connection: &Connection, thread: &ThreadSummary) -> Result<(), String> {
-        let enum_text = |value: Value| value.as_str().map(String::from);
         connection.execute(
             "INSERT INTO threads (id, project_id, cwd, title, harness, model, effort, permission, status, created_at, last_activity, parent_id, side, worktree, native)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 thread.id, thread.project_id, thread.cwd, thread.title,
-                enum_text(serde_json::to_value(thread.harness).unwrap()),
+                wire_name(thread.harness),
                 thread.model, thread.effort,
-                thread.permission.and_then(|p| enum_text(serde_json::to_value(p).unwrap())),
-                enum_text(serde_json::to_value(thread.status).unwrap()),
+                thread.permission.and_then(wire_name),
+                wire_name(thread.status),
                 thread.created_at, thread.last_activity, thread.parent_id, thread.side as i64, thread.worktree, thread.native as i64,
             ],
         ).map_err(|e| e.to_string())?;
@@ -728,20 +731,19 @@ impl Db {
 
     /// Write every mutable column of a thread row back. Prefer the targeted writes below: two of these on one row
     /// each undo whatever the other changed in between.
+    #[cfg(test)]
     pub fn update_thread(&self, thread: &ThreadSummary) {
-        let connection = self.lock();
-        let enum_text = |value: Value| value.as_str().map(String::from);
-        let _ = connection.execute(
+        self.write(
             "UPDATE threads SET project_id = ?2, cwd = ?3, title = ?4, harness = ?5, model = ?6, effort = ?7, permission = ?8, status = ?9,
              status_reason = ?10, last_activity = ?11, last_visited_at = ?12, snoozed_until = ?13, pinned_at = ?14,
              closed_at = ?15, worktree = ?16, tokens = ?17, cost_usd = ?18, context_used = ?19, context_size = ?20
              WHERE id = ?1",
             params![
                 thread.id, thread.project_id, thread.cwd, thread.title,
-                enum_text(serde_json::to_value(thread.harness).unwrap()),
+                wire_name(thread.harness),
                 thread.model, thread.effort,
-                thread.permission.and_then(|p| enum_text(serde_json::to_value(p).unwrap())),
-                enum_text(serde_json::to_value(thread.status).unwrap()),
+                thread.permission.and_then(wire_name),
+                wire_name(thread.status),
                 thread.status_reason, thread.last_activity, thread.last_visited_at, thread.snoozed_until,
                 thread.pinned_at, thread.closed_at, thread.worktree, thread.tokens as i64, thread.cost_usd,
                 thread.context.map(|c| c.used as i64), thread.context.map(|c| c.size as i64),
@@ -752,8 +754,8 @@ impl Db {
     /// A thread's status and why, the columns a session owns. `wake` drops a snooze and a closed timestamp too, since a turn
     /// starting is neither.
     pub fn set_status(&self, id: &str, status: ThreadStatus, reason: Option<&str>, wake: bool) -> bool {
-        let Some(status) = serde_json::to_value(status).ok().and_then(|value| value.as_str().map(String::from)) else { return false };
-        self.lock().execute(
+        let Some(status) = wire_name(status) else { return false };
+        self.write(
             "UPDATE threads SET status = ?2, status_reason = ?3,
              limit_reset_at = CASE WHEN ?2 = 'limited' THEN limit_reset_at END,
              github_cleanup = CASE WHEN ?4 AND github_cleanup = 'ready' THEN 'done' ELSE github_cleanup END,
@@ -761,27 +763,27 @@ impl Db {
              closed_at = CASE WHEN ?4 THEN NULL ELSE closed_at END
              WHERE id = ?1",
             params![id, status, reason, wake],
-        ).map(|rows| rows > 0).unwrap_or(false)
+        ) > 0
     }
 
     pub fn remember_limit_reset(&self, id: &str, at: i64) {
-        let _ = self.lock().execute("UPDATE threads SET limit_reset_at = ?2 WHERE id = ?1 AND status = 'limited'", params![id, at]);
+        self.write("UPDATE threads SET limit_reset_at = ?2 WHERE id = ?1 AND status = 'limited'", params![id, at]);
     }
 
     pub fn limit_reset(&self, id: &str) -> Option<i64> {
-        self.lock().query_row("SELECT limit_reset_at FROM threads WHERE id = ?1", [id], |r| r.get(0)).ok().flatten()
+        self.row("SELECT limit_reset_at FROM threads WHERE id = ?1", [id], |r| r.get(0)).flatten()
     }
 
     pub fn claim_limit_resume(&self, id: &str) -> bool {
-        self.lock().execute(
+        self.write(
             "UPDATE threads SET status = 'idle', status_reason = NULL, limit_reset_at = NULL
              WHERE id = ?1 AND status = 'limited' AND closed_at IS NULL AND snoozed_until IS NULL", [id],
-        ).is_ok_and(|changed| changed == 1)
+        ) == 1
     }
 
     /// The thread was touched: bump the stamp the inbox sorts by.
     pub fn touch_activity(&self, id: &str, at: i64) {
-        let _ = self.lock().execute("UPDATE threads SET last_activity = ?2 WHERE id = ?1", params![id, at]);
+        self.write("UPDATE threads SET last_activity = ?2 WHERE id = ?1", params![id, at]);
     }
 
     /// One triage stamp, and nothing else on the row.
@@ -794,28 +796,25 @@ impl Db {
     }
 
     pub fn set_title(&self, id: &str, title: &str) -> bool {
-        self.lock().execute("UPDATE threads SET title = ?2 WHERE id = ?1", params![id, title]).map(|rows| rows > 0).unwrap_or(false)
+        self.write("UPDATE threads SET title = ?2 WHERE id = ?1", params![id, title]) > 0
     }
 
     /// The title, but only while it still reads `expected`: a rename during a turn must not be undone by the name a
     /// side job generates afterwards.
     pub fn set_title_if(&self, id: &str, expected: &str, title: &str) -> bool {
-        self.lock()
-            .execute("UPDATE threads SET title = ?3 WHERE id = ?1 AND title = ?2", params![id, expected, title])
-            .map(|rows| rows > 0)
-            .unwrap_or(false)
+        self.write("UPDATE threads SET title = ?3 WHERE id = ?1 AND title = ?2", params![id, expected, title]) > 0
     }
 
     /// Add a turn's tokens and cost to the thread's running totals, without reading them first.
     pub fn add_usage(&self, id: &str, tokens: u64, cost_usd: Option<f64>) {
-        let _ = self.lock().execute(
+        self.write(
             "UPDATE threads SET tokens = tokens + ?2, cost_usd = COALESCE(cost_usd, 0) + COALESCE(?3, 0) WHERE id = ?1",
             params![id, tokens as i64, cost_usd],
         );
     }
 
     pub fn set_context(&self, id: &str, context: Option<ContextUse>) {
-        let _ = self.lock().execute(
+        self.write(
             "UPDATE threads SET context_used = ?2, context_size = ?3 WHERE id = ?1",
             params![id, context.map(|c| c.used as i64), context.map(|c| c.size as i64)],
         );
@@ -823,8 +822,8 @@ impl Db {
 
     /// The model, effort and permission a session mirrors from the live agent; `None` leaves a column as it is.
     pub fn set_options(&self, id: &str, model: Option<&str>, effort: Option<&str>, permission: Option<Permission>) {
-        let permission = permission.and_then(|p| serde_json::to_value(p).ok()).and_then(|value| value.as_str().map(String::from));
-        let _ = self.lock().execute(
+        let permission = permission.and_then(wire_name);
+        self.write(
             "UPDATE threads SET model = COALESCE(?2, model), effort = COALESCE(?3, effort), permission = COALESCE(?4, permission) WHERE id = ?1",
             params![id, model, effort, permission],
         );
@@ -833,8 +832,8 @@ impl Db {
     /// The harness a handoff moved the conversation to, with the model and effort for it: clearing them is the point,
     /// so both are written as given.
     pub fn set_harness(&self, id: &str, harness: crate::harness::Harness, model: Option<&str>, effort: Option<&str>) {
-        let harness = serde_json::to_value(harness).ok().and_then(|value| value.as_str().map(String::from));
-        let _ = self.lock().execute("UPDATE threads SET harness = ?2, model = ?3, effort = ?4 WHERE id = ?1", params![id, harness, model, effort]);
+        let harness = wire_name(harness);
+        self.write("UPDATE threads SET harness = ?2, model = ?3, effort = ?4 WHERE id = ?1", params![id, harness, model, effort]);
     }
 
     pub fn delete_thread(&self, id: &str) {
@@ -861,32 +860,36 @@ impl Db {
 
     /// The harness's own session id, which `session/load` or `session/resume` reopens.
     pub fn session_id(&self, thread_id: &str) -> Option<String> {
-        self.lock().query_row("SELECT session_id FROM threads WHERE id = ?1", [thread_id], |r| r.get(0)).optional().ok().flatten().flatten()
+        self.row("SELECT session_id FROM threads WHERE id = ?1", [thread_id], |r| r.get(0)).flatten()
     }
 
     /// The folder a session works in, after it moved to another working tree; `worktree` is null in the main checkout.
     pub fn set_folder(&self, thread_id: &str, cwd: &str, worktree: Option<&str>) -> bool {
-        self.lock().execute("UPDATE threads SET cwd = ?2, worktree = ?3 WHERE id = ?1", params![thread_id, cwd, worktree]).is_ok_and(|n| n > 0)
+        self.write("UPDATE threads SET cwd = ?2, worktree = ?3 WHERE id = ?1", params![thread_id, cwd, worktree]) > 0
     }
 
     pub fn set_session_id(&self, thread_id: &str, session_id: Option<&str>) {
-        let _ = self.lock().execute("UPDATE threads SET session_id = ?2 WHERE id = ?1", params![thread_id, session_id]);
+        self.write("UPDATE threads SET session_id = ?2 WHERE id = ?1", params![thread_id, session_id]);
     }
 
     pub fn thread_meta(&self, thread_id: &str) -> Value {
-        self.lock().query_row("SELECT meta FROM threads WHERE id = ?1", [thread_id], |r| r.get::<_, String>(0)).optional().ok().flatten()
+        Self::thread_meta_in(&self.lock(), thread_id)
+    }
+
+    fn thread_meta_in(connection: &Connection, thread_id: &str) -> Value {
+        connection.query_row("SELECT meta FROM threads WHERE id = ?1", [thread_id], |r| r.get::<_, String>(0)).ok()
             .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| Value::Object(Default::default()))
     }
 
     // ---- attached GitHub items ----------------------------------------------------------------------------------
 
     pub fn github_cleanup(&self, id: &str) -> Option<String> {
-        self.lock().query_row("SELECT github_cleanup FROM threads WHERE id = ?1", [id], |r| r.get(0)).ok().flatten()
+        self.row("SELECT github_cleanup FROM threads WHERE id = ?1", [id], |r| r.get(0)).flatten()
     }
 
     /// Claim one cleanup per closed set, and only advance that same cleanup after its own successful turn.
     pub fn advance_cleanup(&self, id: &str, from: Option<&str>, to: &str) -> bool {
-        self.lock().execute(
+        self.write(
             "UPDATE threads SET github_cleanup = ?3,
              closed_at = CASE WHEN ?3 = 'done' THEN ?4 ELSE closed_at END
              WHERE id = ?1 AND github_cleanup IS ?2
@@ -897,63 +900,34 @@ impl Db {
              AND NOT EXISTS (SELECT 1 FROM thread_github WHERE thread_id = ?1 AND seen_open = 0)
              AND NOT EXISTS (SELECT 1 FROM thread_github WHERE thread_id = ?1 AND COALESCE(state, '') NOT IN ('closed','merged'))",
             params![id, from, to, now_ms()],
-        ).is_ok_and(|changed| changed == 1)
+        ) == 1
     }
 
     /// Most GitHub items one session keeps; the oldest go first when exceeded.
     const MAX_ATTACHED_GITHUB: usize = 20;
 
-    fn github_state_to_str(state: GithubState) -> &'static str {
-        match state {
-            GithubState::Open => "open",
-            GithubState::Closed => "closed",
-            GithubState::Merged => "merged",
-        }
-    }
-
-    fn parse_github_state(raw: Option<String>) -> Option<GithubState> {
-        match raw.as_deref() {
-            Some("open") => Some(GithubState::Open),
-            Some("closed") => Some(GithubState::Closed),
-            Some("merged") => Some(GithubState::Merged),
-            _ => None,
-        }
-    }
-
     pub fn attached_github(&self, thread_id: &str) -> Vec<AttachedGithub> {
-        let connection = self.lock();
-        let mut statement = connection
-            .prepare("SELECT repo, pull, number, title, state FROM thread_github WHERE thread_id = ?1 ORDER BY position ASC")
-            .unwrap();
-        statement
-            .query_map([thread_id], |r| {
-                let repo: String = r.get(0)?;
-                Ok(AttachedGithub {
-                    repo: (!repo.is_empty()).then_some(repo),
-                    pull: r.get::<_, i64>(1)? != 0,
-                    number: r.get::<_, i64>(2)? as u32,
-                    title: r.get(3)?,
-                    state: Self::parse_github_state(r.get(4)?),
-                })
-            })
-            .unwrap()
-            .filter_map(Result::ok)
-            .collect()
+        self.rows("SELECT repo, pull, number, title, state FROM thread_github WHERE thread_id = ?1 ORDER BY position ASC", [thread_id], Self::github_row)
+    }
+
+    /// The first five columns are the item's `repo, pull, number, title, state`.
+    fn github_row(r: &Row<'_>) -> rusqlite::Result<AttachedGithub> {
+        let repo: String = r.get(0)?;
+        Ok(AttachedGithub {
+            repo: (!repo.is_empty()).then_some(repo),
+            pull: r.get(1)?,
+            number: r.get(2)?,
+            title: r.get(3)?,
+            state: from_wire_name(r.get(4)?),
+        })
     }
 
     /// Attach a GitHub issue or pull request unless already present (case-insensitive on repo). True if changed.
     pub fn attach_github(&self, thread_id: &str, item: &AttachedGithub) -> bool {
         let mut connection = self.lock();
         let Ok(tx) = connection.transaction() else { return false };
-        let existing: Vec<(String, bool, u32)> = {
-            let mut stmt = tx
-                .prepare("SELECT repo, pull, number FROM thread_github WHERE thread_id = ?1 ORDER BY position ASC")
-                .unwrap();
-            stmt.query_map([thread_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0, r.get::<_, i64>(2)? as u32)))
-                .unwrap()
-                .filter_map(Result::ok)
-                .collect()
-        };
+        let existing: Vec<(String, bool, u32)> =
+            Self::rows_in(&tx, "SELECT repo, pull, number FROM thread_github WHERE thread_id = ?1", [thread_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
         let repo_norm = item.repo.as_deref().unwrap_or("");
         if existing.iter().any(|(r, p, n)| r.eq_ignore_ascii_case(repo_norm) && *p == item.pull && *n == item.number) {
             return false;
@@ -961,7 +935,7 @@ impl Db {
         let next_pos: i64 = tx
             .query_row("SELECT COALESCE(MAX(position), 0) + 1 FROM thread_github WHERE thread_id = ?1", [thread_id], |r| r.get(0))
             .unwrap_or(1);
-        let state = item.state.map(Self::github_state_to_str);
+        let state = item.state.and_then(wire_name);
         let seen_open = item.state == Some(GithubState::Open);
         if tx
             .execute(
@@ -985,13 +959,10 @@ impl Db {
     /// Detach a GitHub issue or pull request (case-insensitive on repo). True if removed.
     pub fn detach_github(&self, thread_id: &str, repo: Option<&str>, pull: bool, number: u32) -> bool {
         let repo_norm = repo.unwrap_or("");
-        self.lock()
-            .execute(
+        self.write(
                 "DELETE FROM thread_github WHERE thread_id = ?1 AND lower(repo) = lower(?2) AND pull = ?3 AND number = ?4",
                 params![thread_id, repo_norm, pull as i64, number as i64],
-            )
-            .map(|rows| rows > 0)
-            .unwrap_or(false)
+            ) > 0
     }
 
     /// Record what GitHub says about an attached item's title and state. True when either changed.
@@ -1005,48 +976,28 @@ impl Db {
         state: GithubState,
     ) -> bool {
         let repo_norm = repo.unwrap_or("");
-        let state_str = Self::github_state_to_str(state);
-        self.lock()
-            .execute(
+        let state_str = wire_name(state);
+        self.write(
                 "UPDATE thread_github SET title = ?5, state = ?6,
                    seen_open = CASE WHEN ?6 = 'open' THEN 1 ELSE seen_open END
                  WHERE thread_id = ?1 AND lower(repo) = lower(?2) AND pull = ?3 AND number = ?4
                    AND (COALESCE(title, '') != ?5 OR COALESCE(state, '') != ?6 OR (?6 = 'open' AND seen_open = 0))",
                 params![thread_id, repo_norm, pull as i64, number as i64, title, state_str],
-            )
-            .map(|rows| rows > 0)
-            .unwrap_or(false)
+            ) > 0
     }
 
     /// Every thread that has attached GitHub items, with its folder and items, for background status refreshes.
     pub fn threads_with_attached_github(&self) -> Vec<(String, String, Vec<AttachedGithub>)> {
-        let connection = self.lock();
-        let mut statement = connection
-            .prepare(
-                "SELECT t.id, t.cwd, g.repo, g.pull, g.number, g.title, g.state
-                 FROM thread_github g
-                 JOIN threads t ON t.id = g.thread_id
-                 ORDER BY t.id ASC, g.position ASC",
-            )
-            .unwrap();
         let mut grouped: Vec<(String, String, Vec<AttachedGithub>)> = Vec::new();
-        let rows = statement
-            .query_map([], |r| {
-                let repo: String = r.get(2)?;
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    AttachedGithub {
-                        repo: (!repo.is_empty()).then_some(repo),
-                        pull: r.get::<_, i64>(3)? != 0,
-                        number: r.get::<_, i64>(4)? as u32,
-                        title: r.get(5)?,
-                        state: Self::parse_github_state(r.get(6)?),
-                    },
-                ))
-            })
-            .unwrap();
-        for (id, cwd, item) in rows.filter_map(Result::ok) {
+        let rows = self.rows(
+            "SELECT g.repo, g.pull, g.number, g.title, g.state, t.id, t.cwd
+             FROM thread_github g
+             JOIN threads t ON t.id = g.thread_id
+             ORDER BY t.id ASC, g.position ASC",
+            [],
+            |r| Ok((r.get::<_, String>(5)?, r.get::<_, String>(6)?, Self::github_row(r)?)),
+        );
+        for (id, cwd, item) in rows {
             if let Some(last) = grouped.last_mut()
                 && last.0 == id
             {
@@ -1072,20 +1023,14 @@ impl Db {
 
     /// Other sessions linked to `thread_id`, oldest link first.
     pub fn linked_sessions(&self, thread_id: &str) -> Vec<String> {
-        let connection = self.lock();
-        let mut statement = connection
-            .prepare(
-                "SELECT CASE WHEN thread_a = ?1 THEN thread_b ELSE thread_a END AS other
-                 FROM thread_links
-                 WHERE thread_a = ?1 OR thread_b = ?1
-                 ORDER BY created_at ASC",
-            )
-            .unwrap();
-        statement
-            .query_map([thread_id], |r| r.get::<_, String>(0))
-            .unwrap()
-            .filter_map(Result::ok)
-            .collect()
+        self.rows(
+            "SELECT CASE WHEN thread_a = ?1 THEN thread_b ELSE thread_a END AS other
+             FROM thread_links
+             WHERE thread_a = ?1 OR thread_b = ?1
+             ORDER BY created_at ASC",
+            [thread_id],
+            |r| r.get(0),
+        )
     }
 
     /// Symmetrically link two sessions. Returns true when a new link was created.
@@ -1104,9 +1049,7 @@ impl Db {
     /// Remove the symmetric link between two sessions. Returns true if a link existed.
     pub fn unlink_sessions(&self, a: &str, b: &str) -> bool {
         let Some((lo, hi)) = Self::link_pair(a, b) else { return false };
-        self.lock()
-            .execute("DELETE FROM thread_links WHERE thread_a = ?1 AND thread_b = ?2", params![lo, hi])
-            .is_ok_and(|rows| rows > 0)
+        self.write("DELETE FROM thread_links WHERE thread_a = ?1 AND thread_b = ?2", params![lo, hi]) > 0
     }
 
     /// Search stored user and agent messages for top-level sessions containing every lowercase word in `words`.
@@ -1133,15 +1076,10 @@ impl Db {
                 .unwrap_or_default()
         };
         for id in candidate_ids {
-            let entries = self.entries(&id);
-            let mut texts: Vec<String> = Vec::new();
-            for entry in entries {
-                match entry {
-                    Entry::User(text) if !text.trim().is_empty() => texts.push(text),
-                    Entry::Agent(text) if !text.trim().is_empty() => texts.push(text),
-                    _ => {}
-                }
-            }
+            let texts: Vec<String> = self.entries(&id).into_iter().filter_map(|entry| match entry {
+                Entry::User(text) | Entry::Agent(text) if !text.trim().is_empty() => Some(text),
+                _ => None,
+            }).collect();
             let lower_texts: Vec<String> = texts.iter().map(|t| t.to_lowercase()).collect();
             if !words.iter().all(|w| lower_texts.iter().any(|t| t.contains(w.as_str()))) {
                 continue;
@@ -1165,8 +1103,7 @@ impl Db {
     /// `change` must not use the store: its lock is held.
     pub fn update_thread_meta<R>(&self, thread_id: &str, change: impl FnOnce(&mut Value) -> R) -> R {
         let connection = self.lock();
-        let stored = connection.query_row("SELECT meta FROM threads WHERE id = ?1", [thread_id], |r| r.get::<_, String>(0)).optional().ok().flatten()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or_else(|| Value::Object(Default::default()));
+        let stored = Self::thread_meta_in(&connection, thread_id);
         let mut meta = stored.clone();
         let result = change(&mut meta);
         if meta != stored {
@@ -1177,31 +1114,26 @@ impl Db {
 
     /// Replace a thread's metadata whole. Only for a thread nothing else writes yet; see `update_thread_meta`.
     pub fn set_thread_meta(&self, thread_id: &str, meta: &Value) {
-        let _ = self.lock().execute("UPDATE threads SET meta = ?2 WHERE id = ?1", params![thread_id, meta.to_string()]);
+        self.write("UPDATE threads SET meta = ?2 WHERE id = ?1", params![thread_id, meta.to_string()]);
     }
 
     // ---- conversation -------------------------------------------------------------------------------------------
 
     pub fn entries(&self, thread_id: &str) -> Vec<Entry> {
-        let connection = self.lock();
-        let mut statement = connection.prepare("SELECT item FROM thread_items WHERE thread_id = ?1 ORDER BY position").unwrap();
-        statement.query_map([thread_id], |r| r.get::<_, String>(0)).unwrap()
-            .filter_map(Result::ok).filter_map(|s| serde_json::from_str(&s).ok()).collect()
+        // Read row by row: a long conversation's text is not held twice.
+        self.rows("SELECT item FROM thread_items WHERE thread_id = ?1 ORDER BY position", [thread_id], |r| {
+            Ok(serde_json::from_str(&r.get::<_, String>(0)?).ok())
+        }).into_iter().flatten().collect()
     }
 
     pub fn entry_timestamps(&self, thread_id: &str) -> Vec<Option<i64>> {
-        let connection = self.lock();
-        let mut statement = connection.prepare("SELECT created_at FROM thread_items WHERE thread_id = ?1 ORDER BY position").unwrap();
-        statement.query_map([thread_id], |r| r.get::<_, Option<i64>>(0)).unwrap()
-            .filter_map(Result::ok).collect()
+        self.rows("SELECT created_at FROM thread_items WHERE thread_id = ?1 ORDER BY position", [thread_id], |r| r.get::<_, Option<i64>>(0))
     }
 
     /// How each user message arrived, by position (`EntryOrigin`), `None` for the usual way and for other entries.
     pub fn entry_origins(&self, thread_id: &str) -> Vec<Option<EntryOrigin>> {
-        let connection = self.lock();
-        let mut statement = connection.prepare("SELECT origin FROM thread_items WHERE thread_id = ?1 ORDER BY position").unwrap();
-        statement.query_map([thread_id], |r| r.get::<_, Option<String>>(0)).unwrap()
-            .filter_map(Result::ok).map(|origin| origin.and_then(|text| serde_json::from_str(&text).ok())).collect()
+        self.rows("SELECT origin FROM thread_items WHERE thread_id = ?1 ORDER BY position", [thread_id], |r| r.get::<_, Option<String>>(0))
+            .into_iter().map(|origin| origin.and_then(|text| serde_json::from_str(&text).ok())).collect()
     }
 
     /// Upsert the given positions and cut anything at or past `len`.
@@ -1246,25 +1178,17 @@ impl Db {
     /// When each turn ran, oldest first. Runs from before the column existed, or cut off by a rewind, have no place in
     /// the conversation and are left out.
     pub fn turn_spans(&self, thread_id: &str) -> Vec<crate::protocol::TurnSpan> {
-        let connection = self.lock();
-        let mut statement = connection
-            .prepare("SELECT entry_index, started_at, ended_at FROM runs WHERE thread_id = ?1 AND entry_index IS NOT NULL ORDER BY id")
-            .unwrap();
-        statement
-            .query_map([thread_id], |r| Ok(crate::protocol::TurnSpan { entry_index: r.get::<_, i64>(0)? as u32, started_at: r.get(1)?, ended_at: r.get(2)? }))
-            .unwrap()
-            .filter_map(Result::ok)
-            .collect()
+        self.rows("SELECT entry_index, started_at, ended_at FROM runs WHERE thread_id = ?1 AND entry_index IS NOT NULL ORDER BY id", [thread_id], |r| Ok(crate::protocol::TurnSpan { entry_index: r.get::<_, i64>(0)? as u32, started_at: r.get(1)?, ended_at: r.get(2)? }))
     }
 
     /// A rewind cut the conversation to `len` entries: the turns that started past the cut no longer have a place in
     /// it. Their runs stay, for usage, without one.
     pub fn unplace_runs_from(&self, thread_id: &str, len: usize) {
-        let _ = self.lock().execute("UPDATE runs SET entry_index = NULL WHERE thread_id = ?1 AND entry_index >= ?2", params![thread_id, len as i64]);
+        self.write("UPDATE runs SET entry_index = NULL WHERE thread_id = ?1 AND entry_index >= ?2", params![thread_id, len as i64]);
     }
 
     pub fn end_run(&self, run: i64, status: &str, usage: Option<&Value>, error: Option<(&str, &str)>) {
-        let _ = self.lock().execute(
+        self.write(
             "UPDATE runs SET status = ?2, ended_at = ?3, usage_json = ?4, error_class = ?5, error_message = ?6 WHERE id = ?1",
             params![run, status, now_ms(), usage.map(Value::to_string), error.map(|e| e.0), error.map(|e| e.1)],
         );
@@ -1272,14 +1196,12 @@ impl Db {
 
     /// Runs left `running` by a host that stopped mid-turn.
     pub fn interrupted_runs(&self) -> Vec<(i64, String)> {
-        let connection = self.lock();
-        let mut statement = connection.prepare("SELECT id, thread_id FROM runs WHERE status = 'running'").unwrap();
-        statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().filter_map(Result::ok).collect()
+        self.rows("SELECT id, thread_id FROM runs WHERE status = 'running'", [], |r| Ok((r.get(0)?, r.get(1)?)))
     }
 
     pub fn add_usage_sample(&self, thread_id: &str, harness: &str, model: Option<&str>, tokens: Tokens, cost: Option<f64>) {
         let Tokens { input, output, cached } = tokens;
-        let _ = self.lock().execute(
+        self.write(
             "INSERT INTO usage_samples (thread_id, harness, model, input_tokens, output_tokens, cached_tokens, cost_usd, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![thread_id, harness, model, input as i64, output as i64, cached as i64, cost, now_ms()],
         );
@@ -1288,28 +1210,23 @@ impl Db {
     // ---- checkpoints --------------------------------------------------------------------------------------------
 
     pub fn add_checkpoint(&self, thread_id: &str, repo: &str, checkpoint: &Checkpoint) {
-        let _ = self.lock().execute(
+        self.write(
             "INSERT OR REPLACE INTO checkpoints (thread_id, repo, ordinal, ref, entry_index, prompt, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![thread_id, repo, checkpoint.ordinal, checkpoint.git_ref, checkpoint.entry_index, checkpoint.prompt, checkpoint.created_at],
         );
     }
 
     pub fn checkpoints(&self, thread_id: &str) -> Vec<Checkpoint> {
-        let connection = self.lock();
-        let mut statement = connection.prepare("SELECT ordinal, ref, entry_index, created_at, prompt FROM checkpoints WHERE thread_id = ?1 ORDER BY ordinal").unwrap();
-        statement.query_map([thread_id], |r| Ok(Checkpoint { ordinal: r.get(0)?, git_ref: r.get(1)?, entry_index: r.get(2)?, created_at: r.get(3)?, prompt: r.get(4)? }))
-            .unwrap().filter_map(Result::ok).collect()
+        self.rows("SELECT ordinal, ref, entry_index, created_at, prompt FROM checkpoints WHERE thread_id = ?1 ORDER BY ordinal", [thread_id], |r| Ok(Checkpoint { ordinal: r.get(0)?, git_ref: r.get(1)?, entry_index: r.get(2)?, created_at: r.get(3)?, prompt: r.get(4)? }))
     }
 
     /// The folder a checkpoint was taken in: its snapshot belongs to that checkout and no other.
     pub fn checkpoint_repo(&self, thread_id: &str, ordinal: u32) -> Option<String> {
-        self.lock()
-            .query_row("SELECT repo FROM checkpoints WHERE thread_id = ?1 AND ordinal = ?2", params![thread_id, ordinal], |r| r.get(0))
-            .ok()
+        self.row("SELECT repo FROM checkpoints WHERE thread_id = ?1 AND ordinal = ?2", params![thread_id, ordinal], |r| r.get(0))
     }
 
     pub fn drop_checkpoints_after(&self, thread_id: &str, ordinal: u32) {
-        let _ = self.lock().execute("DELETE FROM checkpoints WHERE thread_id = ?1 AND ordinal > ?2", params![thread_id, ordinal]);
+        self.write("DELETE FROM checkpoints WHERE thread_id = ?1 AND ordinal > ?2", params![thread_id, ordinal]);
     }
 
     // ---- queue --------------------------------------------------------------------------------------------------
@@ -1317,48 +1234,43 @@ impl Db {
     /// A message queued to go to another harness once the running turn ends. Kept until it reaches the new session,
     /// so a host that stops in between sends it after it starts again.
     pub fn add_pending_handoff(&self, thread_id: &str, message: &QueuedMessage, target: &crate::protocol::HandoffTarget) {
-        let _ = self.lock().execute(
+        self.write(
             "INSERT OR REPLACE INTO pending_handoffs (id, thread_id, message, target) VALUES (?1, ?2, ?3, ?4)",
             params![message.id, thread_id, serde_json::to_string(message).unwrap(), serde_json::to_string(target).unwrap()],
         );
     }
 
     pub fn remove_pending_handoff(&self, id: &str) {
-        let _ = self.lock().execute("DELETE FROM pending_handoffs WHERE id = ?1", [id]);
+        self.write("DELETE FROM pending_handoffs WHERE id = ?1", [id]);
     }
 
     pub fn pending_handoffs(&self) -> Vec<(String, QueuedMessage, crate::protocol::HandoffTarget)> {
-        let connection = self.lock();
-        let mut statement = connection.prepare("SELECT thread_id, message, target FROM pending_handoffs ORDER BY rowid").unwrap();
-        statement
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
-            .unwrap()
-            .filter_map(Result::ok)
+        self.rows("SELECT thread_id, message, target FROM pending_handoffs ORDER BY rowid", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+            .into_iter()
             .filter_map(|(thread, message, target)| Some((thread, serde_json::from_str(&message).ok()?, serde_json::from_str(&target).ok()?)))
             .collect()
     }
 
     /// Where a queued message stands: `queued`, `sent` or `cancelled`; `None` for one that was never stored.
     pub fn queued_state(&self, id: &str) -> Option<String> {
-        self.lock().query_row("SELECT state FROM queued_messages WHERE id = ?1", [id], |r| r.get(0)).optional().ok().flatten()
+        self.row("SELECT state FROM queued_messages WHERE id = ?1", [id], |r| r.get(0))
     }
 
     pub fn queued(&self, thread_id: &str) -> Vec<QueuedMessage> {
-        let connection = self.lock();
-        let mut statement = connection.prepare("SELECT id, text, attachments, created_at, origin FROM queued_messages WHERE thread_id = ?1 AND state = 'queued' ORDER BY created_at, rowid").unwrap();
-        let mut queued: Vec<_> = statement.query_map([thread_id], |r| Ok(QueuedMessage {
+        let sql = "SELECT id, text, attachments, created_at, origin FROM queued_messages WHERE thread_id = ?1 AND state = 'queued' ORDER BY created_at, rowid";
+        let mut queued = self.rows(sql, [thread_id], |r| Ok(QueuedMessage {
             id: r.get(0)?,
             text: r.get(1)?,
             attachments: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
             created_at: r.get(3)?,
             origin: r.get::<_, Option<String>>(4)?.and_then(|text| serde_json::from_str(&text).ok()),
-        })).unwrap().filter_map(Result::ok).collect();
+        }));
         queued.sort_by_key(|message| !message.is_follow_up());
         queued
     }
 
     pub fn enqueue(&self, thread_id: &str, message: &QueuedMessage) {
-        let _ = self.lock().execute(
+        self.write(
             "INSERT INTO queued_messages (id, thread_id, text, attachments, created_at, origin) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(id) DO UPDATE SET origin = excluded.origin WHERE queued_messages.state = 'queued'",
             params![message.id, thread_id, message.text, serde_json::to_string(&message.attachments).unwrap(), message.created_at,
@@ -1368,7 +1280,7 @@ impl Db {
 
     /// Moves a waiting message to the front of its thread's queue.
     pub fn promote_queued(&self, thread_id: &str, id: &str) {
-        let _ = self.lock().execute(
+        self.write(
             "UPDATE queued_messages SET created_at = (SELECT MIN(created_at) - 1 FROM queued_messages WHERE thread_id = ?1 AND state = 'queued')
              WHERE id = ?2 AND thread_id = ?1 AND state = 'queued'",
             params![thread_id, id],
@@ -1376,18 +1288,14 @@ impl Db {
     }
 
     pub fn set_queued(&self, id: &str, state: &str, text: Option<&str>) {
-        let connection = self.lock();
-        let _ = connection.execute("UPDATE queued_messages SET state = ?2 WHERE id = ?1", params![id, state]);
-        if let Some(text) = text {
-            let _ = connection.execute("UPDATE queued_messages SET text = ?2 WHERE id = ?1", params![id, text]);
-        }
+        self.write("UPDATE queued_messages SET state = ?2, text = COALESCE(?3, text) WHERE id = ?1", params![id, state, text]);
     }
 
     // ---- attachments --------------------------------------------------------------------------------------------
 
     pub fn add_attachment(&self, id: &str, sha: &str, name: &str, mime: &str, bytes: u64) {
         let expires = now_ms() + 24 * 3600 * 1000;
-        let _ = self.lock().execute(
+        self.write(
             "INSERT INTO attachments (id, sha256, name, mime, bytes, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![id, sha, name, mime, bytes as i64, expires],
         );
@@ -1408,9 +1316,7 @@ impl Db {
     }
 
     pub fn entry_attachments(&self, thread_id: &str, position: usize) -> Vec<String> {
-        let connection = self.lock();
-        let mut statement = connection.prepare("SELECT attachment_id FROM entry_attachments WHERE thread_id = ?1 AND position = ?2 ORDER BY ordinal").unwrap();
-        statement.query_map(params![thread_id, position as i64], |r| r.get(0)).unwrap().filter_map(Result::ok).collect()
+        self.rows("SELECT attachment_id FROM entry_attachments WHERE thread_id = ?1 AND position = ?2 ORDER BY ordinal", params![thread_id, position as i64], |r| r.get(0))
     }
 
     /// Give a fork its own record of the files the first `len` entries went out with. The rows are copies, since a file
@@ -1418,10 +1324,8 @@ impl Db {
     pub fn copy_entry_attachments(&self, from: &str, to: &str, len: usize) {
         let mut connection = self.lock();
         let Ok(tx) = connection.transaction() else { return };
-        let rows: Vec<(i64, i64, String)> = {
-            let mut statement = tx.prepare("SELECT position, ordinal, attachment_id FROM entry_attachments WHERE thread_id = ?1 AND position < ?2").unwrap();
-            statement.query_map(params![from, len as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().filter_map(Result::ok).collect()
-        };
+        let sql = "SELECT position, ordinal, attachment_id FROM entry_attachments WHERE thread_id = ?1 AND position < ?2";
+        let rows: Vec<(i64, i64, String)> = Self::rows_in(&tx, sql, params![from, len as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
         for (position, ordinal, id) in rows {
             let copy = uuid::Uuid::now_v7().to_string();
             let _ = tx.execute(
@@ -1438,75 +1342,57 @@ impl Db {
     }
 
     pub fn attachment_sha(&self, id: &str) -> Option<String> {
-        self.lock().query_row("SELECT sha256 FROM attachments WHERE id = ?1", [id], |r| r.get(0)).optional().ok().flatten()
+        self.row("SELECT sha256 FROM attachments WHERE id = ?1", [id], |r| r.get(0))
     }
 
     /// `(sha256, name, mime)` of an attachment, claiming it for the thread so the sweep keeps it.
     pub fn claim_attachment(&self, id: &str, thread_id: &str) -> Option<(String, String, String)> {
         let connection = self.lock();
-        let found = connection.query_row("SELECT sha256, name, mime FROM attachments WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().ok().flatten();
-        if found.is_some() {
-            let _ = connection.execute("UPDATE attachments SET state = 'claimed', thread_id = ?2, expires_at = NULL WHERE id = ?1", params![id, thread_id]);
-        }
-        found
+        let found = connection.query_row("SELECT sha256, name, mime FROM attachments WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?;
+        let _ = connection.execute("UPDATE attachments SET state = 'claimed', thread_id = ?2, expires_at = NULL WHERE id = ?1", params![id, thread_id]);
+        Some(found)
     }
 
     /// Pending attachments past their expiry; their blobs go when no other row names the same hash. One that a message
     /// still waiting in a queue, or in a queued handoff, names stays until that message is sent.
     pub fn sweep_attachments(&self) -> Vec<String> {
-        let connection = self.lock();
-        let _ = connection.execute(
+        self.write(
             "DELETE FROM attachments WHERE state = 'pending' AND expires_at < ?1
              AND id NOT IN (SELECT value FROM queued_messages, json_each(queued_messages.attachments) WHERE queued_messages.state = 'queued')
              AND id NOT IN (SELECT value FROM pending_handoffs, json_each(pending_handoffs.message, '$.attachments'))",
             [now_ms()],
         );
-        let mut statement = connection.prepare("SELECT DISTINCT sha256 FROM attachments").unwrap();
-        statement.query_map([], |r| r.get(0)).unwrap().filter_map(Result::ok).collect()
+        self.rows("SELECT DISTINCT sha256 FROM attachments", [], |r| r.get(0))
     }
 
     // ---- settings -----------------------------------------------------------------------------------------------
 
     pub fn setting(&self, scope: &str, path: &str) -> Option<Value> {
-        self.lock().query_row("SELECT value FROM settings_kv WHERE scope = ?1 AND path = ?2", [scope, path], |r| r.get::<_, String>(0))
-            .optional().ok().flatten().and_then(|s| serde_json::from_str(&s).ok())
+        self.row("SELECT value FROM settings_kv WHERE scope = ?1 AND path = ?2", [scope, path], |r| r.get::<_, String>(0))
+            .and_then(|s| serde_json::from_str(&s).ok())
     }
 
     pub fn set_setting(&self, scope: &str, path: &str, value: &Value) {
-        let _ = self.lock().execute(
+        self.write(
             "INSERT INTO settings_kv (scope, path, value) VALUES (?1, ?2, ?3) ON CONFLICT(scope, path) DO UPDATE SET value = excluded.value",
             params![scope, path, value.to_string()],
         );
     }
 
     pub fn settings_in_scope(&self, scope: &str) -> Vec<(String, Value)> {
-        let connection = self.lock();
-        let mut statement = connection.prepare("SELECT path, value FROM settings_kv WHERE scope = ?1 ORDER BY path").unwrap();
-        statement
-            .query_map([scope], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter_map(|(path, raw)| serde_json::from_str::<Value>(&raw).ok().map(|v| (path, v)))
+        self.rows("SELECT path, value FROM settings_kv WHERE scope = ?1 ORDER BY path", [scope], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))
+            .into_iter()
+            .filter_map(|(path, raw)| Some((path, serde_json::from_str(&raw).ok()?)))
             .collect()
     }
 
     // ---- peers --------------------------------------------------------------------------------------------------
 
     pub fn peers(&self) -> Vec<StoredPeer> {
-        let connection = self.lock();
-        let mut statement = connection.prepare("SELECT host_id, addresses, descriptor, token FROM peers ORDER BY host_id").unwrap();
-        statement
-            .query_map([], |r| {
-                let host_id: String = r.get(0)?;
-                let addresses_raw: String = r.get(1)?;
-                let descriptor_raw: Option<String> = r.get(2)?;
-                let token: Option<String> = r.get(3)?;
-                Ok((host_id, addresses_raw, descriptor_raw, token))
-            })
-            .unwrap()
-            .filter_map(Result::ok)
+        let sql = "SELECT host_id, addresses, descriptor, token FROM peers WHERE token != '' ORDER BY host_id";
+        self.rows(sql, [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get(3)?)))
+            .into_iter()
             .filter_map(|(host_id, addresses_raw, descriptor_raw, token)| {
-                let token = token.filter(|t| !t.is_empty())?;
                 let addresses: Vec<String> = serde_json::from_str(&addresses_raw).unwrap_or_default();
                 let address = addresses.into_iter().next()?;
                 let meta: Value = descriptor_raw.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
@@ -1532,7 +1418,7 @@ impl Db {
             "lastError": peer.last_error,
         })
         .to_string();
-        let _ = self.lock().execute(
+        self.write(
             "INSERT INTO peers (host_id, addresses, descriptor, token) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(host_id) DO UPDATE SET addresses = excluded.addresses, descriptor = excluded.descriptor, token = excluded.token",
             params![peer.host_id, addresses, descriptor, peer.token],
@@ -1541,16 +1427,16 @@ impl Db {
 
     /// An in-flight sync must never recreate a removed link or overwrite a replacement.
     pub fn update_peer_status(&self, peer: &StoredPeer, advertised_address: Option<&str>) -> bool {
-        matches!(self.lock().execute(
+        self.write(
             "UPDATE peers SET addresses = json_array(coalesce(?8, ?6)), descriptor = json_set(descriptor, '$.hostName', ?1, '$.lastReachedAt', ?2, '$.lastError', ?3)
              WHERE host_id = ?4 AND token = ?5 AND json_extract(addresses, '$[0]') = ?6
              AND json_extract(descriptor, '$.returnDeviceId') IS ?7",
             params![peer.host_name, peer.last_reached_at, peer.last_error, peer.host_id, peer.token, peer.address, peer.return_device_id, advertised_address],
-        ), Ok(1))
+        ) == 1
     }
 
     pub fn move_return_device(&self, old: &str, new: &str) {
-        let _ = self.lock().execute(
+        self.write(
             "UPDATE peers SET descriptor = json_set(descriptor, '$.returnDeviceId', ?2)
              WHERE json_extract(descriptor, '$.returnDeviceId') = ?1",
             params![old, new],
@@ -1559,14 +1445,14 @@ impl Db {
 
     pub fn remove_peer(&self, host_id: &str) -> Option<StoredPeer> {
         let existing = self.peer(host_id);
-        let _ = self.lock().execute("DELETE FROM peers WHERE host_id = ?1", [host_id]);
+        self.write("DELETE FROM peers WHERE host_id = ?1", [host_id]);
         existing
     }
 
     // ---- devices ------------------------------------------------------------------------------------------------
 
     pub fn add_device(&self, id: &str, name: &str, token_hash: &str, scopes: &[String]) {
-        let _ = self.lock().execute(
+        self.write(
             "INSERT INTO devices (id, name, token_hash, scopes, paired_at) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![id, name, token_hash, scopes.join(","), now_ms()],
         );
@@ -1574,20 +1460,15 @@ impl Db {
 
     /// `(device id, scopes)` for a token hash, marking the device seen.
     pub fn device_for(&self, token_hash: &str) -> Option<(String, Vec<String>)> {
-        let connection = self.lock();
-        let found: Option<(String, String)> = connection.query_row("SELECT id, scopes FROM devices WHERE token_hash = ?1", [token_hash], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten();
-        if let Some((id, _)) = &found {
-            let _ = connection.execute("UPDATE devices SET last_seen_at = ?2 WHERE id = ?1", params![id, now_ms()]);
-        }
-        found.map(|(id, scopes)| (id, scopes.split(',').filter(|s| !s.is_empty()).map(String::from).collect()))
+        let (id, scopes): (String, String) =
+            self.row("SELECT id, scopes FROM devices WHERE token_hash = ?1", [token_hash], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        self.write("UPDATE devices SET last_seen_at = ?2 WHERE id = ?1", params![id, now_ms()]);
+        Some((id, scopes.split(',').filter(|s| !s.is_empty()).map(String::from).collect()))
     }
 
     /// Paired devices; `current` is false here, since only the caller knows which device it is.
     pub fn devices(&self) -> Vec<Device> {
-        let connection = self.lock();
-        let mut statement =
-            connection.prepare("SELECT id, name, scopes, paired_at, last_seen_at, client_kind, client_id FROM devices ORDER BY paired_at").unwrap();
-        statement.query_map([], |r| Ok(Device {
+        self.rows("SELECT id, name, scopes, paired_at, last_seen_at, client_kind, client_id FROM devices ORDER BY paired_at", [], |r| Ok(Device {
             id: r.get(0)?,
             name: r.get(1)?,
             scopes: r.get::<_, String>(2)?.split(',').map(String::from).collect(),
@@ -1595,17 +1476,16 @@ impl Db {
             last_seen_at: r.get(4)?,
             current: false,
             online: false,
-            client_kind: r.get::<_, Option<String>>(5)?.and_then(|kind| serde_json::from_value(Value::String(kind)).ok()),
+            client_kind: from_wire_name(r.get(5)?),
             client_id: r.get(6)?,
             peer_link: false,
         }))
-            .unwrap().filter_map(Result::ok).collect()
     }
 
     /// What a device said it is in its last `host.hello`.
     pub fn set_device_client(&self, id: &str, kind: Option<ClientKind>, client_id: Option<&str>) {
-        let kind = kind.and_then(|kind| serde_json::to_value(kind).ok()).and_then(|v| v.as_str().map(String::from));
-        let _ = self.lock().execute(
+        let kind = kind.and_then(wire_name);
+        self.write(
             "UPDATE devices SET client_kind = COALESCE(?2, client_kind), client_id = COALESCE(?3, client_id) WHERE id = ?1",
             params![id, kind, client_id],
         );
@@ -1629,7 +1509,7 @@ impl Db {
     /// Keeps where a device hears notices. A paired browser has one subscription, so a new one replaces the device's last;
     /// and an endpoint already kept for another device stays that device's, so nobody takes over someone else's notices.
     pub fn save_push_subscription(&self, device_id: &str, subscription: &PushSubscription) {
-        let PushSubscription { endpoint, device_id: _, p256dh, auth, vapid_private, vapid_public } = subscription;
+        let PushSubscription { endpoint, p256dh, auth, vapid_private, vapid_public } = subscription;
         let conn = self.lock();
         let _ = conn.execute("DELETE FROM push_subscriptions WHERE device_id = ?1 AND endpoint != ?2", [device_id, endpoint]);
         let _ = conn.execute(
@@ -1644,30 +1524,23 @@ impl Db {
 
     /// Forgets a subscription; with a device, only if it is that device's.
     pub fn remove_push_subscription_of(&self, device_id: &str, endpoint: &str) {
-        let _ = self.lock().execute("DELETE FROM push_subscriptions WHERE endpoint = ?1 AND device_id = ?2", [endpoint, device_id]);
+        self.write("DELETE FROM push_subscriptions WHERE endpoint = ?1 AND device_id = ?2", [endpoint, device_id]);
     }
 
     pub fn remove_push_subscription(&self, endpoint: &str) {
-        let _ = self.lock().execute("DELETE FROM push_subscriptions WHERE endpoint = ?1", [endpoint]);
+        self.write("DELETE FROM push_subscriptions WHERE endpoint = ?1", [endpoint]);
     }
 
     pub fn push_subscriptions(&self) -> Vec<PushSubscription> {
-        let conn = self.lock();
-        let Ok(mut statement) = conn.prepare("SELECT endpoint, device_id, p256dh, auth, vapid_private, vapid_public FROM push_subscriptions") else {
-            return Vec::new();
-        };
-        statement
-            .query_map([], |r| {
-                Ok(PushSubscription { endpoint: r.get(0)?, device_id: r.get(1)?, p256dh: r.get(2)?, auth: r.get(3)?, vapid_private: r.get(4)?, vapid_public: r.get(5)? })
-            })
-            .map(|rows| rows.filter_map(Result::ok).collect())
-            .unwrap_or_default()
+        self.rows("SELECT endpoint, p256dh, auth, vapid_private, vapid_public FROM push_subscriptions", [], |r| {
+            Ok(PushSubscription { endpoint: r.get(0)?, p256dh: r.get(1)?, auth: r.get(2)?, vapid_private: r.get(3)?, vapid_public: r.get(4)? })
+        })
     }
 
     // ---- usage windows ------------------------------------------------------------------------------------------
 
     pub fn save_usage_window(&self, harness: &str, id: &str, label: &str, used_pct: Option<f32>, resets_at: Option<i64>, duration: Option<u32>) {
-        let _ = self.lock().execute(
+        self.write(
             "INSERT INTO usage_windows (harness, window_id, label, used_pct, resets_at, window_duration_mins, checked_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(harness, window_id) DO UPDATE SET label = excluded.label, used_pct = excluded.used_pct, resets_at = excluded.resets_at,
              window_duration_mins = excluded.window_duration_mins, checked_at = excluded.checked_at",
@@ -1690,9 +1563,7 @@ impl Db {
     }
 
     pub fn usage_windows(&self) -> Vec<StoredWindow> {
-        let connection = self.lock();
-        let mut statement = connection.prepare("SELECT harness, window_id, label, used_pct, resets_at, window_duration_mins, checked_at FROM usage_windows").unwrap();
-        statement.query_map([], |r| Ok(StoredWindow {
+        self.rows("SELECT harness, window_id, label, used_pct, resets_at, window_duration_mins, checked_at FROM usage_windows", [], |r| Ok(StoredWindow {
             harness: r.get(0)?,
             id: r.get(1)?,
             label: r.get(2)?,
@@ -1700,8 +1571,17 @@ impl Db {
             resets_at: r.get(4)?,
             duration_mins: r.get(5)?,
             checked_at: r.get(6)?,
-        })).unwrap().filter_map(Result::ok).collect()
+        }))
     }
+}
+
+/// How a unit enum is written in a column: its name in the protocol.
+fn wire_name(value: impl Serialize) -> Option<String> {
+    serde_json::to_value(value).ok()?.as_str().map(String::from)
+}
+
+fn from_wire_name<T: DeserializeOwned>(name: Option<String>) -> Option<T> {
+    serde_json::from_value(Value::String(name?)).ok()
 }
 
 fn excerpt_around(text: &str, approx_char_pos: usize, max_chars: usize) -> String {
@@ -1774,7 +1654,6 @@ mod tests {
         let db = Db::open(&dir.path().join("state.sqlite")).unwrap();
         let subscription = |endpoint: &str| PushSubscription {
             endpoint: endpoint.into(),
-            device_id: String::new(),
             p256dh: vec![4; 65],
             auth: vec![1; 16],
             vapid_private: vec![2; 32],

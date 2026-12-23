@@ -1,8 +1,9 @@
-import { CircleQuestionMark, ArrowLeft, Minus, PanelLeft, PanelRight, Square, SquareTerminal, X } from "lucide-react";
-import type { ReactNode } from "react";
+import { CircleQuestionMark, ArrowLeft, Ellipsis, Minus, PanelLeft, PanelRight, Square, SquareTerminal, X } from "lucide-react";
+import type { ComponentProps } from "react";
 
+import { lastPathSegment } from "@/lib/path";
 import { cn } from "@/lib/utils";
-import { Button } from "@/ui/button";
+import { IconButton } from "@/ui/button";
 import { usePlatform } from "@/platform/usePlatform";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
@@ -15,6 +16,8 @@ import { hidesLeft, useShellLayout } from "./layout";
  * The strip above the panels: the sessions toggle and the open session's title and folder on the left, the toggles for
  * the right column and the shell on the right, and — where the app draws its own chrome — the window buttons.
  * It is the top of the sheet, with no line under it.
+ *
+ * On a phone the title has a line to itself, over the project and the device the session runs on.
  */
 
 export interface TopBarProps {
@@ -23,36 +26,18 @@ export interface TopBarProps {
   windowButtons: boolean;
   onOpenLeft: () => void;
   onOpenRight: () => void;
-  onCloseOverlay?: () => void;
+  /** On a phone, what covers the conversation: the bar names it and leads back instead of offering its toggles. */
+  mobilePane: "split" | "terminal" | null;
+  onClosePane: () => void;
 }
 
-function IconButton({
-  label,
-  active,
-  onClick,
-  disabled,
-  children,
-}: {
-  label: string;
-  active?: boolean;
-  onClick: () => void;
-  disabled?: boolean;
-  children: ReactNode;
-}) {
+function BarButton({ active, className, ...props }: ComponentProps<typeof IconButton> & { active?: boolean }) {
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-xs"
-      aria-label={label}
+    <IconButton
       aria-pressed={active}
-      title={label}
-      disabled={disabled}
-      onClick={onClick}
-      className={cn("no-drag relative size-7 text-muted-foreground hover:text-foreground", active && "bg-row-active text-foreground")}
-    >
-      {children}
-    </Button>
+      className={cn("no-drag relative size-7", active && "bg-row-active text-foreground", className)}
+      {...props}
+    />
   );
 }
 
@@ -69,38 +54,43 @@ export function WindowButtons() {
   if (nativeWindow === null) return null;
   return (
     <div className="no-drag ml-1 flex h-full items-stretch">
-      <button
-        type="button"
-        aria-label="Minimize"
-        title="Minimize"
-        onClick={() => void nativeWindow.minimize()}
-        className="grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
-      >
-        <Minus className="size-[15px]" />
-      </button>
-      <button
-        type="button"
-        aria-label="Maximize"
-        title="Maximize"
-        onClick={() => void nativeWindow.toggleMaximize()}
-        className="grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
-      >
-        <Square className="size-[13px]" />
-      </button>
-      <button
-        type="button"
-        aria-label="Close"
-        title="Close"
-        onClick={() => void nativeWindow.close()}
-        className="grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-destructive-solid hover:text-destructive-solid-foreground"
-      >
-        <X className="size-[15px]" />
-      </button>
+      {([
+        ["Minimize", Minus, "size-[15px]", nativeWindow.minimize],
+        ["Maximize", Square, "size-[13px]", nativeWindow.toggleMaximize],
+        ["Close", X, "size-[15px]", nativeWindow.close],
+      ] as const).map(([label, Icon, size, act]) => (
+        <button
+          key={label}
+          type="button"
+          aria-label={label}
+          title={label}
+          onClick={() => void act()}
+          className={cn(
+            "grid h-full w-11 place-items-center text-muted-foreground transition-colors",
+            label === "Close" ? "hover:bg-destructive-solid hover:text-destructive-solid-foreground" : "hover:bg-row-hover hover:text-foreground",
+          )}
+        >
+          <Icon className={size} />
+        </button>
+      ))}
     </div>
   );
 }
 
-export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, onCloseOverlay }: TopBarProps) {
+/** The project a session works in and the device it runs on, for the phone's second line. */
+function useSessionPlace(threadId: string | null): string | null {
+  return useAppStore((state) => {
+    const thread = threadId === null ? undefined : state.threads[threadId];
+    if (thread === undefined) return null;
+    const hostId = state.threadHosts[thread.id] ?? state.primaryHostId;
+    const host = hostId === null ? undefined : state.environments[hostId];
+    const project = (host?.projects ?? state.projects).find((candidate) => candidate.id === thread.projectId);
+    const device = host?.name ?? (hostId === null ? undefined : state.remoteHosts[hostId]?.name);
+    return [project?.name ?? lastPathSegment(thread.cwd), device].filter(Boolean).join(" · ");
+  });
+}
+
+export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobilePane, onClosePane }: TopBarProps) {
   const platform = usePlatform();
   const activeThreadId = useSelection((state) => state.threadId);
   const leftOpen = useShellLayout((state) => state.leftOpen);
@@ -119,7 +109,8 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, onClose
     other.status === "needsYou" && other.closedAt === null && other.parentId === null && other.id !== activeThreadId).length);
   const barStart = mac && !sidebarShown && !railShown ? 84 : 8;
 
-  const title = thread?.title ?? "m4code";
+  const place = useSessionPlace(activeThreadId);
+  const title = mobilePane === "terminal" ? "Terminal" : (thread?.title ?? (narrow ? "New session" : "m4code"));
   const cwd = thread?.cwd ?? null;
 
   return (
@@ -135,20 +126,20 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, onClose
 
       {/* First in the bar, so it is in reach whether the session list is shown or hidden. */}
       {narrow ? (
-        <IconButton
-          label={onCloseOverlay ? "Back to conversation" : "Back to sessions"}
-          onClick={onCloseOverlay ?? onOpenLeft}
+        <BarButton
+          label={mobilePane === null ? "Back to sessions" : "Back to conversation"}
+          onClick={mobilePane === null ? onOpenLeft : onClosePane}
         >
-          <ArrowLeft className="size-[17px]" />
-        </IconButton>
+          <ArrowLeft className="size-[20px]" />
+        </BarButton>
       ) : (
-        <IconButton
+        <BarButton
           label={waiting === 0 ? "Toggle sessions" : `Toggle sessions, ${waiting} waiting for you`}
           active={leftOpen && !leftHiddenBySplit}
           onClick={onOpenLeft}
         >
           <PanelLeft className="size-[17px]" />
-        </IconButton>
+        </BarButton>
       )}
       {/* With the list gone, this is all that says another session wants an answer. */}
       {!narrow && waiting > 0 && (
@@ -162,13 +153,14 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, onClose
       {/* On a phone a tap on the title goes to the top of the conversation, as a tap on the status bar does in a native
           app: the page itself never scrolls, so iOS has nothing to scroll there. */}
       <div
-        className="flex min-w-0 flex-1 items-center gap-2"
+        className={cn("flex min-w-0 flex-1", narrow ? "flex-col justify-center" : "items-center gap-2")}
         data-tauri-drag-region
-        onClick={narrow ? () => runCommand("conversation.top") : undefined}
+        onClick={narrow && mobilePane === null ? () => runCommand("conversation.top") : undefined}
       >
-        <span className="min-w-0 shrink truncate text-[15px] font-semibold text-foreground">{title}</span>
-        {/* A phone has room for the title or the folder; the chips under the box name the project. */}
-        {cwd === null || narrow ? null : (
+        <span className="min-w-0 shrink truncate text-[15px] leading-5 font-semibold text-foreground">{title}</span>
+        {narrow ? (
+          place && <span className="min-w-0 truncate text-[12.5px] leading-4 text-subtle-foreground">{place}</span>
+        ) : cwd === null ? null : (
           <span className="min-w-0 truncate text-[13px] text-subtle-foreground" title={cwd}>
             {shortPath(cwd)}
           </span>
@@ -176,24 +168,26 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, onClose
       </div>
 
       <div className="no-drag flex items-center gap-1">
-        {onCloseOverlay ? (
-          <IconButton label="Close panel" onClick={onCloseOverlay}>
-            <X className="size-[18px]" />
-          </IconButton>
-        ) : (
+        {mobilePane === null ? (
           <>
-            <IconButton
+            <BarButton
               label={narrow ? "Open context" : "Toggle context"}
               active={!narrow && rightOpen && split === null}
               onClick={onOpenRight}
             >
-              <PanelRight className="size-[17px]" />
-            </IconButton>
-            <IconButton label="Toggle terminal" active={terminalOpen} onClick={toggleTerminal}>
-              <SquareTerminal className="size-[17px]" />
-            </IconButton>
+              {narrow ? <Ellipsis className="size-[20px]" /> : <PanelRight className="size-[17px]" />}
+            </BarButton>
+            {/* On a phone the menu is last, in the corner a thumb expects it. */}
+            <BarButton
+              label={narrow ? "Open terminal" : "Toggle terminal"}
+              active={!narrow && terminalOpen}
+              onClick={toggleTerminal}
+              className={narrow ? "-order-1" : undefined}
+            >
+              <SquareTerminal className={narrow ? "size-[19px]" : "size-[17px]"} />
+            </BarButton>
           </>
-        )}
+        ) : null}
       </div>
 
       {windowButtons && <WindowButtons />}

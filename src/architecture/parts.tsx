@@ -1,5 +1,7 @@
+import { ChevronRight, Network, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { basename } from "@/editor/editor.logic";
 import { Button } from "@/ui/button";
 
 import type { Connection } from "./map";
@@ -50,5 +52,53 @@ export function Evidence({ edges, root, host, add, expanded }: {
         </div>
       )} />
     </details>
+  );
+}
+
+/** The way down from the project to what is open; a press goes back up to that step, or to the project for null. */
+export function Crumbs({ name, root, steps, onGo, className, children }: {
+  name: string;
+  root: string;
+  /** From the project's first level down, the open one last. */
+  steps: { key: string; label: string }[];
+  onGo: (key: string | null) => void;
+  className: string;
+  children?: ReactNode;
+}) {
+  const crumb = (open: boolean) => (open ? "text-foreground" : "hover:text-foreground");
+  return (
+    <nav aria-label={name} className={`${label} flex-wrap gap-1 ${className}`}>
+      <button onClick={() => onGo(null)} className={`flex items-center gap-1 ${crumb(steps.length === 0)}`}>
+        <Network size={14} />{basename(root)}
+      </button>
+      {steps.map((step, index) => {
+        const open = index === steps.length - 1;
+        return (
+          <span key={step.key} className="flex items-center gap-1">
+            <ChevronRight size={12} />
+            <button onClick={() => onGo(step.key)} aria-current={open ? "location" : undefined} className={crumb(open)}>{step.label}</button>
+          </span>
+        );
+      })}
+      {children}
+    </nav>
+  );
+}
+
+/** The import lines behind an arrow or a neighbour, under what they connect. */
+export function Inspector({ title, closeLabel, onClose, className, ...evidence }: Omit<React.ComponentProps<typeof Evidence>, "expanded"> & {
+  title: ReactNode;
+  closeLabel: string;
+  onClose: () => void;
+  className?: string;
+}) {
+  return (
+    <div className={`rounded-xl border border-info/50 p-3 ${className ?? ""}`}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>
+        <Button size="icon-xs" variant="ghost" aria-label={closeLabel} onClick={onClose}><X /></Button>
+      </div>
+      <Evidence expanded {...evidence} />
+    </div>
   );
 }

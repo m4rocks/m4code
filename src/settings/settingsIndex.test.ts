@@ -7,7 +7,7 @@ it("lists the settings of both pages by the labels they show", () => {
   for (const [page, file] of [["general", "GeneralSection"], ["sessions", "SessionsSection"]] as const) {
     const source = readFileSync(`src/settings/${file}.tsx`, "utf8");
     // Rows drawn only once another setting is on ("Auto-compact at", "Hand off to") are found through that one.
-    const labels = [...source.matchAll(/^ {8}<SettingRow\s+label="([^"]+)"/gm)].map((match) => match[1]);
+    const labels = [...source.matchAll(/^ {8}<\w+Row\b[^>]*?\slabel="([^"]+)"/gm)].map((match) => match[1]);
     expect(labels.length).toBeGreaterThan(5);
     expect(SETTINGS_INDEX.filter((entry) => entry.page === page).map((entry) => entry.label).sort()).toEqual(labels.sort());
   }

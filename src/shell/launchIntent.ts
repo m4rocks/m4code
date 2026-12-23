@@ -1,4 +1,5 @@
 import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
+import { dropSearchParams } from "@/lib/url";
 import { restoreToThread } from "@/runtime/selection";
 import { startNewSession } from "@/sessions/newSession";
 
@@ -30,9 +31,7 @@ function takeLaunchIntent(): LaunchIntent | null {
   const intent = parseLaunchIntent(location.search);
   if (intent === null) return null;
   // Off the address bar, so a reload does not start a second session.
-  const url = new URL(location.href);
-  for (const name of PARAMS) url.searchParams.delete(name);
-  history.replaceState(history.state, "", `${url.pathname}${url.search}${url.hash}`);
+  dropSearchParams(PARAMS);
   // Named now, before the runtime starts, so the first host to list it is where it opens (`tryRestoreSelection`).
   if (intent.kind === "thread") restoreToThread(intent.id);
   return intent;

@@ -9,21 +9,19 @@ import { cn } from "@/lib/utils";
 export function Panel({
   children,
   className,
-  as: Tag = "section",
 }: {
   children: ReactNode;
   className?: string;
-  as?: "section"| "aside"| "div"| "main";
 }) {
   return (
-    <Tag
+    <section
       className={cn(
         "flex min-h-0 min-w-0 shrink-0 flex-col gap-1.5 overflow-hidden p-2",
         className,
       )}
     >
       {children}
-    </Tag>
+    </section>
   );
 }
 

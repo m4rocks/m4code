@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { useSelection } from "@/runtime/selection";
@@ -15,12 +15,11 @@ import {
 
 import { formatShortcut } from "./keybindings";
 import { paletteSessions, sortedGroups } from "./palette.logic";
-import { runCommand } from "./registry";
-import { useCommands } from "./useCommands";
+import { commandList, runCommand, subscribeCommands } from "./registry";
 
 /** Mod+Shift+P: the sessions to go to, those waiting on the user first, then everything the app registered. */
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
-  const commands = useCommands();
+  const commands = useSyncExternalStore(subscribeCommands, commandList);
   const threads = useAppStore((state) => state.threads);
   const projects = useAppStore((state) => state.projects);
   const current = useSelection((state) => state.threadId);

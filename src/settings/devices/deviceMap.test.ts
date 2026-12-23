@@ -76,7 +76,6 @@ describe("buildNetworkSnapshot", () => {
           current: false,
           pairedAt: 1,
           lastSeenAt: null,
-          scopes: [],
           pairings: [
             { hostId: "a", hostName: "Alpha", deviceId: "a-1", canRevoke: true },
             { hostId: "b", hostName: "Bravo", deviceId: "b-1", canRevoke: true },

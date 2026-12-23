@@ -11,7 +11,7 @@ import {
   type NodeTypes,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Globe, Laptop, Monitor, Smartphone } from "lucide-react";
+import { Globe, Monitor, Smartphone } from "lucide-react";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 
 import { DeviceIcon } from "@/components/DeviceIcon";
@@ -21,7 +21,6 @@ import type { ClientKind } from "@/protocol/ClientKind";
 import { Popover, PopoverAnchor, PopoverContent } from "@/ui/popover";
 
 import {
-  transportLabel,
   type NetworkScanSnapshot,
   type ScannedClient,
   type ScannedHost,
@@ -39,7 +38,6 @@ interface BadgeNodeData extends Record<string, unknown> {
   dotTone: "online" | "warn" | "offline" | "discovered";
   iconKind: "host" | ClientKind;
   isLocal?: boolean;
-  isSelf?: boolean;
   selected: boolean;
   badge?: string;
 }
@@ -47,28 +45,26 @@ interface BadgeNodeData extends Record<string, unknown> {
 type DeviceBadgeFlowNode = Node<BadgeNodeData, "deviceBadge">;
 
 function NodeGlyph({ iconKind, label, isLocal }: { iconKind: "host" | ClientKind; label: string; isLocal?: boolean }) {
-  if (iconKind === "browser") return <Globe aria-hidden className="size-[15px] shrink-0" />;
-  if (iconKind === "mobile") return <Smartphone aria-hidden className="size-[15px] shrink-0" />;
-  if (iconKind === "desktop") {
-    return isLocal ? (
-      <Laptop aria-hidden className="size-[15px] shrink-0" />
-    ) : (
-      <Monitor aria-hidden className="size-[15px] shrink-0" />
-    );
-  }
-  return <DeviceIcon name={label} isLocal={isLocal} className="size-[15px] shrink-0" />;
+  if (iconKind === "host") return <DeviceIcon name={label} isLocal={isLocal} className="size-[15px] shrink-0" />;
+  const Icon = { browser: Globe, mobile: Smartphone, desktop: Monitor }[iconKind];
+  return <Icon aria-hidden className="size-[15px] shrink-0" />;
 }
 
-function DeviceBadgeNode({ data }: NodeProps<DeviceBadgeFlowNode>) {
-  const dotClass =
-    data.dotTone === "online"
-      ? "bg-state-open"
-      : data.dotTone === "warn"
-        ? "bg-warning"
-        : data.dotTone === "discovered"
-          ? "bg-muted-foreground/60"
-          : "bg-muted-foreground/40";
+const DOTS: Record<BadgeNodeData["dotTone"], string> = {
+  online: "bg-state-open",
+  warn: "bg-warning",
+  discovered: "bg-muted-foreground/60",
+  offline: "bg-muted-foreground/40",
+};
 
+const HANDLES = [
+  { type: "target", position: Position.Left },
+  { type: "source", position: Position.Right },
+  { id: "top", type: "target", position: Position.Top },
+  { id: "bottom", type: "source", position: Position.Bottom },
+] as const;
+
+function DeviceBadgeNode({ data }: NodeProps<DeviceBadgeFlowNode>) {
   return (
     <div
       role="button"
@@ -79,24 +75,19 @@ function DeviceBadgeNode({ data }: NodeProps<DeviceBadgeFlowNode>) {
         // Avoid `backdrop-filter` on transformed ReactFlow nodes: iOS Safari drops child text compositing until a click
         // forces a repaint.
         "group relative flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 shadow-sm transition-colors select-none",
-        data.isSelf
-          ? "bg-card text-foreground"
-          : data.dotTone === "discovered"
-            ? "bg-card/85 text-muted-foreground hover:text-foreground"
-            : "bg-card text-foreground ",
+        data.dotTone === "discovered" ? "bg-card/85 text-muted-foreground hover:text-foreground" : "bg-card text-foreground",
         data.selected && "border-primary ring-2 ring-primary/25",
       )}
     >
-      <Handle type="target" position={Position.Left} className="!size-1.5 !border-0 !bg-transparent" />
-      <Handle type="source" position={Position.Right} className="!size-1.5 !border-0 !bg-transparent" />
-      <Handle id="top" type="target" position={Position.Top} className="!size-1.5 !border-0 !bg-transparent" />
-      <Handle id="bottom" type="source" position={Position.Bottom} className="!size-1.5 !border-0 !bg-transparent" />
+      {HANDLES.map((handle) => (
+        <Handle key={handle.position} {...handle} className="!size-1.5 !border-0 !bg-transparent" />
+      ))}
 
       <span className="relative inline-flex shrink-0 text-muted-foreground group-hover:text-foreground">
         <NodeGlyph iconKind={data.iconKind} label={data.label} isLocal={data.isLocal} />
         <span
           aria-hidden
-          className={cn("absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-2 ring-card", dotClass)}
+          className={cn("absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-2 ring-card", DOTS[data.dotTone])}
         />
       </span>
 
@@ -137,7 +128,7 @@ function hostSubtitle(host: ScannedHost): string {
   if (host.status === "reconnecting") return "reconnecting…";
   if (host.status === "connecting") return "connecting…";
   if (host.status === "offline") return "offline";
-  return host.isLocal ? "this computer" : transportLabel(host.transport).toLowerCase();
+  return host.isLocal ? "this computer" : host.transport;
 }
 
 function clientSubtitle(client: ScannedClient): string {
@@ -157,9 +148,7 @@ function buildGraph(
   const localHost = isDesktop ? snapshot.hosts.find((host) => host.isLocal) ?? null : null;
   const middleHosts = localHost ? snapshot.hosts.filter((host) => host.id !== localHost.id) : snapshot.hosts;
   // On hosted web, "this browser" is already shown as the anchor node on the left, so exclude `client.current`.
-  const visibleClients = isDesktop
-    ? snapshot.clients
-    : snapshot.clients.filter((client) => !client.current);
+  const visibleClients = snapshot.clients.filter((client) => isDesktop || !client.current);
 
   // Give each host enough room for its clients. The outer badges follow a shallow arc
   // so even one pair has a bend, and a busy host doesn't push its neighbours' clients apart.
@@ -185,6 +174,22 @@ function buildGraph(
     y += span(host);
   }
 
+  const hostNode = (host: ScannedHost, badge?: string): DeviceBadgeFlowNode => ({
+    id: `host:${host.id}`,
+    type: "deviceBadge",
+    position: positions.get(host.id)!,
+    data: {
+      target: { kind: "host", hostId: host.id },
+      label: host.name,
+      subtitle: hostSubtitle(host),
+      dotTone: hostDotTone(host),
+      iconKind: "host",
+      isLocal: host.isLocal,
+      badge,
+      selected: selected?.kind === "host" && selected.hostId === host.id,
+    },
+  });
+
   let anchorNodeId: string | null = null;
   if (!isDesktop) {
     anchorNodeId = "self";
@@ -199,47 +204,18 @@ function buildGraph(
         subtitle: linked.length > 0 ? `this client · ${linked.length} linked` : "this client",
         dotTone: linked.some((host) => host.status === "open") ? "online" : "offline",
         iconKind: "browser",
-        isSelf: true,
         selected: selected?.kind === "self",
       },
     });
   } else if (localHost) {
     anchorNodeId = `host:${localHost.id}`;
-    nodes.push({
-      id: anchorNodeId,
-      type: "deviceBadge",
-      position: anchor,
-      data: {
-        target: { kind: "host", hostId: localHost.id },
-        label: localHost.name,
-        subtitle: hostSubtitle(localHost),
-        dotTone: hostDotTone(localHost),
-        iconKind: "host",
-        isLocal: true,
-        isSelf: true,
-        selected: selected?.kind === "host" && selected.hostId === localHost.id,
-      },
-    });
+    nodes.push(hostNode(localHost));
   }
 
   middleHosts.forEach((host) => {
     const nodeId = `host:${host.id}`;
     const clientCount = visibleClients.filter((c) => c.pairings.some((p) => p.hostId === host.id)).length;
-    nodes.push({
-      id: nodeId,
-      type: "deviceBadge",
-      position: positions.get(host.id)!,
-      data: {
-        target: { kind: "host", hostId: host.id },
-        label: host.name,
-        subtitle: hostSubtitle(host),
-        dotTone: hostDotTone(host),
-        iconKind: "host",
-        isLocal: host.isLocal,
-        badge: clientCount > 0 ? `${clientCount}` : undefined,
-        selected: selected?.kind === "host" && selected.hostId === host.id,
-      },
-    });
+    nodes.push(hostNode(host, clientCount > 0 ? `${clientCount}` : undefined));
 
     if (anchorNodeId) {
       const active = host.connected && host.status === "open";
@@ -330,7 +306,7 @@ function buildGraph(
   return { nodes, edges };
 }
 
-export interface DevicesMapProps {
+export function DevicesMap({ snapshot, isDesktop, selfLabel, selected, onSelect, details }: {
   snapshot: NetworkScanSnapshot;
   isDesktop: boolean;
   selfLabel: string;
@@ -338,19 +314,10 @@ export interface DevicesMapProps {
   onSelect: (target: SelectedMapTarget | null) => void;
   /** The selected device's details, shown in a popover under its badge. */
   details: ReactNode;
-}
-
-/** Where the clicked badge sits inside the map, for the details popover to hang from. */
-interface AnchorBox {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-}
-
-export function DevicesMap({ snapshot, isDesktop, selfLabel, selected, onSelect, details }: DevicesMapProps) {
+}) {
   const frame = useRef<HTMLDivElement>(null);
-  const [anchor, setAnchor] = useState<AnchorBox | null>(null);
+  /** Where the clicked badge sits inside the map, for the details popover to hang from. */
+  const [anchor, setAnchor] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const { nodes, edges } = useMemo(
     () => buildGraph(snapshot, isDesktop, selfLabel, selected),
     [snapshot, isDesktop, selfLabel, selected],

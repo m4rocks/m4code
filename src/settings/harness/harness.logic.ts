@@ -3,12 +3,8 @@ import type { HarnessConfig } from "@/protocol/HarnessConfig";
 import type { HarnessModelRow } from "@/protocol/HarnessModelRow";
 
 /**
- * The Harnesses page's readings, kept out of the components so the rules the old page had can be tested on their own
- * (`harness.logic.test.ts`). The host enforces the same ones (`src-tauri/src/host/workers/harnesses.rs`).
+ * The Harnesses page's readings, kept out of the components so its rules can be read on their own. The host enforces the same ones (`src-tauri/src/host/workers/harnesses.rs`).
  */
-
-/** What "Start other agents" means when the adapter allows it. */
-export const DELEGATION_DETAIL = "Let other harnesses call this one, and let this harness call others";
 
 /** The settings path the one delegation switch writes: receiving delegated work and delegating out are one choice. */
 export function delegationPath(harness: Harness): string {
@@ -24,30 +20,18 @@ export function delegationView(config: HarnessConfig): { on: boolean; disabled: 
   return {
     on: config.delegation.crossHarness && refusal === null,
     disabled: refusal !== null,
-    detail: refusal ?? DELEGATION_DETAIL,
+    detail: refusal ?? "Let other harnesses call this one, and let this harness call others",
   };
 }
 
-/** The three tones a row's second line uses: quiet, normal, and the warning the old page coloured `warning`. */
-export type RowTone = "subtle" | "muted" | "warning";
-
-/** "Disabled", "Couldn't load models (…)", or "12 models · can start other agents". */
-export function statusLine(config: HarnessConfig): { text: string; tone: RowTone } {
-  if (!config.enabled) return { text: "Disabled", tone: "subtle" };
+/** "Couldn't load models (…)", or "12 models · can start other agents". */
+export function statusLine(config: HarnessConfig): { text: string; warning: boolean } {
   // The adapter could not be initialized, so its models are unavailable.
-  if (config.problem !== null) {
-    return { text: `Couldn't load models (${config.problem})`, tone: "warning" };
-  }
-  const count = pickedCount(config);
+  if (config.problem !== null) return { text: `Couldn't load models (${config.problem})`, warning: true };
+  // The ones ticked, or every offered model when the harness was never configured.
+  const count = config.models.length === 0 ? 0 : (config.picked ?? config.models).length;
   const models = count === 0 ? "No models" : count === 1 ? "1 model" : `${count} models`;
-  const delegation = config.delegation.on ? "can start other agents" : "works alone";
-  return { text: `${models} · ${delegation}`, tone: "muted" };
-}
-
-/** How many models are on: the ones ticked, or every offered model when the harness was never configured. */
-export function pickedCount(config: HarnessConfig): number {
-  if (config.problem !== null || config.models.length === 0) return 0;
-  return config.picked === null ? config.models.length : config.picked.length;
+  return { text: `${models} · ${config.delegation.on ? "can start other agents" : "works alone"}`, warning: false };
 }
 
 /** The names of the ticked models, in the order they were ticked; the id itself for one no longer offered. */
@@ -64,14 +48,9 @@ export function modelsDetail(config: HarnessConfig): string {
 /** The models row's value: "2 of 107 on", or why there is nothing to count. */
 export function modelsValue(config: HarnessConfig): string {
   if (config.problem !== null) return "Couldn't load";
-  if (config.models.length > 0) return onCount(config.models, config.picked);
-  return "None loaded";
-}
-
-/** "2 of 107 on": how many of the models the adapter offers are ticked. A dropped id is not one of them. */
-export function onCount(models: readonly { id: string }[], picked: string[] | null): string {
-  const ticked = picked ?? [];
-  return `${models.filter((model) => isTicked(ticked, model.id)).length} of ${models.length} on`;
+  if (config.models.length === 0) return "None loaded";
+  // A dropped id is not counted.
+  return `${config.models.filter((model) => isTicked(config.picked ?? [], model.id)).length} of ${config.models.length} on`;
 }
 
 /** Whether `id` is ticked. No list at all means every model is on. */
@@ -96,19 +75,10 @@ export function tick(picked: readonly string[], catalog: readonly string[], id: 
   return list;
 }
 
-/** Whether a model answers the picker's search: every word typed, in its name or its id, ignoring case. */
-export function modelMatches(query: string, model: { id: string; name: string }): boolean {
-  const haystack = `${model.name} ${model.id}`.toLowerCase();
-  return query
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((word) => word !== "")
-    .every((word) => haystack.includes(word));
-}
-
-/** The picker's rows after its search box: the offered models, then the ones the adapter dropped. */
+/** The picker's rows after its search box: those with every word typed in their name or id, ignoring case. */
 export function pickerRows(rows: readonly HarnessModelRow[], query: string): HarnessModelRow[] {
-  return rows.filter((row) => modelMatches(query, row));
+  const words = query.toLowerCase().split(/\s+/);
+  return rows.filter((row) => words.every((word) => `${row.name} ${row.id}`.toLowerCase().includes(word)));
 }
 
 /** The models a first toggle starts from: every model the adapter still offers, never a dropped one. */

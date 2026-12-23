@@ -26,14 +26,11 @@ const DAYS_TO_LOOK_AT: usize = 3;
 /// because a try reads up to 896 KiB, and a sign-in by API key never logs a reading.
 const LOGS_TO_TRY: usize = 3;
 
-/// Per Codex folder, the logs last looked at, with when each was written, and what they gave. The sidebar asks every
-/// few seconds and the logs are large, so they are read again only when one of them was written since.
-static LAST: LazyLock<Mutex<HashMap<PathBuf, Seen>>> = LazyLock::new(Default::default);
+/// Per Codex folder, the logs last looked at and what they gave. The sidebar asks often and the logs are large, so they
+/// are read again only when one of them was written since.
+static LAST: LazyLock<Mutex<HashMap<PathBuf, Reading>>> = LazyLock::new(Default::default);
 
-struct Seen {
-    logs: Vec<Log>,
-    usage: Option<UsageLimits>,
-}
+type Reading = (Vec<Log>, Option<UsageLimits>);
 
 /// A rollout log, with its write time and size: either changes when Codex writes to it.
 #[derive(PartialEq)]
@@ -43,7 +40,7 @@ struct Log {
     path: PathBuf,
 }
 
-pub fn codex_home() -> Option<PathBuf> {
+fn codex_home() -> Option<PathBuf> {
     match std::env::var_os("CODEX_HOME") {
         Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
         _ => crate::platform::home_dir().map(|h| h.join(".codex")),
@@ -82,12 +79,7 @@ fn probe_app_server() -> Result<UsageLimits, String> {
 
     let (tx, rx) = mpsc::channel::<String>();
     std::thread::spawn(move || {
-        let reader = BufReader::new(stdout);
-        for line in reader.lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
-                break;
-            }
-        }
+        let _ = BufReader::new(stdout).lines().map_while(Result::ok).try_for_each(|line| tx.send(line));
     });
 
     let deadline = Instant::now() + PROBE_TIMEOUT;
@@ -153,8 +145,7 @@ fn parse_rpc_snapshot(snapshot: &Value, seen_at: i64) -> Option<UsageLimits> {
         return None;
     }
     let mut usage = UsageLimits::default();
-    let positions = [("primary", 300i64), ("secondary", 10080i64)];
-    for (key, fallback_mins) in positions {
+    for (key, fallback_mins) in [("primary", 300), ("secondary", 10080)] {
         let Some(window) = snapshot.get(key).filter(|v| v.is_object()) else { continue };
         let Some(used_pct) = window.get("usedPercent").and_then(Value::as_f64).filter(|p| p.is_finite()) else { continue };
         let minutes = window.get("windowDurationMins").and_then(Value::as_i64).unwrap_or(fallback_mins);
@@ -163,48 +154,52 @@ fn parse_rpc_snapshot(snapshot: &Value, seen_at: i64) -> Option<UsageLimits> {
             resets_at: window.get("resetsAt").and_then(Value::as_i64).filter(|&t| t > 0),
             seen_at,
         };
-        match minutes {
-            300 => usage.five_hour = Some(limit),
-            10080 => usage.seven_day = Some(limit),
-            _ => {}
-        }
+        set_window(&mut usage, minutes, limit);
     }
-    (usage.five_hour.is_some() || usage.seven_day.is_some()).then_some(usage)
+    any_window(usage)
+}
+
+/// Codex names its windows only by their length.
+fn set_window(usage: &mut UsageLimits, minutes: i64, limit: RateLimit) {
+    match minutes {
+        300 => usage.five_hour = Some(limit),
+        10080 => usage.seven_day = Some(limit),
+        _ => {}
+    }
+}
+
+fn any_window(usage: UsageLimits) -> Option<UsageLimits> {
+    (usage != UsageLimits::default()).then_some(usage)
 }
 
 /// The newest limits Codex logged, or `None` when there are none to read.
-pub fn read(codex_home: &Path) -> Option<UsageLimits> {
+fn read(codex_home: &Path) -> Option<UsageLimits> {
     let logs = newest_logs(&codex_home.join("sessions"));
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(seen) = last.get(codex_home)
-        && seen.logs == logs
+    if let Some((seen, usage)) = last.get(codex_home)
+        && *seen == logs
     {
-        return seen.usage.clone();
+        return usage.clone();
     }
     // A log that couldn't be opened (Windows lets a writer lock it) is tried again next time rather than remembered.
     let mut failed = false;
-    let usage = logs.iter().find_map(|log| {
-        read_log(&log.path).unwrap_or_else(|_| {
-            failed = true;
-            None
-        })
-    });
+    let usage = logs.iter().find_map(|log| read_log(&log.path).unwrap_or_else(|_| {
+        failed = true;
+        None
+    }));
     if !failed {
-        last.insert(codex_home.to_path_buf(), Seen { logs, usage: usage.clone() });
+        last.insert(codex_home.to_path_buf(), (logs, usage.clone()));
     }
     usage
 }
 
 /// Rollout logs in the last few `YYYY/MM/DD` folders, with when each was written, most recently written first.
 fn newest_logs(sessions: &Path) -> Vec<Log> {
-    let days: Vec<PathBuf> = subdirs_newest_first(sessions)
+    let mut logs: Vec<Log> = subdirs_newest_first(sessions)
         .into_iter()
         .flat_map(|year| subdirs_newest_first(&year))
         .flat_map(|month| subdirs_newest_first(&month))
         .take(DAYS_TO_LOOK_AT)
-        .collect();
-    let mut logs: Vec<Log> = days
-        .iter()
         .filter_map(|day| std::fs::read_dir(day).ok())
         .flat_map(|entries| entries.flatten())
         .map(|e| e.path())
@@ -256,13 +251,9 @@ fn parse_line(line: &str) -> Option<UsageLimits> {
             resets_at: window.get("resets_at").and_then(Value::as_i64),
             seen_at,
         };
-        match minutes {
-            300 => usage.five_hour = Some(limit),
-            10080 => usage.seven_day = Some(limit),
-            _ => {}
-        }
+        set_window(&mut usage, minutes, limit);
     }
-    (usage.five_hour.is_some() || usage.seven_day.is_some()).then_some(usage)
+    any_window(usage)
 }
 
 #[cfg(test)]

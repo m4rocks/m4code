@@ -5,21 +5,19 @@ import {
   Check,
   CheckCircle2,
   CircleAlert,
-  Copy,
-  Download,
   ExternalLink,
   Laptop,
   Lock,
-  LogIn,
   RefreshCw,
   Shield,
   Sparkles,
   Terminal,
   Wrench,
 } from "lucide-react";
-import { lazy, Suspense, useState } from "react";
+import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
+import { CopyButton } from "@/components/CopyButton";
 import { HarnessLogo } from "@/components/HarnessLogo";
 import type { HarnessTerminalAction } from "@/components/HarnessTerminalDialog";
 import { messageOf } from "@/lib/errors";
@@ -31,6 +29,7 @@ import type { SystemChecks } from "@/protocol/SystemChecks";
 import type { TailscaleCheck } from "@/protocol/TailscaleCheck";
 import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
+import { HarnessActionButton, HarnessTerminal } from "@/settings/harness/HarnessAction";
 import { toggledHarnesses } from "@/settings/harness/harness.logic";
 import { readHarness, refreshHarnesses, writeHarness } from "@/settings/harness/harnessApi";
 import { Badge } from "@/ui/badge";
@@ -39,11 +38,6 @@ import { Progress } from "@/ui/progress";
 import { Separator } from "@/ui/separator";
 import { Spinner } from "@/ui/spinner";
 import { Switch } from "@/ui/switch";
-
-// xterm comes with it, so it loads when an install or sign-in first opens a terminal, not with the app.
-const HarnessTerminalDialog = lazy(() =>
-  import("@/components/HarnessTerminalDialog").then((m) => ({ default: m.HarnessTerminalDialog })),
-);
 
 const STEPS = [
   { id: "welcome", title: "Welcome", icon: Sparkles },
@@ -57,11 +51,6 @@ const HIGHLIGHTS = [
   { icon: Wrench, title: "CLI tools", desc: "Check Git, Node.js, GitHub CLI, and editors." },
   { icon: Shield, title: "Remote access", desc: "Connect from your phone or another desktop privately." },
 ] as const;
-
-interface Props {
-  onComplete: () => void;
-  hostId?: string | null;
-}
 
 function StatusBadge({ ok, warn, label }: { ok: boolean; warn?: boolean; label: string }) {
   return (
@@ -100,12 +89,49 @@ function StepHeader({
   );
 }
 
-export function SetupWizard({ onComplete, hostId = null }: Props) {
-  const platform = usePlatform();
-  const harnesses = useAppStore((s) =>
-    hostId && s.environments[hostId] ? s.environments[hostId].harnesses : s.harnesses,
+/** One thing the wizard checked: its name and badge over what is known about it, then what can be done. */
+function CheckRow({ name, badge, detail, children }: { name: ReactNode; badge?: ReactNode; detail: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 sm:flex-nowrap">
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <div className="flex items-center gap-2">
+          {name}
+          {badge}
+        </div>
+        {detail}
+      </div>
+      {children}
+    </div>
   );
-  const connected = useAppStore((s) => (hostId ? s.environments[hostId]?.status : s.status) === "open");
+}
+
+function Name({ children }: { children: ReactNode }) {
+  return <span className="text-sm font-medium text-foreground">{children}</span>;
+}
+
+function Checking({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
+      <Spinner />
+      {children}
+    </div>
+  );
+}
+
+function LinkButton({ children, onClick, className }: { children: ReactNode; onClick: () => void; className?: string }) {
+  return (
+    <Button type="button" size="sm" variant="outline" onClick={onClick} className={cn("gap-1 text-xs", className)}>
+      {children}
+      <ExternalLink aria-hidden className="size-3" />
+    </Button>
+  );
+}
+
+/** First-time setup of the primary host. */
+export function SetupWizard({ onComplete }: { onComplete: () => void }) {
+  const platform = usePlatform();
+  const harnesses = useAppStore((s) => s.harnesses);
+  const connected = useAppStore((s) => s.status === "open");
   const [step, setStep] = useState(0);
   const [busyHarness, setBusyHarness] = useState<Harness | null>(null);
   const [recheckingHarnesses, setRecheckingHarnesses] = useState(false);
@@ -114,19 +140,18 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
   const [enablingHttps, setEnablingHttps] = useState(false);
   const [tailscaleOverride, setTailscaleOverride] = useState<TailscaleCheck | null>(null);
   const [tailscaleError, setTailscaleError] = useState<string | null>(null);
-  const [copiedUrl, setCopiedUrl] = useState(false);
 
   const configs = useQueries({
     queries: HARNESSES.map((harness) => ({
-      queryKey: ["setup", hostId, connected, harness, harnessReloads, harnesses.find((h) => h.harness === harness)?.problem],
-      queryFn: () => readHarness(harness, hostId),
+      queryKey: ["setup", connected, harness, harnessReloads, harnesses.find((h) => h.harness === harness)?.problem],
+      queryFn: () => readHarness(harness),
       retry: false,
     })),
   });
 
   const checksQuery = useQuery<SystemChecks>({
-    queryKey: ["platform", "checks", hostId],
-    queryFn: () => api.platformChecks(hostId),
+    queryKey: ["platform", "checks"],
+    queryFn: () => api.platformChecks(),
     staleTime: 30_000,
   });
 
@@ -152,14 +177,14 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
 
   const handleToggleHarness = (harness: Harness) => {
     setBusyHarness(harness);
-    void writeHarness(harness, "enabled_harnesses", toggledHarnesses(enabledHarnesses, harness), hostId)
+    void writeHarness(harness, "enabled_harnesses", toggledHarnesses(enabledHarnesses, harness))
       .catch((err: unknown) => toast.error("Could not update the agent", { description: messageOf(err) }))
       .finally(() => setBusyHarness(null));
   };
 
   const handleRecheckHarnesses = () => {
     setRecheckingHarnesses(true);
-    void refreshHarnesses(hostId)
+    void refreshHarnesses()
       .then(() => setHarnessReloads((count) => count + 1))
       .catch((err: unknown) => toast.error("Could not check the agents again", { description: messageOf(err) }))
       .finally(() => setRecheckingHarnesses(false));
@@ -175,23 +200,13 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
     setEnablingHttps(true);
     setTailscaleError(null);
     void api
-      .enableTailscaleHttps(hostId)
+      .enableTailscaleHttps()
       .then((updated) => {
         setTailscaleOverride(updated);
         toast.success("HTTPS enabled");
       })
       .catch((err: unknown) => setTailscaleError(messageOf(err)))
       .finally(() => setEnablingHttps(false));
-  };
-
-  const copyHttpsUrl = (url: string) => {
-    void navigator.clipboard.writeText(url).then(
-      () => {
-        setCopiedUrl(true);
-        window.setTimeout(() => setCopiedUrl(false), 1500);
-      },
-      () => toast.error("Cannot copy to clipboard"),
-    );
   };
 
   return (
@@ -273,6 +288,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
               <div className="flex flex-col divide-y divide-border rounded-lg border border-border bg-background/50">
                 {agents.map(({ harnessId, info, setup, enabled, problem, ready, error }) => {
                   const label = harnessLabel(harnessId, info);
+                  const action = { harness: harnessId, name: label, onAction: setTerminalAction };
                   const installed = setup?.installed;
                   const signedIn = setup?.authenticated === true;
                   const needsSignIn = installed && setup.authenticated === false;
@@ -293,62 +309,43 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                     : !enabled ? `Turn on ${label} to use it for new chats.`
                     : problem ?? (!signedIn ? "Sign in if you haven't already." : setup.account ? `Signed in as ${setup.account}` : null);
                   return (
-                    <div key={harnessId} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 sm:flex-nowrap">
-                      <div className="flex min-w-0 flex-col gap-0.5">
-                        <div className="flex items-center gap-2">
+                    <CheckRow
+                      key={harnessId}
+                      name={
+                        <>
                           <HarnessLogo harness={harnessId} size={14} className="shrink-0 text-primary" />
-                          <span className="text-sm font-medium text-foreground">{label}</span>
-                          <StatusBadge
-                            ok={!!ready}
-                            warn={!!(error || needsSignIn || (installed && problem && enabled))}
-                            label={badgeLabel}
-                          />
-                        </div>
-                        {subtitle && (
+                          <Name>{label}</Name>
+                        </>
+                      }
+                      badge={
+                        <StatusBadge
+                          ok={!!ready}
+                          warn={!!(error || needsSignIn || (installed && problem && enabled))}
+                          label={badgeLabel}
+                        />
+                      }
+                      detail={
+                        subtitle && (
                           <span className="break-words text-xs text-muted-foreground" title={subtitle}>
                             {subtitle}
                           </span>
-                        )}
-                      </div>
+                        )
+                      }
+                    >
                       <div className="flex shrink-0 items-center gap-2">
-                        {setup !== undefined && !setup.installed ? (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            aria-label={`Install ${label}`}
-                            onClick={() => setTerminalAction({ harness: harnessId, name: label, kind: "install" })}
-                            className="gap-1"
-                          >
-                            <Download aria-hidden className="size-3" />
-                            Install
-                          </Button>
-                        ) : installed ? (
-                          signedIn ? (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              aria-label={`Switch ${label} account`}
-                              onClick={() => setTerminalAction({ harness: harnessId, name: label, kind: "switchAccount" })}
-                              className="text-muted-foreground hover:text-foreground"
-                            >
-                              Switch account
-                            </Button>
-                          ) : (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="xs"
-                              aria-label={`Sign in to ${label}`}
-                              onClick={() => setTerminalAction({ harness: harnessId, name: label, kind: "signIn" })}
-                              className="gap-1"
-                            >
-                              <LogIn aria-hidden className="size-3" />
-                              Sign in
-                            </Button>
-                          )
-                        ) : null}
+                        {!setup ? null : !installed ? (
+                          <HarnessActionButton {...action} kind="install" />
+                        ) : signedIn ? (
+                          <HarnessActionButton
+                            {...action}
+                            kind="switchAccount"
+                            bare
+                            variant="ghost"
+                            className="text-muted-foreground hover:text-foreground"
+                          />
+                        ) : (
+                          <HarnessActionButton {...action} kind="signIn" />
+                        )}
                         <Switch
                           aria-label={`Enable ${label}`}
                           checked={enabled}
@@ -356,7 +353,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                           onCheckedChange={() => handleToggleHarness(harnessId)}
                         />
                       </div>
-                    </div>
+                    </CheckRow>
                   );
                 })}
               </div>
@@ -372,10 +369,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                 onRecheck={handleRecheckTools}
               />
               {checksQuery.isLoading ? (
-                <div className="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
-                  <Spinner />
-                  Checking local tools…
-                </div>
+                <Checking>Checking local tools…</Checking>
               ) : checksQuery.isError ? (
                 <p role="alert" className="text-xs text-destructive">Could not check tools: {messageOf(checksQuery.error)}</p>
               ) : checks ? (
@@ -385,32 +379,33 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                       const fullyReady = tool.installed && tool.authenticated !== false;
                       const needsAuth = tool.installed && tool.authenticated === false;
                       return (
-                        <div key={tool.id} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 sm:flex-nowrap">
-                          <div className="flex min-w-0 flex-col gap-0.5">
-                            <div className="flex items-center gap-2">
-                              <span className="text-sm font-medium text-foreground">{tool.label}</span>
-                              <StatusBadge
-                                ok={fullyReady}
-                                warn={needsAuth}
-                                label={
-                                  fullyReady
-                                    ? tool.authenticated ? "Signed in" : "Installed"
-                                    : needsAuth ? "Not signed in" : "Not installed"
-                                }
-                              />
-                            </div>
-                            {(tool.version || tool.detail) && (
+                        <CheckRow
+                          key={tool.id}
+                          name={<Name>{tool.label}</Name>}
+                          badge={
+                            <StatusBadge
+                              ok={fullyReady}
+                              warn={needsAuth}
+                              label={
+                                fullyReady
+                                  ? tool.authenticated ? "Signed in" : "Installed"
+                                  : needsAuth ? "Not signed in" : "Not installed"
+                              }
+                            />
+                          }
+                          detail={
+                            (tool.version || tool.detail) && (
                               <span className="truncate font-mono text-[12px] text-muted-foreground">{tool.detail ?? tool.version}</span>
-                            )}
-                          </div>
-                        </div>
+                            )
+                          }
+                        />
                       );
                     })}
                   </div>
                   <div className="flex items-center justify-between gap-2 rounded-lg bg-background px-3.5 py-2.5">
                     <div className="flex items-center gap-2">
                       <Laptop aria-hidden className="size-4 text-muted-foreground" />
-                      <span className="text-sm font-medium text-foreground">Editors</span>
+                      <Name>Editors</Name>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       {checks.editors.map((ed) => (
@@ -432,16 +427,13 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                 onRecheck={handleRecheckTools}
               />
               {checksQuery.isLoading && tailscale === null ? (
-                <div className="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
-                  <Spinner />
-                  Checking Tailscale…
-                </div>
+                <Checking>Checking Tailscale…</Checking>
               ) : tailscale ? (
                 <div className="flex flex-col gap-3">
                   <div className="flex flex-col rounded-lg bg-background">
-                    <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 sm:flex-nowrap">
-                      <div className="flex flex-col gap-0.5">
-                        <span className="text-sm font-medium text-foreground">Tailscale CLI</span>
+                    <CheckRow
+                      name={<Name>Tailscale CLI</Name>}
+                      detail={
                         <span className="text-xs text-muted-foreground">
                           {tailscale.installed
                             ? tailscale.connected
@@ -449,39 +441,41 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                               : "Installed, but not connected to your tailnet."
                             : "Install Tailscale to connect from another device."}
                         </span>
-                      </div>
+                      }
+                    >
                       <StatusBadge
                         ok={tailscale.installed && tailscale.connected}
                         warn={tailscale.installed && !tailscale.connected}
                         label={tailscale.installed ? (tailscale.connected ? "Connected" : "Disconnected") : "Not installed"}
                       />
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 sm:flex-nowrap">
-                      <div className="flex min-w-0 flex-col gap-0.5">
-                        <div className="flex items-center gap-1.5">
+                    </CheckRow>
+                    <CheckRow
+                      name={
+                        <>
                           <Lock aria-hidden className="size-3.5 text-muted-foreground" />
-                          <span className="text-sm font-medium text-foreground">HTTPS</span>
-                        </div>
+                          <Name>HTTPS</Name>
+                        </>
+                      }
+                      detail={
                         <span className="text-xs text-muted-foreground">
                           {tailscale.httpsUrl
                             ? "Ready for mobile Safari (iOS) and Chrome (Android)."
                             : "Required to connect from the hosted HTTPS web app on mobile."}
                         </span>
-                      </div>
+                      }
+                    >
                       <StatusBadge
                         ok={Boolean(tailscale.httpsUrl)}
                         warn={tailscale.connected && !tailscale.httpsUrl}
                         label={tailscale.httpsUrl ? "HTTPS active" : "Not active"}
                       />
-                    </div>
+                    </CheckRow>
                   </div>
 
                   {tailscale.httpsUrl ? (
                     <div className="flex items-center gap-2 rounded-lg bg-background/60 px-3 py-2">
                       <code className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{tailscale.httpsUrl}</code>
-                      <Button type="button" size="icon-xs" variant="ghost" aria-label="Copy HTTPS URL" onClick={() => copyHttpsUrl(tailscale.httpsUrl!)}>
-                        {copiedUrl ? <Check aria-hidden className="size-3.5 text-state-open" /> : <Copy aria-hidden className="size-3.5" />}
-                      </Button>
+                      <CopyButton value={tailscale.httpsUrl} label="Copy HTTPS URL" />
                     </div>
                   ) : tailscale.connected ? (
                     <div className="flex flex-col gap-2 rounded-lg bg-background/60 p-3">
@@ -490,10 +484,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                           Enable MagicDNS &amp; HTTPS Certificates in Tailscale, then activate HTTPS here.
                         </span>
                         <div className="flex items-center gap-1.5">
-                          <Button type="button" size="sm" variant="outline" onClick={() => openLink("https://login.tailscale.com/admin/dns")} className="gap-1 text-xs">
-                            Admin DNS
-                            <ExternalLink aria-hidden className="size-3" />
-                          </Button>
+                          <LinkButton onClick={() => openLink("https://login.tailscale.com/admin/dns")}>Admin DNS</LinkButton>
                           <Button type="button" size="sm" onClick={handleEnableHttps} disabled={enablingHttps} className="gap-1.5 text-xs">
                             {enablingHttps ? <Spinner className="size-3" /> : <Lock aria-hidden className="size-3" />}
                             Enable HTTPS
@@ -509,10 +500,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                       <span className="text-xs text-muted-foreground">
                         You can skip this and set up remote access later.
                       </span>
-                      <Button type="button" size="sm" variant="outline" onClick={() => openLink("https://tailscale.com/download")} className="shrink-0 gap-1 text-xs">
-                        Get Tailscale
-                        <ExternalLink aria-hidden className="size-3" />
-                      </Button>
+                      <LinkButton onClick={() => openLink("https://tailscale.com/download")} className="shrink-0">Get Tailscale</LinkButton>
                     </div>
                   ) : null}
                 </div>
@@ -527,7 +515,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
           {step === 0 ? (
             <Button type="button" variant="ghost" size="sm" onClick={onComplete}>Skip setup</Button>
           ) : (
-            <Button type="button" variant="outline" size="sm" onClick={() => setStep((s) => Math.max(0, s - 1))} className="gap-1.5">
+            <Button type="button" variant="outline" size="sm" onClick={() => setStep(step - 1)} className="gap-1.5">
               <ArrowLeft aria-hidden className="size-3.5" />
               Back
             </Button>
@@ -544,7 +532,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                 Finish setup
               </Button>
             ) : (
-              <Button type="button" size="sm" onClick={() => setStep((s) => Math.min(STEPS.length - 1, s + 1))} className="gap-1.5">
+              <Button type="button" size="sm" onClick={() => setStep(step + 1)} className="gap-1.5">
                 {step === 0 ? "Get started" : "Continue"}
                 <ArrowRight aria-hidden className="size-3.5" />
               </Button>
@@ -552,17 +540,12 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
           </div>
         </div>
       </div>
-      {terminalAction === null ? null : (
-        <Suspense fallback={null}>
-          <HarnessTerminalDialog
-            action={terminalAction}
-            hostId={hostId}
-            onClose={() => setTerminalAction(null)}
-            onFinished={handleRecheckHarnesses}
-            onNextAction={setTerminalAction}
-          />
-        </Suspense>
-      )}
+      <HarnessTerminal
+        action={terminalAction}
+        onClose={() => setTerminalAction(null)}
+        onFinished={handleRecheckHarnesses}
+        onNextAction={setTerminalAction}
+      />
     </div>
   );
 }

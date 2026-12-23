@@ -1,17 +1,8 @@
 import { FileDiff, FileText, History, X } from "lucide-react";
 
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useAppStore } from "@/runtime/store";
 import { cn } from "@/lib/utils";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/ui/alert-dialog";
 
 import { tabKey, tabSubtitle, tabTitle } from "./editor.logic";
 import { useEditor, type EditorTab } from "./editorStore";
@@ -106,29 +97,18 @@ export function EditorTabs() {
         })}
       </div>
 
-      <AlertDialog
+      <ConfirmDialog
         open={closingTab !== undefined}
-        onOpenChange={(open) => {
-          if (!open) cancelClose();
-        }}
+        size="sm"
+        title={`Discard unsaved changes to ${closingTab === undefined ? "this file" : tabTitle(closingTab)}?`}
+        action="Discard"
+        variant="destructive"
+        cancel="Keep editing"
+        onConfirm={confirmClose}
+        onCancel={cancelClose}
       >
-        <AlertDialogContent size="sm">
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              Discard unsaved changes to {closingTab === undefined ? "this file" : tabTitle(closingTab)}?
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              The text you typed is not on disk. Save it first to keep it.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Keep editing</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={confirmClose}>
-              Discard
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        The text you typed is not on disk. Save it first to keep it.
+      </ConfirmDialog>
     </>
   );
 }

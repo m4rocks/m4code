@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useMutation, type InfiniteData, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, type InfiniteData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CircleAlert,
   CircleDot,
@@ -10,7 +10,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { toast } from "sonner";
 
 import { RefreshButton } from "@/components/RefreshButton";
@@ -32,7 +32,7 @@ import { Button } from "@/ui/button";
 import { Spinner } from "@/ui/spinner";
 
 import { githubCheckout, githubComment, githubDetail, githubItems, githubRepo, githubSetState } from "./client";
-import { GithubDetailColumn } from "./GithubDetail";
+import { GithubDetailColumn, type Operation } from "./GithubDetail";
 import { GithubList, LIST_WIDTH } from "./GithubList";
 import {
   agentPrompt,
@@ -42,9 +42,8 @@ import {
   listQuery,
   type AgentAction,
   type ListQuery,
-  type QueryAction,
 } from "./pane.logic";
-import { EmptyState, PaneTab } from "./parts";
+import { EmptyState, IconButton, PaneTab } from "./parts";
 
 const WIDE = 860;
 
@@ -118,9 +117,11 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
   const query = queries[kind];
   const params = itemsParams(query);
   const client = useQueryClient();
+  /** Everything read here is kept under the desktop, the folder and the repository asked for. */
+  const keyOf = (what: "repo" | "items" | "detail", ...rest: unknown[]) => ["github", what, hostId, cwd, requestedRepo, ...rest];
 
   const repoQuery = useQuery({
-    queryKey: ["github", "repo", hostId, cwd, requestedRepo],
+    queryKey: keyOf("repo"),
     queryFn: () => githubRepo(cwd ?? "", hostId, requestedRepo),
     enabled: cwd !== null,
     retry: false,
@@ -128,7 +129,7 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
   });
 
   const listQueryResult = useInfiniteQuery({
-    queryKey: ["github", "items", hostId, cwd, requestedRepo, params],
+    queryKey: keyOf("items", params),
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => githubItems({ cwd: cwd ?? "", ...params, after: pageParam }, hostId, requestedRepo),
     getNextPageParam: (last, _pages, _param, params) => last.next && !params.includes(last.next) ? last.next : undefined,
@@ -144,7 +145,7 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
   };
 
   const detailQuery = useInfiniteQuery({
-    queryKey: ["github", "detail", hostId, cwd, requestedRepo, activeNumber],
+    queryKey: keyOf("detail", activeNumber),
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => githubDetail(cwd ?? "", activeNumber ?? 0, hostId, requestedRepo, pageParam),
     getNextPageParam: (last) => last.next ?? undefined,
@@ -159,7 +160,9 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
     items: [...new Map(pages.flatMap((p) => p.items).map((item) => [item.number, item])).values()],
     next: listQueryResult.hasNextPage ? pages.at(-1)?.next ?? null : null,
   };
-  const counts = countsOf(client, hostId, cwd, requestedRepo, queries);
+  /** How many are open in each tab, for the search it was last on. */
+  const openCount = (kind: GithubKind) =>
+    client.getQueryData<InfiniteData<GithubPage>>(keyOf("items", itemsParams(queries[kind])))?.pages[0]?.open;
   const now = listQueryResult.dataUpdatedAt;
   const detailNow = detailQuery.dataUpdatedAt || now;
   // The conversation across every loaded page: one timeline, the first page's item and files, and the last
@@ -172,13 +175,9 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
   };
   const item = detail?.item ?? selected;
 
-  const dispatch = (action: QueryAction) => {
-    if (action.type === "kind") {
-      setKind(action.kind);
-      setSelected(null);
-    } else {
-      setQueries((cur) => ({ ...cur, [kind]: listQuery(cur[kind], action) }));
-    }
+  const showKind = (next: GithubKind) => {
+    setKind(next);
+    setSelected(null);
   };
 
   const refresh = () =>
@@ -204,24 +203,24 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
   };
 
   const invalidateItem = (number: number) => Promise.all([
-    client.invalidateQueries({ queryKey: ["github", "detail", hostId, cwd, requestedRepo, number] }),
-    client.invalidateQueries({ queryKey: ["github", "items", hostId, cwd, requestedRepo] }),
+    client.invalidateQueries({ queryKey: keyOf("detail", number) }),
+    client.invalidateQueries({ queryKey: keyOf("items") }),
   ]);
 
   const action = useMutation({
-    mutationFn: async ({ target, operation }: { target: GithubItem; operation: "checkout" | "close" | "reopen" }) => {
+    mutationFn: async ({ target, operation }: { target: GithubItem; operation: Operation }) => {
       if (!cwd) throw new Error("No repository selected.");
       if (operation === "checkout") {
         const branch = await githubCheckout(cwd, target.number, hostId);
         if (threadId) attach(threadId, target);
         toast.success(branch ? `Checked out ${branch}` : `Checked out #${target.number}`);
-        await client.invalidateQueries({ queryKey: ["github", "repo", hostId, cwd, requestedRepo] });
+        await client.invalidateQueries({ queryKey: keyOf("repo") });
         return;
       }
       const open = operation === "reopen";
       await githubSetState(cwd, target.number, target.kind === "pulls", open, hostId);
       if (threadId) attach(threadId, { ...target, state: open ? "open" : "closed" });
-      client.setQueryData<InfiniteData<GithubDetail>>(["github", "detail", hostId, cwd, requestedRepo, target.number], (old) =>
+      client.setQueryData<InfiniteData<GithubDetail>>(keyOf("detail", target.number), (old) =>
         old && {
           ...old,
           pages: old.pages.map((entry) => ({
@@ -337,10 +336,10 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
           </div>
         </div>
         <div role="group" aria-label="Repository" className="flex items-center gap-1 overflow-x-auto px-1.5 py-1">
-          <PaneTab active={kind === "issues"} count={counts.issues?.open} onClick={() => dispatch({ type: "kind", kind: "issues" })}>
+          <PaneTab active={kind === "issues"} count={openCount("issues")} onClick={() => showKind("issues")}>
             <CircleDot aria-hidden /> Issues
           </PaneTab>
-          <PaneTab active={kind === "pulls"} count={counts.pulls?.open} onClick={() => dispatch({ type: "kind", kind: "pulls" })}>
+          <PaneTab active={kind === "pulls"} count={openCount("pulls")} onClick={() => showKind("pulls")}>
             <GitPullRequest aria-hidden /> Pull requests
           </PaneTab>
         </div>
@@ -384,7 +383,7 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
                   selected={activeNumber}
                   issuesEnabled={repoQuery.data?.info.issuesEnabled ?? null}
                   now={now}
-                  onAction={dispatch}
+                  onAction={(action) => setQueries((cur) => ({ ...cur, [kind]: listQuery(cur[kind], action) }))}
                   onOpen={(target) => {
                     setSelected(target);
                     if (threadId) attach(threadId, target);
@@ -414,62 +413,43 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
                   onAction={requestedRepo ? undefined : (operation) => action.mutate({ target: item, operation })}
                 />
               </div>
-            ) : activeNumber !== null && detailQuery.isPending ? (
+            ) : activeNumber !== null || wide ? (
               <div className="flex min-w-0 flex-1 items-center justify-center">
-                <EmptyState
-                  lead={<Spinner className="size-[17px]" />}
-                  title={`Loading #${activeNumber}…`}
-                  text="Fetching item details from GitHub."
-                />
-              </div>
-            ) : activeNumber !== null && detailQuery.isError ? (
-              <div className="flex min-w-0 flex-1 items-center justify-center">
-                <EmptyState
-                  lead={<CircleDot size={17} />}
-                  title={`Could not load #${activeNumber}`}
-                  text={messageOf(detailQuery.error)}
-                  actions={
-                    <>
-                      <Button size="sm" variant="outline" onClick={() => void detailQuery.refetch()}>
-                        Retry
-                      </Button>
-                      <Button size="sm" variant="ghost" onClick={() => setSelected(null)}>
-                        Back to list
-                      </Button>
-                    </>
-                  }
-                />
-              </div>
-            ) : wide ? (
-              <div className="flex min-w-0 flex-1 items-center justify-center">
-                <EmptyState
-                  lead={kind === "issues" ? <CircleDot size={17} /> : <GitPullRequest size={17} />}
-                  title="Select an issue or pull request"
-                  text="Search with GitHub syntax, e.g. is:open label:bug author:@me"
-                />
+                {activeNumber === null ? (
+                  <EmptyState
+                    lead={kind === "issues" ? <CircleDot size={17} /> : <GitPullRequest size={17} />}
+                    title="Select an issue or pull request"
+                    text="Search with GitHub syntax, e.g. is:open label:bug author:@me"
+                  />
+                ) : detailQuery.isError ? (
+                  <EmptyState
+                    lead={<CircleDot size={17} />}
+                    title={`Could not load #${activeNumber}`}
+                    text={messageOf(detailQuery.error)}
+                    actions={
+                      <>
+                        <Button size="sm" variant="outline" onClick={() => void detailQuery.refetch()}>
+                          Retry
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => setSelected(null)}>
+                          Back to list
+                        </Button>
+                      </>
+                    }
+                  />
+                ) : (
+                  <EmptyState
+                    lead={<Spinner className="size-[17px]" />}
+                    title={`Loading #${activeNumber}…`}
+                    text="Fetching item details from GitHub."
+                  />
+                )}
               </div>
             ) : null}
           </div>
         )}
       </div>
     </div>
-  );
-}
-
-function IconButton({ label, onClick, disabled, children }: { label: string; onClick: () => void; disabled?: boolean; children: ReactNode }) {
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-xs"
-      aria-label={label}
-      title={label}
-      onClick={onClick}
-      disabled={disabled}
-      className="size-6 rounded-[5px] text-muted-foreground hover:text-foreground"
-    >
-      {children}
-    </Button>
   );
 }
 
@@ -488,11 +468,6 @@ function PhaseState({
 }) {
   const phase = ghPhase(error);
   const btnCls = "h-[26px] px-2.5 text-[13px]";
-  const retry = (
-    <Button variant={phase === "failed" ? "default" : "outline"} size="sm" onClick={onRetry} className={btnCls}>
-      Try again
-    </Button>
-  );
   const configs = {
     "no-cli": {
       lead: <Terminal size={17} />,
@@ -519,20 +494,20 @@ function PhaseState({
       primary: null,
     },
   } as const;
-  const cfg = configs[phase];
+  const { primary, ...notice } = configs[phase];
   return (
     <EmptyState
-      lead={cfg.lead}
-      title={cfg.title}
-      text={cfg.text}
+      {...notice}
       actions={
         <>
-          {cfg.primary && (
-            <Button size="sm" onClick={cfg.primary.onClick} className={btnCls}>
-              {cfg.primary.label}
+          {primary && (
+            <Button size="sm" onClick={primary.onClick} className={btnCls}>
+              {primary.label}
             </Button>
           )}
-          {retry}
+          <Button variant={phase === "failed" ? "default" : "outline"} size="sm" onClick={onRetry} className={btnCls}>
+            Try again
+          </Button>
         </>
       }
     />
@@ -551,19 +526,4 @@ function useIsWide(ref: RefObject<HTMLDivElement | null>, threshold: number): bo
     return () => observer.disconnect();
   }, [ref, threshold]);
   return wide;
-}
-
-function countsOf(
-  client: QueryClient,
-  hostId: string | null,
-  cwd: string | null,
-  repo: string | null,
-  queries: Record<GithubKind, ListQuery>,
-): Partial<Record<GithubKind, { open: number; closed: number }>> {
-  const counts: Partial<Record<GithubKind, { open: number; closed: number }>> = {};
-  for (const kind of ["issues", "pulls"] as const) {
-    const page = client.getQueryData<InfiniteData<GithubPage>>(["github", "items", hostId, cwd, repo, itemsParams(queries[kind])])?.pages[0];
-    if (page) counts[kind] = { open: page.open, closed: page.closed };
-  }
-  return counts;
 }

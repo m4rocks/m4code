@@ -3,18 +3,9 @@ import { useState } from "react";
 import { create } from "zustand";
 
 import { notifyFailure } from "@/chat/actions";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { DirEntry } from "@/protocol/DirEntry";
 import { activeSessionHostId, api } from "@/runtime/api";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/ui/alert-dialog";
 import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/ui/dialog";
 import { Input } from "@/ui/input";
@@ -183,37 +174,23 @@ export function FileTreeDialogs({ root }: { root: string }) {
   const dirty = editor.tabs.some((tab) =>
     tab.kind === "file" && tab.hostId === hostId && within(tab.path, entry.path) && editor.drafts[tabKey(tab)] !== undefined,
   );
+  const remove = () => {
+    void api
+      .deleteFile(entry.path, hostId)
+      .then(() => {
+        closeTabsUnder(entry.path, hostId);
+        const clipboard = useFileTreeUi.getState().clipboard;
+        if (clipboard?.hostId === hostId && within(clipboard.path, entry.path)) useFileTreeUi.getState().setClipboard(null);
+      })
+      .catch((error: unknown) => notifyFailure(`Could not delete ${entry.name}`, error))
+      .finally(done);
+  };
   return (
-    <AlertDialog open onOpenChange={(open) => !open && useFileTreeUi.getState().ask(null)}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{`Delete ${entry.name}?`}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {entry.dir
-              ? "The folder and everything in it are deleted from the host. This cannot be undone."
-              : "The file is deleted from the host. This cannot be undone."}
-            {dirty && " This also discards unsaved edits in the editor."}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction
-            onClick={() => {
-              void api
-                .deleteFile(entry.path, hostId)
-                .then(() => {
-                  closeTabsUnder(entry.path, hostId);
-                  const clipboard = useFileTreeUi.getState().clipboard;
-                  if (clipboard?.hostId === hostId && within(clipboard.path, entry.path)) useFileTreeUi.getState().setClipboard(null);
-                })
-                .catch((error: unknown) => notifyFailure(`Could not delete ${entry.name}`, error))
-                .finally(done);
-            }}
-          >
-            Delete
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <ConfirmDialog title={`Delete ${entry.name}?`} action="Delete" onConfirm={remove} onCancel={() => useFileTreeUi.getState().ask(null)}>
+      {entry.dir
+        ? "The folder and everything in it are deleted from the host. This cannot be undone."
+        : "The file is deleted from the host. This cannot be undone."}
+      {dirty && " This also discards unsaved edits in the editor."}
+    </ConfirmDialog>
   );
 }

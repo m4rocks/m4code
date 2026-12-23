@@ -15,11 +15,11 @@ use crate::harness::acp::{
     self, Connection, ElicitationField, ElicitationKind, Event as AcpEvent, Launch,
 };
 use crate::harness::permission::Permission;
-use crate::harness::thread::{Entry, NoticeEvent, NoticeKind, Thread, ToolStatus};
+use crate::harness::thread::{Entry, NoticeEvent, NoticeKind, Thread, ToolCall, ToolStatus};
 use crate::harness::{Adapter, Harness, LiveSteering, Reopen, SteeringMode};
 use crate::protocol::{
     Checkpoint, ContextUse, EntryOrigin, Event, NotifyKind, PendingRequest, PermissionOption,
-    QueuedMessage, ThreadState, ThreadStatus,
+    QueuedMessage, ThreadState, ThreadStatus, ThreadSummary,
 };
 use crate::store::db::{Tokens, now_ms};
 
@@ -252,7 +252,6 @@ struct Waiting {
 
 struct Turn {
     run: i64,
-    ordinal: u32,
     generation: u64,
     /// The first entry this turn added: its message, or the first thing the agent wrote unprompted.
     from: usize,
@@ -306,19 +305,106 @@ impl Hold {
     }
 }
 
+/// What a conversation still owes the store, since its last save, and its subscribers, since the last publish.
+#[derive(Default)]
+struct Owed {
+    /// The first entry changed since the last save.
+    dirty: Option<usize>,
+    /// Entries below `published_len` changed since the last publish. Rows past it go out as appends.
+    pub_dirty: BTreeSet<usize>,
+    /// How many entries subscribers have been told about.
+    published_len: usize,
+}
+
+impl Owed {
+    fn changed(&mut self, at: usize) {
+        if at < self.published_len {
+            self.pub_dirty.insert(at);
+        }
+        self.unsaved_from(at);
+    }
+
+    fn unsaved_from(&mut self, at: usize) {
+        self.dirty = Some(self.dirty.map_or(at, |d| d.min(at)));
+    }
+
+    /// End the tools still running, leaving background ones alone unless `background`. Whether there was one.
+    fn settle_tools(&mut self, entries: &mut [Entry], background: bool) -> bool {
+        let mut settled = false;
+        for (at, entry) in entries.iter_mut().enumerate() {
+            let Entry::Tool(call) = entry else { continue };
+            if unsettled(call) && (background || !call.background) {
+                call.status = ToolStatus::Ended;
+                settled = true;
+            }
+            if settled {
+                self.changed(at);
+            }
+        }
+        settled
+    }
+
+    /// Send what changed since the last publish: a cut if rows were taken back, each changed row once, then the rows
+    /// added since.
+    fn publish(&mut self, host: &Host, id: &str, entries: &[Entry], origins: &BTreeMap<usize, EntryOrigin>) {
+        if entries.len() < self.published_len {
+            host.publish_thread(Event::Truncate { thread_id: id.to_string(), len: entries.len() as u32 }, id);
+            self.published_len = entries.len();
+        }
+        let changed = std::mem::take(&mut self.pub_dirty).into_iter().filter(|&index| index < self.published_len);
+        for index in changed.chain(self.published_len..entries.len()) {
+            let event = Event::Entry {
+                thread_id: id.to_string(),
+                index: index as u32,
+                entry: entries[index].clone(),
+                origin: origins.get(&index).cloned(),
+            };
+            host.publish_thread(event, id);
+        }
+        self.published_len = entries.len();
+    }
+
+    /// Store what changed since the last save. Whether anything had.
+    fn save(&mut self, host: &Host, id: &str, entries: &[Entry], origins: &BTreeMap<usize, EntryOrigin>) -> bool {
+        let Some(from) = self.dirty.take() else { return false };
+        let changed: Vec<_> = entries.iter().enumerate().skip(from).collect();
+        host.db.save_entries_with_origins(id, &changed, entries.len(), origins);
+        true
+    }
+}
+
+/// A tool call that is waiting to run or running.
+fn unsettled(call: &ToolCall) -> bool {
+    matches!(call.status, ToolStatus::Pending | ToolStatus::Running)
+}
+
 /// A provider-native subagent projected into a real child thread (`native = true`) so it renders identically to a
 /// cross-harness child session in the sidebar and split pane.
 struct NativeSubagent {
     thread_id: String,
     thread: Thread,
     status: ThreadStatus,
-    dirty: Option<usize>,
-    pub_dirty: BTreeSet<usize>,
-    published_len: usize,
+    owed: Owed,
     background: bool,
     /// External conversation/task id for async native subagents (e.g. Antigravity's `invoke_subagent`),
     /// so later messages or kill calls can settle this child thread when it actually finishes.
     external_id: Option<String>,
+}
+
+impl NativeSubagent {
+    fn push(&mut self, entry: Entry) {
+        self.thread.entries.push(entry);
+        self.owed.changed(self.thread.entries.len() - 1);
+    }
+}
+
+/// Set a projected child's status on its row, which stops saying what it is at once it stops working.
+fn show_child_status(host: &Host, id: &str, status: ThreadStatus, reason: Option<&str>) {
+    host.db.set_status(id, status, reason, false);
+    if !matches!(status, ThreadStatus::Starting | ThreadStatus::Working) {
+        host.set_current_step(id, None);
+    }
+    host.publish_row(id);
 }
 
 struct Compaction {
@@ -356,7 +442,6 @@ struct Actor {
     thread: Thread,
     connection: Option<Arc<Connection>>,
     session_id: Option<String>,
-    capabilities: Value,
     waiting: Vec<Waiting>,
     /// How the user messages that did not come from the composer arrived, by entry index (`EntryOrigin`).
     origins: BTreeMap<usize, EntryOrigin>,
@@ -369,12 +454,7 @@ struct Actor {
     cache_deadline: Option<i64>,
     idle_due: Option<tokio::time::Instant>,
     reported_minutes: Option<i64>,
-    /// Entries changed since the last save.
-    dirty: Option<usize>,
-    /// Entries below `published_len` changed since the last publish. Rows past it go out as appends.
-    pub_dirty: BTreeSet<usize>,
-    /// How many entries subscribers have been told about.
-    published_len: usize,
+    owed: Owed,
     /// When the gathered entry changes go out (`PUBLISH_INTERVAL` after the first one).
     publish_due: Option<tokio::time::Instant>,
     /// The conversation changed since the row's `last_activity` was written.
@@ -453,70 +533,7 @@ async fn run(
         return;
     };
     super::workers::sync_skills(host.clone(), Some(summary.harness));
-    let (events_tx, events) = futures::channel::mpsc::unbounded();
-    let (turns_tx, turns) = mpsc::unbounded_channel();
-    let mut thread = Thread::default();
-    thread.entries = host.db.entries(&id);
-    thread.settle_notices();
-    let published_len = thread.entries.len();
-    let mut actor = Actor {
-        host: host.clone(),
-        id: id.clone(),
-        harness: summary.harness,
-        cwd: PathBuf::from(&summary.cwd),
-        thread,
-        connection: None,
-        session_id: host.db.session_id(&id),
-        capabilities: Value::Null,
-        waiting: vec![],
-        origins: host
-            .db
-            .entry_origins(&id)
-            .into_iter()
-            .enumerate()
-            .filter_map(|(at, origin)| Some((at, origin?)))
-            .collect(),
-        queue: host.db.queued(&id).into(),
-        turn: None,
-        turn_started_at: None,
-        compaction: None,
-        worker: None,
-        brief: None,
-        cache_deadline: None,
-        idle_due: None,
-        reported_minutes: None,
-        dirty: None,
-        pub_dirty: BTreeSet::new(),
-        published_len,
-        publish_due: None,
-        active: false,
-        checkpoints: host.db.checkpoints(&id),
-        spans: host.db.turn_spans(&id),
-        config_errors: vec![],
-        last_state: None,
-        events_tx,
-        events,
-        turns_tx,
-        turns,
-        generation: 0,
-        gone: false,
-        finished: false,
-        seed_history: false,
-        started_adapter: false,
-        prompt_guidance: None,
-        guidance_pending: true,
-        chosen_permission: None,
-        runway: Default::default(),
-        pace_tracker: Default::default(),
-        native_subagents: HashMap::new(),
-        pending_stops: HashMap::new(),
-        live_steering: LiveSteering::FollowUp,
-        steer_restarting: false,
-        advisor_monitor: Default::default(),
-        pending_advisor_nudge: None,
-    };
-    let seeded = host.db.thread_meta(&id)["seedHistory"].as_bool() == Some(true);
-    actor.seed_history = seeded;
+    let mut actor = Actor::new(host.clone(), &summary);
     actor.settle_running_tools(true);
     let mut failed = false;
     let mut stopping = false;
@@ -709,13 +726,100 @@ const QUEUE_STOPPED: &str = "queueStopped";
 /// children answer to someone, so the refusal reaches them (the parent, as the child's failure reason), while a
 /// main session keeps running and shows it in its own state. Native children are managed by their harness and
 /// never apply options here.
-fn fails_start_on_config_errors(mcp_profile: crate::mcp::McpProfile, summary: &crate::protocol::ThreadSummary) -> bool {
+fn fails_start_on_config_errors(mcp_profile: crate::mcp::McpProfile, summary: &ThreadSummary) -> bool {
     mcp_profile != crate::mcp::McpProfile::Main || (summary.is_subagent() && !summary.native)
 }
 impl Actor {
+    /// The session as the store has it, with no agent yet.
+    fn new(host: Arc<Host>, summary: &ThreadSummary) -> Self {
+        let id = summary.id.clone();
+        let (events_tx, events) = futures::channel::mpsc::unbounded();
+        let (turns_tx, turns) = mpsc::unbounded_channel();
+        let mut thread = Thread::default();
+        thread.entries = host.db.entries(&id);
+        thread.settle_notices();
+        let origins = host.db.entry_origins(&id).into_iter().enumerate();
+        Self {
+            harness: summary.harness,
+            cwd: PathBuf::from(&summary.cwd),
+            owed: Owed { published_len: thread.entries.len(), ..Default::default() },
+            thread,
+            connection: None,
+            session_id: host.db.session_id(&id),
+            waiting: vec![],
+            origins: origins.filter_map(|(at, origin)| Some((at, origin?))).collect(),
+            queue: host.db.queued(&id).into(),
+            turn: None,
+            turn_started_at: None,
+            compaction: None,
+            worker: None,
+            brief: None,
+            cache_deadline: None,
+            idle_due: None,
+            reported_minutes: None,
+            publish_due: None,
+            active: false,
+            checkpoints: host.db.checkpoints(&id),
+            spans: host.db.turn_spans(&id),
+            config_errors: vec![],
+            last_state: None,
+            events_tx,
+            events,
+            turns_tx,
+            turns,
+            generation: 0,
+            gone: false,
+            finished: false,
+            seed_history: host.db.thread_meta(&id)["seedHistory"] == true,
+            started_adapter: false,
+            prompt_guidance: None,
+            guidance_pending: true,
+            chosen_permission: None,
+            runway: Default::default(),
+            pace_tracker: Default::default(),
+            native_subagents: HashMap::new(),
+            pending_stops: HashMap::new(),
+            live_steering: LiveSteering::FollowUp,
+            steer_restarting: false,
+            advisor_monitor: Default::default(),
+            pending_advisor_nudge: None,
+            host,
+            id,
+        }
+    }
+
+    // ---- small lookups ------------------------------------------------------------------------------------------
+
+    /// The live agent and its session, when there are both.
+    fn agent(&self) -> Option<(Arc<Connection>, String)> {
+        Some((self.connection.clone()?, self.session_id.clone()?))
+    }
+
+    /// Answer a request of the agent's, if the agent is still there.
+    fn respond(&self, id: Value, reply: Value) {
+        if let Some(connection) = &self.connection {
+            connection.respond(id, reply);
+        }
+    }
+
+    /// What the agent's `category` option is set to.
+    fn choice(&self, category: &str) -> Option<String> {
+        self.thread.option(category).map(|option| option.current.clone())
+    }
+
+    fn title(&self) -> String {
+        self.host.db.thread(&self.id).map(|thread| thread.title).unwrap_or_default()
+    }
+
+    /// Take the request the user just answered, if it is still open.
+    fn take_waiting(&mut self, request_id: &str) -> Option<Waiting> {
+        let at = self.waiting.iter().position(|w| w.shown.id() == request_id)?;
+        Some(self.waiting.remove(at))
+    }
+
     // ---- startup ------------------------------------------------------------------------------------------------
 
-    async fn open(&mut self, summary: &crate::protocol::ThreadSummary) -> Result<(), String> {
+    async fn open(&mut self, summary: &ThreadSummary) -> Result<(), String> {
         let settings = self.host.settings();
         let adapter = self.harness.adapter();
         let mut plan = crate::harness::SessionPlan {
@@ -730,9 +834,7 @@ impl Actor {
                 && settings.subagent_access(self.harness).edits
         });
         let input = crate::harness::SessionInput {
-            record: &self.id,
             cwd: &self.cwd,
-            session_id: self.session_id.as_deref(),
             name: Some(summary.title.clone()),
             child_edits,
             settings: &settings,
@@ -747,26 +849,18 @@ impl Actor {
             (adapter.prepare)(&input, &mut plan)?;
         }
         // Contextual MCP pruning: hide tools that cannot do anything in this session to keep prompt overhead lean.
-        if self.host.db.peers().is_empty() && self.host.discovered_peers().is_empty() {
-            for name in ["list_devices", "set_session_device"] {
-                if !plan.off.contains(&name) {
-                    plan.off.push(name);
-                }
-            }
-        }
-        if !super::workers::architecture::has_map(&self.host, std::path::Path::new(&self.cwd))
-            && !plan.off.contains(&"architecture")
-        {
-            plan.off.push("architecture");
-        }
-        if !super::lsp::pool::has_available_server(std::path::Path::new(&self.cwd))
-            && !plan.off.contains(&"lsp")
-        {
-            plan.off.push("lsp");
-        }
+        let alone = self.host.db.peers().is_empty() && self.host.discovered_peers().is_empty();
         let effective_permission = summary.permission.or(settings.new_session.permission_mode).unwrap_or(Permission::Auto);
-        if effective_permission == Permission::ReadOnly && !plan.off.contains(&"check") {
-            plan.off.push("check");
+        for (name, useless) in [
+            ("list_devices", alone),
+            ("set_session_device", alone),
+            ("architecture", !super::workers::architecture::has_map(&self.host, &self.cwd)),
+            ("lsp", !super::lsp::pool::has_available_server(&self.cwd)),
+            ("check", effective_permission == Permission::ReadOnly),
+        ] {
+            if useless && !plan.off.contains(&name) {
+                plan.off.push(name);
+            }
         }
         let thread_meta = self.host.db.thread_meta(&self.id);
         let mcp_profile = thread_meta["mcpProfile"]
@@ -835,7 +929,7 @@ impl Actor {
         )
         .await
         .map_err(|e| format!("{} didn't start: {e}", self.harness.name()))?;
-        self.capabilities = initialized["agentCapabilities"].clone();
+        let capabilities = &initialized["agentCapabilities"];
         self.live_steering = (adapter.protocol.live_steering)(&initialized);
         let mut params =
             json!({"cwd": self.cwd, "mcpServers": plan.mcp_servers, "_meta": plan.meta});
@@ -848,13 +942,13 @@ impl Actor {
         }
         acp::set_initial_mode(
             &mut params,
-            &self.capabilities,
+            capabilities,
             permission.and_then(|p| p.native(self.harness)),
         );
         let result = match self.session_id.clone() {
             Some(id) => {
                 params["sessionId"] = json!(id);
-                let method = match acp::reopen_method(&self.capabilities, adapter.reopen) {
+                let method = match acp::reopen_method(capabilities, adapter.reopen) {
                     Ok(Reopen::Load) => "session/load",
                     Ok(Reopen::Resume) => "session/resume",
                     Err(why) => {
@@ -864,8 +958,6 @@ impl Actor {
                         ));
                     }
                 };
-                // A load replays history the store already holds; drop the replay.
-                let before = self.thread.entries.clone();
                 let result = deadline(
                     "opening the session",
                     connection.request(method, params.clone()),
@@ -873,40 +965,22 @@ impl Actor {
                 .await;
                 match result {
                     Ok(result) => {
-                        self.drain_replay(before).await;
+                        self.drain_updates(true).await;
                         result
                     }
                     Err(why) => {
                         // The harness lost the session (deleted, expired); start a fresh one and seed it with the transcript.
                         tracing::warn!(thread = %self.id, "reopen failed, starting fresh: {why}");
-                        self.drain_replay(before).await;
+                        self.drain_updates(true).await;
                         params.as_object_mut().unwrap().remove("sessionId");
                         self.seed_history = !self.thread.entries.is_empty();
-                        let result = deadline(
-                            "starting a session",
-                            connection.request("session/new", params),
-                        )
-                        .await
-                        .map_err(|e| {
-                            format!("{} couldn't start a session: {e}", self.harness.name())
-                        })?;
-                        self.adopt_session(&result)?;
-                        result
+                        self.new_session(&connection, params).await?
                     }
                 }
             }
-            None => {
-                let result = deadline(
-                    "starting a session",
-                    connection.request("session/new", params),
-                )
-                .await
-                .map_err(|e| format!("{} couldn't start a session: {e}", self.harness.name()))?;
-                self.adopt_session(&result)?;
-                result
-            }
+            None => self.new_session(&connection, params).await?,
         };
-        self.drain_startup_updates().await;
+        self.drain_updates(false).await;
         self.thread.apply_session(&result);
         self.record_catalog();
         if !self.thread.commands.is_empty() {
@@ -933,41 +1007,22 @@ impl Actor {
         Ok(())
     }
 
-    fn adopt_session(&mut self, result: &Value) -> Result<(), String> {
-        let id = result["sessionId"]
-            .as_str()
-            .ok_or("the agent named no session")?
-            .to_string();
+    async fn new_session(&mut self, connection: &Connection, params: Value) -> Result<Value, String> {
+        let result = deadline("starting a session", connection.request("session/new", params))
+            .await
+            .map_err(|e| format!("{} couldn't start a session: {e}", self.harness.name()))?;
+        let id = result["sessionId"].as_str().ok_or("the agent named no session")?.to_string();
         self.host.db.set_session_id(&self.id, Some(&id));
         self.session_id = Some(id);
-        Ok(())
+        Ok(result)
     }
 
-    /// Swallow the history a `session/load` replays: the store's copy is the canonical one.
-    async fn drain_replay(&mut self, before: Vec<Entry>) {
-        // Updates are queued before the load's reply, so whatever is already in the channel is the replay. Keep what
-        // is not conversation (commands, modes, usage); drop the replayed messages.
-        let mut deferred = vec![];
-        while let Ok(event) = self.events.try_recv() {
-            match event {
-                AcpEvent::Update { session_id, .. } if session_id.as_deref() != self.session_id.as_deref() => {}
-                AcpEvent::Update { update, .. } if is_conversation_update(&update) => {}
-                AcpEvent::Update { update, .. } => {
-                    self.thread.apply(&update);
-                }
-                other => deferred.push(other),
-            }
-        }
-        self.thread.entries = before;
-        for event in deferred {
-            Box::pin(self.on_event(event)).await;
-        }
-    }
-
-    /// Drain non-conversation updates queued during `session/new` (such as an initial `current_mode_update` with the
-    /// adapter's default mode) before applying the thread's saved options and permission, so they cannot briefly
-    /// overwrite the thread's permission mode once the main loop starts.
-    async fn drain_startup_updates(&mut self) {
+    /// Take in the updates queued behind a session request's reply. Commands, modes and usage apply at once: an
+    /// adapter's initial `current_mode_update` would otherwise overwrite the thread's own mode once the main loop
+    /// starts. The conversation a `session/load` replays (`replayed`) is dropped, since the store's copy is the
+    /// canonical one.
+    async fn drain_updates(&mut self, replayed: bool) {
+        let before = replayed.then(|| self.thread.entries.clone());
         let mut deferred = vec![];
         while let Ok(event) = self.events.try_recv() {
             match event {
@@ -975,8 +1030,12 @@ impl Actor {
                 AcpEvent::Update { update, .. } if !is_conversation_update(&update) => {
                     self.thread.apply(&update);
                 }
+                AcpEvent::Update { .. } if replayed => {}
                 other => deferred.push(other),
             }
+        }
+        if let Some(before) = before {
+            self.thread.entries = before;
         }
         for event in deferred {
             Box::pin(self.on_event(event)).await;
@@ -986,7 +1045,7 @@ impl Actor {
     /// What `session/new` answered about the harness's models and permission modes is the freshest catalog there is:
     /// keep it in the settings, where the harness page and the model picker read it.
     fn record_catalog(&self) {
-        let saved = self.host.edit_settings(|settings| {
+        self.record("models", |settings| {
             if let Some(option) = self.thread.option("model") {
                 let models: Vec<crate::harness::subagents::AgentModel> = option
                     .choices
@@ -1003,32 +1062,26 @@ impl Actor {
             }
             settings.set_harness_modes(self.harness, self.thread.modes.clone());
         });
-        if let Err(why) = saved {
-            eprintln!(
-                "the models {} reported were not saved: {why}",
-                self.harness.name()
-            );
+    }
+
+    fn record(&self, what: &str, edit: impl FnOnce(&mut crate::store::Settings)) {
+        if let Err(why) = self.host.edit_settings(edit) {
+            eprintln!("the {what} {} reported were not saved: {why}", self.harness.name());
         }
     }
 
     /// The commands a session advertised, kept for the harness so a box with no session yet can offer them too.
     fn record_commands(&self) {
-        let saved = self.host.edit_settings(|settings| {
+        self.record("commands", |settings| {
             settings.set_harness_commands(self.harness, self.thread.commands.clone());
         });
-        if let Err(why) = saved {
-            eprintln!(
-                "the commands {} reported were not saved: {why}",
-                self.harness.name()
-            );
-        }
     }
 
     async fn apply_option(&mut self, category: &str, value: &str) {
         let Some(option) = self.thread.option(category).cloned() else {
             if category == "model" && !value.is_empty() {
                 // Older adapters take the model through `session/set_model`.
-                if let (Some(c), Some(sid)) = (&self.connection, &self.session_id)
+                if let Some((c, sid)) = self.agent()
                     && c.request(
                         "session/set_model",
                         json!({"sessionId": sid, "modelId": value}),
@@ -1044,7 +1097,7 @@ impl Actor {
             }
             if category == "mode" && !value.is_empty() {
                 // Agents that report only ACP modes switch through `session/set_mode`.
-                if let (Some(c), Some(sid)) = (&self.connection, &self.session_id)
+                if let Some((c, sid)) = self.agent()
                     && c.request(
                         "session/set_mode",
                         json!({"sessionId": sid, "modeId": value}),
@@ -1061,10 +1114,7 @@ impl Actor {
         if option.current == value {
             return;
         }
-        let (Some(connection), Some(sid)) = (self.connection.clone(), self.session_id.clone())
-        else {
-            return;
-        };
+        let Some((connection, sid)) = self.agent() else { return };
         let reply = deadline(
             "applying session options",
             connection.request(
@@ -1102,10 +1152,7 @@ impl Actor {
         if self.thread.mode.as_deref() == Some(mode) {
             return;
         }
-        let (Some(connection), Some(sid)) = (self.connection.clone(), self.session_id.clone())
-        else {
-            return;
-        };
+        let Some((connection, sid)) = self.agent() else { return };
         let config = self.thread.option("mode").map(|o| o.id.clone());
         let request = match config {
             Some(id) => connection.request(
@@ -1147,14 +1194,8 @@ impl Actor {
 
     /// Mirror the live model, effort and permission onto the thread's row.
     fn sync_summary_options(&mut self) {
-        let model = self
-            .thread
-            .option("model")
-            .map(|option| option.current.clone());
-        let effort = self
-            .thread
-            .option("thought_level")
-            .map(|option| option.current.clone());
+        let model = self.choice("model");
+        let effort = self.choice("thought_level");
         let permission = self.permission();
         self.host
             .db
@@ -1176,11 +1217,7 @@ impl Actor {
                     return;
                 }
                 self.brief = Some((reply, String::new()));
-                self.queue.push_front(QueuedMessage {
-                    id: uuid::Uuid::now_v7().to_string(),
-                    text: super::fresh::LIVE_BRIEF.into(),
-                    attachments: vec![], created_at: now_ms(), origin: None,
-                });
+                self.queue.push_front(QueuedMessage::new(super::fresh::LIVE_BRIEF, None));
                 self.send_next().await;
             }
             Command::Worker { message, started, reply } => {
@@ -1248,14 +1285,8 @@ impl Actor {
                 request_id,
                 option_id,
             } => {
-                if let Some(at) = self.waiting.iter().position(|w| w.shown.id() == request_id) {
-                    let waiting = self.waiting.remove(at);
-                    if let Some(c) = &self.connection {
-                        c.respond(
-                            waiting.acp_id,
-                            acp::permission_outcome(option_id.as_deref()),
-                        );
-                    }
+                if let Some(waiting) = self.take_waiting(&request_id) {
+                    self.respond(waiting.acp_id, acp::permission_outcome(option_id.as_deref()));
                     self.after_answer().await;
                 }
             }
@@ -1263,8 +1294,7 @@ impl Actor {
                 request_id,
                 answers,
             } => {
-                if let Some(at) = self.waiting.iter().position(|w| w.shown.id() == request_id) {
-                    let waiting = self.waiting.remove(at);
+                if let Some(waiting) = self.take_waiting(&request_id) {
                     match waiting.asker {
                         Asker::Agent => {}
                         Asker::Tool(reply) => {
@@ -1280,13 +1310,7 @@ impl Actor {
                                 .as_ref()
                                 .and_then(|answers| answer_message(&waiting.shown, answers))
                             {
-                                let message = QueuedMessage {
-                                    id: uuid::Uuid::now_v7().to_string(),
-                                    text,
-                                    attachments: vec![],
-                                    created_at: now_ms(),
-                                    origin: Some(EntryOrigin::Answer),
-                                };
+                                let message = QueuedMessage::new(text, Some(EntryOrigin::Answer));
                                 Box::pin(self.on_command(Command::Send(message, true))).await;
                             }
                             return;
@@ -1349,9 +1373,7 @@ impl Actor {
                             acp::elicitation_accept(content)
                         }
                     };
-                    if let Some(c) = &self.connection {
-                        c.respond(waiting.acp_id, reply);
-                    }
+                    self.respond(waiting.acp_id, reply);
                     self.after_answer().await;
                 }
             }
@@ -1365,7 +1387,7 @@ impl Actor {
                     // A harness can reset the thinking level to the new model's own default; the user's level stays
                     // wherever the new model offers it, as it does when a session starts (model first, then effort).
                     let effort = (category == "model")
-                        .then(|| self.thread.option("thought_level").map(|o| o.current.clone()))
+                        .then(|| self.choice("thought_level"))
                         .flatten();
                     self.apply_option(&category, &value).await;
                     if let Some(effort) = effort
@@ -1388,7 +1410,7 @@ impl Actor {
             Command::Compact => self.compact().await,
             Command::Rename(title) => {
                 if self.harness == Harness::Claude
-                    && let (Some(connection), Some(sid)) = (self.connection.clone(), self.session_id.clone())
+                    && let Some((connection, sid)) = self.agent()
                 {
                     let _ = deadline(
                         "renaming the session",
@@ -1398,8 +1420,7 @@ impl Actor {
                 }
             }
             Command::Notice(text) => {
-                let at = self.thread.notice(text, false);
-                self.changed(at);
+                self.notice(text);
                 self.save();
             }
             Command::ReportLive { message, notice } => {
@@ -1460,7 +1481,7 @@ impl Actor {
                 // What the rows below the cut still owe goes out first, so the truncate lands after it.
                 self.flush_publish();
                 self.cut_entries(len);
-                self.dirty = Some(self.dirty.map_or(len, |d| d.min(len)));
+                self.owed.unsaved_from(len);
                 self.save();
                 self.host.publish_thread(
                     Event::Truncate {
@@ -1469,7 +1490,7 @@ impl Actor {
                     },
                     &self.id,
                 );
-                self.published_len = self.published_len.min(len);
+                self.owed.published_len = self.owed.published_len.min(len);
                 // The rewind dropped the later checkpoints before it asked for this cut.
                 self.checkpoints = self.host.db.checkpoints(&self.id);
                 self.seed_history = !self.thread.entries.is_empty();
@@ -1525,8 +1546,8 @@ impl Actor {
 
     /// Promotion takes the existing queue item before deciding whether it can join the live turn.
     async fn submit(&mut self, message: QueuedMessage, steer: bool, promoted: bool) {
-        let steer = steer && self.brief.is_none() && self.compaction.is_none() && !message.text.trim_start().starts_with('/');
-        if self.turn.is_some() && steer && self.can_steer() && !self.holding() {
+        let steer = steer && self.turn.is_some() && self.brief.is_none() && !message.text.trim_start().starts_with('/');
+        if steer && self.can_steer() && self.compaction.is_none() && !self.holding() {
             let id = promoted.then(|| message.id.clone());
             self.steer(message).await;
             if let Some(id) = id && !self.queue.iter().any(|m| m.id == id) {
@@ -1536,6 +1557,10 @@ impl Actor {
         }
         if promoted {
             self.queue.push_front(message);
+        } else if steer {
+            // The turn cannot take it (a held one has no prompt left, a compaction is not listening), so it goes next and
+            // still reads as steered in, which is how it was sent.
+            self.defer_steer(message);
         } else {
             self.host.db.enqueue(&self.id, &message);
             self.queue.push_back(message);
@@ -1596,13 +1621,11 @@ impl Actor {
 
     fn commit_prepared_prompt(&mut self, prepared: &PreparedPrompt) {
         if let Some(nudge) = &prepared.advisor_nudge {
-            let at = self.thread.notice(nudge.notice.clone(), false);
-            self.changed(at);
+            self.notice(nudge.notice.clone());
         }
         if let Some(nudge) = &prepared.pace_nudge {
             self.pace_tracker.commit(nudge);
-            let at = self.thread.notice(nudge.notice.clone(), false);
-            self.changed(at);
+            self.notice(nudge.notice.clone());
         }
     }
 
@@ -1620,11 +1643,7 @@ impl Actor {
                 self.interrupt_restart_steer(message);
             }
             SteerPlan::Active => {
-                let (Some(connection), Some(sid)) =
-                    (self.connection.clone(), self.session_id.clone())
-                else {
-                    return;
-                };
+                let Some((connection, sid)) = self.agent() else { return };
                 match self.live_steering {
                     LiveSteering::FollowUp => self.defer_steer(message),
                     LiveSteering::InterruptRestart => self.interrupt_restart_steer(message),
@@ -1636,81 +1655,62 @@ impl Actor {
                         }
                         let mut prompt = self.prompt_blocks(&message.text);
                         if adapter.steering_accepts_attachments {
-                            for attachment in &message.attachments {
-                                if let Some(block) = self.host.attachment_block(attachment, &self.id) {
-                                    prompt.push(block);
-                                }
-                            }
+                            self.attach(&mut prompt, &message);
                         }
                         self.generation += 1;
-                        let generation = self.generation;
                         if let Some(turn) = self.turn.as_mut() {
-                            turn.generation = generation;
+                            turn.generation = self.generation;
                         }
-                        let at = self.sent(
-                            message.text.clone(),
-                            Some(message.origin.clone().unwrap_or(EntryOrigin::Steer)),
-                            Some(prompt_text(&prompt)),
-                        );
-                        if let Some(at) = at {
-                            self.host.db.set_entry_attachments(&self.id, at, &message.attachments);
-                        }
-                        let request = connection.request(
-                            "session/prompt",
-                            json!({"sessionId": sid, "prompt": prompt}),
-                        );
-                        let turns = self.turns_tx.clone();
-                        tokio::spawn(async move {
-                            let _ = turns.send((generation, request.await));
-                        });
+                        self.steered(message, &prompt);
+                        self.send_prompt(&connection, &sid, prompt);
                     }
                     LiveSteering::SessionSteering => {
                         let mut prepared = self.build_prompt_blocks(&message.text);
                         if adapter.steering_accepts_attachments {
-                            for attachment in &message.attachments {
-                                if let Some(block) = self.host.attachment_block(attachment, &self.id) {
-                                    prepared.blocks.push(block);
-                                }
-                            }
+                            self.attach(&mut prepared.blocks, &message);
                         }
                         // Snapshot requests fall back to the store while the adapter answers.
                         self.save();
-                        let reply = connection.request(
-                            "_session/steering",
-                            json!({
-                                "sessionId": sid,
-                                "prompt": prepared.blocks,
-                                "_meta": {"steering": {"idleBehavior": "promptRequired"}}
-                            }),
-                        );
-                        match deadline("steering the session", reply).await {
-                            Ok(result) if result["outcome"] == "injected" => {
-                                // A message from another session keeps saying so; otherwise it reads as steered in.
-                                let at = self.sent(
-                                    message.text.clone(),
-                                    Some(message.origin.clone().unwrap_or(EntryOrigin::Steer)),
-                                    Some(prompt_text(&prepared.blocks)),
-                                );
-                                if let Some(at) = at {
-                                    self.host.db.set_entry_attachments(&self.id, at, &message.attachments);
-                                }
-                                self.commit_prepared_prompt(&prepared);
-                            }
-                            _ => {
-                                if let Some(advisor) = prepared.advisor_nudge {
-                                    self.pending_advisor_nudge = Some(advisor);
-                                }
-                                if self.turn.is_some() {
-                                    self.interrupt_restart_steer(message);
-                                } else {
-                                    self.defer_steer(message);
-                                    Box::pin(self.send_next()).await;
-                                }
-                            }
+                        if inject(&connection, &sid, &prepared.blocks, REQUEST_LIMIT).await {
+                            self.steered(message, &prepared.blocks);
+                            self.commit_prepared_prompt(&prepared);
+                            return;
+                        }
+                        if let Some(advisor) = prepared.advisor_nudge {
+                            self.pending_advisor_nudge = Some(advisor);
+                        }
+                        if self.turn.is_some() {
+                            self.interrupt_restart_steer(message);
+                        } else {
+                            self.defer_steer(message);
+                            Box::pin(self.send_next()).await;
                         }
                     }
                 }
             }
+        }
+    }
+
+    /// Add a message's files to the prompt that carries it.
+    fn attach(&self, prompt: &mut Vec<Value>, message: &QueuedMessage) {
+        prompt.extend(message.attachments.iter().filter_map(|id| self.host.attachment_block(id, &self.id)));
+    }
+
+    /// Prompt the agent for the current turn, whose result comes back over `turns`.
+    fn send_prompt(&self, connection: &Connection, sid: &str, prompt: Vec<Value>) {
+        let request = connection.request("session/prompt", json!({"sessionId": sid, "prompt": prompt}));
+        let (turns, generation) = (self.turns_tx.clone(), self.generation);
+        tokio::spawn(async move {
+            let _ = turns.send((generation, request.await));
+        });
+    }
+
+    /// Show a message that joined the running turn as `prompt`. One from another session keeps saying so; otherwise it
+    /// reads as steered in.
+    fn steered(&mut self, message: QueuedMessage, prompt: &[Value]) {
+        let origin = message.origin.unwrap_or(EntryOrigin::Steer);
+        if let Some(at) = self.sent(message.text, Some(origin), Some(prompt_text(prompt))) {
+            self.host.db.set_entry_attachments(&self.id, at, &message.attachments);
         }
     }
 
@@ -1731,7 +1731,7 @@ impl Actor {
     }
 
     fn interrupt(&mut self) {
-        if let (Some(c), Some(sid)) = (&self.connection, &self.session_id)
+        if let Some((c, sid)) = self.agent()
             && self.turn.is_some()
         {
             c.notify("session/cancel", json!({"sessionId": sid}));
@@ -1746,13 +1746,11 @@ impl Actor {
             .into_iter()
             .filter(|w| matches!(w.asker, Asker::Agent))
         {
-            if let Some(c) = &self.connection {
-                let reply = match waiting.shown {
-                    PendingRequest::Permission { .. } => acp::permission_outcome(None),
-                    PendingRequest::Question { .. } => acp::elicitation_cancel(),
-                };
-                c.respond(waiting.acp_id, reply);
-            }
+            let reply = match waiting.shown {
+                PendingRequest::Permission { .. } => acp::permission_outcome(None),
+                PendingRequest::Question { .. } => acp::elicitation_cancel(),
+            };
+            self.respond(waiting.acp_id, reply);
         }
     }
 
@@ -1804,14 +1802,7 @@ impl Actor {
 
     async fn compact(&mut self) {
         let Some(command) = self.harness.adapter().capabilities.compact_command() else { return };
-        let message = QueuedMessage {
-            id: uuid::Uuid::now_v7().to_string(),
-            text: format!("/{command}"),
-            attachments: vec![],
-            created_at: now_ms(),
-            origin: None,
-        };
-        self.queue.push_front(message);
+        self.queue.push_front(QueuedMessage::new(format!("/{command}"), None));
         self.send_next().await;
     }
 
@@ -1912,10 +1903,7 @@ impl Actor {
         }
         // Look for somewhere to send before taking a message: with no live session the message must stay queued, not be
         // popped and marked sent into nothing.
-        let (Some(connection), Some(sid)) = (self.connection.clone(), self.session_id.clone())
-        else {
-            return;
-        };
+        let Some((connection, sid)) = self.agent() else { return };
         let Some(mut message) = self.queue.pop_front() else {
             return;
         };
@@ -1986,32 +1974,10 @@ impl Actor {
                 self.checkpoints.push(checkpoint);
             }
         }
-        let model = self.thread.option("model").map(|o| o.current.clone());
-        let effort = self
-            .thread
-            .option("thought_level")
-            .map(|o| o.current.clone());
-        let run = self.host.db.start_run(
-            &self.id,
-            self.harness.key(),
-            model.as_deref(),
-            self.thread.mode.as_deref(),
-            effort.as_deref(),
-            Some(entry_index),
-        );
-        self.spans = self.host.db.turn_spans(&self.id);
-        self.generation += 1;
-        let generation = self.generation;
-        self.turn = Some(Turn {
-            run,
-            ordinal,
-            generation,
-            from: entry_index,
-            hold: None,
-            prompted: !slash && self.brief.is_none(),
-            context_updated: false,
-            paused_idle,
-        });
+        let prompted = !slash && self.brief.is_none();
+        let turn = self.begin_turn(entry_index);
+        turn.prompted = prompted;
+        turn.paused_idle = paused_idle;
         let text = if self.seed_history && !slash {
             self.seed_history = false;
             let (from, brief) = self.host.db.update_thread_meta(&self.id, |meta| {
@@ -2033,19 +1999,8 @@ impl Actor {
         };
         let mut prompt = self.prompt_blocks(&text);
         self.thread.expect_echo(prompt_text(&prompt));
-        for attachment in &message.attachments {
-            if let Some(block) = self.host.attachment_block(attachment, &self.id) {
-                prompt.push(block);
-            }
-        }
-        let request = connection.request(
-            "session/prompt",
-            json!({"sessionId": sid, "prompt": prompt}),
-        );
-        let turns = self.turns_tx.clone();
-        tokio::spawn(async move {
-            let _ = turns.send((generation, request.await));
-        });
+        self.attach(&mut prompt, &message);
+        self.send_prompt(&connection, &sid, prompt);
         if !slash && self.brief.is_none() && self.worker.is_none() {
             self.host.maybe_title(&self.id, &message.text);
         }
@@ -2069,12 +2024,10 @@ impl Actor {
                     _ => return,
                 }
             } else {
-                if let Some(c) = &self.connection {
-                    match event {
-                        AcpEvent::Permission { id, .. } => c.respond(id, acp::permission_outcome(None)),
-                        AcpEvent::Elicitation { id, .. } => c.respond(id, acp::elicitation_cancel()),
-                        _ => {}
-                    }
+                match event {
+                    AcpEvent::Permission { id, .. } => self.respond(id, acp::permission_outcome(None)),
+                    AcpEvent::Elicitation { id, .. } => self.respond(id, acp::elicitation_cancel()),
+                    _ => {}
                 }
                 return;
             }
@@ -2144,20 +2097,18 @@ impl Actor {
                 {
                     crate::harness::compaction::tool_update(&mut update);
                 }
-                match update["sessionUpdate"].as_str() {
+                let kind = update["sessionUpdate"].as_str();
+                if matches!(kind, Some("_m4code/compacting" | "_m4code/compacted")) && self.compaction.is_none() {
+                    self.begin_compaction(true);
+                }
+                match kind {
                     Some("_m4code/compacting") => {
-                        if self.compaction.is_none() {
-                            self.begin_compaction(true);
-                        }
                         if let Some(compaction) = &mut self.compaction {
                             compaction.call = update["toolCallId"].as_str().map(String::from);
                         }
                         return;
                     }
                     Some("_m4code/compacted") => {
-                        if self.compaction.is_none() {
-                            self.begin_compaction(true);
-                        }
                         let failure = update["error"].as_str().map(|e| if e.is_empty() { "the agent gave no reason." } else { e });
                         if let Some(compaction) = &mut self.compaction
                             && !compaction.native
@@ -2220,7 +2171,7 @@ impl Actor {
                     if matches!(self.thread.entries.get(at), Some(Entry::Tool(_))) {
                         self.maybe_nudge_advisor(at).await;
                     }
-                } else if self.thread.entries.len() < self.published_len {
+                } else if self.thread.entries.len() < self.owed.published_len {
                     // A hand-off echo that turned out to carry nothing was taken back after it went out.
                     self.schedule_publish();
                 }
@@ -2252,10 +2203,10 @@ impl Actor {
                 }
             }
             AcpEvent::Permission { id, .. } if self.brief.is_some() => {
-                if let Some(c) = &self.connection { c.respond(id, acp::permission_outcome(None)); }
+                self.respond(id, acp::permission_outcome(None));
             }
             AcpEvent::Elicitation { id, .. } if self.brief.is_some() || self.read_only_worker() => {
-                if let Some(c) = &self.connection { c.respond(id, acp::elicitation_cancel()); }
+                self.respond(id, acp::elicitation_cancel());
             }
             AcpEvent::Permission { id, params } => {
                 let title = params
@@ -2276,15 +2227,11 @@ impl Actor {
                     || (!matches!(kind, "execute" | "edit" | "delete" | "move")
                         && crate::mcp::is_own_tool(title))
                 {
-                    if let Some(c) = &self.connection {
-                        c.respond(id, json!({"outcome": crate::harness::runner::permission(&params["options"], true)}));
-                    }
+                    self.respond(id, json!({"outcome": crate::harness::runner::permission(&params["options"], true)}));
                     return;
                 }
                 if self.read_only_worker() {
-                    if let Some(c) = &self.connection {
-                        c.respond(id, json!({"outcome": crate::harness::runner::permission(&params["options"], false)}));
-                    }
+                    self.respond(id, json!({"outcome": crate::harness::runner::permission(&params["options"], false)}));
                     return;
                 }
                 let child_sid = params["sessionId"]
@@ -2330,9 +2277,7 @@ impl Actor {
                     self.harness.adapter().protocol.elicitation_note,
                 );
                 if fields.is_empty() {
-                    if let Some(c) = &self.connection {
-                        c.respond(id, acp::elicitation_decline());
-                    }
+                    self.respond(id, acp::elicitation_decline());
                     return;
                 }
                 let title = params["message"]
@@ -2376,11 +2321,7 @@ impl Actor {
         fields: Vec<ElicitationField>,
         asker: Asker,
     ) {
-        let title = match &shown {
-            PendingRequest::Permission { title, .. } | PendingRequest::Question { title, .. } => {
-                title.clone()
-            }
-        };
+        let title = title_of(&shown).to_string();
         self.waiting.push(Waiting {
             shown,
             acp_id,
@@ -2462,7 +2403,7 @@ impl Actor {
         self.thread.entries.iter().skip(from).any(|entry| {
             matches!(
                 entry,
-                Entry::Tool(call) if !call.background && matches!(call.status, ToolStatus::Pending | ToolStatus::Running)
+                Entry::Tool(call) if !call.background && unsettled(call)
             )
         })
     }
@@ -2512,38 +2453,41 @@ impl Actor {
         {
             return;
         }
-        let model = self.thread.option("model").map(|o| o.current.clone());
-        let effort = self
-            .thread
-            .option("thought_level")
-            .map(|o| o.current.clone());
         let from = self.thread.entries.len();
-        let run = self.host.db.start_run(
-            &self.id,
-            self.harness.key(),
-            model.as_deref(),
-            self.thread.mode.as_deref(),
-            effort.as_deref(),
-            Some(from),
-        );
-        self.spans = self.host.db.turn_spans(&self.id);
-        self.generation += 1;
-        let ordinal = self.checkpoints.last().map_or(0, |c| c.ordinal);
-        let hold = Hold::new(json!({"stopReason": "end_turn"}), from);
-        self.turn = Some(Turn {
-            run,
-            ordinal,
-            generation: self.generation,
-            from,
-            hold: Some(hold),
-            prompted: false,
-            context_updated: false,
-            paused_idle: None,
-        });
+        self.begin_turn(from).hold = Some(Hold::new(json!({"stopReason": "end_turn"}), from));
         self.idle_due = None;
         self.set_cache_deadline(None);
         self.turn_started_at = Some(now_ms());
         self.set_status(ThreadStatus::Working, None);
+    }
+
+    /// Record a run that starts at entry `from`, and make it the current turn.
+    fn begin_turn(&mut self, from: usize) -> &mut Turn {
+        let (model, effort) = (self.choice("model"), self.choice("thought_level"));
+        let mode = self.thread.mode.as_deref();
+        let run = self.host.db.start_run(&self.id, self.harness.key(), model.as_deref(), mode, effort.as_deref(), Some(from));
+        self.spans = self.host.db.turn_spans(&self.id);
+        self.generation += 1;
+        self.turn.insert(Turn {
+            run,
+            generation: self.generation,
+            from,
+            hold: None,
+            prompted: false,
+            context_updated: false,
+            paused_idle: None,
+        })
+    }
+
+    fn end_run(&mut self, run: i64, status: &str, usage: Option<&Value>, error: Option<(&str, &str)>) {
+        self.host.db.end_run(run, status, usage, error);
+        self.spans = self.host.db.turn_spans(&self.id);
+    }
+
+    /// The status between turns. A question answered by a later message is still open once the turn that asked it ends.
+    fn rest(&mut self) {
+        let status = if self.waiting.is_empty() { ThreadStatus::Idle } else { ThreadStatus::NeedsYou };
+        self.set_status(status, None);
     }
 
     /// Claude Code moves itself into a worktree with its own `EnterWorktree`, and back with `ExitWorktree`. After a turn
@@ -2615,12 +2559,7 @@ impl Actor {
         self.thread.turn_over();
         self.settle_running_tools(false);
         self.waiting.retain(|w| matches!(w.asker, Asker::Message));
-        let thread_title = self
-            .host
-            .db
-            .thread(&self.id)
-            .map(|t| t.title)
-            .unwrap_or_default();
+        let thread_title = self.title();
         let result = match result {
             Err(why) => Err(compact_limit.unwrap_or(why)),
             Ok(value) if value["stopReason"] != "cancelled" => match compact_limit.or_else(|| self.thread.take_limit_reply()) {
@@ -2688,7 +2627,7 @@ impl Actor {
                     let cost = usage["costUsd"]
                         .as_f64()
                         .or_else(|| usage.pointer("/cost/amount").and_then(Value::as_f64));
-                    let model = self.thread.option("model").map(|o| o.current.clone());
+                    let model = self.choice("model");
                     self.host.db.add_usage_sample(
                         &self.id,
                         self.harness.key(),
@@ -2710,18 +2649,11 @@ impl Actor {
                 }
                 let steer_restart = std::mem::take(&mut self.steer_restarting);
                 let cancelled = value["stopReason"] == "cancelled";
-                self.host.db.end_run(
-                    turn.run,
-                    if cancelled { "cancelled" } else { "completed" },
-                    usage.as_ref(),
-                    None,
-                );
-                self.spans = self.host.db.turn_spans(&self.id);
+                self.end_run(turn.run, if cancelled { "cancelled" } else { "completed" }, usage.as_ref(), None);
                 // A brief m4code asked for and then stopped is not the user's turn to report,
                 // and a steer-triggered cancel immediately resumes with the steered message.
                 if cancelled && !steer_restart && !compacted && !automatic {
-                    let at = self.thread.notice("Stopped.", false);
-                    self.changed(at);
+                    self.notice("Stopped.");
                 }
                 self.follow_native_worktree(turn.from).await;
                 super::usage::refresh_after_turn(self.host.clone(), self.harness);
@@ -2740,15 +2672,7 @@ impl Actor {
                 if self.turn.is_some() {
                     return;
                 }
-                // A question answered by a later message is still open once the turn that asked it ends.
-                self.set_status(
-                    if self.waiting.is_empty() {
-                        ThreadStatus::Idle
-                    } else {
-                        ThreadStatus::NeedsYou
-                    },
-                    None,
-                );
+                self.rest();
                 if !automatic && !cancelled && self.queue.is_empty() && self.waiting.is_empty() {
                     if value["stopReason"] == "end_turn"
                         && matches!(self.origins.get(&turn.from), Some(EntryOrigin::GithubCleanup))
@@ -2784,33 +2708,16 @@ impl Actor {
                 }
             }
             Err((why, limited)) => {
-                let steer_restart = std::mem::take(&mut self.steer_restarting);
-                self.host.db.end_run(
-                    turn.run,
-                    if steer_restart && !limited { "cancelled" } else { "failed" },
-                    None,
-                    if steer_restart && !limited {
-                        None
-                    } else {
-                        Some((if limited { "usage_limit" } else { "error" }, &why))
-                    },
-                );
-                self.spans = self.host.db.turn_spans(&self.id);
-                if steer_restart && !limited {
+                if std::mem::take(&mut self.steer_restarting) && !limited {
+                    self.end_run(turn.run, "cancelled", None, None);
                     self.save();
                     Box::pin(self.send_next()).await;
                     if self.turn.is_none() {
-                        self.set_status(
-                            if self.waiting.is_empty() {
-                                ThreadStatus::Idle
-                            } else {
-                                ThreadStatus::NeedsYou
-                            },
-                            None,
-                        );
+                        self.rest();
                     }
                     return;
                 }
+                self.end_run(turn.run, "failed", None, Some((if limited { "usage_limit" } else { "error" }, &why)));
                 if automatic {
                     self.save();
                     Box::pin(self.send_next()).await;
@@ -2832,7 +2739,7 @@ impl Actor {
                         why.clone()
                     };
                     self.host.notify(Some(&self.id), &thread_title, &body, NotifyKind::Limited);
-                    self.host.on_limited(&self.id, turn.ordinal);
+                    super::workers::apply_limit_policy(&self.host, &self.id);
                     super::usage::refresh_after_turn(self.host.clone(), self.harness);
                     return;
                 }
@@ -2858,7 +2765,7 @@ impl Actor {
         if !settings.notify_model_on_limit {
             return;
         }
-        let model = self.thread.option("model").map(|o| o.current.clone());
+        let model = self.choice("model");
         let usage = crate::host::usage::limits_for(&self.host, self.harness, model.as_deref());
         let cached = &self.thread.cache_usage;
         let cumulative = cached.input_tokens.saturating_add(cached.output_tokens);
@@ -2867,21 +2774,8 @@ impl Actor {
             crate::protocol::LimitPolicy::Handoff { .. }
         );
         if let Some(nudge) = self.runway.observe(&usage, cumulative, handoff, now_ms()) {
-            let at = self.thread.notice(
-                format!(
-                    "Approaching the {} usage limit ({}%) — told the agent.",
-                    nudge.window_label, nudge.percent_used
-                ),
-                false,
-            );
-            self.changed(at);
-            let message = QueuedMessage {
-                id: uuid::Uuid::now_v7().to_string(),
-                text: nudge.message,
-                attachments: vec![],
-                created_at: now_ms(),
-                origin: None,
-            };
+            self.notice(format!("Approaching the {} usage limit ({}%) — told the agent.", nudge.window_label, nudge.percent_used));
+            let message = QueuedMessage::new(nudge.message, None);
             // Don't cancel a running turn just for a usage nudge on an interrupt-restart adapter.
             let steer = self.live_steering != LiveSteering::InterruptRestart;
             self.on_command(Command::Send(message, steer)).await;
@@ -2908,7 +2802,7 @@ impl Actor {
             return None;
         }
         let now = now_ms();
-        let model = self.thread.option("model").map(|o| o.current.clone()).or(thread.model);
+        let model = self.choice("model").or(thread.model);
         let current_windows = super::usage::pace_windows_for(&self.host, self.harness, model.as_deref());
         if current_windows.is_empty() {
             return None;
@@ -2981,125 +2875,61 @@ impl Actor {
         if !self.can_steer() || self.live_steering != LiveSteering::SessionSteering || self.turn.is_none() {
             return false;
         }
-        let (Some(connection), Some(sid)) = (self.connection.clone(), self.session_id.clone()) else {
-            return false;
-        };
-        let prompt = vec![json!({"type": "text", "text": text})];
-        let req = connection.request(
-            "_session/steering",
-            json!({
-                "sessionId": sid,
-                "prompt": prompt,
-                "_meta": {"steering": {"idleBehavior": "promptRequired"}}
-            }),
-        );
-        match tokio::time::timeout(Duration::from_secs(5), req).await {
-            Ok(Ok(result)) if result["outcome"] == "injected" => {
-                self.thread.expect_echo(text);
-                if let Some(notice) = notice {
-                    let at = self.thread.notice(notice, false);
-                    self.changed(at);
-                }
-                true
+        let Some((connection, sid)) = self.agent() else { return false };
+        let injected = inject(&connection, &sid, &[json!({"type": "text", "text": text})], Duration::from_secs(5)).await;
+        if injected {
+            self.thread.expect_echo(text);
+            if let Some(notice) = notice {
+                self.notice(notice);
             }
-            _ => false,
         }
+        injected
+    }
+
+    /// Add a line to the conversation.
+    fn notice(&mut self, text: impl Into<String>) {
+        let at = self.thread.notice(text, false);
+        self.changed(at);
     }
 
     fn settle_running_tools(&mut self, include_background: bool) {
         self.pending_stops.clear();
-        let mut first = None;
-        for (at, entry) in self.thread.entries.iter_mut().enumerate() {
-            if let Entry::Tool(call) = entry
-                && (include_background || !call.background)
-                && matches!(call.status, ToolStatus::Pending | ToolStatus::Running)
-            {
-                call.status = ToolStatus::Ended;
-                first.get_or_insert(at);
-            }
-        }
-        if let Some(at) = first {
-            for (index, entry) in self.thread.entries.iter().enumerate().skip(at) {
-                if matches!(entry, Entry::Tool(_)) && index < self.published_len {
-                    self.pub_dirty.insert(index);
-                }
-            }
+        if self.owed.settle_tools(&mut self.thread.entries, include_background) {
             self.schedule_publish();
-            self.dirty = Some(self.dirty.map_or(at, |d| d.min(at)));
         }
-        let cwd = self.cwd.to_string_lossy().into_owned();
         for child in self.native_subagents.values_mut() {
             if child.background && !include_background {
                 continue;
             }
-            let mut child_first = None;
-            for (at, entry) in child.thread.entries.iter_mut().enumerate() {
-                if let Entry::Tool(call) = entry
-                    && matches!(call.status, ToolStatus::Pending | ToolStatus::Running)
-                {
-                    call.status = ToolStatus::Ended;
-                    child_first.get_or_insert(at);
-                }
-            }
-            if let Some(at) = child_first {
-                for (index, entry) in child.thread.entries.iter().enumerate().skip(at) {
-                    if matches!(entry, Entry::Tool(_)) && index < child.published_len {
-                        child.pub_dirty.insert(index);
-                    }
-                }
-                child.dirty = Some(child.dirty.map_or(at, |d| d.min(at)));
-            }
+            child.owed.settle_tools(&mut child.thread.entries, true);
             if matches!(child.status, ThreadStatus::Starting | ThreadStatus::Working) {
                 child.status = ThreadStatus::Stopped;
-                self.host.db.set_status(&child.thread_id, ThreadStatus::Stopped, Some("Stopped"), false);
-                self.host.set_current_step(&child.thread_id, None);
-                self.host.publish_row(&child.thread_id);
+                show_child_status(&self.host, &child.thread_id, ThreadStatus::Stopped, Some("Stopped"));
             }
         }
-        let _ = cwd;
     }
 
     fn ensure_native_subagent(&mut self, call_id: &str, title: Option<&str>, model: Option<&str>) -> String {
         if let Some(existing) = self.native_subagents.get(call_id) {
             return existing.thread_id.clone();
         }
-        let parent = self.host.db.thread(&self.id);
-        let thread_id = uuid::Uuid::now_v7().to_string();
-        let now = now_ms();
-        let summary = crate::protocol::ThreadSummary {
-            id: thread_id.clone(),
-            project_id: parent.as_ref().and_then(|p| p.project_id.clone()),
-            cwd: self.cwd.to_string_lossy().into_owned(),
-            title: title
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-                .unwrap_or("Subagent")
-                .chars()
-                .take(120)
-                .collect(),
-            harness: self.harness,
-            model: model
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .map(String::from)
-                .or_else(|| parent.as_ref().and_then(|p| p.model.clone())),
-            effort: parent.as_ref().and_then(|p| p.effort.clone()),
-            permission: parent.as_ref().and_then(|p| p.permission),
+        let parent = self.host.db.thread(&self.id).unwrap_or_default();
+        let named = |text: Option<&str>| text.map(str::trim).filter(|text| !text.is_empty()).map(String::from);
+        let summary = ThreadSummary {
+            title: named(title).map_or_else(|| "Subagent".into(), |title| title.chars().take(120).collect()),
+            model: named(model).or(parent.model),
+            effort: parent.effort,
+            permission: parent.permission,
             status: ThreadStatus::Working,
-            created_at: now,
-            last_activity: now,
+            last_visited_at: None,
             parent_id: Some(self.id.clone()),
-            side: false,
-            worktree: parent.as_ref().and_then(|p| p.worktree.clone()),
+            worktree: parent.worktree,
             native: true,
-            ..Default::default()
+            ..super::new_thread(&self.cwd.to_string_lossy(), parent.project_id, self.harness)
         };
         let _ = self.host.db.insert_thread(&summary);
-        let notice_title = summary.title.clone();
-        self.host.publish(Event::Thread {
-            seq: self.host.next_seq(),
-            thread: summary,
-        });
+        self.host.publish_new(&summary);
+        let ThreadSummary { id: thread_id, title: notice_title, .. } = summary;
         let notice_at = self.thread.subagent_notice(
             format!("Spawned subagent {notice_title} ({}).", self.harness.name()),
             thread_id.clone(),
@@ -3111,14 +2941,18 @@ impl Actor {
                 thread_id: thread_id.clone(),
                 thread: Thread::default(),
                 status: ThreadStatus::Working,
-                dirty: None,
-                pub_dirty: BTreeSet::new(),
-                published_len: 0,
+                owed: Owed::default(),
                 background: false,
                 external_id: None,
             },
         );
         thread_id
+    }
+
+    fn name_child(&self, id: &str, title: &str) {
+        if self.host.db.set_title(id, &title.chars().take(120).collect::<String>()) {
+            self.host.publish_row(id);
+        }
     }
 
     fn apply_native_subagent_update(&mut self, call_id: &str, update: &Value) {
@@ -3128,10 +2962,7 @@ impl Actor {
             && let Some(at) = child.thread.apply(update)
         {
             super::attached::observe(&self.host, &child.thread_id, &self.cwd, child.thread.entries.get(at));
-            if at < child.published_len {
-                child.pub_dirty.insert(at);
-            }
-            child.dirty = Some(child.dirty.map_or(at, |d| d.min(at)));
+            child.owed.changed(at);
             self.schedule_publish();
         }
     }
@@ -3172,10 +3003,7 @@ impl Actor {
                 if let Some(title) = update["title"].as_str().map(str::trim).filter(|t| !t.is_empty())
                     && let Some(child_id) = self.native_subagents.get(child_sid).map(|c| c.thread_id.clone())
                 {
-                    let short: String = title.chars().take(120).collect();
-                    if self.host.db.set_title(&child_id, &short) {
-                        self.host.publish_row(&child_id);
-                    }
+                    self.name_child(&child_id, title);
                 }
             }
             _ => self.apply_native_subagent_update(child_sid, &update),
@@ -3199,10 +3027,7 @@ impl Actor {
             .filter(|t| !t.is_empty());
         let child_id = self.ensure_native_subagent(child_sid, title, None);
         if let Some(title) = title {
-            let short: String = title.chars().take(120).collect();
-            if self.host.db.set_title(&child_id, &short) {
-                self.host.publish_row(&child_id);
-            }
+            self.name_child(&child_id, title);
         }
         let state_obj = &update["state"];
         let Some(state) = state_obj["state"].as_str() else {
@@ -3241,11 +3066,7 @@ impl Actor {
             }
         }
         if status_changed {
-            self.host.db.set_status(&child_id, new_status, reason, false);
-            if !matches!(new_status, ThreadStatus::Starting | ThreadStatus::Working) {
-                self.host.set_current_step(&child_id, None);
-            }
-            self.host.publish_row(&child_id);
+            show_child_status(&self.host, &child_id, new_status, reason);
         }
     }
 
@@ -3272,9 +3093,7 @@ impl Actor {
             return;
         }
         if let Some(child) = self.native_subagents.get_mut(child_sid) {
-            let idx = child.thread.entries.len();
-            child.thread.entries.push(Entry::User(prompt.to_string()));
-            child.dirty = Some(child.dirty.map_or(idx, |d| d.min(idx)));
+            child.push(Entry::User(prompt.to_string()));
             self.schedule_publish();
         }
     }
@@ -3354,10 +3173,7 @@ impl Actor {
         }
 
         if let Some(display_title) = display_title.filter(|t| !t.trim().is_empty()) {
-            let short: String = display_title.trim().chars().take(120).collect();
-            if self.host.db.set_title(&child_id, &short) {
-                self.host.publish_row(&child_id);
-            }
+            self.name_child(&child_id, display_title.trim());
         }
 
         let spawned_external_id = (self.harness == Harness::Antigravity && status == ToolStatus::Done)
@@ -3392,21 +3208,13 @@ impl Actor {
             if child.thread.entries.is_empty()
                 && let Some(prompt) = prompt
             {
-                child.thread.entries.push(Entry::User(prompt));
-                child.dirty = Some(0);
+                child.push(Entry::User(prompt));
                 schedule = true;
             }
             if !is_async_launch && matches!(status, ToolStatus::Done | ToolStatus::Failed) && !result_text.is_empty() {
                 let has_agent_reply = child.thread.entries.iter().any(|e| matches!(e, Entry::Agent(t) if !t.trim().is_empty()));
                 if !has_agent_reply {
-                    let entry = if status == ToolStatus::Failed {
-                        Entry::notice(result_text, true)
-                    } else {
-                        Entry::Agent(result_text)
-                    };
-                    let idx = child.thread.entries.len();
-                    child.thread.entries.push(entry);
-                    child.dirty = Some(child.dirty.map_or(idx, |d| d.min(idx)));
+                    child.push(if status == ToolStatus::Failed { Entry::notice(result_text, true) } else { Entry::Agent(result_text) });
                     schedule = true;
                 }
             }
@@ -3420,11 +3228,7 @@ impl Actor {
         }
         if status_changed {
             let reason = (new_status == ThreadStatus::Stopped).then_some("Stopped");
-            self.host.db.set_status(&child_id, new_status, reason, false);
-            if !matches!(new_status, ThreadStatus::Starting | ThreadStatus::Working) {
-                self.host.set_current_step(&child_id, None);
-            }
-            self.host.publish_row(&child_id);
+            show_child_status(&self.host, &child_id, new_status, reason);
         }
     }
 
@@ -3503,11 +3307,8 @@ impl Actor {
             if let Some(child) = self.native_subagents.get_mut(&call_id) {
                 child.status = thread_status;
                 child.background = false;
-                let child_id = child.thread_id.clone();
                 let reason = (thread_status == ThreadStatus::Stopped).then_some("Stopped");
-                self.host.db.set_status(&child_id, thread_status, reason, false);
-                self.host.set_current_step(&child_id, None);
-                self.host.publish_row(&child_id);
+                show_child_status(&self.host, &child.thread_id, thread_status, reason);
             }
             if let Some(at) = self
                 .thread
@@ -3532,18 +3333,10 @@ impl Actor {
         self.idle_due = None;
         self.set_cache_deadline(None);
         self.finished = true;
-        let had_turn = if let Some(turn) = self.turn.take() {
-            self.host.db.end_run(
-                turn.run,
-                "failed",
-                None,
-                Some(("exited", why.as_deref().unwrap_or("the agent stopped"))),
-            );
-            self.spans = self.host.db.turn_spans(&self.id);
-            true
-        } else {
-            false
-        };
+        let had_turn = self.turn.is_some();
+        if let Some(turn) = self.turn.take() {
+            self.end_run(turn.run, "failed", None, Some(("exited", why.as_deref().unwrap_or("the agent stopped"))));
+        }
         self.turn_started_at = None;
         self.waiting.clear();
         self.settle_running_tools(true);
@@ -3565,12 +3358,7 @@ impl Actor {
 
     fn fail(&mut self, why: String) {
         tracing::warn!(thread = %self.id, harness = self.harness.key(), %why, "session failed");
-        let title = self
-            .host
-            .db
-            .thread(&self.id)
-            .map(|t| t.title)
-            .unwrap_or_default();
+        let title = self.title();
         self.set_status(ThreadStatus::Failed, Some(why.clone()));
         self.host
             .notify(Some(&self.id), &title, &why, NotifyKind::Failed);
@@ -3581,11 +3369,8 @@ impl Actor {
     /// Entry `at` changed: mark it for the next publish and the next save. Nothing in `Thread` moves a row once it is
     /// placed, so only the row that changed, and any appended after the last publish, go out again.
     fn changed(&mut self, at: usize) {
-        if at < self.published_len {
-            self.pub_dirty.insert(at);
-        }
+        self.owed.changed(at);
         self.schedule_publish();
-        self.dirty = Some(self.dirty.map_or(at, |d| d.min(at)));
         self.active = true;
     }
 
@@ -3594,39 +3379,19 @@ impl Actor {
             .get_or_insert_with(|| tokio::time::Instant::now() + PUBLISH_INTERVAL);
     }
 
-    /// Send what changed since the last publish: a cut if rows were taken back, each changed row once, then the rows
-    /// added since. Everything that tells subscribers about the thread itself (state, status, the row) calls this
+    /// Send what changed since the last publish. Everything that tells subscribers about the thread itself (state, status, the row) calls this
     /// first, so they never hear that a turn ended before they have its last words.
     fn flush_publish(&mut self) {
         self.publish_due = None;
-        let len = self.thread.entries.len();
-        if len < self.published_len {
-            self.host.publish_thread(
-                Event::Truncate {
-                    thread_id: self.id.clone(),
-                    len: len as u32,
-                },
-                &self.id,
-            );
-            self.published_len = len;
-        }
-        for index in std::mem::take(&mut self.pub_dirty) {
-            if index < self.published_len {
-                self.publish_entry(index);
-            }
-        }
-        for index in self.published_len..len {
-            self.publish_entry(index);
-        }
-        self.published_len = len;
+        self.owed.publish(&self.host, &self.id, &self.thread.entries, &self.origins);
         self.host.set_current_step(&self.id, self.current_step());
         self.flush_native_subagents();
     }
 
     /// What the row says the session is at: the request it waits on, else its running step.
     fn current_step(&self) -> Option<String> {
-        match self.waiting.first().map(|w| &w.shown) {
-            Some(PendingRequest::Permission { title, .. } | PendingRequest::Question { title, .. }) => Some(title.clone()),
+        match self.waiting.first() {
+            Some(waiting) => Some(title_of(&waiting.shown).to_string()),
             None => current_step_of(&self.thread.entries, &self.cwd.to_string_lossy(), self.turn.is_some()),
         }
     }
@@ -3634,49 +3399,10 @@ impl Actor {
     fn flush_native_subagents(&mut self) {
         let cwd = self.cwd.to_string_lossy().into_owned();
         for child in self.native_subagents.values_mut() {
-            let len = child.thread.entries.len();
-            if len == child.published_len && child.pub_dirty.is_empty() {
+            if child.thread.entries.len() == child.owed.published_len && child.owed.pub_dirty.is_empty() {
                 continue;
             }
-            if len < child.published_len {
-                self.host.publish_thread(
-                    Event::Truncate {
-                        thread_id: child.thread_id.clone(),
-                        len: len as u32,
-                    },
-                    &child.thread_id,
-                );
-                child.published_len = len;
-            }
-            for index in std::mem::take(&mut child.pub_dirty) {
-                if index < child.published_len
-                    && let Some(entry) = child.thread.entries.get(index)
-                {
-                    self.host.publish_thread(
-                        Event::Entry {
-                            thread_id: child.thread_id.clone(),
-                            index: index as u32,
-                            entry: entry.clone(),
-                            origin: None,
-                        },
-                        &child.thread_id,
-                    );
-                }
-            }
-            for index in child.published_len..len {
-                if let Some(entry) = child.thread.entries.get(index) {
-                    self.host.publish_thread(
-                        Event::Entry {
-                            thread_id: child.thread_id.clone(),
-                            index: index as u32,
-                            entry: entry.clone(),
-                            origin: None,
-                        },
-                        &child.thread_id,
-                    );
-                }
-            }
-            child.published_len = len;
+            child.owed.publish(&self.host, &child.thread_id, &child.thread.entries, &BTreeMap::new());
             let working = matches!(child.status, ThreadStatus::Starting | ThreadStatus::Working);
             let step = current_step_of(&child.thread.entries, &cwd, working);
             self.host.set_current_step(&child.thread_id, step);
@@ -3698,43 +3424,13 @@ impl Actor {
         Some(at)
     }
 
-    fn publish_entry(&self, index: usize) {
-        if let Some(entry) = self.thread.entries.get(index) {
-            let origin = self.origins.get(&index).cloned();
-            self.host.publish_thread(
-                Event::Entry {
-                    thread_id: self.id.clone(),
-                    index: index as u32,
-                    entry: entry.clone(),
-                    origin,
-                },
-                &self.id,
-            );
-        }
-    }
-
     fn save(&mut self) {
         self.touch_activity();
-        if let Some(from) = self.dirty.take() {
-            let changed: Vec<_> = self.thread.entries.iter().enumerate().skip(from).collect();
-            self.host.db.save_entries_with_origins(
-                &self.id,
-                &changed,
-                self.thread.entries.len(),
-                &self.origins,
-            );
-        }
-        let empty_origins = BTreeMap::new();
+        self.owed.save(&self.host, &self.id, &self.thread.entries, &self.origins);
         for child in self.native_subagents.values_mut() {
-            let Some(from) = child.dirty.take() else { continue };
-            let changed: Vec<_> = child.thread.entries.iter().enumerate().skip(from).collect();
-            self.host.db.save_entries_with_origins(
-                &child.thread_id,
-                &changed,
-                child.thread.entries.len(),
-                &empty_origins,
-            );
-            self.host.db.touch_activity(&child.thread_id, now_ms());
+            if child.owed.save(&self.host, &child.thread_id, &child.thread.entries, &BTreeMap::new()) {
+                self.host.db.touch_activity(&child.thread_id, now_ms());
+            }
         }
     }
 
@@ -3746,6 +3442,8 @@ impl Actor {
     }
 
     fn state(&self) -> ThreadState {
+        let expired = self.cache_deadline.is_some_and(|at| now_ms() >= at);
+        let tokens = self.thread.context.map_or(0, |(used, _)| used);
         ThreadState {
             plan: self.thread.plan.clone(),
             commands: self.thread.commands.clone(),
@@ -3756,12 +3454,8 @@ impl Actor {
             pending: self.waiting.iter().map(|w| w.shown.clone()).collect(),
             queued: self.queue.iter().cloned().collect(),
             turn_started_at: self.turn_started_at,
-            cache_expired: self.cache_deadline.filter(|&at| now_ms() >= at).map(|_| true),
-            cold_pivot: {
-                let expired = self.cache_deadline.is_some_and(|at| now_ms() >= at);
-                let tokens = self.thread.context.map_or(0, |(used, _)| used);
-                (expired && tokens >= super::intelligence::COLD_PIVOT_TOKENS).then_some(true)
-            },
+            cache_expired: expired.then_some(true),
+            cold_pivot: (expired && tokens >= super::intelligence::COLD_PIVOT_TOKENS).then_some(true),
             checkpoints: self.checkpoints.clone(),
             turns: self.spans.clone(),
             config_errors: self.config_errors.clone(),
@@ -3804,7 +3498,7 @@ impl Actor {
             reason.as_deref(),
             status == ThreadStatus::Working && self.compaction.is_none(),
         );
-        if !matches!(status, ThreadStatus::Working | ThreadStatus::Starting | ThreadStatus::NeedsYou) {
+        if !status.busy() {
             self.host.set_current_step(&self.id, None);
         }
         self.host.publish_row(&self.id);
@@ -3825,12 +3519,10 @@ impl Actor {
         if let Some(c) = self.connection.take() {
             c.terminate();
         }
-        let had_turn = if let Some(turn) = self.turn.take() {
+        let had_turn = self.turn.is_some();
+        if let Some(turn) = self.turn.take() {
             self.host.db.end_run(turn.run, "cancelled", None, None);
-            true
-        } else {
-            false
-        };
+        }
         self.turn_started_at = None;
         self.host.set_current_step(&self.id, None);
         // A thread whose agent exited, or never started, keeps that status: closing it would hide why it stopped.
@@ -3894,6 +3586,12 @@ impl Actor {
 /// What `Connection::request` answers with once the agent's pipes are gone (`harness/acp.rs`): a prompt that fails
 /// this way says the transport died, not that the turn did.
 const AGENT_GONE: &str = "the agent stopped";
+
+fn title_of(request: &PendingRequest) -> &str {
+    match request {
+        PendingRequest::Permission { title, .. } | PendingRequest::Question { title, .. } => title,
+    }
+}
 
 /// The user's answer to a question nobody waits on, as the message that carries it to the agent: the question quoted, as
 /// a citation is, then the answer. `None` when nothing was chosen.
@@ -3968,11 +3666,27 @@ fn is_conversation_update(update: &Value) -> bool {
     )
 }
 
+/// Steer `prompt` into the running turn through `_session/steering`. Whether the adapter took it within `patience`.
+async fn inject(connection: &Connection, sid: &str, prompt: &[Value], patience: Duration) -> bool {
+    let request = connection.request(
+        "_session/steering",
+        json!({
+            "sessionId": sid,
+            "prompt": prompt,
+            "_meta": {"steering": {"idleBehavior": "promptRequired"}}
+        }),
+    );
+    matches!(tokio::time::timeout(patience, request).await, Ok(Ok(result)) if result["outcome"] == "injected")
+}
+
+/// How long an agent gets to answer a request that is not a prompt.
+const REQUEST_LIMIT: Duration = Duration::from_secs(90);
+
 async fn deadline<T>(
     step: &str,
     request: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
-    match tokio::time::timeout(Duration::from_secs(90), request).await {
+    match tokio::time::timeout(REQUEST_LIMIT, request).await {
         Ok(result) => result,
         Err(_) => Err(format!("Timed out while {step}.")),
     }
@@ -4007,7 +3721,7 @@ fn current_step_of(entries: &[Entry], cwd: &str, working: bool) -> Option<String
                     "Tool"
                 };
                 let label = strip_cwd_prefix(raw, cwd);
-                if matches!(call.status, ToolStatus::Pending | ToolStatus::Running) {
+                if unsettled(call) {
                     return Some(label);
                 }
                 if last_tool.is_none() {
@@ -4030,6 +3744,7 @@ fn current_step_of(entries: &[Entry], cwd: &str, working: bool) -> Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::listed_harness;
     use crate::harness::Harness;
     use crate::harness::compaction::MIN_IDLE_TOKENS;
 
@@ -4048,13 +3763,11 @@ mod tests {
     }
 
     fn host() -> (tempfile::TempDir, Arc<Host>) {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
-        (dir, host)
+        crate::host::test_host()
     }
 
     /// A thread row that a session can be started for.
-    fn session_thread(host: &Arc<Host>, harness: Harness) -> crate::protocol::ThreadSummary {
+    fn session_thread(host: &Arc<Host>, harness: Harness) -> ThreadSummary {
         let cwd = host.data.join("project");
         std::fs::create_dir_all(&cwd).unwrap();
         let thread = crate::host::new_thread(&cwd.to_string_lossy(), None, harness);
@@ -4062,14 +3775,22 @@ mod tests {
         thread
     }
 
+    fn child_of(host: &Host, parent: &ThreadSummary) -> ThreadSummary {
+        let mut child = crate::host::new_thread(&parent.cwd, parent.project_id.clone(), parent.harness);
+        child.parent_id = Some(parent.id.clone());
+        host.db.insert_thread(&child).unwrap();
+        child
+    }
+
+    /// Stands in for a session's actor: commands meant for it land in the returned channel.
+    fn stand_in(host: &Host, id: &str) -> mpsc::UnboundedReceiver<Command> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        host.sessions.lock().unwrap().insert(id.into(), Handle { tx, waiters: Default::default() });
+        rx
+    }
+
     fn message(text: &str) -> QueuedMessage {
-        QueuedMessage {
-            id: uuid::Uuid::now_v7().to_string(),
-            text: text.into(),
-            attachments: vec![],
-            created_at: now_ms(),
-            origin: None,
-        }
+        QueuedMessage::new(text, None)
     }
 
     #[test]
@@ -4096,60 +3817,8 @@ mod tests {
         assert!(!fails_start_on_config_errors(McpProfile::Main, &side));
     }
 
-    /// The actor's own construction, without an agent behind it.
-    fn actor(host: &Arc<Host>, summary: &crate::protocol::ThreadSummary) -> Actor {
-        let (events_tx, events) = futures::channel::mpsc::unbounded();
-        let (turns_tx, turns) = mpsc::unbounded_channel();
-        Actor {
-            host: host.clone(),
-            id: summary.id.clone(),
-            harness: summary.harness,
-            cwd: PathBuf::from(&summary.cwd),
-            thread: Thread::default(),
-            connection: None,
-            session_id: None,
-            capabilities: Value::Null,
-            waiting: vec![],
-            origins: BTreeMap::new(),
-            queue: host.db.queued(&summary.id).into(),
-            turn: None,
-            turn_started_at: None,
-            compaction: None,
-            worker: None,
-            brief: None,
-            cache_deadline: None,
-            idle_due: None,
-            reported_minutes: None,
-            dirty: None,
-            pub_dirty: BTreeSet::new(),
-            published_len: 0,
-            publish_due: None,
-            active: false,
-            checkpoints: vec![],
-            spans: vec![],
-            config_errors: vec![],
-            last_state: None,
-            events_tx,
-            events,
-            turns_tx,
-            turns,
-            generation: 0,
-            gone: false,
-            finished: false,
-            seed_history: false,
-            started_adapter: false,
-            prompt_guidance: None,
-            guidance_pending: true,
-            chosen_permission: None,
-            runway: Default::default(),
-            pace_tracker: Default::default(),
-            native_subagents: HashMap::new(),
-            pending_stops: HashMap::new(),
-            live_steering: LiveSteering::FollowUp,
-            steer_restarting: false,
-            advisor_monitor: Default::default(),
-            pending_advisor_nudge: None,
-        }
+    fn actor(host: &Arc<Host>, summary: &ThreadSummary) -> Actor {
+        Actor::new(host.clone(), summary)
     }
 
     #[test]
@@ -4177,10 +3846,7 @@ mod tests {
     #[tokio::test]
     async fn a_hidden_worktree_continuation_refreshes_the_cache_on_every_adapter() {
         for harness in Harness::registered() {
-            let (_dir, host) = host();
-            let summary = session_thread(&host, harness);
-            let mut actor = actor(&host, &summary);
-            let _agent = connect(&mut actor);
+            let (_dir, host, _, mut actor, _agent) = live(harness);
             actor.started_adapter = true;
             host.set_setting("auto_compact", json!(false)).unwrap();
             actor.queue.push_back(message("[m4code notice] Continue the task where you left off."));
@@ -4200,10 +3866,7 @@ mod tests {
     #[tokio::test]
     async fn token_compaction_uses_fresh_context_and_runs_once_on_every_adapter() {
         for harness in Harness::registered() {
-            let (_dir, host) = host();
-            let summary = session_thread(&host, harness);
-            let mut actor = actor(&host, &summary);
-            let _agent = connect(&mut actor);
+            let (_dir, host, _, mut actor, _agent) = live(harness);
             host.set_setting("auto_compact_k", json!(70)).unwrap();
             for used in [69_999, 70_000] {
                 actor.queue.push_back(message("continue"));
@@ -4227,10 +3890,7 @@ mod tests {
 
     #[tokio::test]
     async fn token_compaction_respects_disabled_settings_and_queued_work() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, _, mut actor, _agent) = live(Harness::Antigravity);
         for enabled in [false, true] {
             host.set_setting("auto_compact", json!(enabled)).unwrap();
             actor.queue.push_back(message("work"));
@@ -4424,10 +4084,7 @@ mod tests {
 
     #[tokio::test]
     async fn snoozed_codex_compacts_before_its_thirty_minute_cache_expires() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Codex);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Codex);
         host.set_setting("idle_compact", json!(true)).unwrap();
         actor.thread.context = Some((253_428, 475_000));
         actor.queue.push_back(message("hello"));
@@ -4451,10 +4108,7 @@ mod tests {
 
     #[tokio::test]
     async fn idle_compaction_runs_once_inside_the_cache_window() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::OpenCode);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, _, mut actor, _agent) = live(Harness::OpenCode);
         host.set_setting("idle_compact", json!(false)).unwrap();
         actor.queue.push_back(message("hello"));
         actor.send_next().await;
@@ -4487,10 +4141,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_compaction_without_cache_counts_keeps_the_known_lifetime() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Claude);
         // What Claude reports for `/compact`: every count zero, though its cache writes last an hour.
         let nothing = json!({"inputTokens": 0, "outputTokens": 0, "cachedReadTokens": 0, "cachedWriteTokens": 0,
             "cacheCreation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 0}});
@@ -4516,10 +4167,7 @@ mod tests {
 
     #[tokio::test]
     async fn idle_compaction_limit_does_not_fail_the_user_turn() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Codex);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Codex);
         host.set_setting("idle_compact", json!(true)).unwrap();
         actor.set_status(ThreadStatus::Idle, None);
         actor.thread.context = Some((MIN_IDLE_TOKENS, 200_000));
@@ -4538,20 +4186,13 @@ mod tests {
     async fn blocked_child_notifies_parent_and_only_redirects_a_live_request() {
         let (_dir, host) = host();
         let parent = session_thread(&host, Harness::Codex);
-        let mut child = crate::host::new_thread(&parent.cwd, None, Harness::Codex);
-        child.parent_id = Some(parent.id.clone());
-        host.db.insert_thread(&child).unwrap();
+        let child = child_of(&host, &parent);
         let mut actor = actor(&host, &child);
         let _agent = connect(&mut actor);
         actor.queue.push_back(message("review"));
         actor.send_next().await;
-        let register = |id: &str| {
-            let (tx, rx) = mpsc::unbounded_channel();
-            host.sessions.lock().unwrap().insert(id.into(), Handle { tx, waiters: Default::default() });
-            rx
-        };
-        let mut notices = register(&parent.id);
-        let mut commands = register(&child.id);
+        let mut notices = stand_in(&host, &parent.id);
+        let mut commands = stand_in(&host, &child.id);
         actor.wait_on(PendingRequest::Permission {
             id: "request-1".into(), title: "Count files".into(), tool: None, options: vec![],
         }, json!(12), vec![], Asker::Agent);
@@ -4576,35 +4217,36 @@ mod tests {
         }
         assert_eq!(actor.queue.len(), 1);
         assert_eq!(actor.queue[0].text, "Use the available file list.");
-        use std::io::BufRead;
-        let mut reader = std::io::BufReader::new(_agent);
-        reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let mut line = String::new();
-        loop {
-            line.clear();
-            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
-            let response: Value = serde_json::from_str(&line).unwrap();
-            if response["id"] == 12 {
-                assert_eq!(response["result"]["outcome"]["outcome"], "cancelled");
-                break;
-            }
-        }
+        assert_eq!(acp_response(_agent, 12)["result"]["outcome"]["outcome"], "cancelled");
     }
 
-    /// The ACP response the child's agent received for request `id`, read from the fake agent's side of the pipe.
-    fn acp_response(agent: std::net::TcpStream, id: i64) -> Value {
+    /// What the agent hears, one message at a time, read from the fake agent's side of the pipe.
+    fn hearing(agent: std::net::TcpStream) -> impl FnMut() -> Value {
         use std::io::BufRead;
-        let mut reader = std::io::BufReader::new(agent);
-        reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let mut line = String::new();
+        agent.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut lines = std::io::BufReader::new(agent).lines();
+        move || serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap()
+    }
+
+    /// The ACP response the agent received for request `id`.
+    fn acp_response(agent: std::net::TcpStream, id: i64) -> Value {
+        let mut hear = hearing(agent);
         loop {
-            line.clear();
-            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
-            let response: Value = serde_json::from_str(&line).unwrap();
+            let response = hear();
             if response["id"] == id {
                 return response;
             }
         }
+    }
+
+    /// Answers the next request the agent hears with `outcome`, and returns that request.
+    fn answer_with(mut agent: std::net::TcpStream, outcome: &'static str) -> tokio::task::JoinHandle<Value> {
+        tokio::task::spawn_blocking(move || {
+            use std::io::Write;
+            let request = hearing(agent.try_clone().unwrap())();
+            writeln!(agent, "{}", json!({ "jsonrpc": "2.0", "id": request["id"], "result": { "outcome": outcome } })).unwrap();
+            request
+        })
     }
 
     /// Block a child on `request`, then redirect it from the parent with `args`. Returns the tool result, the
@@ -4612,21 +4254,13 @@ mod tests {
     async fn redirect_child(request: PendingRequest, decline: Value) -> (Result<String, String>, Actor, std::net::TcpStream) {
         let (_dir, host) = host();
         let parent = session_thread(&host, Harness::Codex);
-        let mut child = crate::host::new_thread(&parent.cwd, None, Harness::Codex);
-        child.parent_id = Some(parent.id.clone());
-        host.db.insert_thread(&child).unwrap();
+        let child = child_of(&host, &parent);
         let mut actor = actor(&host, &child);
         let agent = connect(&mut actor);
         actor.queue.push_back(message("review"));
         actor.send_next().await;
-        // Stand-in handles: commands meant for the parent and child land in these channels instead of real actors.
-        let register = |id: &str| {
-            let (tx, rx) = mpsc::unbounded_channel();
-            host.sessions.lock().unwrap().insert(id.into(), Handle { tx, waiters: Default::default() });
-            rx
-        };
-        let _notices = register(&parent.id);
-        let mut commands = register(&child.id);
+        let _notices = stand_in(&host, &parent.id);
+        let mut commands = stand_in(&host, &child.id);
         actor.wait_on(request, json!(12), vec![], Asker::Agent);
         actor.publish_state();
         let args = json!({"id": child.id, "decline_request_id": decline, "prompt": "Use the available file list."});
@@ -4673,9 +4307,7 @@ mod tests {
     async fn a_null_decline_id_is_a_plain_follow_up_and_a_stale_notice_is_dropped() {
         let (_dir, host) = host();
         let parent = session_thread(&host, Harness::Codex);
-        let mut child = crate::host::new_thread(&parent.cwd, None, Harness::Codex);
-        child.parent_id = Some(parent.id.clone());
-        host.db.insert_thread(&child).unwrap();
+        let child = child_of(&host, &parent);
         // The child has no pending request, so a notice about one is stale and never reaches the parent's agent.
         let mut actor = actor(&host, &parent);
         let _agent = connect(&mut actor);
@@ -4692,8 +4324,7 @@ mod tests {
         assert!(actor.queue.is_empty());
         assert!(!format!("{:?}", actor.thread.entries).contains("stale"));
 
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        host.sessions.lock().unwrap().insert(child.id.clone(), Handle { tx, waiters: Default::default() });
+        let mut rx = stand_in(&host, &child.id);
         for decline in [json!(null), json!("")] {
             let args = json!({"id": child.id, "decline_request_id": decline, "prompt": "Carry on."});
             let result = crate::host::subagents::handle(&host, &parent.id, "send_subagent_message", &args, crate::store::now() + 10).await;
@@ -4725,9 +4356,7 @@ mod tests {
     async fn finished_subagents_are_not_compacted_while_idle() {
         let (_dir, host) = host();
         let parent = session_thread(&host, Harness::OpenCode);
-        let mut child = crate::host::new_thread(&parent.cwd, None, Harness::OpenCode);
-        child.parent_id = Some(parent.id.clone());
-        host.db.insert_thread(&child).unwrap();
+        let child = child_of(&host, &parent);
         let mut actor = actor(&host, &child);
         let _agent = connect(&mut actor);
         host.set_setting("idle_compact", json!(true)).unwrap();
@@ -4740,10 +4369,7 @@ mod tests {
 
     #[tokio::test]
     async fn read_only_commands_pause_the_idle_timer_and_resets_clear_it() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Claude);
         actor.queue.push_back(message("hello"));
         actor.send_next().await;
         actor.finish_turn(Ok(json!({"stopReason":"end_turn","usage":{"cacheCreation":{"ephemeral_5m_input_tokens":1}}}))).await;
@@ -4762,10 +4388,7 @@ mod tests {
 
     #[tokio::test]
     async fn native_compaction_shows_progress_and_keeps_the_reply() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Claude);
         actor.queue.push_back(message("keep going"));
         actor.send_next().await;
         actor.on_event(update(json!({"sessionUpdate":"_m4code/compacting"}))).await;
@@ -4784,10 +4407,7 @@ mod tests {
 
     #[tokio::test]
     async fn codex_compaction_tool_calls_become_the_notice() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Codex);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Codex);
         actor.queue.push_back(message("keep going"));
         actor.send_next().await;
         actor.on_event(update(json!({"sessionUpdate":"tool_call","toolCallId":"c","title":"Compact conversation","kind":"think","status":"in_progress"}))).await;
@@ -4802,10 +4422,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_native_compaction_the_turn_outlived_is_not_a_success() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Claude);
         actor.queue.push_back(message("keep going"));
         actor.send_next().await;
         actor.on_event(update(json!({"sessionUpdate":"_m4code/compacting"}))).await;
@@ -4817,10 +4434,7 @@ mod tests {
 
     #[tokio::test]
     async fn compaction_failures_say_why() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Claude);
         actor.on_command(Command::Compact).await;
         actor.on_event(update(json!({"sessionUpdate":"_m4code/compacted","error":"Not enough messages to compact."}))).await;
         actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
@@ -4847,10 +4461,7 @@ mod tests {
                 "status":"failed","error":{"message":"Too little history"}
             }}}),
         ] {
-            let (_dir, host) = host();
-            let summary = session_thread(&host, Harness::OpenCode);
-            let mut actor = actor(&host, &summary);
-            let _agent = connect(&mut actor);
+            let (_dir, _, _, mut actor, _agent) = live(Harness::OpenCode);
             actor.on_command(Command::Compact).await;
             actor.on_event(update(update_value)).await;
             actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
@@ -4862,10 +4473,7 @@ mod tests {
     #[tokio::test]
     async fn compaction_is_one_notice_across_adapters() {
         for harness in Harness::registered() {
-            let (_dir, host) = host();
-            let summary = session_thread(&host, harness);
-            let mut actor = actor(&host, &summary);
-            let _agent = connect(&mut actor);
+            let (_dir, _, _, mut actor, _agent) = live(harness);
             actor.on_command(Command::Compact).await;
             assert!(actor.checkpoints.is_empty());
             if harness == Harness::Claude {
@@ -4968,10 +4576,7 @@ mod tests {
 
     #[tokio::test]
     async fn what_waited_when_the_user_pressed_stop_stays_held_until_they_send() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Claude);
         actor.on_command(Command::Send(message("first"), false)).await;
         actor.on_command(Command::Send(message("second"), false)).await;
         assert!(!queue_stopped(&host, &summary.id));
@@ -4987,20 +4592,8 @@ mod tests {
         let (_dir, host) = host();
         let summary = session_thread(&host, Harness::Claude);
         let mut actor = actor(&host, &summary);
-        let run = host
-            .db
-            .start_run(&summary.id, "claude", None, None, None, Some(0));
-        actor.generation = 7;
-        actor.turn = Some(Turn {
-            run,
-            ordinal: 1,
-            generation: 7,
-            from: 0,
-            hold: None,
-            prompted: false,
-            context_updated: false,
-            paused_idle: None,
-        });
+        actor.generation = 6;
+        actor.begin_turn(0);
         actor.turn_ended(6, Err("the agent stopped".into())).await;
         assert!(
             actor.turn.is_some(),
@@ -5066,7 +4659,7 @@ mod tests {
         assert_eq!(snapshot.origins, vec![None, None]);
         // What was owed went out before the answer, so the events that follow pick up where the snapshot ends.
         assert_eq!(published_entries(&mut rx).len(), 2);
-        assert!(actor.pub_dirty.is_empty() && actor.published_len == 2);
+        assert!(actor.owed.pub_dirty.is_empty() && actor.owed.published_len == 2);
     }
 
     /// A live connection to nothing: requests go out and are never answered, which is all a turn needs to start.
@@ -5084,6 +4677,15 @@ mod tests {
         actor.connection = Some(Arc::new(connection));
         actor.session_id = Some("s".into());
         theirs
+    }
+
+    /// A session on `harness` whose agent hears everything and never answers.
+    fn live(harness: Harness) -> (tempfile::TempDir, Arc<Host>, ThreadSummary, Actor, std::net::TcpStream) {
+        let (dir, host) = host();
+        let summary = session_thread(&host, harness);
+        let mut actor = actor(&host, &summary);
+        let agent = connect(&mut actor);
+        (dir, host, summary, actor, agent)
     }
 
     /// The statuses the row went out with, in order.
@@ -5131,10 +4733,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_held_queue_waits_and_its_release_goes_first() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Claude);
         actor.queue.push_back(message("first"));
         actor.send_next().await;
         // A worktree switch or a queued handoff waits for this turn; the queued message must not start before it.
@@ -5154,10 +4753,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_queued_message_follows_its_turn_without_the_session_reading_idle() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Claude);
         actor.queue.push_back(message("first"));
         actor.send_next().await;
         assert!(actor.turn.is_some() && actor.turn_started_at.is_some());
@@ -5191,10 +4787,7 @@ mod tests {
         // when the detail is lost, or the limit text itself once the error's data.message comes through. The plain
         // error-only case is what the fake agent sends.
         for (reply, reason) in [(true, "Internal error"), (true, limit), (false, limit)] {
-            let (_dir, host) = host();
-            let summary = session_thread(&host, Harness::Codex);
-            let mut actor = actor(&host, &summary);
-            let _agent = connect(&mut actor);
+            let (_dir, host, summary, mut actor, _agent) = live(Harness::Codex);
             actor.queue.push_back(message("fix the tests"));
             actor.send_next().await;
             let generation = actor.generation;
@@ -5219,10 +4812,7 @@ mod tests {
 
     #[tokio::test]
     async fn starting_the_adapter_is_kept_as_the_turns_first_tool_call() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Claude);
         actor.started_adapter = true;
         actor.queue.push_back(message("hello"));
         actor.send_next().await;
@@ -5238,10 +4828,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn claude_hold_without_tools_waits_for_silence_or_a_closed_step() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Claude);
         actor.on_event(update(json!({
             "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "resumed"}
         }))).await;
@@ -5257,10 +4844,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn claude_hold_times_out_only_after_thirty_minutes_without_activity_while_a_tool_runs() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Claude);
         actor.on_event(update(json!({
             "sessionUpdate": "tool_call", "toolCallId": "build", "kind": "execute", "status": "in_progress"
         }))).await;
@@ -5286,13 +4870,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_steered_message_during_a_hold_is_sent_at_once() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Antigravity);
         actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "resumed"}}))).await;
         assert!(actor.holding());
         let generation = actor.generation;
+        let later = message("later");
+        actor.host.db.enqueue(&actor.id, &later);
+        actor.queue.push_back(later);
         actor
             .on_command(Command::Send(message("and then this"), true))
             .await;
@@ -5302,15 +4886,14 @@ mod tests {
             generation + 1,
             "the message did not start a turn of its own"
         );
-        assert!(actor.queue.is_empty());
+        let at = actor.thread.entries.iter().position(|entry| *entry == Entry::User("and then this".into())).expect("it went out first");
+        assert_eq!(actor.origins.get(&at), Some(&EntryOrigin::Steer), "it no longer says it was steered in");
+        assert_eq!(actor.queue.iter().map(|m| (m.text.as_str(), m.origin.clone())).collect::<Vec<_>>(), [("later", None)]);
     }
 
     #[tokio::test]
     async fn a_steer_sent_before_the_prompt_answers_is_not_held_behind_background_work() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Antigravity);
         actor.queue.push_back(message("run the tests"));
         actor.send_next().await;
         actor.on_event(update(json!({
@@ -5329,11 +4912,8 @@ mod tests {
 
     #[tokio::test]
     async fn slash_command_always_queues_even_when_steer_is_requested() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
-        actor.turn = Some(Turn { run: 1, ordinal: 1, generation: 1, from: 0, hold: None, prompted: false, context_updated: false, paused_idle: None });
+        let (_dir, _, _, mut actor, _agent) = live(Harness::Claude);
+        actor.begin_turn(0);
 
         actor.on_command(Command::Send(message("/compact"), true)).await;
 
@@ -5344,10 +4924,7 @@ mod tests {
 
     #[tokio::test]
     async fn stopping_keeps_a_deferred_steer_in_the_queue() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Antigravity);
         actor.on_command(Command::Send(message("first"), false)).await;
         actor.on_command(Command::Send(message("second"), true)).await;
         actor.on_command(Command::Interrupt).await;
@@ -5366,13 +4943,8 @@ mod tests {
 
     #[tokio::test]
     async fn steers_wait_in_order_without_cancelling_the_running_prompt() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let agent = connect(&mut actor);
-        let run = host.db.start_run(&summary.id, "antigravity", None, None, None, Some(0));
-        actor.generation = 1;
-        actor.turn = Some(Turn { run, ordinal: 1, generation: 1, from: 0, hold: None, prompted: false, context_updated: false, paused_idle: None });
+        let (_dir, host, summary, mut actor, agent) = live(Harness::Antigravity);
+        actor.begin_turn(0);
         // An already-queued message waits behind the promoted steer.
         let earlier = message("later");
         host.db.enqueue(&summary.id, &earlier);
@@ -5397,15 +4969,9 @@ mod tests {
 
     #[tokio::test]
     async fn antigravity_steers_with_concurrent_prompt_and_defers_while_waiting() {
-        use std::io::BufRead;
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, agent) = live(Harness::Antigravity);
         actor.live_steering = LiveSteering::Prompt;
-        let run = host.db.start_run(&summary.id, "antigravity", None, None, None, Some(0));
-        actor.generation = 1;
-        actor.turn = Some(Turn { run, ordinal: 1, generation: 1, from: 0, hold: None, prompted: false, context_updated: false, paused_idle: None });
+        actor.begin_turn(0);
 
         // Steer mid-turn: sends a concurrent session/prompt and supersedes generation 1.
         actor.on_command(Command::Send(message("focus on tests"), true)).await;
@@ -5413,11 +4979,8 @@ mod tests {
         assert_eq!(actor.generation, 2);
         assert_eq!(actor.turn.as_ref().map(|t| t.generation), Some(2));
         assert_eq!(actor.origins.get(&0), Some(&EntryOrigin::Steer));
-        let mut reader = std::io::BufReader::new(agent);
-        reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        let sent: Value = serde_json::from_str(&line).unwrap();
+        let mut hear = hearing(agent);
+        let sent = hear();
         assert_eq!(sent["method"], "session/prompt");
         assert_eq!(sent["params"]["prompt"][0]["text"], "focus on tests");
 
@@ -5443,13 +5006,9 @@ mod tests {
         assert!(actor.waiting.is_empty());
         assert!(actor.queue.is_empty());
         assert_eq!(actor.generation, 3);
-        line.clear();
-        reader.read_line(&mut line).unwrap();
-        let approval_reply: Value = serde_json::from_str(&line).unwrap();
+        let approval_reply = hear();
         assert_eq!(approval_reply["id"], json!(99));
-        line.clear();
-        reader.read_line(&mut line).unwrap();
-        let flushed: Value = serde_json::from_str(&line).unwrap();
+        let flushed = hear();
         assert_eq!(flushed["method"], "session/prompt");
         assert_eq!(flushed["params"]["prompt"][0]["text"], "wait for approval");
     }
@@ -5487,15 +5046,9 @@ mod tests {
 
     #[tokio::test]
     async fn interrupt_restart_steer_cancels_and_dispatches_immediately_without_stopped_notice() {
-        use std::io::BufRead;
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::OpenCode);
-        let mut actor = actor(&host, &summary);
-        let agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, agent) = live(Harness::OpenCode);
         actor.live_steering = LiveSteering::InterruptRestart;
-        let run = host.db.start_run(&summary.id, "opencode", None, None, None, Some(0));
-        actor.generation = 1;
-        actor.turn = Some(Turn { run, ordinal: 1, generation: 1, from: 0, hold: None, prompted: false, context_updated: false, paused_idle: None });
+        actor.begin_turn(0);
 
         // Steer mid-turn: enqueues at front and sends session/cancel immediately.
         actor.on_command(Command::Send(message("change direction"), true)).await;
@@ -5503,11 +5056,8 @@ mod tests {
         assert_eq!(actor.queue.len(), 1);
         assert_eq!(actor.queue[0].text, "change direction");
 
-        let mut reader = std::io::BufReader::new(agent);
-        reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        let cancel: Value = serde_json::from_str(&line).unwrap();
+        let mut hear = hearing(agent);
+        let cancel = hear();
         assert_eq!(cancel["method"], "session/cancel");
 
         // When the cancelled turn settles, no "Stopped." notice is emitted and the steered prompt starts at once.
@@ -5519,42 +5069,22 @@ mod tests {
         assert!(!actor.thread.entries.iter().any(|e| matches!(e, Entry::Notice { text, .. } if text == "Stopped.")));
         assert_eq!(actor.origins.get(&0), Some(&EntryOrigin::Steer));
 
-        line.clear();
-        reader.read_line(&mut line).unwrap();
-        let prompt: Value = serde_json::from_str(&line).unwrap();
+        let prompt = hear();
         assert_eq!(prompt["method"], "session/prompt");
         assert_eq!(prompt["params"]["prompt"][0]["text"], "change direction");
     }
 
     #[tokio::test]
     async fn interrupt_restart_steer_dispatches_even_when_cancel_returns_rpc_error() {
-        use std::io::BufRead;
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::OpenCode);
-        let mut actor = actor(&host, &summary);
-        let agent = connect(&mut actor);
+        let (_dir, _, _, mut actor, agent) = live(Harness::OpenCode);
         actor.live_steering = LiveSteering::InterruptRestart;
-        let run = host.db.start_run(&summary.id, "opencode", None, None, None, Some(0));
-        actor.generation = 1;
-        actor.turn = Some(Turn {
-            run,
-            ordinal: 1,
-            generation: 1,
-            from: 0,
-            hold: None,
-            prompted: false,
-            context_updated: false,
-            paused_idle: None,
-        });
+        actor.begin_turn(0);
 
         actor.on_command(Command::Send(message("pivot now"), true)).await;
         assert!(actor.steer_restarting);
 
-        let mut reader = std::io::BufReader::new(agent);
-        reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        let cancel: Value = serde_json::from_str(&line).unwrap();
+        let mut hear = hearing(agent);
+        let cancel = hear();
         assert_eq!(cancel["method"], "session/cancel");
 
         // Some ACP adapters reject the cancelled session/prompt with an RPC error instead of stopReason=cancelled.
@@ -5566,57 +5096,22 @@ mod tests {
         assert!(!actor.thread.entries.iter().any(|e| matches!(e, Entry::Notice { error: true, .. })));
         assert_eq!(actor.origins.get(&0), Some(&EntryOrigin::Steer));
 
-        line.clear();
-        reader.read_line(&mut line).unwrap();
-        let prompt: Value = serde_json::from_str(&line).unwrap();
+        let prompt = hear();
         assert_eq!(prompt["method"], "session/prompt");
         assert_eq!(prompt["params"]["prompt"][0]["text"], "pivot now");
     }
 
     #[tokio::test]
     async fn repeated_failures_and_loops_nudge_advisor_invisibly() {
-        use std::io::BufRead;
         let (_dir, host) = host();
-        let harnesses: Vec<crate::protocol::HarnessInfo> = serde_json::from_value(json!([
-            {
-                "harness": "claude",
-                "name": "Claude Code",
-                "enabled": true,
-                "problem": null,
-                "models": [{ "id": "claude-opus-4-6", "name": "Opus" }],
-                "efforts": ["low", "medium", "high"],
-                "permissions": ["read-only", "auto", "full-access"],
-                "capabilities": [],
-                "steering": "active",
-                "steeringInterruptsTools": false,
-                "steeringAcceptsAttachments": true,
-                "commands": []
-            }
-        ]))
-        .unwrap();
-        *host.harnesses.lock().unwrap() = harnesses;
+        *host.harnesses.lock().unwrap() = vec![listed_harness("claude", "Claude Code", &[("claude-opus-4-6", "Opus")])];
         let summary = session_thread(&host, Harness::Claude);
         let mut a1 = actor(&host, &summary);
         let agent = connect(&mut a1);
         a1.live_steering = LiveSteering::SessionSteering;
-        let run = host.db.start_run(&summary.id, "claude", None, None, None, Some(0));
-        a1.generation = 1;
-        a1.turn = Some(Turn {
-            run, ordinal: 1, generation: 1, from: 0, prompted: true, context_updated: false,
-            hold: None, paused_idle: None,
-        });
+        a1.begin_turn(0).prompted = true;
 
-        let responder = tokio::task::spawn_blocking(move || {
-            use std::io::Write;
-            let mut reader = std::io::BufReader::new(agent);
-            reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let steered: Value = serde_json::from_str(&line).unwrap();
-            let reply = json!({ "jsonrpc": "2.0", "id": steered["id"], "result": { "outcome": "injected" } });
-            writeln!(reader.get_mut(), "{reply}").unwrap();
-            steered
-        });
+        let responder = answer_with(agent, "injected");
 
         let event = |update| AcpEvent::Update { session_id: None, update };
         for i in 1..=3 {
@@ -5660,12 +5155,7 @@ mod tests {
         let mut a2 = actor(&host, &summary2);
         let _agent2 = connect(&mut a2);
         a2.live_steering = LiveSteering::Prompt;
-        let run2 = host.db.start_run(&summary2.id, "antigravity", None, None, None, Some(0));
-        a2.generation = 1;
-        a2.turn = Some(Turn {
-            run: run2, ordinal: 1, generation: 1, from: 0, prompted: true, context_updated: false,
-            hold: None, paused_idle: None,
-        });
+        a2.begin_turn(0).prompted = true;
         // A failing [edit, execute] cycle: successful edits keep the failure streak below 3, so the
         // loop detector (which now requires a failure in the window) is what nudges. A cycle of
         // only successful calls would not nudge at all.
@@ -5703,40 +5193,9 @@ mod tests {
 
     #[tokio::test]
     async fn usage_pace_nudge_steers_with_visible_timeline_notice_and_peer_headroom() {
-        use std::io::BufRead;
         let (_dir, host) = host();
-        let harnesses: Vec<crate::protocol::HarnessInfo> = serde_json::from_value(json!([
-            {
-                "harness": "claude",
-                "name": "Claude Code",
-                "enabled": true,
-                "problem": null,
-                "models": [{ "id": "claude-opus-4-6", "name": "Opus" }],
-                "efforts": ["low", "medium", "high"],
-                "permissions": ["read-only", "auto", "full-access"],
-                "capabilities": [],
-                "steering": "active",
-                "steeringInterruptsTools": false,
-                "steeringAcceptsAttachments": true,
-                "commands": []
-            },
-            {
-                "harness": "codex",
-                "name": "Codex",
-                "enabled": true,
-                "problem": null,
-                "models": [{ "id": "gpt-6", "name": "GPT-6" }],
-                "efforts": ["low", "medium", "high"],
-                "permissions": ["read-only", "auto", "full-access"],
-                "capabilities": [],
-                "steering": "active",
-                "steeringInterruptsTools": false,
-                "steeringAcceptsAttachments": true,
-                "commands": []
-            }
-        ]))
-        .unwrap();
-        *host.harnesses.lock().unwrap() = harnesses;
+        *host.harnesses.lock().unwrap() =
+            vec![listed_harness("claude", "Claude Code", &[("claude-opus-4-6", "Opus")]), listed_harness("codex", "Codex", &[("gpt-6", "GPT-6")])];
         let now = now_ms();
         let min = 60_000_i64;
         // Claude: 60m elapsed of 300m (20%) with 42% used -> +22 pts ahead.
@@ -5748,24 +5207,9 @@ mod tests {
         let mut a1 = actor(&host, &summary);
         let agent = connect(&mut a1);
         a1.live_steering = LiveSteering::SessionSteering;
-        let run = host.db.start_run(&summary.id, "claude", None, None, None, Some(0));
-        a1.generation = 1;
-        a1.turn = Some(Turn {
-            run, ordinal: 1, generation: 1, from: 0, prompted: true, context_updated: false,
-            hold: None, paused_idle: None,
-        });
+        a1.begin_turn(0).prompted = true;
 
-        let responder = tokio::task::spawn_blocking(move || {
-            use std::io::Write;
-            let mut reader = std::io::BufReader::new(agent);
-            reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let steered: Value = serde_json::from_str(&line).unwrap();
-            let reply = json!({ "jsonrpc": "2.0", "id": steered["id"], "result": { "outcome": "injected" } });
-            writeln!(reader.get_mut(), "{reply}").unwrap();
-            steered
-        });
+        let responder = answer_with(agent, "injected");
 
         a1.nudge_usage().await;
 
@@ -5788,22 +5232,8 @@ mod tests {
         let mut a2 = actor(&host, &summary2);
         let agent2 = connect(&mut a2);
         a2.live_steering = LiveSteering::SessionSteering;
-        let run2 = host.db.start_run(&summary2.id, "claude", None, None, None, Some(0));
-        a2.generation = 1;
-        a2.turn = Some(Turn {
-            run: run2, ordinal: 1, generation: 1, from: 0, prompted: true, context_updated: false,
-            hold: None, paused_idle: None,
-        });
-        let rejecter = tokio::task::spawn_blocking(move || {
-            use std::io::Write;
-            let mut reader = std::io::BufReader::new(agent2);
-            reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let steered: Value = serde_json::from_str(&line).unwrap();
-            let reply = json!({ "jsonrpc": "2.0", "id": steered["id"], "result": { "outcome": "promptRequired" } });
-            writeln!(reader.get_mut(), "{reply}").unwrap();
-        });
+        a2.begin_turn(0).prompted = true;
+        let rejecter = answer_with(agent2, "promptRequired");
         a2.nudge_usage().await;
         rejecter.await.unwrap();
         assert!(!a2.thread.entries.iter().any(|e| matches!(e, Entry::Notice { .. })));
@@ -5828,21 +5258,14 @@ mod tests {
         let mut a3 = actor(&host, &summary3);
         let _agent3 = connect(&mut a3);
         a3.live_steering = LiveSteering::Prompt;
-        let run3 = host.db.start_run(&summary3.id, "claude", None, None, None, Some(0));
-        a3.generation = 1;
-        a3.turn = Some(Turn {
-            run: run3, ordinal: 1, generation: 1, from: 0, prompted: true, context_updated: false,
-            hold: None, paused_idle: None,
-        });
+        a3.begin_turn(0).prompted = true;
         a3.nudge_usage().await;
         assert_eq!(a3.generation, 1);
         assert_eq!(a3.turn.as_ref().unwrap().generation, 1);
         assert!(!a3.thread.entries.iter().any(|e| matches!(e, Entry::Notice { .. })));
 
         // Subagents never receive pace nudges even when the setting is enabled.
-        let mut child = crate::host::new_thread(&summary.cwd, summary.project_id.clone(), Harness::Claude);
-        child.parent_id = Some(summary.id.clone());
-        host.db.insert_thread(&child).unwrap();
+        let child = child_of(&host, &summary);
         let mut a4 = actor(&host, &child);
         assert!(a4.evaluate_usage_pace().is_none());
     }
@@ -5872,10 +5295,7 @@ mod tests {
 
     #[tokio::test]
     async fn agent_mentions_attach_after_streaming() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Antigravity);
         for text in ["[PR #123 details](https://github.com/org/repo/pull/1", "23) fixes issue #42."] {
             actor.on_event(update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}))).await;
         }
@@ -5945,27 +5365,22 @@ mod tests {
         let (_dir, host) = host();
         let summary = session_thread(&host, Harness::Claude);
         let mut actor = actor(&host, &summary);
-        actor.session_id = Some("s1".into());
+        actor.session_id = Some("s".into());
 
         // 1. Parent launches a native Agent subagent.
-        actor
-            .on_event(AcpEvent::Update {
-                session_id: Some("s1".into()),
-                update: json!({
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": "call_sub_1",
-                    "title": "Audit MCP wiring",
-                    "kind": "think",
-                    "status": "in_progress",
-                    "rawInput": {
-                        "subagent_type": "Explore",
-                        "description": "Audit MCP wiring",
-                        "prompt": "Find where MCP tools are configured."
-                    },
-                    "_meta": { "m4code": { "subagent": "Explore" } }
-                }),
-            })
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_sub_1",
+            "title": "Audit MCP wiring",
+            "kind": "think",
+            "status": "in_progress",
+            "rawInput": {
+                "subagent_type": "Explore",
+                "description": "Audit MCP wiring",
+                "prompt": "Find where MCP tools are configured."
+            },
+            "_meta": { "m4code": { "subagent": "Explore" } }
+        }))).await;
 
         let child_id = match actor.thread.entries.first() {
             Some(Entry::Tool(call)) => call.child_thread_id.clone().expect("parent call links to child thread"),
@@ -5979,41 +5394,26 @@ mod tests {
         assert_eq!(child_row.status, ThreadStatus::Working);
 
         // 2. Child streams an internal tool call and assistant reply routed via `_meta.m4code.subagentCallId`.
-        actor
-            .on_event(AcpEvent::Update {
-                session_id: Some("s1".into()),
-                update: json!({
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": "child_read_1",
-                    "title": "Read src/mcp/mod.rs",
-                    "kind": "read",
-                    "status": "completed",
-                    "_meta": { "m4code": { "subagentCallId": "call_sub_1" } }
-                }),
-            })
-            .await;
-        actor
-            .on_event(AcpEvent::Update {
-                session_id: Some("s1".into()),
-                update: json!({
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": { "type": "text", "text": "MCP tools are configured in session.rs." },
-                    "_meta": { "m4code": { "subagentCallId": "call_sub_1" } }
-                }),
-            })
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "child_read_1",
+            "title": "Read src/mcp/mod.rs",
+            "kind": "read",
+            "status": "completed",
+            "_meta": { "m4code": { "subagentCallId": "call_sub_1" } }
+        }))).await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "MCP tools are configured in session.rs." },
+            "_meta": { "m4code": { "subagentCallId": "call_sub_1" } }
+        }))).await;
 
         // 3. Parent tool call completes.
-        actor
-            .on_event(AcpEvent::Update {
-                session_id: Some("s1".into()),
-                update: json!({
-                    "sessionUpdate": "tool_call_update",
-                    "toolCallId": "call_sub_1",
-                    "status": "completed"
-                }),
-            })
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_sub_1",
+            "status": "completed"
+        }))).await;
         actor.flush_publish();
         actor.save();
 
@@ -6031,36 +5431,29 @@ mod tests {
 
     #[tokio::test]
     async fn antigravity_native_subagent_stays_working_until_it_reports_back() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, _, mut actor, _agent) = live(Harness::Antigravity);
 
         // 1. Antigravity invokes a native subagent and the tool call returns immediately with conversationId.
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "tool_call",
-                "toolCallId": "agy_sub_1",
-                "title": "invoke_subagent",
-                "kind": "other",
-                "status": "in_progress",
-                "rawInput": { "Role": "Layout Researcher", "Prompt": "Find the layout bug.", "TypeName": "research" }
-            })))
-            .await;
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": "agy_sub_1",
-                "status": "completed",
-                "content": [{
-                    "type": "content",
-                    "content": {
-                        "type": "text",
-                        "text": "Created the following subagent:\n{\n  \"conversationId\": \"conv-agy-123\"\n}\nThe subagent will send you a message when it has completed its task."
-                    }
-                }]
-            })))
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "agy_sub_1",
+            "title": "invoke_subagent",
+            "kind": "other",
+            "status": "in_progress",
+            "rawInput": { "Role": "Layout Researcher", "Prompt": "Find the layout bug.", "TypeName": "research" }
+        }))).await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "agy_sub_1",
+            "status": "completed",
+            "content": [{
+                "type": "content",
+                "content": {
+                    "type": "text",
+                    "text": "Created the following subagent:\n{\n  \"conversationId\": \"conv-agy-123\"\n}\nThe subagent will send you a message when it has completed its task."
+                }
+            }]
+        }))).await;
         actor.flush_publish();
         actor.save();
 
@@ -6098,44 +5491,34 @@ mod tests {
         assert_eq!(host.db.thread(&child_id).unwrap().status, ThreadStatus::Working);
 
         // 3. When Antigravity delivers a message from sender=conv-agy-123, the subagent settles to Idle.
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "user_message_chunk",
-                "content": {
-                    "type": "text",
-                    "text": "[Message] timestamp=2026-12-14T17:00:00Z sender=conv-agy-123 content=Found the bug."
-                }
-            })))
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": {
+                "type": "text",
+                "text": "[Message] timestamp=2026-12-14T17:00:00Z sender=conv-agy-123 content=Found the bug."
+            }
+        }))).await;
         assert_eq!(host.db.thread(&child_id).unwrap().status, ThreadStatus::Idle);
     }
 
     #[tokio::test]
     async fn codex_acp_standard_subagent_sessions_project_into_live_child_threads() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
-        let summary = session_thread(&host, Harness::Codex);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Codex);
 
         let child_sid = "acp-session:subagent:worker";
         // 1. Codex announces a subagent via ACP `subagent_update` on the parent session.
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "subagent_update",
-                "sessionId": child_sid,
-                "title": "Explorer",
-                "description": "explorer",
-                "capabilities": {}
-            })))
-            .await;
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "subagent_update",
-                "sessionId": child_sid,
-                "state": { "state": "running" }
-            })))
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": child_sid,
+            "title": "Explorer",
+            "description": "explorer",
+            "capabilities": {}
+        }))).await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": child_sid,
+            "state": { "state": "running" }
+        }))).await;
 
         let child_row = host
             .db
@@ -6153,41 +5536,33 @@ mod tests {
             session_id: Some(child_sid.into()),
             update: payload,
         };
-        actor
-            .on_event(child_update(json!({
-                "sessionUpdate": "session_message",
-                "messageId": "m-1",
-                "senderSessionId": "acp-session",
-                "recipientSessionId": child_sid,
-                "content": [{ "type": "text", "text": "Inspect the sidebar code" }]
-            })))
-            .await;
-        actor
-            .on_event(child_update(json!({
-                "sessionUpdate": "config_option_update",
-                "configOptions": [{
-                    "id": "model",
-                    "category": "model",
-                    "type": "select",
-                    "currentValue": "gpt-5.3-codex"
-                }]
-            })))
-            .await;
-        actor
-            .on_event(child_update(json!({
-                "sessionUpdate": "tool_call",
-                "toolCallId": "c-tool-1",
-                "title": "Read session.rs",
-                "kind": "read",
-                "status": "in_progress"
-            })))
-            .await;
-        actor
-            .on_event(child_update(json!({
-                "sessionUpdate": "agent_message_chunk",
-                "content": { "type": "text", "text": "Found the root cause." }
-            })))
-            .await;
+        actor.on_event(child_update(json!({
+            "sessionUpdate": "session_message",
+            "messageId": "m-1",
+            "senderSessionId": "acp-session",
+            "recipientSessionId": child_sid,
+            "content": [{ "type": "text", "text": "Inspect the sidebar code" }]
+        }))).await;
+        actor.on_event(child_update(json!({
+            "sessionUpdate": "config_option_update",
+            "configOptions": [{
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "gpt-5.3-codex"
+            }]
+        }))).await;
+        actor.on_event(child_update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "c-tool-1",
+            "title": "Read session.rs",
+            "kind": "read",
+            "status": "in_progress"
+        }))).await;
+        actor.on_event(child_update(json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "Found the root cause." }
+        }))).await;
         actor.flush_publish();
         actor.save();
 
@@ -6203,31 +5578,25 @@ mod tests {
         assert_eq!(host.db.thread(&child_row.id).unwrap().status, ThreadStatus::Working);
 
         // 4. Child completes, then runs a follow-up turn that fails.
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "subagent_update",
-                "sessionId": child_sid,
-                "state": { "state": "idle", "stopReason": "end_turn" }
-            })))
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": child_sid,
+            "state": { "state": "idle", "stopReason": "end_turn" }
+        }))).await;
         assert_eq!(host.db.thread(&child_row.id).unwrap().status, ThreadStatus::Idle);
 
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "subagent_update",
-                "sessionId": child_sid,
-                "state": { "state": "running" }
-            })))
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": child_sid,
+            "state": { "state": "running" }
+        }))).await;
         assert_eq!(host.db.thread(&child_row.id).unwrap().status, ThreadStatus::Working);
 
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "subagent_update",
-                "sessionId": child_sid,
-                "state": { "state": "idle", "stopReason": "error", "error": { "message": "Timed out" } }
-            })))
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": child_sid,
+            "state": { "state": "idle", "stopReason": "error", "error": { "message": "Timed out" } }
+        }))).await;
         let failed = host.db.thread(&child_row.id).unwrap();
         assert_eq!(failed.status, ThreadStatus::Failed);
         assert_eq!(failed.status_reason.as_deref(), Some("Timed out"));
@@ -6235,43 +5604,33 @@ mod tests {
 
     #[tokio::test]
     async fn antigravity_prefixed_titles_and_forwarded_child_tools_project_cleanly() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Antigravity);
 
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "tool_call",
-                "toolCallId": "agy_sub_2",
-                "title": "Run invoke_subagent",
-                "kind": "other",
-                "status": "in_progress",
-                "rawInput": { "Role": "Diff Reviewer", "Prompt": "Review changes." }
-            })))
-            .await;
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": "agy_sub_2",
-                "status": "completed",
-                "content": [{
-                    "type": "content",
-                    "content": { "type": "text", "text": "Created the following subagent:\n{\"conversationId\":\"conv-agy-999\"}" }
-                }]
-            })))
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "agy_sub_2",
+            "title": "Run invoke_subagent",
+            "kind": "other",
+            "status": "in_progress",
+            "rawInput": { "Role": "Diff Reviewer", "Prompt": "Review changes." }
+        }))).await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "agy_sub_2",
+            "status": "completed",
+            "content": [{
+                "type": "content",
+                "content": { "type": "text", "text": "Created the following subagent:\n{\"conversationId\":\"conv-agy-999\"}" }
+            }]
+        }))).await;
         // Forwarded child tool call arrives on root with `<conversationId>:<toolCallId>`.
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "tool_call",
-                "toolCallId": "conv-agy-999:read-1",
-                "title": "Read lib.rs",
-                "kind": "read",
-                "status": "in_progress"
-            })))
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "conv-agy-999:read-1",
+            "title": "Read lib.rs",
+            "kind": "read",
+            "status": "in_progress"
+        }))).await;
         actor.flush_publish();
         actor.save();
 
@@ -6286,22 +5645,18 @@ mod tests {
         assert!(!actor.thread.entries.iter().any(|e| matches!(e, Entry::Tool(c) if c.id == "conv-agy-999:read-1")));
 
         // Prefixed `Run manage_subagents` settles the child.
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "tool_call",
-                "toolCallId": "kill-1",
-                "title": "Run manage_subagents",
-                "status": "in_progress",
-                "rawInput": { "Action": "kill", "ConversationIds": ["conv-agy-999"] }
-            })))
-            .await;
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": "kill-1",
-                "status": "completed"
-            })))
-            .await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "kill-1",
+            "title": "Run manage_subagents",
+            "status": "in_progress",
+            "rawInput": { "Action": "kill", "ConversationIds": ["conv-agy-999"] }
+        }))).await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "kill-1",
+            "status": "completed"
+        }))).await;
         let killed = host.db.thread(&child.id).unwrap();
         assert_eq!(killed.status, ThreadStatus::Stopped);
         assert_eq!(killed.status_reason.as_deref(), Some("Stopped"));

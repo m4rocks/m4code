@@ -1,35 +1,20 @@
 import type { ToolCall } from "@/protocol/ToolCall";
 
-import { thoughtKey, toolKey } from "./expand.logic";
+import { plural, thoughtPreview } from "../markdown/markdown.logic";
 import type { ActivityStep } from "./fold.logic";
 import type { NoticeStepKind } from "./notice.logic";
-import { isHarnessStartCall, thoughtPreview, titleInCwd, toolAction } from "./timeline.logic";
+import { isHarnessStartCall, titleInCwd, toolAction, type ToolAction } from "./timeline.logic";
 
-export function isExplorationStep(step: ActivityStep): step is Extract<ActivityStep, { kind: "tool" }> {
-  if (step.kind !== "tool") return false;
-  const action = toolAction(step.call.kind);
-  return action === "read" || action === "search" || action === "fetch";
-}
+export type ToolStep = Extract<ActivityStep, { kind: "tool" }>;
 
-export function isFailedCommand(step: ActivityStep): step is Extract<ActivityStep, { kind: "tool" }> {
-  if (step.kind !== "tool") return false;
-  if (toolAction(step.call.kind) !== "execute") return false;
-  if (step.call.status === "Failed") return true;
-  const code = step.call.details?.exit_code;
-  return code !== null && code !== undefined && code !== 0;
+const EXPLORATIONS: readonly ToolAction[] = ["read", "search", "fetch"];
+
+function isExplorationStep(step: ActivityStep): step is ToolStep {
+  return step.kind === "tool" && EXPLORATIONS.includes(toolAction(step.call.kind));
 }
 
 export function stepExpandKey(step: ActivityStep): string {
-  switch (step.kind) {
-    case "tool":
-      return toolKey(step.call.id);
-    case "thought":
-      return thoughtKey(step.index);
-    case "commentary":
-      return `commentary:${step.index}`;
-    case "notice":
-      return `notice:${step.index}`;
-  }
+  return `${step.kind}:${step.kind === "tool" ? step.call.id : step.index}`;
 }
 
 /** Primary file path associated with an edit or read tool call, if any. */
@@ -37,8 +22,7 @@ function callPrimaryPath(call: ToolCall): string | null {
   for (const part of call.content) {
     if ("Diff" in part && part.Diff.path) return part.Diff.path;
   }
-  const firstLoc = call.locations[0]?.[0];
-  return firstLoc ?? null;
+  return call.locations[0]?.[0] ?? null;
 }
 
 /** A step in one line, for the live tail under a working trace: the command, the tool, or the start of the words. */
@@ -59,7 +43,11 @@ export function stepLine(step: ActivityStep, cwd: string | null): string {
 
 /** How many steps failed: a failed tool call, or a command that exited with an error. */
 export function failedSteps(steps: ActivityStep[]): number {
-  return steps.filter((step) => step.kind === "tool" && (step.call.status === "Failed" || isFailedCommand(step))).length;
+  return steps.filter(
+    (step) =>
+      step.kind === "tool" &&
+      (step.call.status === "Failed" || (toolAction(step.call.kind) === "execute" && (step.call.details?.exit_code ?? 0) !== 0)),
+  ).length;
 }
 
 /** What a finished turn did, in a few words (`edited 2 files, ran 12 commands`); null when there is nothing to count. */
@@ -77,66 +65,42 @@ export function workSummary(steps: ActivityStep[]): string | null {
       const path = callPrimaryPath(step.call);
       if (path === null) edits += 1;
       else editedPaths.add(path);
-    } else if (action === "execute") {
-      commands += 1;
-    } else if (action === "read" || action === "search" || action === "fetch") {
-      explored += 1;
-    } else {
-      otherTools += 1;
-    }
+    } else if (action === "execute") commands += 1;
+    else if (EXPLORATIONS.includes(action)) explored += 1;
+    else otherTools += 1;
   }
   edits += editedPaths.size;
-  const parts: string[] = [];
-  if (edits > 0) parts.push(`edited ${edits} ${edits === 1 ? "file" : "files"}`);
-  if (commands > 0) parts.push(`ran ${commands} ${commands === 1 ? "command" : "commands"}`);
-  if (parts.length === 0 && explored > 0) parts.push(`explored ${explored} ${explored === 1 ? "item" : "items"}`);
-  if (parts.length === 0 && otherTools > 0) parts.push(`used ${otherTools} ${otherTools === 1 ? "tool" : "tools"}`);
-  return parts.length === 0 ? null : parts.join(", ");
+  const parts = [edits > 0 && `edited ${plural(edits, "file")}`, commands > 0 && `ran ${plural(commands, "command")}`].filter(Boolean);
+  if (parts.length > 0) return parts.join(", ");
+  if (explored > 0) return `explored ${plural(explored, "item")}`;
+  return otherTools > 0 ? `used ${plural(otherTools, "tool")}` : null;
 }
 
 /** A run of reads, searches and fetches, counted: `Read 3 files, 2 searches`. */
-export function explorationSummary(steps: ActivityStep[]): string {
-  const count = (action: string) => steps.filter((s) => s.kind === "tool" && toolAction(s.call.kind) === action).length;
+export function explorationSummary(steps: ToolStep[]): string {
+  const count = (action: ToolAction) => steps.filter((step) => toolAction(step.call.kind) === action).length;
   const reads = count("read");
   const searches = count("search");
   const fetches = count("fetch");
   return [
-    reads > 0 && `Read ${reads} ${reads === 1 ? "file" : "files"}`,
-    searches > 0 && `${searches} ${searches === 1 ? "search" : "searches"}`,
-    fetches > 0 && `${fetches} ${fetches === 1 ? "fetch" : "fetches"}`,
+    reads > 0 && `Read ${plural(reads, "file")}`,
+    searches > 0 && plural(searches, "search", "searches"),
+    fetches > 0 && plural(fetches, "fetch", "fetches"),
   ]
     .filter(Boolean)
     .join(", ");
 }
 
-export type ExpandedEntry =
-  | { kind: "exploration"; key: string; steps: Extract<ActivityStep, { kind: "tool" }>[] }
-  | { kind: "step"; key: string; step: ActivityStep };
-
-/** Merge consecutive reads/searches/fetches (2+) into one quiet exploration row in the expanded list. */
-export function groupExpandedSteps(steps: ActivityStep[]): ExpandedEntry[] {
-  const out: ExpandedEntry[] = [];
-  let buf: Extract<ActivityStep, { kind: "tool" }>[] = [];
-
-  const flush = () => {
-    if (buf.length === 0) return;
-    if (buf.length === 1) {
-      out.push({ kind: "step", key: buf[0]!.key, step: buf[0]! });
-    } else {
-      out.push({ kind: "exploration", key: `exp-${buf[0]!.key}`, steps: buf });
-    }
-    buf = [];
-  };
-
+/** The expanded list, with each run of two or more reads, searches and fetches as one quiet exploration row. */
+export function groupExpandedSteps(steps: ActivityStep[]): (ActivityStep | ToolStep[])[] {
+  const out: (ActivityStep | ToolStep[])[] = [];
   for (const step of steps) {
-    if (isExplorationStep(step)) {
-      buf.push(step);
-    } else {
-      flush();
-      out.push({ kind: "step", key: step.key, step });
-    }
+    const last = out.at(-1);
+    if (!isExplorationStep(step) || last === undefined) out.push(step);
+    else if (Array.isArray(last)) last.push(step);
+    else if (isExplorationStep(last)) out[out.length - 1] = [last, step];
+    else out.push(step);
   }
-  flush();
   return out;
 }
 

@@ -76,12 +76,9 @@ pub fn catalog_status<'a>(installed: &'a [InstalledSkill], entry: &registry::Cat
     if installed.iter().any(|skill| skill.source.eq_ignore_ascii_case(&entry.source) && skill.skill_id == entry.skill_id) {
         return CatalogStatus::Installed;
     }
-    if let Some(folder) = entry.folder_name()
-        && let Some(skill) = installed.iter().find(|skill| skill.name.eq_ignore_ascii_case(folder))
-    {
-        return CatalogStatus::NameInUse(&skill.source);
-    }
-    CatalogStatus::Available
+    entry.folder_name()
+        .and_then(|folder| installed.iter().find(|skill| skill.name.eq_ignore_ascii_case(folder)))
+        .map_or(CatalogStatus::Available, |skill| CatalogStatus::NameInUse(&skill.source))
 }
 
 impl SkillsConfig {
@@ -147,12 +144,6 @@ fn set_flag(list: &mut Vec<String>, name: &str, on: bool) {
     }
 }
 
-/// Canonical folder where m4code keeps downloaded `SKILL.md` packages. Storing them here (rather than directly inside
-/// `~/.agents/skills`) lets turning a skill off hide it even from harnesses that auto-scan `~/.agents/skills`.
-pub fn skills_root() -> PathBuf {
-    crate::datadir::data_dir().join("skills")
-}
-
 /// Safe skill folder name: non-empty, ASCII alphanumeric plus `-`, `_`, `.`, starting with alphanumeric, no `..`.
 pub fn valid_skill_name(name: &str) -> bool {
     !name.is_empty()
@@ -185,19 +176,9 @@ pub fn parse_frontmatter(markdown: &str) -> (Option<String>, Option<String>) {
     if lines.next().map(str::trim) != Some("---") {
         return (None, None);
     }
-    let mut frontmatter: Vec<&str> = Vec::new();
-    let mut closed = false;
-    for line in lines {
-        let trimmed = line.trim();
-        if trimmed == "---" || trimmed == "..." {
-            closed = true;
-            break;
-        }
-        frontmatter.push(line);
-    }
-    if !closed {
-        return (None, None);
-    }
+    let mut frontmatter: Vec<&str> = lines.collect();
+    let Some(end) = frontmatter.iter().position(|line| matches!(line.trim(), "---" | "...")) else { return (None, None) };
+    frontmatter.truncate(end);
     let mut name = None;
     let mut description = None;
     let mut i = 0;
@@ -212,19 +193,9 @@ pub fn parse_frontmatter(markdown: &str) -> (Option<String>, Option<String>) {
         let val = rest.trim();
         let parsed = if matches!(val, ">" | ">-" | ">+" | "|" | "|-" | "|+") {
             let mut parts: Vec<&str> = Vec::new();
-            while i < frontmatter.len() {
-                let next = frontmatter[i];
-                if next.starts_with(char::is_whitespace) {
-                    let t = next.trim();
-                    if !t.is_empty() {
-                        parts.push(t);
-                    }
-                    i += 1;
-                } else if next.trim().is_empty() {
-                    i += 1;
-                } else {
-                    break;
-                }
+            while let Some(next) = frontmatter.get(i).filter(|next| next.starts_with(char::is_whitespace) || next.is_empty()) {
+                parts.extend(Some(next.trim()).filter(|text| !text.is_empty()));
+                i += 1;
             }
             parts.join(" ")
         } else {
@@ -243,16 +214,7 @@ pub fn parse_frontmatter(markdown: &str) -> (Option<String>, Option<String>) {
 }
 
 fn unquote_yaml(raw: &str) -> &str {
-    if raw.len() >= 2 && ((raw.starts_with('"') && raw.ends_with('"')) || (raw.starts_with('\'') && raw.ends_with('\''))) {
-        &raw[1..raw.len() - 1]
-    } else {
-        raw
-    }
-}
-
-/// Config directory whose presence indicates the harness is set up on this machine.
-fn harness_config_root(harness: Harness, home: &Path) -> PathBuf {
-    (harness.adapter().config_root)(home)
+    ['"', '\''].into_iter().find_map(|quote| raw.strip_prefix(quote)?.strip_suffix(quote)).unwrap_or(raw)
 }
 
 /// Global skills directory that `harness` reads automatically.
@@ -273,26 +235,16 @@ pub fn active_harnesses(enabled: &[Harness], default: Harness, subagents: &Custo
             enabled.contains(&h)
                 || h == default
                 || extra == Some(h)
-                || subagent_enabled(h, subagents)
-                || harness_config_root(h, home).exists()
+                || h.agent().is_some_and(|agent| subagents.get(agent).on)
+                || (h.adapter().config_root)(home).exists()
         })
         .collect()
-}
-
-fn subagent_enabled(harness: Harness, subagents: &CustomSubagents) -> bool {
-    harness.agent().is_some_and(|agent| subagents.get(agent).on)
 }
 
 /// Marker file placed inside m4code-managed copied skill directories (used for harnesses whose discovery skips
 /// symlinks/junctions, such as Antigravity). Stores the canonical `store_root` path so user-owned folders are never
 /// mistaken for m4code-managed copies.
 const MANAGED_COPY_MARKER: &str = ".m4code-skill-managed";
-
-/// Whether `harness` discovers skills with a non-symlink-following directory scan (e.g. Go's `os.ReadDir` +
-/// `entry.IsDir()`), requiring real copied directories rather than symlinks/junctions.
-fn uses_copied_skills(harness: Harness) -> bool {
-    harness.adapter().copies_skills
-}
 
 /// Sibling m4code app folder names under the shared vendor directory (`m4rocks/`) so dev and release builds
 /// recognize and migrate each other's managed skill links and copies.
@@ -342,18 +294,9 @@ fn is_managed_link(link: &Path, store_root: &Path) -> bool {
     } else {
         link.parent().unwrap_or(Path::new("")).join(target)
     };
-    let canon_resolved = fs::canonicalize(&resolved).ok();
-    for root in managed_store_roots(store_root) {
-        if is_same_or_under(&resolved, &root) {
-            return true;
-        }
-        if let (Some(r), Ok(s)) = (&canon_resolved, fs::canonicalize(&root))
-            && is_same_or_under(r, &s)
-        {
-            return true;
-        }
-    }
-    false
+    managed_store_roots(store_root).iter().any(|root| {
+        is_same_or_under(&resolved, root) || same_on_disk(&resolved, root, is_same_or_under)
+    })
 }
 
 /// Whether `dir` is a real directory copied and managed by m4code (including sibling dev/release builds).
@@ -364,32 +307,18 @@ fn is_managed_copy(dir: &Path, store_root: &Path) -> bool {
     }
     let Ok(recorded) = fs::read_to_string(dir.join(MANAGED_COPY_MARKER)) else { return false };
     let recorded = PathBuf::from(recorded.trim());
-    let canon_recorded = fs::canonicalize(&recorded).ok();
-    for root in managed_store_roots(store_root) {
-        if is_same_or_under(&recorded, &root) && is_same_or_under(&root, &recorded) {
-            return true;
-        }
-        if let (Some(r), Ok(s)) = (&canon_recorded, fs::canonicalize(&root))
-            && r == &s
-        {
-            return true;
-        }
-    }
-    false
+    managed_store_roots(store_root).iter().any(|root| {
+        (is_same_or_under(&recorded, root) && is_same_or_under(root, &recorded)) || same_on_disk(&recorded, root, |a, b| a == b)
+    })
+}
+
+/// `same` for where the two paths lead once links are followed; false when either does not exist.
+fn same_on_disk(path: &Path, root: &Path, same: fn(&Path, &Path) -> bool) -> bool {
+    matches!((fs::canonicalize(path), fs::canonicalize(root)), (Ok(path), Ok(root)) if same(&path, &root))
 }
 
 fn is_managed_entry(path: &Path, store_root: &Path) -> bool {
     is_managed_link(path, store_root) || is_managed_copy(path, store_root)
-}
-
-fn remove_managed_entry(path: &Path, store_root: &Path) -> io::Result<()> {
-    if is_managed_link(path, store_root) {
-        remove_dir_link(path)
-    } else if is_managed_copy(path, store_root) {
-        fs::remove_dir_all(path)
-    } else {
-        Ok(())
-    }
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
@@ -420,129 +349,68 @@ fn write_managed_copy(src: &Path, dst: &Path, store_root: &Path) -> io::Result<(
     fs::write(dst.join(MANAGED_COPY_MARKER), store_root.to_string_lossy().as_bytes())
 }
 
-/// Reconcile `target_dir` using real copied directories (migrating any legacy managed symlinks/junctions).
-/// User-owned folders without `MANAGED_COPY_MARKER` are never touched.
-pub fn sync_dir_copied(store_root: &Path, target_dir: &Path, enabled: &[String]) -> io::Result<()> {
-    let mut last_err = None;
+/// Bring `target_dir` in line with `wanted`, the names of the packages it takes from `source_root`. `tidy` sees every
+/// entry already there, with the package it should come from while that is wanted, and removes what no longer belongs;
+/// `place` puts one package at its path unless something is there that must stay. Returns the last error.
+fn reconcile(
+    source_root: &Path,
+    target_dir: &Path,
+    wanted: &[String],
+    mut tidy: impl FnMut(&Path, Option<PathBuf>) -> io::Result<()>,
+    mut place: impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut result = Ok(());
+    let mut note = |step: io::Result<()>| if step.is_err() { result = step };
     if target_dir.is_dir() {
         for entry in fs::read_dir(target_dir)?.flatten() {
-            let path = entry.path();
-            if is_managed_link(&path, store_root) {
-                // Migrate legacy symlinks/junctions so they are replaced with real copies if enabled.
-                if let Err(e) = remove_dir_link(&path) {
-                    last_err = Some(e);
-                }
-                continue;
-            }
-            if !is_managed_copy(&path, store_root) {
-                continue;
-            }
             let name = entry.file_name();
-            let keep = name.to_str().is_some_and(|n| {
-                enabled.iter().any(|e| e == n) && store_root.join(n).join("SKILL.md").is_file()
-            });
-            if !keep && let Err(e) = fs::remove_dir_all(&path) {
-                last_err = Some(e);
-            }
+            let source = name.to_str().filter(|name| wanted.iter().any(|w| w == name)).map(|name| source_root.join(name));
+            note(tidy(&entry.path(), source));
         }
     }
-    if enabled.is_empty() {
-        return match last_err {
-            Some(e) => Err(e),
-            None => Ok(()),
-        };
-    }
-    for name in enabled {
-        if !valid_skill_name(name) {
-            continue;
-        }
-        let src = store_root.join(name);
-        if !src.join("SKILL.md").is_file() {
-            continue;
-        }
-        if let Err(e) = fs::create_dir_all(target_dir) {
-            last_err = Some(e);
-            continue;
-        }
-        let dst = target_dir.join(name);
-        if fs::symlink_metadata(&dst).is_ok() && !is_managed_copy(&dst, store_root) {
-            // User-owned entry; never clobber.
-            continue;
-        }
-        if let Err(e) = write_managed_copy(&src, &dst, store_root) {
-            last_err = Some(e);
+    for name in wanted.iter().filter(|name| valid_skill_name(name)) {
+        let source = source_root.join(name);
+        if is_package(&source) {
+            note(fs::create_dir_all(target_dir).and_then(|()| place(&source, &target_dir.join(name))));
         }
     }
-    match last_err {
-        Some(e) => Err(e),
-        None => Ok(()),
-    }
+    result
 }
 
-fn sync_dir_for_harness(harness: Harness, store_root: &Path, target_dir: &Path, enabled: &[String]) -> io::Result<()> {
-    if uses_copied_skills(harness) {
-        sync_dir_copied(store_root, target_dir, enabled)
-    } else {
-        sync_dir(store_root, target_dir, enabled)
-    }
+fn is_package(dir: &Path) -> bool {
+    dir.join("SKILL.md").is_file()
 }
 
-/// Reconcile `target_dir` so its m4code-managed symlinks match `enabled` exactly.
-/// User-owned folders or links pointing outside `store_root` are never touched.
-pub fn sync_dir(store_root: &Path, target_dir: &Path, enabled: &[String]) -> io::Result<()> {
-    let mut last_err = None;
-    if target_dir.is_dir() {
-        for entry in fs::read_dir(target_dir)?.flatten() {
-            let path = entry.path();
-            if is_managed_copy(&path, store_root) {
-                if let Err(e) = fs::remove_dir_all(&path) { last_err = Some(e); }
-                continue;
+/// Make the entries m4code manages in `target_dir` match `enabled` exactly: links into `store_root`, or real copies
+/// for a harness whose skill scan skips links (`copies_skills`). An entry of the other kind is replaced. User-owned
+/// folders, and links pointing outside `store_root`, are never touched.
+pub fn sync_dir(copies: bool, store_root: &Path, target_dir: &Path, enabled: &[String]) -> io::Result<()> {
+    reconcile(
+        store_root,
+        target_dir,
+        enabled,
+        |path, source| {
+            if is_managed_link(path, store_root) {
+                let keep = !copies && source.is_some_and(|source| fs::read_link(path).ok() == Some(source)) && is_package(path);
+                if keep { Ok(()) } else { remove_dir_link(path) }
+            } else if is_managed_copy(path, store_root) {
+                let keep = copies && source.is_some_and(|source| is_package(&source));
+                if keep { Ok(()) } else { fs::remove_dir_all(path) }
+            } else {
+                Ok(())
             }
-            if !is_managed_link(&path, store_root) {
-                continue;
+        },
+        |source, path| {
+            let taken = fs::symlink_metadata(path).is_ok();
+            if !copies {
+                if taken { Ok(()) } else { link_dir(source, path) }
+            } else if taken && !is_managed_copy(path, store_root) {
+                Ok(())
+            } else {
+                write_managed_copy(source, path, store_root)
             }
-            let name = entry.file_name();
-            let keep = name.to_str().is_some_and(|n| {
-                enabled.iter().any(|e| e == n)
-                    && fs::read_link(&path).ok().as_ref() == Some(&store_root.join(n))
-                    && path.join("SKILL.md").is_file()
-            });
-            if !keep && let Err(e) = remove_dir_link(&path) {
-                last_err = Some(e);
-            }
-        }
-    }
-    if enabled.is_empty() {
-        return match last_err {
-            Some(e) => Err(e),
-            None => Ok(()),
-        };
-    }
-    for name in enabled {
-        if !valid_skill_name(name) {
-            continue;
-        }
-        let src = store_root.join(name);
-        if !src.join("SKILL.md").is_file() {
-            continue;
-        }
-        if let Err(e) = fs::create_dir_all(target_dir) {
-            last_err = Some(e);
-            continue;
-        }
-        let dst = target_dir.join(name);
-        if fs::symlink_metadata(&dst).is_ok() {
-            // Either already linked or user-owned; never clobber an existing entry.
-            continue;
-        }
-        if let Err(e) = link_dir(&src, &dst) {
-            last_err = Some(e);
-        }
-    }
-    match last_err {
-        Some(e) => Err(e),
-        None => Ok(()),
-    }
+        },
+    )
 }
 
 /// Track shared `.agents/skills` symlinks that m4code itself created so we never prune repo-owned symlinks.
@@ -567,53 +435,26 @@ fn save_shared_links(store_root: &Path, links: &std::collections::HashSet<PathBu
 }
 
 fn sync_shared_dir(shared_root: &Path, target_dir: &Path, wanted: &[String], managed: &mut std::collections::HashSet<PathBuf>) -> io::Result<()> {
-    let mut last_err = None;
-    if target_dir.is_dir() {
-        for entry in fs::read_dir(target_dir)?.flatten() {
-            let path = entry.path();
-            if !managed.contains(&path) {
-                continue;
+    let managed = std::cell::RefCell::new(managed);
+    reconcile(
+        shared_root,
+        target_dir,
+        wanted,
+        |path, source| {
+            if managed.borrow().contains(path) && !source.is_some_and(|source| is_package(&source)) {
+                remove_dir_link(path)?;
+                managed.borrow_mut().remove(path);
             }
-            let name = entry.file_name();
-            let keep = name.to_str().is_some_and(|n| {
-                wanted.iter().any(|e| e == n) && shared_root.join(n).join("SKILL.md").is_file()
-            });
-            if !keep {
-                if let Err(e) = remove_dir_link(&path) {
-                    last_err = Some(e);
-                } else {
-                    managed.remove(&path);
-                }
+            Ok(())
+        },
+        |source, path| {
+            if fs::symlink_metadata(path).is_err() {
+                link_dir(source, path)?;
+                managed.borrow_mut().insert(path.to_path_buf());
             }
-        }
-    }
-    for name in wanted {
-        if !valid_skill_name(name) {
-            continue;
-        }
-        let src = shared_root.join(name);
-        if !src.join("SKILL.md").is_file() {
-            continue;
-        }
-        if let Err(e) = fs::create_dir_all(target_dir) {
-            last_err = Some(e);
-            continue;
-        }
-        let dst = target_dir.join(name);
-        if fs::symlink_metadata(&dst).is_ok() {
-            continue;
-        }
-        match link_dir(&src, &dst) {
-            Ok(()) => {
-                managed.insert(dst);
-            }
-            Err(e) => last_err = Some(e),
-        }
-    }
-    match last_err {
-        Some(e) => Err(e),
-        None => Ok(()),
-    }
+            Ok(())
+        },
+    )
 }
 
 /// Sync global and per-project skills into every active harness (and prune stale m4code links from inactive ones).
@@ -625,11 +466,11 @@ pub fn sync_all(store_root: &Path, home: &Path, active: &[Harness], config: &Ski
     for harness in Harness::registered() {
         let dir = global_skills_dir(harness, home);
         let wanted = if active.contains(&harness) { config.global_enabled.as_slice() } else { &[] };
-        if let Err(e) = sync_dir_for_harness(harness, store_root, &dir, wanted) {
+        if let Err(e) = sync_dir(harness.adapter().copies_skills, store_root, &dir, wanted) {
             errors.push(format!("{} global skills: {e}", harness.name()));
         }
     }
-    if let Err(e) = sync_dir(store_root, &home.join(".codex/skills"), &[]) {
+    if let Err(e) = sync_dir(false, store_root, &home.join(".codex/skills"), &[]) {
         errors.push(format!("Codex legacy global skills: {e}"));
     }
     let mut managed_shared = load_shared_links(store_root);
@@ -638,37 +479,27 @@ pub fn sync_all(store_root: &Path, home: &Path, active: &[Harness], config: &Ski
         if !project_path.is_dir() {
             continue;
         }
-        if let Err(e) = sync_dir(store_root, &project_path.join(".codex/skills"), &[]) {
+        if let Err(e) = sync_dir(false, store_root, &project_path.join(".codex/skills"), &[]) {
             errors.push(format!("Codex legacy skills in {}: {e}", project_path.display()));
         }
         let project_wanted = config.project_enabled.get(project_id).map_or(&[][..], Vec::as_slice);
         let shared_root = project_path.join(".agents/skills");
-        let shared_repo_skills: Vec<String> = if shared_root.is_dir() {
-            fs::read_dir(&shared_root)
-                .ok()
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|entry| {
-                    let path = entry.path();
-                    if is_managed_entry(&path, store_root) || !path.join("SKILL.md").is_file() {
-                        return None;
-                    }
-                    entry.file_name().to_str().filter(|n| valid_skill_name(n)).map(str::to_string)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let shared_repo_skills: Vec<String> = fs::read_dir(&shared_root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| !is_managed_entry(&entry.path(), store_root) && is_package(&entry.path()))
+            .filter_map(|entry| entry.file_name().into_string().ok().filter(|name| valid_skill_name(name)))
+            .collect();
         let mut synced = std::collections::HashSet::new();
         for harness in Harness::registered() {
             let dir = project_skills_dir(harness, project_path);
             if !synced.insert(dir.clone()) { continue; }
             let sharing: Vec<_> = Harness::registered().filter(|h| project_skills_dir(*h, project_path) == dir).collect();
             let enabled = sharing.iter().any(|h| active.contains(h));
-            let writer = sharing.iter().copied().find(|h| active.contains(h) && uses_copied_skills(*h)).unwrap_or(harness);
+            let writer = sharing.iter().copied().find(|h| active.contains(h) && h.adapter().copies_skills).unwrap_or(harness);
             let wanted = if enabled { project_wanted } else { &[] };
-            if let Err(e) = sync_dir_for_harness(writer, store_root, &dir, wanted) {
+            if let Err(e) = sync_dir(writer.adapter().copies_skills, store_root, &dir, wanted) {
                 errors.push(format!("{} skills in {}: {e}", harness.name(), project_path.display()));
             }
             if dir != shared_root {
@@ -729,16 +560,12 @@ pub fn uninstall(store_root: &Path, home: &Path, name: &str, projects: &[PathBuf
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid skill name"));
     }
     for harness in Harness::registered() {
-        let entry = global_skills_dir(harness, home).join(name);
-        if is_managed_entry(&entry, store_root) {
-            let _ = remove_managed_entry(&entry, store_root);
-        }
-    }
-    for project in projects {
-        for harness in Harness::registered() {
-            let entry = project_skills_dir(harness, project).join(name);
-            if is_managed_entry(&entry, store_root) {
-                let _ = remove_managed_entry(&entry, store_root);
+        let dirs = projects.iter().map(|project| project_skills_dir(harness, project)).chain([global_skills_dir(harness, home)]);
+        for entry in dirs.map(|dir| dir.join(name)) {
+            if is_managed_link(&entry, store_root) {
+                let _ = remove_dir_link(&entry);
+            } else if is_managed_copy(&entry, store_root) {
+                let _ = fs::remove_dir_all(&entry);
             }
         }
     }

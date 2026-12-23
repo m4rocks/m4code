@@ -9,7 +9,6 @@ pub mod usage;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
@@ -22,7 +21,7 @@ pub const EXECUTABLE_ENV: &str = "CLAUDE_CODE_EXECUTABLE";
 pub const ENTRYPOINT_ENV: &str = "CLAUDE_CODE_ENTRYPOINT";
 const DEFAULT_ENTRYPOINT: &str = "m4code";
 
-const CLAUDE_TERMS: super::capabilities::Terms = super::capabilities::Terms::Allowed {
+const CLAUDE_TERMS: super::capabilities::Terms = super::capabilities::Terms {
     url: "https://code.claude.com/docs/en/legal-and-compliance",
     sentence: "End users authenticate with their own direct credentials through the unmodified official Claude Code CLI.",
 };
@@ -31,19 +30,10 @@ const CLAUDE_CAPABILITIES: super::capabilities::Capabilities = {
     use super::capabilities::{Capabilities, Fact};
     Capabilities {
         models: Fact::supported(CLAUDE_TERMS, "claude::models_catalog"),
-        modes: Fact::supported(CLAUDE_TERMS, "permission::each_harness_runs_the_three_permissions_in_these_modes"),
-        effort: Fact::supported(CLAUDE_TERMS, "session::effort_options"),
         mcp: Fact::supported(CLAUDE_TERMS, "claude::configure_mcp"),
-        images: Fact::supported(CLAUDE_TERMS, "session::image_attachments"),
-        steering: Fact::supported(CLAUDE_TERMS, "session::decide_steer"),
-        compaction: Fact::supported(CLAUDE_TERMS, "session::compact"),
         usage: Fact::supported(CLAUDE_TERMS, "claude::usage::reads_limits"),
-        windowing: Fact::supported(CLAUDE_TERMS, "session::context_usage"),
-        rewind: Fact::supported(CLAUDE_TERMS, "rpc::rewind"),
-        fork: Fact::supported(CLAUDE_TERMS, "rpc::fork"),
-        subagents: Fact::supported(CLAUDE_TERMS, "capabilities::a_cross_harness_subagent_needs_the_toggle_on_both_sides"),
         text_generation: Fact::supported(CLAUDE_TERMS, "text_generation::claude_launch"),
-        plans: Fact::supported(CLAUDE_TERMS, "thread::plan_updates"),
+        ..Capabilities::shared(CLAUDE_TERMS)
     }
 };
 
@@ -74,19 +64,14 @@ pub const ADAPTER: Adapter = Adapter {
     config_root: |home| home.join(".claude"),
     global_skills: |home| home.join(".claude/skills"),
     project_skills: ".claude/skills",
-    hidden_commands: &["autocompact", "usage", "resume", "model", "permissions", "login", "logout"],
     reset_commands: &["clear", "reset", "new"],
     protocol: super::ProtocolHooks {
-        live_execute_tools: true,
         ignore_update,
         live_steering: |_| super::LiveSteering::SessionSteering,
         ..super::ProtocolHooks::DEFAULT
     },
     worktree: super::WorktreeHooks {
-        inspect: inspect_session_worktree,
-        can_resume: |transcript| worktree_recorded(transcript).map(|recorded| !recorded)
-            .map_err(|e| format!("could not read the conversation: {e}")),
-        has_history: |_, transcript| transcript,
+        can_resume: resumes_elsewhere,
         followed: Some(followed_worktree),
     },
     sign_in: super::SignIn {
@@ -106,7 +91,6 @@ pub const ADAPTER: Adapter = Adapter {
         // One small request: cheap enough every minute and right after each turn.
         every: Some(std::time::Duration::from_secs(60)),
         after_turn: true,
-        live: None,
     }),
     text_generation_launch: |_, _| Ok(json!({"claudeCode": {"options": {
         "tools": [],
@@ -122,14 +106,6 @@ pub const ADAPTER: Adapter = Adapter {
     steering_accepts_attachments: true,
     steering_reason: None,
     mcp_off: &[],
-    reports: None,
-    native_sessions: Some(super::NativeSessions {
-        statuses: native_statuses,
-        has_transcript: |session_id| claude_home().and_then(|home| find_transcript(&home, session_id)).is_some(),
-    }),
-    tidy: || {
-        crate::datadir::prune(trim::settings_dir(), 7 * 86_400);
-    },
 };
 
 /// Where Claude Code's own `EnterWorktree` or `ExitWorktree` took session `session_id`, read from its transcript.
@@ -144,7 +120,6 @@ fn followed_worktree(session_id: &str, main: &Path) -> Option<PathBuf> {
 
 fn prepare_launch(input: &super::SessionInput<'_>, plan: &mut super::SessionPlan) -> Result<(), String> {
     let exe = input.executable_override.ok_or("Could not find the Claude Code CLI. Install it or set its path in Settings.")?;
-    plan.off.extend(trimmed_mcp_tools());
     (plan.env, plan.meta) = prepare_session(exe, input.name.clone(), input.chrome, &plan.off, input.settings);
     if input.child_edits == Some(false) {
         plan.permission = Some(super::Permission::ReadOnly);
@@ -153,12 +128,11 @@ fn prepare_launch(input: &super::SessionInput<'_>, plan: &mut super::SessionPlan
     Ok(())
 }
 
-fn inspect_session_worktree(id: &str) -> (Option<bool>, Option<PathBuf>) {
-    let home = claude_home();
-    let idle = home.as_deref().and_then(|home| {
-        session_statuses(home, &mut Default::default()).get(id).map(|status| status == "idle")
-    });
-    (idle, home.and_then(|home| find_transcript(&home, id)))
+/// Claude Code writes a `worktree-state` line whenever a session enters or leaves a worktree of its own and restores it
+/// on every resume, which wins over the folder `claude` is started in. So a session in one cannot resume elsewhere.
+fn resumes_elsewhere(session_id: &str) -> bool {
+    let Some(transcript) = claude_home().and_then(|home| find_transcript(&home, session_id)) else { return true };
+    worktree_session_state(&transcript).is_ok_and(|state| !matches!(state, Some(WorktreeState::Entered(_))))
 }
 
 /// The SDK helper's process environment for the user's `claude`.
@@ -199,18 +173,6 @@ pub fn probe_env(claude: &Path) -> Vec<(String, String)> {
     env.push(("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL".into(), "1".into()));
     env.push((ENTRYPOINT_ENV.into(), entrypoint()));
     env
-}
-
-/// MCP instruction/tool names to hide when Claude Code trims those built-in tools.
-pub fn trimmed_mcp_tools() -> Vec<&'static str> {
-    let mut off = Vec::new();
-    if trim::FLUFF.contains(&trim::Trim::AskUserQuestion) {
-        off.push("ask_user_question");
-    }
-    if trim::FLUFF.contains(&trim::Trim::Artifacts) {
-        off.push("artifacts");
-    }
-    off
 }
 
 /// Build the process environment and SDK options for launching a Claude Code session.
@@ -305,59 +267,6 @@ pub fn claude_home() -> Option<PathBuf> {
     std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| home_dir().map(|h| h.join(".claude")))
 }
 
-/// One registry file as last read: its modified time and size, and what it said (session id, `updatedAt`, status).
-type StatusRecord = (Option<std::time::SystemTime>, u64, Option<(String, i64, String)>);
-
-/// The registry files `session_statuses` has read, so a file is parsed again only once it changes: the poll runs every
-/// second and most files sit unchanged between two polls. A file written in the last few seconds is always read
-/// again, since a timestamp may not have moved yet (coarse clocks) when a status of the same length replaced another.
-#[derive(Default)]
-pub struct StatusFiles(std::collections::HashMap<PathBuf, StatusRecord>);
-
-/// `session_statuses` for Claude Code's own folder, keeping what it read between polls.
-fn native_statuses() -> std::collections::HashMap<String, String> {
-    static SEEN: std::sync::LazyLock<Mutex<StatusFiles>> = std::sync::LazyLock::new(Default::default);
-    let Some(home) = claude_home() else { return Default::default() };
-    session_statuses(&home, &mut SEEN.lock().unwrap_or_else(|e| e.into_inner()))
-}
-
-/// Claude Code's own per-process registry (`sessions/<pid>.json`) says whether each session is `busy`, `idle`
-/// or `waiting`. Read-only; returns session id -> status, newest record winning (dead processes leave stale files).
-pub fn session_statuses(home: &Path, seen: &mut StatusFiles) -> std::collections::HashMap<String, String> {
-    let mut best: std::collections::HashMap<String, (i64, String)> = Default::default();
-    let mut present = std::collections::HashSet::new();
-    for entry in fs::read_dir(home.join("sessions")).into_iter().flatten().flatten() {
-        let path = entry.path();
-        // Asked of the file itself: what a directory listing reports on Windows can lag behind a write.
-        let Ok(meta) = fs::metadata(&path) else { continue };
-        let (modified, len) = (meta.modified().ok(), meta.len());
-        let settled = modified.and_then(|m| m.elapsed().ok()).is_some_and(|age| age > std::time::Duration::from_secs(3));
-        let record = match seen.0.get(&path) {
-            Some((m, l, said)) if settled && *m == modified && *l == len => said.clone(),
-            _ => {
-                let said = read_status(&path);
-                seen.0.insert(path.clone(), (modified, len, said.clone()));
-                said
-            }
-        };
-        present.insert(path);
-        let Some((id, at, status)) = record else { continue };
-        if best.get(&id).is_none_or(|(t, _)| at >= *t) {
-            best.insert(id, (at, status));
-        }
-    }
-    seen.0.retain(|path, _| present.contains(path));
-    best.into_iter().map(|(k, (_, s))| (k, s)).collect()
-}
-
-fn read_status(path: &Path) -> Option<(String, i64, String)> {
-    let v = serde_json::from_str::<Value>(&fs::read_to_string(path).ok()?).ok()?;
-    let id = v.get("sessionId").and_then(Value::as_str)?;
-    let status = v.get("status").and_then(Value::as_str)?;
-    let at = v.get("updatedAt").and_then(Value::as_i64).unwrap_or(0);
-    Some((id.to_string(), at, status.to_string()))
-}
-
 /// Find the transcript for a session id without knowing Claude's path-encoding scheme.
 pub fn find_transcript(home: &Path, session_id: &str) -> Option<PathBuf> {
     let name = format!("{session_id}.jsonl");
@@ -371,12 +280,6 @@ pub enum WorktreeState {
     Entered(Option<PathBuf>),
     /// Session exited its worktree (`worktreeSession: null`).
     Exited,
-}
-
-/// Whether the transcript's last `worktree-state` line names a worktree. Claude Code writes the line whenever a session
-/// enters or leaves one and restores it on every resume, which wins over the folder `claude` is started in.
-pub fn worktree_recorded(transcript: &Path) -> std::io::Result<bool> {
-    Ok(matches!(worktree_session_state(transcript)?, Some(WorktreeState::Entered(_))))
 }
 
 /// The last `worktree-state` entry written to a Claude Code transcript, if any.
@@ -422,31 +325,9 @@ fn worktree_state(line: &str) -> Option<WorktreeState> {
     }
 }
 
-pub fn context_fraction(tokens: u64) -> f32 {
-    let window: f64 = if tokens > 200_000 { 1_000_000.0 } else { 200_000.0 };
-    (tokens as f64 / window).min(1.0) as f32
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn statuses_follow_registry_files_as_they_change_and_go() {
-        let home = tempfile::tempdir().unwrap();
-        let dir = home.path().join("sessions");
-        fs::create_dir(&dir).unwrap();
-        let write = |name: &str, status: &str| fs::write(dir.join(name), format!(r#"{{"sessionId":"s1","status":"{status}","updatedAt":1}}"#)).unwrap();
-        let mut seen = StatusFiles::default();
-        write("1.json", "busy");
-        assert_eq!(session_statuses(home.path(), &mut seen).get("s1").map(String::as_str), Some("busy"));
-        let stamp = fs::metadata(dir.join("1.json")).unwrap().modified().unwrap();
-        write("1.json", "idle");
-        File::options().write(true).open(dir.join("1.json")).unwrap().set_modified(stamp).unwrap();
-        assert_eq!(session_statuses(home.path(), &mut seen).get("s1").map(String::as_str), Some("idle"));
-        fs::remove_file(dir.join("1.json")).unwrap();
-        assert!(session_statuses(home.path(), &mut seen).is_empty());
-    }
 
     #[test]
     fn the_last_worktree_state_line_decides() {
@@ -460,7 +341,7 @@ mod tests {
         fs::write(&path, format!("{entered}\n{exited}\n")).unwrap();
         assert_eq!(worktree_session_state(&path).unwrap(), Some(WorktreeState::Exited));
         fs::write(&path, "{\"type\":\"user\"}\n").unwrap();
-        assert!(!worktree_recorded(&path).unwrap());
+        assert_eq!(worktree_session_state(&path).unwrap(), None);
     }
 
     #[test]
@@ -500,9 +381,7 @@ mod tests {
     fn editable_claude_subagent_inherits_parent_permission_and_read_only_stays_locked() {
         let settings = crate::store::Settings::default();
         let make_input = |child_edits| crate::harness::SessionInput {
-            record: "child-1",
             cwd: Path::new("/tmp"),
-            session_id: None,
             name: None,
             child_edits,
             settings: &settings,

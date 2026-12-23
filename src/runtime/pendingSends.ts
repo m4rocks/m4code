@@ -19,12 +19,16 @@ export interface PendingSend {
   after: number;
   at: number;
   origin?: QueuedMessage["origin"];
+  /** The queued message the host made of it, once seen waiting there for the agent to read. */
+  queuedId?: string;
 }
 
 interface PendingSends {
   byThread: Record<string, PendingSend[]>;
   add: (send: Omit<PendingSend, "id" | "at">) => string;
   remove: (threadId: string, ids: string[]) => void;
+  /** Notes which queued message each send became. */
+  wait: (threadId: string, queuedIds: ReadonlyMap<string, string>) => void;
 }
 
 let counter = 0;
@@ -53,6 +57,14 @@ export const usePendingSends = create<PendingSends>((set) => ({
       else byThread[threadId] = left;
       return { byThread };
     }),
+  wait: (threadId, queuedIds) =>
+    set((state) => {
+      const list = state.byThread[threadId];
+      if (list === undefined || !list.some((send) => queuedIds.has(send.id) && send.queuedId === undefined)) return state;
+      return {
+        byThread: { ...state.byThread, [threadId]: list.map((send) => ({ ...send, queuedId: queuedIds.get(send.id) ?? send.queuedId })) },
+      };
+    }),
 }));
 
 const EMPTY: PendingSend[] = [];
@@ -61,51 +73,103 @@ export function pendingFor(threadId: string): (state: PendingSends) => PendingSe
   return (state) => state.byThread[threadId] ?? EMPTY;
 }
 
+/** Where the host has a pending message: its entry's index, or `queue` once the queue dock shows it (or it is gone). */
+export type Landed = number | "queue";
+
 /**
- * Which pending messages the host has caught up with: each is matched to its own user entry at or after where it was
- * sent, in order, or to a queued message with the same words. One whose words the host stored differently (an agent
- * that rewrote the echo of a mention, say) is matched, oldest first, to a user entry that came after it and that no
+ * Which pending messages the host has caught up with, and where: each is matched to its own user entry at or after where
+ * it was sent, in order, or to a queued message with the same words. One whose words the host stored differently (an
+ * agent that rewrote the echo of a mention, say) is matched, oldest first, to a user entry that came after it and that no
  * pending message claimed by its words, so it never stays beside the host's copy. The rest are still the host's to
- * show.
+ * show, `waiting` among them: those the host holds until the agent reads them (`isInline`), by the queued message's id.
+ * They stay on screen as they are, and one that then leaves the queue with no entry was dropped. `isTaken` says that an
+ * entry is known to be another send, since the same words can be sent twice.
  */
 export function settledSends(
   pending: ReadonlyArray<PendingSend>,
   entries: ReadonlyArray<Entry>,
   queued: ReadonlyArray<QueuedMessage>,
-): Set<string> {
-  const settled = new Set<string>();
+  isInline: (message: QueuedMessage) => boolean = () => false,
+  isTaken: (at: number, send: PendingSend) => boolean = () => false,
+): { settled: Map<string, Landed>; waiting: Map<string, string> } {
+  const settled = new Map<string, Landed>();
+  const waiting = new Map<string, string>();
   const used = new Set<number>();
-  const queuedTexts = queued.map((message) => message.text.trim());
-  for (const send of pending) {
-    const text = send.text.trim();
-    let found = -1;
+  const left = [...queued];
+  const claim = (send: PendingSend, matches: (text: string) => boolean): boolean => {
     for (let at = send.after; at < entries.length; at += 1) {
       const entry = entries[at]!;
-      if (!used.has(at) && "User" in entry && entry.User.trim() === text) {
-        found = at;
-        break;
-      }
+      if (used.has(at) || isTaken(at, send) || !("User" in entry) || !matches(entry.User.trim())) continue;
+      used.add(at);
+      settled.set(send.id, at);
+      return true;
     }
-    if (found !== -1) {
-      used.add(found);
-      settled.add(send.id);
-      continue;
-    }
-    const inQueue = queuedTexts.indexOf(text);
-    if (inQueue !== -1) {
-      queuedTexts.splice(inQueue, 1);
-      settled.add(send.id);
-    }
+    return false;
+  };
+  for (const send of pending) {
+    const text = send.text.trim();
+    if (claim(send, (said) => said === text)) continue;
+    const at = left.findIndex((message) => message.text.trim() === text);
+    const [message] = at === -1 ? [] : left.splice(at, 1);
+    if (message !== undefined && isInline(message)) waiting.set(send.id, message.id);
+    else if (message !== undefined) settled.set(send.id, "queue");
   }
   for (const send of pending) {
-    if (settled.has(send.id)) continue;
-    for (let at = send.after; at < entries.length; at += 1) {
-      if (!used.has(at) && "User" in entries[at]!) {
-        used.add(at);
-        settled.add(send.id);
-        break;
-      }
-    }
+    if (settled.has(send.id) || waiting.has(send.id) || claim(send, () => true)) continue;
+    if (send.queuedId !== undefined) settled.set(send.id, "queue");
   }
-  return settled;
+  return { settled, waiting };
+}
+
+/** What this client knows about the user entries it saw arrive. `stamp` tells an entry from a later one at its index. */
+export interface Delivered {
+  /** The React key each entry's row goes by, when its bubble was on screen before the entry was. */
+  keys: ReadonlyMap<number, { key: string; stamp: number | null }>;
+  /** The queued message each entry was. */
+  queue: ReadonlyMap<number, { id: string; stamp: number | null }>;
+  /** The queue as last seen: a message gone from it since is the likeliest to be an entry that is new. */
+  seen: ReadonlyArray<QueuedMessage>;
+}
+
+export const NOTHING_DELIVERED: Delivered = { keys: new Map(), queue: new Map(), seen: [] };
+
+/**
+ * Follows each message from the bubble drawn as it was sent, through the queue, to the host's entry for it, so it shows
+ * once at every moment and as one bubble throughout. `inline` are the held steers no pending send of this client stands
+ * for: sent from another device, or before the conversation was opened here. `next` is `delivered` itself when nothing
+ * new was learned.
+ */
+export function deliverSends({ pending, entries, entryTimestamps, queued, delivered, isInline }: {
+  pending: ReadonlyArray<PendingSend>;
+  entries: ReadonlyArray<Entry>;
+  entryTimestamps: ReadonlyArray<number | null> | null | undefined;
+  queued: ReadonlyArray<QueuedMessage>;
+  delivered: Delivered;
+  isInline: (message: QueuedMessage) => boolean;
+}): { settled: Map<string, Landed>; waiting: Map<string, string>; inline: QueuedMessage[]; next: Delivered } {
+  const stampOf = (at: number) => entryTimestamps?.[at] ?? null;
+  // A message joins the conversation a moment before it leaves the queue, or in the same breath.
+  const queue = new Map([...delivered.queue].filter(([at, known]) => known.stamp === stampOf(at)));
+  const placed = new Set([...queue.values()].map((known) => known.id));
+  for (const message of new Map([...delivered.seen, ...queued].map((message) => [message.id, message])).values()) {
+    if (placed.has(message.id)) continue;
+    const at = entries.findIndex((entry, index) =>
+      "User" in entry && !queue.has(index) && entry.User.trim() === message.text.trim() && (stampOf(index) ?? 0) >= message.createdAt);
+    if (at === -1) continue;
+    queue.set(at, { id: message.id, stamp: stampOf(at) });
+    placed.add(message.id);
+  }
+  const left = queued.filter((message) => !placed.has(message.id));
+  const { settled, waiting } = settledSends(pending, entries, left, isInline, (at, send) => {
+    const known = delivered.keys.get(at);
+    return known !== undefined && known.stamp === stampOf(at) && known.key !== `user-${send.id}`;
+  });
+  const keys = new Map(delivered.keys);
+  for (const [id, at] of settled) if (at !== "queue") keys.set(at, { key: `user-${id}`, stamp: stampOf(at) });
+  for (const [at, { id, stamp }] of queue) if (keys.get(at)?.stamp !== stamp) keys.set(at, { key: `user-${id}`, stamp });
+  const drawn = new Set(waiting.values());
+  const inline = left.filter((message) => isInline(message) && !drawn.has(message.id));
+  const same = delivered.seen === queued && queue.size === delivered.queue.size && keys.size === delivered.keys.size &&
+    [...keys].every(([at, known]) => delivered.keys.get(at)?.key === known.key);
+  return { settled, waiting, inline, next: same ? delivered : { keys, queue, seen: queued } };
 }

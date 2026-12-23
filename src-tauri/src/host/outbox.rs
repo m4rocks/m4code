@@ -77,20 +77,20 @@ impl Outbox {
                 }
             }
         }
-        if self.waiting.len() >= LIMIT {
-            self.behind = true;
-            return;
-        }
-        self.waiting.push_back(Outgoing::Event { event: Box::new(event), appends });
+        self.push(Outgoing::Event { event: Box::new(event), appends });
+    }
+
+    pub fn snapshot(&mut self, reply: String) {
+        self.push(Outgoing::Snapshot(reply));
     }
 
     /// Past the limit an answer is dropped like the events: a client that asks and never reads must not fill memory.
-    pub fn snapshot(&mut self, reply: String) {
+    fn push(&mut self, message: Outgoing) {
         if self.waiting.len() >= LIMIT {
             self.behind = true;
-            return;
+        } else {
+            self.waiting.push_back(message);
         }
-        self.waiting.push_back(Outgoing::Snapshot(reply));
     }
 
     /// The client left this conversation. What still waits would otherwise land on the one it loads when it comes back.
@@ -119,9 +119,10 @@ fn place(held: &Event, new: &Event) -> Place {
     match (held, new) {
         (Event::Entry { thread_id: a, index: i, .. }, Event::Entry { thread_id: b, index: j, .. }) if a == b && i == j => Place::Same,
         (Event::Truncate { thread_id: a, .. }, Event::Entry { thread_id: b, .. }) if a == b => Place::Before,
-        // A turn that started, ended or asks something is news of its own, and stays behind the words before it.
+        // A turn that started, ended or asks something is news of its own, and stays behind the words before it. So is a
+        // message leaving the queue: ahead of its own entry, it would be nowhere for a moment.
         (Event::State { thread_id: a, state: held }, Event::State { thread_id: b, state }) if a == b => {
-            same(held.turn_started_at == state.turn_started_at && held.pending == state.pending)
+            same(held.turn_started_at == state.turn_started_at && held.pending == state.pending && held.queued == state.queued)
         }
         (Event::Thread { thread: held, .. }, Event::Thread { thread, .. }) if held.id == thread.id => {
             same(held.status == thread.status && held.status_reason == thread.status_reason)
@@ -223,6 +224,13 @@ mod tests {
         let asked = crate::protocol::PendingRequest::Permission { id: "p".into(), title: "Run".into(), tool: None, options: vec![] };
         let asks = Event::State { thread_id: "t".into(), state: ThreadState { turn_started_at: Some(1), pending: vec![asked], ..Default::default() } };
         assert_eq!(sent(&mut outbox(vec![state(Some(1)), entry("t", 0, "may I?"), asks])), ["turn Some(1)", "t0=may I?", "turn Some(1)"]);
+    }
+
+    #[test]
+    fn a_message_is_in_the_conversation_before_it_leaves_the_queue() {
+        let queued = crate::protocol::QueuedMessage { id: "q".into(), text: "go".into(), attachments: vec![], created_at: 1, origin: None };
+        let waits = Event::State { thread_id: "t".into(), state: ThreadState { turn_started_at: Some(1), queued: vec![queued], ..Default::default() } };
+        assert_eq!(sent(&mut outbox(vec![waits, entry("t", 0, "go"), state(Some(1))])), ["turn Some(1)", "t0=go", "turn Some(1)"]);
     }
 
     #[test]

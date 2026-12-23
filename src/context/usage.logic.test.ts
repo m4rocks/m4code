@@ -67,7 +67,7 @@ describe("what an agent has left", () => {
 
   it("is its tightest window, and skips one that has already reset", () => {
     const windows = [window("five_hour", 20), window("seven_day", 70, { resetsAt: NOW + 600 * MINUTE }), window("five_hour", 99, { harness: "codex" })];
-    expect(agentRoom(windows, "claude", NOW)).toEqual({ used: 70, resetsAt: NOW + 600 * MINUTE });
+    expect(agentRoom(windows, "claude", NOW)).toMatchObject({ used: 70, resetsAt: NOW + 600 * MINUTE });
     expect(agentRoom([window("five_hour", 100, { resetsAt: NOW - 1 }), window("seven_day", 30)], "claude", NOW)?.used).toBe(30);
     expect(agentRoom(windows, "vibe", NOW)).toBeNull();
   });

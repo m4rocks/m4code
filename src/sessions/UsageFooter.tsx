@@ -1,50 +1,34 @@
-import { ChevronDown, ExternalLink, Gauge, TrendingDown, TrendingUp } from "lucide-react";
-import { type ReactNode } from "react";
+import { ExternalLink, Gauge, TrendingDown, TrendingUp } from "lucide-react";
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
-import { MeterBar, type MeterBarProps } from "@/components/MeterBar";
+import { meterAlarm, MeterBar, meterTone, MeterTrack } from "@/components/MeterBar";
 import { RefreshButton } from "@/components/RefreshButton";
 import { formatDuration, formatResetIn } from "@/context/format.logic";
-import {
-  agentRoom,
-  usagePools,
-  windowElapsedShare,
-  windowFraction,
-  windowPace,
-  windowPaceMark,
-  type UsagePool,
-} from "@/context/usage.logic";
-import { TOUCH_QUERY, useMediaQuery } from "@/hooks/useMediaQuery";
-import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
+import { agentRoom, usagePools, windowElapsedShare, windowFraction, windowPace, windowPaceMark } from "@/context/usage.logic";
 import { useNow } from "@/hooks/useNow";
 import { messageOf } from "@/lib/errors";
 import { harnessColorClass, harnessLabel } from "@/lib/harness";
 import { cn } from "@/lib/utils";
+import { usePlatform } from "@/platform/usePlatform";
 import type { Harness } from "@/protocol/Harness";
 import type { Pace } from "@/protocol/Pace";
 import type { UsageWindow } from "@/protocol/UsageWindow";
-import { usePlatform } from "@/platform/usePlatform";
 import { api } from "@/runtime/api";
-import { useAppStore } from "@/runtime/store";
+import { useAppStore, type EnvironmentState } from "@/runtime/store";
 import { DeviceScopeSelect } from "@/settings/rows";
 import { settingChoice } from "@/settings/settings.logic";
-import { useShellLayout } from "@/shell/layout";
 import { Button } from "@/ui/button";
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/hover-card";
+import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 
 import { wakeTimeLabel } from "./sessionList.logic";
 
 /**
- * The foot of the sessions sidebar, as the old app drew it: a label column holding the refresh control and each
- * harness's name, then two equal columns of meters for the five-hour and seven-day windows. A meter reads the
- * share on the left and the reset countdown on the right over its bar; a reading older than a quarter of an hour is
- * dimmed, and a harness with no reading yet still gets its row, with two empty bars.
- *
- * Under a finger each row is one target whose details hold both of its windows.
+ * Usage limits at the foot of the sessions sidebar: one line per agent, always. An agent whose limits can be read shows
+ * the window that will stop it first; one whose limits cannot links to its provider's dashboard on the same line.
+ * Pointing at a line, or pressing it, shows every window, the pace and the resets beside it.
  */
-
-const LABEL_COLUMN = "w-[74px] shrink-0";
 
 /** After this long a reading is shown dim: the reset time stays true, but the share may have moved. */
 const STALE_AFTER_MS = 15 * 60_000;
@@ -71,15 +55,6 @@ function countdown(resetsAt: number | null, now: number): string | null {
   const period = formatResetIn(resetsAt, now);
   if (period === null) return null;
   return period.replace(" ", "");
-}
-
-function PopoverRow({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] items-baseline gap-x-3">
-      <span className="text-subtle-foreground">{label}</span>
-      <span className="min-w-0 text-foreground tabular-nums">{children}</span>
-    </div>
-  );
 }
 
 function PaceSummary({ pace }: { pace: Exclude<Pace, { kind: "unknown" }> }) {
@@ -112,289 +87,50 @@ function updatedLabel(checkedAt: number, now: number): string {
   return age < 60_000 ? "just now" : `${formatDuration(age)} ago`;
 }
 
-/** Everything the footer says about one window, worked out once for its bar, its label and its details. */
-interface Reading {
-  window: UsageWindow | undefined;
-  used: number | null;
-  stale: boolean;
-  shown: number | null;
-  resetsAt: number | null;
-  reset: string | null;
-  resetFull: string | null;
-  elapsed: number | null;
-  mark: number | null;
-  pace: Pace;
-  usedPct: number | null;
-  leftPct: number | null;
-}
-
-function readingOf(window: UsageWindow | undefined, left: boolean, now: number): Reading {
-  const used = window === undefined ? null : windowFraction(window.usedPct);
-  // A window that has never been used reports a reset at 0 rather than none: it has nothing to count down to.
-  const resetsAt = window !== undefined && window.resetsAt ? window.resetsAt : null;
-  const usedPct = used === null ? null : Math.round(used * 100);
-  return {
-    window,
-    used,
-    stale: window !== undefined && now - window.checkedAt > STALE_AFTER_MS,
-    shown: used === null ? null : left ? 1 - used : used,
-    resetsAt,
-    reset: resetsAt === null ? null : countdown(resetsAt, now),
-    resetFull: resetsAt === null ? null : formatResetIn(resetsAt, now),
-    elapsed: window === undefined ? null : windowElapsedShare(window, now),
-    mark: window === undefined ? null : windowPaceMark(window, now, left),
-    pace: window === undefined ? ({ kind: "unknown" } as const) : windowPace(window, now),
-    usedPct,
-    leftPct: usedPct === null ? null : 100 - usedPct,
-  };
-}
-
-function headingOf(harness: Harness, poolName: string | null): string {
-  return poolName === null ? harnessLabel(harness) : `${harnessLabel(harness)} · ${poolName}`;
-}
-
-/** `5-hour: 45% used, resets in 4h`, for a screen reader. */
-function windowSummary(windowLabel: string, reading: Reading, left: boolean): string {
-  if (reading.window === undefined) return `${windowLabel}: no reading yet`;
-  const { resetFull } = reading;
-  const share = left ? `${reading.leftPct}% left` : `${reading.usedPct}% used`;
-  const reset = resetFull === null ? "" : resetFull === "now" ? ", resets now" : `, resets in ${resetFull}`;
-  return `${windowLabel}: ${share}${reset}`;
-}
-
-function Marks({ harness, poolName }: { harness: Harness; poolName: string | null }) {
-  return marksFor(harness, poolName).map((mark) => <HarnessLogo key={mark} harness={mark} className="size-3.5" />);
-}
-
-function DetailsHeading({ harness, poolName, aside }: { harness: Harness; poolName: string | null; aside?: string }) {
-  return (
-    <div className="flex items-center justify-between gap-2">
-      <span className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
-        <span className="flex shrink-0 items-center gap-[3px]">
-          <Marks harness={harness} poolName={poolName} />
-        </span>
-        <span className="truncate">{headingOf(harness, poolName)}</span>
-      </span>
-      {aside === undefined ? null : <span className="shrink-0 text-[12px] text-subtle-foreground">{aside}</span>}
-    </div>
-  );
-}
-
-function WindowDetails({ reading, left, now }: { reading: Reading; left: boolean; now: number }) {
-  const { window, usedPct, leftPct, pace, elapsed, resetsAt, resetFull, stale } = reading;
-  if (window === undefined || usedPct === null || leftPct === null) {
-    return <p className="pt-1 text-muted-foreground">No reading yet.</p>;
-  }
-  return (
-    <div className="flex flex-col gap-1 pt-1">
-      <PopoverRow label={left ? "Left" : "Used"}>
-        {left ? `${leftPct}% (${usedPct}% used)` : `${usedPct}% (${leftPct}% left)`}
-      </PopoverRow>
-      {pace.kind === "unknown" ? null : (
-        <PopoverRow label="Pace">
-          <PaceSummary pace={pace} />
-        </PopoverRow>
-      )}
-      {elapsed === null ? null : (
-        <PopoverRow label="Even pace">
-          {left ? `${Math.round((1 - elapsed) * 100)}% left by now` : `${Math.round(elapsed * 100)}% used by now`}
-        </PopoverRow>
-      )}
-      {resetsAt === null ? null : (
-        <PopoverRow label="Resets">
-          {resetFull === "now"
-            ? "now"
-            : `${wakeTimeLabel(resetsAt, now)}${resetFull === null ? "" : ` · in ${resetFull}`}`}
-        </PopoverRow>
-      )}
-      <PopoverRow label="Updated">
-        <span>{updatedLabel(window.checkedAt, now)}</span>
-        {stale ? <span className="text-warning"> · stale</span> : null}
-      </PopoverRow>
-    </div>
-  );
-}
-
-function ReadingBar({
-  reading,
-  ...rest
-}: { reading: Reading } & Omit<MeterBarProps, "fraction">) {
-  return (
-    <MeterBar
-      fraction={reading.shown}
-      severity={reading.used}
-      // The reset matters once a window runs short; before that it is one more number, and the details have it.
-      detail={reading.used !== null && reading.used >= 0.7 ? reading.reset : null}
-      // One neutral fill, so the only colours in the foot are the ones that warn.
-      tone="bg-muted-foreground"
-      dimmed={reading.stale}
-      mark={reading.mark}
-      {...rest}
-    />
-  );
-}
-
-/** One bar under a mouse: hovering or focusing it shows that window's details beside the sidebar. */
-function Meter({
-  harness,
-  poolName,
-  windowLabel,
-  reading,
-  left,
-  now,
-}: {
-  harness: Harness;
-  poolName: string | null;
-  windowLabel: string;
-  reading: Reading;
-  left: boolean;
-  now: number;
-}) {
-  const ariaLabel = `${headingOf(harness, poolName)} ${windowSummary(windowLabel, reading, left)}`;
-  return (
-    <HoverCard>
-      <HoverCardTrigger asChild>
-        <ReadingBar
-          reading={reading}
-          tabIndex={0}
-          aria-label={ariaLabel}
-          className="cursor-default outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        />
-      </HoverCardTrigger>
-      <HoverCardContent side="right" align="end" className="w-64 p-3 text-xs" aria-label={ariaLabel}>
-        <DetailsHeading harness={harness} poolName={poolName} aside={windowLabel} />
-        <div className="mt-2">
-          <WindowDetails reading={reading} left={left} now={now} />
-        </div>
-      </HoverCardContent>
-    </HoverCard>
-  );
-}
-
-/** The label column: a name short enough to sit beside two meters. */
-const SHORT_NAME: Record<Harness, string> = {
-  claude: "Claude",
-  codex: "Codex",
-  opencode: "OpenCode",
-  antigravity: "Antigravity",
-  vibe: "Mistral",
-};
-
-function DashboardLink({ harness, url }: { harness: Harness; url: string }) {
-  const platform = usePlatform();
-  return (
-    <button
-      type="button"
-      aria-label={`${harnessLabel(harness)} usage dashboard`}
-      onClick={() => void platform?.openExternal(url)}
-      className="flex h-6 min-w-0 items-center gap-2.5 rounded-md text-[12.5px] text-muted-foreground outline-none hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring max-md:h-8"
-    >
-      <SourceName harness={harness} poolName={null} />
-      <span className="min-w-0 flex-1 truncate text-left">Usage dashboard</span>
-      <ExternalLink aria-hidden className="size-3 shrink-0" />
-    </button>
-  );
-}
-
-function SourceName({ harness, poolName, title }: { harness: Harness; poolName: string | null; title?: string }) {
-  return (
-    <span className={cn(LABEL_COLUMN, "truncate text-left text-[12.5px] text-muted-foreground")} title={title}>
-      {poolName === null ? SHORT_NAME[harness] : marksFor(harness, poolName).map((mark) => mark === harness ? "Gemini" : mark === "codex" ? "GPT" : SHORT_NAME[mark]).join(", ")}
-    </span>
-  );
-}
-
-function SourceRow({
-  harness,
-  pool,
-  left,
-  now,
-  touch,
-}: {
-  harness: Harness;
-  pool: UsagePool;
-  left: boolean;
-  now: number;
-  touch: boolean;
-}) {
-  const title = pool.name === null ? harnessLabel(harness) : `${harnessLabel(harness)}: ${pool.name}`;
-  const five = readingOf(pool.five, left, now);
-  const seven = readingOf(pool.seven, left, now);
-
-  if (!touch) {
+/** What the details say about one window. */
+function WindowDetails({ label, window, left, now }: { label: string; window: UsageWindow | undefined; left: boolean; now: number }) {
+  if (window === undefined || window.usedPct === null) {
     return (
-      <div className="flex items-center gap-2.5">
-        <SourceName harness={harness} poolName={pool.name} title={title} />
-        <Meter harness={harness} poolName={pool.name} windowLabel="5-hour" reading={five} left={left} now={now} />
-        <Meter harness={harness} poolName={pool.name} windowLabel="7-day" reading={seven} left={left} now={now} />
+      <div className="flex justify-between text-muted-foreground">
+        <span>{label}</span>
+        <span>No reading yet</span>
       </div>
     );
   }
-
-  // A meter is too small to aim a finger at, and growing each bar to a finger's size made the footer tall. The
-  // whole row is the target instead, and its details hold both windows.
-  const heading = headingOf(harness, pool.name);
-  const ariaLabel = `${heading} ${windowSummary("5-hour", five, left)}; ${windowSummary("7-day", seven, left)}`;
+  const used = windowFraction(window.usedPct);
+  const usedPct = Math.round(used * 100);
+  // A window that has never been used reports a reset at 0 rather than none: it has nothing to count down to.
+  const resetsAt = window.resetsAt || null;
+  const resetIn = formatResetIn(resetsAt, now);
+  const windowPacing = windowPace(window, now);
+  const elapsed = windowElapsedShare(window, now);
   return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          data-touch="off"
-          aria-label={ariaLabel}
-          className="-mx-1 flex h-8 items-center gap-2.5 rounded-md px-1 outline-none focus-visible:ring-1 focus-visible:ring-ring active:bg-row-hover"
-        >
-          <SourceName harness={harness} poolName={pool.name} />
-          <ReadingBar reading={five} aria-hidden />
-          <ReadingBar reading={seven} aria-hidden />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent side="top" align="end" className="w-64 max-md:w-full p-3 text-xs" aria-label={heading}>
-        <DetailsHeading harness={harness} poolName={pool.name} />
-        {([["5-hour", five], ["7-day", seven]] as const).map(([label, reading]) => (
-          <div key={label} className="mt-3">
-            <div className="text-[12.5px] font-medium text-subtle-foreground">{label}</div>
-            <WindowDetails reading={reading} left={left} now={now} />
-          </div>
-        ))}
-      </PopoverContent>
-    </Popover>
+    <div className="flex flex-col gap-1">
+      <MeterBar
+        fraction={left ? 1 - used : used}
+        severity={used}
+        value={`${label}: ${left ? `${100 - usedPct}% left` : `${usedPct}% used`}`}
+        tone="bg-muted-foreground"
+        dimmed={now - window.checkedAt > STALE_AFTER_MS}
+        mark={windowPaceMark(window, now, left)}
+        className="flex-none"
+      />
+      <div className="flex items-center justify-between gap-2 whitespace-nowrap text-muted-foreground tabular-nums">
+        {windowPacing.kind === "unknown" ? <span /> : (
+          <span title={elapsed === null ? undefined : `Even pace: ${Math.round((left ? 1 - elapsed : elapsed) * 100)}% ${left ? "left" : "used"} by now`}>
+            <PaceSummary pace={windowPacing} />
+          </span>
+        )}
+        {resetsAt === null || resetIn === null ? null : (
+          <span>{resetIn === "now" ? "Resets now" : `Resets ${wakeTimeLabel(resetsAt, now)}, in ${resetIn}`}</span>
+        )}
+      </div>
+    </div>
   );
 }
 
-/** Folded, an agent is one line: the window that will stop it first, and when that one is back once it runs short. */
-function BriefRow({ harness, windows, left, now, onOpen }: { harness: Harness; windows: UsageWindow[]; left: boolean; now: number; onOpen: () => void }) {
-  const room = agentRoom(windows, harness, now);
-  const short = room !== null && room.used >= 70;
-  const label = room === null ? "no reading yet" : `${left ? 100 - room.used : room.used}% ${left ? "left" : "used"}`;
-  return (
-    <button
-      type="button"
-      data-touch="off"
-      onClick={onOpen}
-      aria-label={`${harnessLabel(harness)} usage: ${label}. Show every window`}
-      title={room?.resetsAt ? `${label}, resets ${wakeTimeLabel(room.resetsAt, now)}` : label}
-      className="flex h-6 w-full min-w-0 items-center gap-2.5 rounded-md px-1 text-left text-[13px] outline-none transition-colors hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-ring max-md:h-8"
-    >
-      <HarnessLogo harness={harness} className={cn("size-3 shrink-0", harnessColorClass(harness))} />
-      <span className="w-[68px] shrink-0 truncate text-muted-foreground">{SHORT_NAME[harness]}</span>
-      <span className="relative h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-input">
-        <span
-          className={cn("absolute inset-y-0 left-0 rounded-full", room === null ? "" : room.used >= 90 ? "bg-destructive" : short ? "bg-warning" : "bg-muted-foreground")}
-          style={{ width: `${room === null ? 0 : left ? 100 - room.used : room.used}%` }}
-        />
-      </span>
-      <span className={cn("shrink-0 text-right tabular-nums", short ? "text-foreground" : "min-w-8 text-muted-foreground")}>
-        {room === null ? "—" : room.used >= 100 && room.resetsAt !== null ? `back in ${countdown(room.resetsAt, now)}` : `${left ? 100 - room.used : room.used}%`}
-      </span>
-    </button>
-  );
-}
-
-/** A harness with no reading yet still gets its row, with two empty bars. */
-const EMPTY_POOL: UsagePool = { key: "", name: null, five: undefined, seven: undefined };
-
-export function UsageFooter() {
+/** Whose limits are shown, and a line for every enabled agent that has any. */
+function useUsageSource() {
   const environments = useAppStore((state) => state.environments);
   const primary = useAppStore((state) => state.primaryHostId);
   const picked = useAppStore((state) => state.usageHostId);
@@ -402,13 +138,7 @@ export function UsageFooter() {
   const source = devices.find((env) => env.id === picked) ?? devices.find((env) => env.id === primary) ?? devices[0];
   const windows = useAppStore((state) => source?.usage ?? state.usage);
   const harnesses = useAppStore((state) => source?.harnesses ?? state.harnesses);
-  const settings = useAppStore((state) => state.settings);
-  const left = settingChoice(settings, "usage_display", ["used", "left"] as const, "used") === "left";
-  const now = useNow();
-  const touch = useMediaQuery(TOUCH_QUERY);
 
-  // As the old app's foot read it: an enabled harness whose adapter can read limits gets its bars, and one that cannot
-  // but whose provider has a dashboard gets the link instead.
   const rows = harnesses
     .filter((info) => info.enabled)
     .map((info) => ({
@@ -417,16 +147,132 @@ export function UsageFooter() {
       dashboard: DASHBOARDS[info.harness] ?? null,
     }))
     .filter((row) => row.bars || row.dashboard !== null)
-    // Meters stay together, with the links that stand in for one under them.
+    // Bars stay together, with the links that stand in for one under them.
     .sort((a, b) => Number(b.bars) - Number(a.bars));
 
-  const open = useShellLayout((state) => state.usageOpen);
-  const toggle = useShellLayout.getState().toggleUsage;
+  return { devices, source, windows, rows, empty: rows.length === 0 && devices.length < 2 };
+}
 
-  const poolsOf = (harness: Harness): UsagePool[] => {
-    const pools = usagePools(windows.filter((window) => window.harness === harness));
-    return pools.length === 0 ? [EMPTY_POOL] : pools;
+type UsageSource = ReturnType<typeof useUsageSource>;
+
+function UsageDevicePicker({ devices, source }: { devices: EnvironmentState[]; source: EnvironmentState | undefined }) {
+  if (source === undefined || devices.length < 2) return null;
+  return (
+    <DeviceScopeSelect envs={devices} hostId={source.id} onPickHost={(usageHostId) => useAppStore.setState({ usageHostId })}
+      ariaLabel="Usage device" className="w-full" />
+  );
+}
+
+/** A name short enough to sit beside a bar in the sidebar. */
+const SHORT_NAME: Record<Harness, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  opencode: "OpenCode",
+  antigravity: "Antigravity",
+  vibe: "Mistral",
+};
+
+/** The one shape every line has: the agent's mark, its name, what stands for its usage, and what ends the line. */
+function UsageLine({ harness, end, children, className, ...props }: ComponentProps<"button"> & { harness: Harness; end: ReactNode }) {
+  return (
+    <button
+      type="button"
+      data-touch="off"
+      className={cn(
+        "flex h-6 w-full min-w-0 items-center gap-2 rounded-md px-2.5 text-left text-[13px] text-muted-foreground outline-none transition-colors hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-ring data-[state=open]:bg-row-hover max-md:h-11 max-md:text-[14px]",
+        className,
+      )}
+      {...props}
+    >
+      <HarnessLogo harness={harness} className={cn("size-3.5", harnessColorClass(harness))} />
+      <span className="w-[72px] shrink-0 truncate max-md:w-20">{SHORT_NAME[harness]}</span>
+      <span className="flex min-w-0 flex-1 items-center">{children}</span>
+      <span className="flex min-w-8 shrink-0 justify-end tabular-nums">{end}</span>
+    </button>
+  );
+}
+
+function DashboardLine({ harness, url }: { harness: Harness; url: string }) {
+  const platform = usePlatform();
+  return (
+    <UsageLine
+      harness={harness}
+      aria-label={`${harnessLabel(harness)} usage dashboard`}
+      onClick={() => void platform?.openExternal(url)}
+      className="hover:text-foreground"
+      end={<ExternalLink aria-hidden className="size-3" />}
+    >
+      <span className="truncate">Dashboard</span>
+    </UsageLine>
+  );
+}
+
+/** How long the pointer rests on a line before its details show, and may be away from both before they go. */
+const HOVER_OPEN_MS = 150;
+const HOVER_CLOSE_MS = 200;
+
+/**
+ * Details that show while the pointer is over the line or over them, and stay once either is pressed, so what they hold
+ * (the device, refresh) can be used. A finger only presses.
+ */
+function useHoverPopover() {
+  const [open, setOpen] = useState(false);
+  const pinned = useRef(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  const show = (next: boolean) => {
+    window.clearTimeout(timer.current);
+    if (!next) pinned.current = false;
+    setOpen(next);
   };
+  const soon = (next: boolean) => (event: { pointerType: string }) => {
+    if (event.pointerType !== "mouse") return;
+    window.clearTimeout(timer.current);
+    if (pinned.current) return;
+    timer.current = window.setTimeout(() => show(next), next ? HOVER_OPEN_MS : HOVER_CLOSE_MS);
+  };
+  // Merely pointing at a line must not take the keyboard from the message being typed.
+  const keepFocus = (event: Event) => {
+    if (!pinned.current) event.preventDefault();
+  };
+  return {
+    open,
+    onOpenChange: show,
+    trigger: {
+      onPointerEnter: soon(true),
+      onPointerLeave: soon(false),
+      onClick: (event: { preventDefault: () => void }) => {
+        // Pressing a line whose details already show keeps them, rather than closing what was just pointed at.
+        if (open && !pinned.current) event.preventDefault();
+        window.clearTimeout(timer.current);
+        pinned.current = true;
+      },
+    },
+    content: {
+      onPointerEnter: soon(true),
+      onPointerLeave: soon(false),
+      onPointerDownCapture: () => {
+        pinned.current = true;
+      },
+      onOpenAutoFocus: keepFocus,
+      onCloseAutoFocus: keepFocus,
+    },
+  };
+}
+
+/** One agent: the window that will stop it first, and when that one is back once it is spent. */
+function AgentLine({ harness, dashboard, usage, left, now }: { harness: Harness; dashboard: string | null; usage: UsageSource; left: boolean; now: number }) {
+  const { devices, source, windows } = usage;
+  const popover = useHoverPopover();
+  const platform = usePlatform();
+  const own = windows.filter((window) => window.harness === harness);
+  const room = agentRoom(own, harness, now);
+  const pools = usagePools(own);
+  const checkedAt = own.length === 0 ? null : Math.min(...own.map((window) => window.checkedAt));
+  const alarm = meterAlarm(room === null ? null : room.used / 100);
+  const shown = room === null ? null : left ? 100 - room.used : room.used;
+  const label = shown === null ? "no reading yet" : `${shown}% ${left ? "left" : "used"}`;
 
   const refresh = async () => {
     try {
@@ -443,62 +289,118 @@ export function UsageFooter() {
     }
   };
 
-  if (rows.length === 0 && devices.length < 2) return null;
-
-  const columnLabels = (
-    <>
-      <span className="min-w-0 flex-1 truncate text-left text-[12.5px] font-medium text-subtle-foreground">
-        {left ? "5h left" : "5 hour"}
-      </span>
-      <span className="min-w-0 flex-1 truncate text-left text-[12.5px] font-medium text-subtle-foreground">
-        {left ? "7d left" : "7 day"}
-      </span>
-    </>
-  );
-
-  const usageRows = rows.map(({ harness, bars, dashboard }) => {
-    if (!bars) return dashboard && <DashboardLink key={harness} harness={harness} url={dashboard} />;
-    if (!open) return <BriefRow key={harness} harness={harness} windows={windows} left={left} now={now} onOpen={toggle} />;
-    return (
-      <div key={harness} className={cn("flex flex-col", !touch && "gap-2.5")}>
-        {poolsOf(harness).map((pool) => (
-          <SourceRow key={pool.key} harness={harness} pool={pool} left={left} now={now} touch={touch} />
-        ))}
-      </div>
-    );
-  });
-
-  if (!open) {
-    return (
-      <footer aria-label="Usage" className="mx-2 mb-2 flex shrink-0 flex-col px-1.5 py-1">
-        {usageRows}
-      </footer>
-    );
-  }
-
-  // Unfolded on a short screen it stops at half the height and scrolls rather than squeeze the session list.
   return (
-    <footer className={cn("mx-2 mb-2 flex max-h-[50dvh] shrink-0 flex-col gap-2.5 overflow-y-auto px-2.5 py-2", touch && "gap-1")}>
-      {source && devices.length > 1 && (
-        <DeviceScopeSelect envs={devices} hostId={source.id} onPickHost={(usageHostId) => useAppStore.setState({ usageHostId })}
-          ariaLabel="Usage device" compact className="w-full" />
-      )}
-      {rows.length === 0 ? <p className="text-xs text-muted-foreground">No usage available on this device.</p> :
-      <div className="flex items-center gap-2.5">
-        <span className={LABEL_COLUMN}>
-        <RefreshButton
-          label="Refresh usage limits"
-          onRefresh={refresh}
-          className={cn("-ml-1.5 size-6 shrink-0 rounded-[5px] text-subtle-foreground [&_svg:not([class*='size-'])]:size-[13px]")}
-        />
-        </span>
-        {columnLabels}
-        <Button type="button" variant="ghost" size="icon-xs" aria-label="Show less" title="Show less" onClick={toggle} className="-mr-1 size-6 text-subtle-foreground">
-          <ChevronDown aria-hidden className="size-[13px]" />
-        </Button>
-      </div>}
+    <Popover open={popover.open} onOpenChange={popover.onOpenChange}>
+      <PopoverTrigger asChild>
+        <UsageLine
+          harness={harness}
+          aria-label={`${harnessLabel(harness)} usage: ${label}`}
+          {...popover.trigger}
+          end={
+            <span className={alarm === null ? undefined : "text-foreground"}>
+              {room === null || shown === null ? "—" : room.used >= 100 && room.resetsAt !== null ? `back in ${countdown(room.resetsAt, now)}` : `${shown}%`}
+            </span>
+          }
+        >
+          {/* The tick is where even spending would be by now: a fill past it runs out before the reset. */}
+          <MeterTrack
+            share={shown ?? 0}
+            tone={meterTone(room === null ? null : room.used / 100, "bg-muted-foreground")}
+            mark={room === null ? null : windowPaceMark(room.window, now, left)}
+          />
+        </UsageLine>
+      </PopoverTrigger>
+      <PopoverContent side="right" align="end" aria-label={`${harnessLabel(harness)} usage`} className="flex w-80 flex-col gap-3 p-3 text-xs" {...popover.content}>
+        <div className="flex items-center gap-2 text-[13px] font-medium text-foreground">
+          <HarnessLogo harness={harness} className={cn("size-3.5", harnessColorClass(harness))} />
+          <span className="min-w-0 flex-1 truncate">{harnessLabel(harness)}</span>
+          <RefreshButton label="Refresh usage limits" onRefresh={refresh} className="-my-1 -mr-1 size-6 [&_svg:not([class*='size-'])]:size-[13px]" />
+        </div>
+        <UsageDevicePicker devices={devices} source={source} />
+        {pools.length === 0 ? <p className="text-muted-foreground">No reading yet.</p> : null}
+        {pools.map((pool) => (
+          <div key={pool.key} className="flex flex-col gap-2.5">
+            {pool.name === null ? null : (
+              <div className="flex items-center gap-1.5 font-medium text-foreground">
+                {marksFor(harness, pool.name).map((mark) => <HarnessLogo key={mark} harness={mark} className="size-3" />)}
+                {pool.name}
+              </div>
+            )}
+            <WindowDetails label="5-hour" window={pool.five} left={left} now={now} />
+            <WindowDetails label="7-day" window={pool.seven} left={left} now={now} />
+          </div>
+        ))}
+        {checkedAt === null && dashboard === null ? null : (
+          <div className="flex items-center justify-between gap-2 text-subtle-foreground">
+            {checkedAt === null ? <span /> : (
+              <span>
+                Updated {updatedLabel(checkedAt, now)}
+                {now - checkedAt > STALE_AFTER_MS ? <span className="text-warning"> · stale</span> : null}
+              </span>
+            )}
+            {dashboard === null ? null : (
+              <button
+                type="button"
+                onClick={() => void platform?.openExternal(dashboard)}
+                className="flex items-center gap-1 rounded-sm outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                Dashboard
+                <ExternalLink aria-hidden className="size-3" />
+              </button>
+            )}
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
 
-      {usageRows}
+/** A phone's way to the limits: one button, coloured once an agent runs short, over a sheet with the same lines. */
+export function UsageButton() {
+  const { windows, rows, empty } = useUsageSource();
+  const now = useNow();
+  if (empty) return null;
+  const alarm = meterAlarm(Math.max(0, ...rows.map((row) => agentRoom(windows, row.harness, now)?.used ?? 0)) / 100);
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label={alarm === null ? "Usage limits" : "Usage limits, running low"}
+          title="Usage limits"
+          className={alarm === "high" ? "text-destructive" : alarm === "near" ? "text-warning" : "text-muted-foreground"}
+        >
+          <Gauge aria-hidden className="size-[19px]" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent aria-label="Usage limits" className="p-0">
+        <UsageFooter className="mx-1.5" />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+export function UsageFooter({ className }: { className?: string }) {
+  const usage = useUsageSource();
+  const settings = useAppStore((state) => state.settings);
+  const left = settingChoice(settings, "usage_display", ["used", "left"] as const, "used") === "left";
+  const now = useNow();
+  if (usage.empty) return null;
+
+  return (
+    <footer aria-label="Usage" className={cn("mx-2 mb-2 flex shrink-0 flex-col pt-2", className)}>
+      {/* The details hold the device picker; with no line to open them, it stands here. */}
+      {usage.rows.some((row) => row.bars) ? null : <UsageDevicePicker devices={usage.devices} source={usage.source} />}
+      {usage.rows.length === 0 ? <p className="px-2.5 py-1 text-xs text-muted-foreground">No usage available on this device.</p> : null}
+      {usage.rows.map(({ harness, bars, dashboard }) =>
+        bars ? (
+          <AgentLine key={harness} harness={harness} dashboard={dashboard} usage={usage} left={left} now={now} />
+        ) : dashboard === null ? null : (
+          <DashboardLine key={harness} harness={harness} url={dashboard} />
+        ),
+      )}
     </footer>
   );
 }

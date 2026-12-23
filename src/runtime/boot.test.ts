@@ -6,9 +6,9 @@ import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { Welcome } from "@/protocol/Welcome";
 
-import { attachRuntime, createAwayClock, RESUME_RELOAD_AFTER_MS, startRuntime } from "./boot";
+import { createAwayClock, RESUME_RELOAD_AFTER_MS, startRuntime } from "./boot";
 import { useHosts } from "./hosts";
-import { Connection, ProtocolMismatchError, type SocketLike } from "./rpc";
+import { ProtocolMismatchError, type SocketLike } from "./rpc";
 import { useSelection } from "./selection";
 import { useAppStore } from "./store";
 
@@ -29,7 +29,6 @@ vi.mock("@/runtime/api", () => ({
     triageThread: (id: string, action: string) => mocks.triageThread(id, action),
     setVisibility: () => Promise.resolve(null),
   },
-  setConnection: () => undefined,
   registerConnection: () => undefined,
   rekeyConnection: () => undefined,
   unregisterConnection: () => undefined,
@@ -164,34 +163,32 @@ function detail(id: string, entries: Entry[]): ThreadDetail {
   };
 }
 
-/** One attached connection, with a socket a test can drive from the host's side. */
-function attach(kind: PlatformKind) {
+/** The runtime started with one host, with a socket a test can drive from the host's side. */
+async function attach(kind: PlatformKind) {
   const sockets: FakeSocket[] = [];
-  const connection = new Connection({
-    url: "ws://127.0.0.1:8734/ws",
-    createSocket: () => {
-      const socket = new FakeSocket();
-      sockets.push(socket);
-      return socket;
-    },
-    pingEvery: 60_000,
-    silenceLimit: 60_000,
+  vi.stubGlobal("WebSocket", function () {
+    const socket = new FakeSocket();
+    sockets.push(socket);
+    return socket;
   });
-  const detach = attachRuntime(fakePlatform(kind), connection);
-  connection.connect();
-  const socket = sockets[0];
+  // A socket that goes away asks over HTTP whether the pairing was revoked; nobody answers here.
+  vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+  mocks.getPlatform.mockResolvedValue(fakePlatform(kind));
+  useHosts.setState({ hosts: kind === "desktop" ? [] : [{ id: "env-1", name: "studio", url: "ws://studio:8734/ws", token: "t" }] });
+  const runtime = await startRuntime();
   return {
-    connection,
-    socket,
+    socket: sockets[0],
     stop: () => {
-      detach();
-      connection.close();
+      runtime.stop();
+      useHosts.setState({ hosts: [] });
+      vi.unstubAllGlobals();
     },
   };
 }
 
 function settle(): Promise<void> {
-  return new Promise((done) => setTimeout(done, 0));
+  // Longer than a batch of events waits for its frame (`eventBatch.ts`).
+  return new Promise((done) => setTimeout(done, 80));
 }
 
 beforeEach(() => {
@@ -211,12 +208,16 @@ beforeEach(() => {
     settings: null,
     details: {},
     openThreads: [],
+    environments: {},
+    primaryHostId: null,
+    threadHosts: {},
   });
 });
 
 describe("runtime wiring", () => {
   it("reloads the workspace when the host says this client lagged", async () => {
-    const { socket, stop } = attach("browser");
+    mocks.hello.mockResolvedValue({ ...welcome(), threads: [detail("t1", []).summary] });
+    const { socket, stop } = await attach("browser");
     socket.open();
     await settle();
     expect(mocks.hello).toHaveBeenCalledTimes(1);
@@ -237,7 +238,7 @@ describe("runtime wiring", () => {
       .mockReturnValue(
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1",
       );
-    const { socket, stop } = attach("mobile");
+    const { socket, stop } = await attach("mobile");
     socket.open();
     await settle();
 
@@ -247,7 +248,7 @@ describe("runtime wiring", () => {
   });
 
   it("shows a notification itself in a browser only while the app is hidden", async () => {
-    const { socket, stop } = attach("browser");
+    const { socket, stop } = await attach("browser");
     socket.open();
     const visibility = vi.spyOn(document, "visibilityState", "get");
 
@@ -257,6 +258,7 @@ describe("runtime wiring", () => {
       method: "event",
       params: { type: "notify", threadId: "t1", title: "Done", body: "The turn finished", kind: "done" },
     });
+    await settle();
     expect(mocks.notify).not.toHaveBeenCalled();
 
     visibility.mockReturnValue("hidden");
@@ -265,6 +267,7 @@ describe("runtime wiring", () => {
       method: "event",
       params: { type: "notify", threadId: "t1", title: "Done", body: "The turn finished", kind: "done" },
     });
+    await settle();
     expect(mocks.notify).toHaveBeenCalledWith("Done", "The turn finished");
 
     visibility.mockRestore();
@@ -272,42 +275,46 @@ describe("runtime wiring", () => {
   });
 
   it("leaves notifications to the desktop shell, which shows them natively", async () => {
-    const { socket, stop } = attach("desktop");
+    const { socket, stop } = await attach("desktop");
     socket.open();
     socket.receive({
       jsonrpc: "2.0",
       method: "event",
       params: { type: "notify", threadId: "t1", title: "Done", body: "The turn finished", kind: "done" },
     });
+    await settle();
 
     expect(mocks.notify).not.toHaveBeenCalled();
     stop();
   });
 
   it("drops the selection when the host removes the thread it points at", async () => {
-    const { socket, stop } = attach("browser");
+    const { socket, stop } = await attach("browser");
     socket.open();
     useSelection.setState({ threadId: "t1" });
 
     socket.receive({ jsonrpc: "2.0", method: "event", params: { type: "threadRemoved", seq: 2, id: "t1" } });
+    await settle();
 
     expect(useSelection.getState().threadId).toBeNull();
     stop();
   });
 
   it("closes and clears stale state when the host uses another protocol", async () => {
-    useAppStore.setState({ environments: {}, primaryHostId: null });
-    useAppStore.getState().applyWelcome(welcome());
-    mocks.hello.mockRejectedValueOnce(new ProtocolMismatchError(1));
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-    const { socket, connection, stop } = attach("browser");
-
+    const { socket, stop } = await attach("browser");
     socket.open();
     await settle();
+    expect(useAppStore.getState().welcome).not.toBeNull();
+    mocks.hello.mockRejectedValueOnce(new ProtocolMismatchError(1));
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    expect(connection.getStatus()).toBe("offline");
+    socket.receive({ jsonrpc: "2.0", method: "resync", params: {} });
+    await settle();
+
+    expect(socket.readyState).toBe(3);
+    expect(useAppStore.getState().status).toBe("offline");
     expect(useAppStore.getState().welcome).toBeNull();
-    expect(useAppStore.getState().environments).toEqual({});
+    expect(useAppStore.getState().environments["env-1"]).toMatchObject({ status: "offline", welcome: null, projects: [], threads: {} });
     consoleError.mockRestore();
     stop();
   });
@@ -319,39 +326,27 @@ describe("a paired host", () => {
   const shown = () => useAppStore.getState().threads.t1?.status;
 
   it("shows the newer of the welcome and what arrived around it", async () => {
-    const sockets: FakeSocket[] = [];
-    vi.stubGlobal("WebSocket", function () {
-      const socket = new FakeSocket();
-      sockets.push(socket);
-      return socket;
-    });
-    mocks.getPlatform.mockResolvedValue(fakePlatform("browser"));
-    useAppStore.setState({ environments: {}, primaryHostId: null, threadHosts: {} });
-    useHosts.setState({ hosts: [{ id: "env-1", name: "studio", url: "ws://studio:8734/ws", token: "t" }] });
     let answer!: (value: Welcome) => void;
     const ask = () => mocks.hello.mockImplementation(() => new Promise((done) => (answer = done)));
-    const wait = () => new Promise((done) => setTimeout(done, 80));
 
     ask();
-    const runtime = await startRuntime();
-    sockets[0].open();
+    const { socket, stop } = await attach("browser");
+    socket.open();
     // The turn started after the host took the rows for its welcome, and the news of it came first.
-    sockets[0].receive(event(8, "working"));
+    socket.receive(event(8, "working"));
     answer({ ...welcome(), seq: 7, threads: [row("idle")] });
-    await wait();
+    await settle();
     expect(shown()).toBe("working");
 
     // Older than a welcome that already has it.
     ask();
-    sockets[0].receive({ jsonrpc: "2.0", method: "resync", params: {} });
-    sockets[0].receive(event(10, "working"));
+    socket.receive({ jsonrpc: "2.0", method: "resync", params: {} });
+    socket.receive(event(10, "working"));
     answer({ ...welcome(), seq: 12, threads: [row("idle")] });
-    await wait();
+    await settle();
     expect(shown()).toBe("idle");
 
-    runtime.stop();
-    useHosts.setState({ hosts: [] });
-    vi.unstubAllGlobals();
+    stop();
   });
 });
 

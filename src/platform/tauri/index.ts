@@ -4,19 +4,12 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import type { ConnectionInfo, NativeShortcutKey, Platform, PlatformName, PlatformWindow } from "@/platform";
 
-interface HostConnection {
-  url: string;
-  token: string | null;
-}
-
 const appWindow = getCurrentWindow();
 
 const nativeWindow: PlatformWindow = {
   minimize: () => appWindow.minimize(),
   toggleMaximize: () => appWindow.toggleMaximize(),
   close: () => appWindow.close(),
-  startDragging: () => appWindow.startDragging(),
-  isMaximized: () => appWindow.isMaximized(),
 };
 
 function platformName(): PlatformName {
@@ -33,7 +26,7 @@ export const platform: Platform = {
   installUpdate: () => invoke<void>("install_update"),
   platformName: platformName(),
   connection: async (): Promise<ConnectionInfo> => {
-    const info = await invoke<HostConnection>("host_connection");
+    const info = await invoke<ConnectionInfo>("host_connection");
     return { url: info.url, token: info.token };
   },
   openExternal: async (url: string) => {

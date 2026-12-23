@@ -12,7 +12,8 @@ import {
   preferredCwd,
   scopeIn,
   useCurrentScope,
-  toggleTerminal, useTerminalOpen,
+  toggleTerminal,
+  useTerminalOpen,
   useTerminals,
   type TerminalTab,
 } from "./tabs.logic";
@@ -40,31 +41,28 @@ function TerminalView({
   const { key, cwd } = tab;
   const [owner] = useState(() => (scope === HOME_SCOPE ? null : useAppStore.getState().threadHosts[scope]) ?? activeSessionHostId());
   const connected = useAppStore((s) => (owner ? s.environments[owner]?.status : s.status) === "open");
-  const surface = (
-    <TerminalSurface
-      key={`${key}:${cwd}:${scope}`}
-      open={({ cols, rows }) => {
-        // The shell runs on the host of the session it belongs to, which need not be the one on screen: a session in
-        // the background that moves into a worktree opens its shell again there.
-        return api.openTerminal(cwd, cols, rows, owner).then((opened) => opened.id);
-      }}
-      onOpen={(hostId) => useTerminals.getState().attach(key, hostId)}
-      onExit={(code, hostId) => {
-        const tabs = useTerminals.getState();
-        if (code === "disconnected") tabs.disconnect(hostId);
-        else tabs.exit(hostId);
-      }}
-      formatError={(error) => `\r\n[cannot open a shell here: ${String(error)}]\r\n`}
-      active={active}
-      shouldFocus={() => useTerminals.getState().takeFocus(key)}
-      allowAppShortcuts
-      connected={connected}
-      className="absolute inset-0"
-    />
-  );
   return (
     <>
-      {surface}
+      <TerminalSurface
+        key={`${key}:${cwd}:${scope}`}
+        open={({ cols, rows }) => {
+          // The shell runs on the host of the session it belongs to, which need not be the one on screen: a session in
+          // the background that moves into a worktree opens its shell again there.
+          return api.openTerminal(cwd, cols, rows, owner).then((opened) => opened.id);
+        }}
+        onOpen={(hostId) => useTerminals.getState().attach(key, hostId)}
+        onExit={(code, hostId) => {
+          const tabs = useTerminals.getState();
+          if (code === "disconnected") tabs.disconnect(hostId);
+          else tabs.exit(hostId);
+        }}
+        formatError={(error) => `\r\n[cannot open a shell here: ${String(error)}]\r\n`}
+        active={active}
+        shouldFocus={() => useTerminals.getState().takeFocus(key)}
+        allowAppShortcuts
+        connected={connected}
+        className="absolute inset-0"
+      />
       {tab.ended && active ? (
         <div className="absolute inset-x-0 bottom-3 flex justify-center">
           <Button size="sm" variant="secondary" disabled={!connected} onClick={() => useTerminals.getState().restart(key)}>
@@ -81,7 +79,7 @@ function TabButton({ tab, active }: { tab: TerminalTab; active: boolean }) {
   return (
     <div
       className={cn(
-        "group flex h-6 max-w-48 min-w-0 items-center gap-1 rounded-md pr-0.5 pl-2 text-xs transition-colors",
+        "group flex h-6 max-md:h-8 max-w-48 min-w-0 items-center gap-1 rounded-md pr-0.5 pl-2 text-xs transition-colors",
         active ? "bg-card text-foreground" : "text-muted-foreground hover:bg-row-hover",
       )}
     >
@@ -106,7 +104,7 @@ function TabButton({ tab, active }: { tab: TerminalTab; active: boolean }) {
         variant="ghost"
         data-touch="off"
         aria-label={`Close ${tab.title}`}
-        className="size-4 opacity-60 group-hover:opacity-100"
+        className="size-4 max-md:size-7 opacity-60 group-hover:opacity-100"
         onClick={() => useTerminals.getState().close(tab.key)}
       >
         <X />
@@ -160,8 +158,8 @@ export function TerminalPane() {
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-[var(--panel-radius)] bg-card">
-      <div className="flex h-8 shrink-0 items-center gap-1 bg-card-header px-1.5">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-card md:rounded-[var(--panel-radius)]">
+      <div className="flex h-8 shrink-0 items-center gap-1 bg-card-header px-1.5 max-md:h-11">
         <div
           role="tablist"
           aria-label="Terminals"
@@ -175,7 +173,7 @@ export function TerminalPane() {
           size="icon-xs"
           variant="ghost"
           data-touch="off"
-          className="shrink-0"
+          className="shrink-0 max-md:size-9"
           aria-label="New terminal"
           title={closed ? "Reopen this session to open a terminal" : cwd === null ? "No folder to open a shell in yet" : `New shell in ${cwd}`}
           disabled={cwd === null}

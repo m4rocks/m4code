@@ -80,17 +80,12 @@ fn locate_tailscale_in(from_path: Option<std::path::PathBuf>, fallbacks: &[&str]
 }
 
 fn tailscale_cmd(exe: &std::path::Path) -> std::process::Command {
-    #[allow(unused_mut)]
     let mut cmd = std::process::Command::new(exe);
     // Without a TTY (e.g. launched from Finder/Dock), `Tailscale.app/Contents/MacOS/Tailscale` tries to start the GUI
     // app instead of running as the CLI unless `TAILSCALE_BE_CLI=1` is set.
     #[cfg(target_os = "macos")]
     cmd.env("TAILSCALE_BE_CLI", "1");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
+    crate::platform::no_window(&mut cmd);
     cmd
 }
 
@@ -153,8 +148,7 @@ pub fn enable_tailscale_https(local_port: u16, dns_name: &str) -> Result<String,
     }
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let detail = if !stderr.is_empty() { stderr } else if !stdout.is_empty() { stdout } else { "tailscale serve exited with an error".to_string() };
-    Err(detail)
+    Err([stderr, stdout].into_iter().find(|said| !said.is_empty()).unwrap_or_else(|| "tailscale serve exited with an error".into()))
 }
 
 /// Listens on the machine's Tailscale address as well as loopback, so other desktops and hosted web clients reach a
@@ -295,11 +289,29 @@ struct TokenQuery {
 /// The desktop window's origins (and the Vite dev server's), which may use cookie auth cross-origin.
 const WINDOW_ORIGINS: [&str; 5] = ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://localhost:1420", "http://127.0.0.1:1420"];
 
+/// Why a request is refused, in words.
+type Refused = (StatusCode, &'static str);
+
+/// The same between hosts, which read the reason from `error`.
+struct PeerRefused(StatusCode, String);
+
+impl From<Refused> for PeerRefused {
+    fn from((status, why): Refused) -> Self {
+        Self(status, why.into())
+    }
+}
+
+impl IntoResponse for PeerRefused {
+    fn into_response(self) -> Response {
+        (self.0, axum::Json(json!({"error": self.1}))).into_response()
+    }
+}
+
 /// The caller, from `?token=`, a bearer header or the cookie, with the token it presented so a socket can check again
 /// that its device is still paired. Cookie auth requires the host's own origin or a window origin (CSRF defence);
 /// explicit bearer/query tokens are never attached ambiently by a browser, so hosted web clients on any origin may
 /// connect to a desktop host over the tailnet.
-fn identify(host: &Host, headers: &HeaderMap, query: Option<&str>) -> Result<(Identity, String), (StatusCode, &'static str)> {
+fn identify(host: &Host, headers: &HeaderMap, query: Option<&str>) -> Result<(Identity, String), Refused> {
     let explicit = query.map(String::from)
         .or_else(|| headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).map(String::from));
     let token = match explicit {
@@ -323,7 +335,7 @@ fn identify(host: &Host, headers: &HeaderMap, query: Option<&str>) -> Result<(Id
 }
 
 /// `identify`, refusing a device that lacks `scope`, as `rpc::dispatch` does for a call.
-fn identify_for(host: &Host, headers: &HeaderMap, query: Option<&str>, scope: &str) -> Result<(), (StatusCode, &'static str)> {
+fn identify_for(host: &Host, headers: &HeaderMap, query: Option<&str>, scope: &str) -> Result<(), Refused> {
     let (identity, _) = identify(host, headers, query)?;
     if identity.allows(scope) { Ok(()) } else { Err((StatusCode::FORBIDDEN, "This device may not do that.")) }
 }
@@ -339,7 +351,7 @@ async fn websocket(State(host): State<Arc<Host>>, headers: HeaderMap, Query(quer
     }
     let (identity, token) = match identify(&host, &headers, query.token.as_deref()) {
         Ok(pair) => pair,
-        Err((status, why)) => return (status, why).into_response(),
+        Err(refused) => return refused.into_response(),
     };
     upgrade.max_message_size(MAX_FRAME).on_upgrade(move |socket| connection(host, socket, identity, token))
 }
@@ -381,7 +393,7 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
     }
     let _connection_guard = ConnectionGuard { host: host.clone(), connection: connection.clone() };
     let scopes = identity.scopes.clone();
-    let client = Arc::new(tokio::sync::Mutex::new(Client { connection: connection.clone(), identity, subscriptions: Default::default(), appends: false }));
+    let client = Arc::new(tokio::sync::Mutex::new(Client::new(connection.clone(), identity)));
     let outbox = Arc::new(Waiting::default());
     let forward = tokio::spawn(forward(host.subscribe(), connection.clone(), client.clone(), outbox.clone(), event_tx));
     // The revoke count this socket's token was last checked at. Every frame used to ask the store, which for a paired
@@ -452,7 +464,7 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
                     }
                     result
                 } else {
-                    let mut snapshot = Client { connection: client.connection.clone(), identity: client.identity.clone(), subscriptions: Default::default(), appends: false };
+                    let mut snapshot = Client::new(client.connection.clone(), client.identity.clone());
                     drop(client);
                     rpc::dispatch(&host, &mut snapshot, &method, params).await
                 }
@@ -619,7 +631,7 @@ async fn forward(
             _ = waiting.changed.notified() => {}
             received = events.recv() => match received {
                 Ok(published) if published.native_only => {}
-                Ok(published) => {
+                Ok(mut published) => {
                     if published.socket.as_ref().is_some_and(|socket| *socket != connection) {
                         continue;
                     }
@@ -630,6 +642,9 @@ async fn forward(
                     // Held until the event is in, so leaving the conversation drops it with the rest.
                     let client = client.lock().await;
                     if client.subscriptions.contains(thread) {
+                        if client.lazy_images && let Event::Entry { entry, .. } = &mut published.event {
+                            entry.strip_images();
+                        }
                         waiting.outbox.lock().unwrap().event(published.event, client.appends);
                     }
                 }
@@ -648,12 +663,10 @@ async fn send(out: &tokio::sync::mpsc::Sender<String>, text: String) {
     }
 }
 
-async fn upload(State(host): State<Arc<Host>>, headers: HeaderMap, body: Bytes) -> Response {
-    if let Err((status, why)) = identify_for(&host, &headers, None, "write") {
-        return (status, why).into_response();
-    }
+async fn upload(State(host): State<Arc<Host>>, headers: HeaderMap, body: Bytes) -> Result<Response, Refused> {
+    identify_for(&host, &headers, None, "write")?;
     if body.len() > MAX_UPLOAD {
-        return (StatusCode::PAYLOAD_TOO_LARGE, "Attachments are limited to 50 MB.").into_response();
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "Attachments are limited to 50 MB."));
     }
     // Hashing and writing up to 50 MB is blocking work: off the async workers, so the sockets they serve keep moving.
     let name = headers.get(FILE_NAME).and_then(|v| v.to_str().ok()).map(percent_decode).unwrap_or_else(|| "file".into());
@@ -677,11 +690,10 @@ async fn upload(State(host): State<Arc<Host>>, headers: HeaderMap, body: Bytes) 
         })
         .await
     };
-    match stored {
-        Ok(Ok(())) => axum::Json(attachment).into_response(),
-        Ok(Err(error)) => (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not store the file: {error}")).into_response(),
+    Ok(match stored.map_err(|error| error.to_string()).flatten() {
+        Ok(()) => axum::Json(attachment).into_response(),
         Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not store the file: {error}")).into_response(),
-    }
+    })
 }
 
 /// An attachment's file name, on an upload and on its download.
@@ -691,19 +703,15 @@ fn percent_decode(text: &str) -> String {
     url::form_urlencoded::parse(format!("n={text}").as_bytes()).next().map(|(_, v)| v.into_owned()).unwrap_or_else(|| text.into())
 }
 
-async fn download(State(host): State<Arc<Host>>, headers: HeaderMap, Query(query): Query<TokenQuery>, UrlPath(id): UrlPath<String>) -> Response {
-    if let Err((status, why)) = identify_for(&host, &headers, query.token.as_deref(), "read") {
-        return (status, why).into_response();
-    }
+async fn download(State(host): State<Arc<Host>>, headers: HeaderMap, Query(query): Query<TokenQuery>, UrlPath(id): UrlPath<String>) -> Result<Response, Refused> {
+    identify_for(&host, &headers, query.token.as_deref(), "read")?;
     let found = host.db.lock().query_row("SELECT sha256, mime, name FROM attachments WHERE id = ?1", [&id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).ok();
-    let Some((sha, mime, name)) = found else { return (StatusCode::NOT_FOUND, "No such attachment.").into_response() };
+    let (sha, mime, name) = found.ok_or((StatusCode::NOT_FOUND, "No such attachment."))?;
     // The name goes back the way it came in, form-encoded, so a queued message can be put back in the composer whole.
     let name: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
-    match tokio::fs::read(host.blob_path(&sha)).await {
-        // An attachment's id never names other bytes, so the client that fetched it once keeps it.
-        Ok(bytes) => ([(header::CONTENT_TYPE, mime), (FILE_NAME, name), (header::CACHE_CONTROL, "private, max-age=31536000, immutable".into())], bytes).into_response(),
-        Err(_) => (StatusCode::GONE, "That attachment expired.").into_response(),
-    }
+    let bytes = tokio::fs::read(host.blob_path(&sha)).await.map_err(|_| (StatusCode::GONE, "That attachment expired."))?;
+    // An attachment's id never names other bytes, so the client that fetched it once keeps it.
+    Ok(([(header::CONTENT_TYPE, mime), (FILE_NAME, name), (header::CACHE_CONTROL, "private, max-age=31536000, immutable".into())], bytes).into_response())
 }
 
 #[derive(Deserialize)]
@@ -727,37 +735,24 @@ fn image_mime(path: &std::path::Path) -> Option<&'static str> {
     }
 }
 
-async fn download_image(State(host): State<Arc<Host>>, headers: HeaderMap, Query(query): Query<ImageFileQuery>) -> Response {
-    if let Err((status, why)) = identify_for(&host, &headers, query.token.as_deref(), "read") {
-        return (status, why).into_response();
-    }
+async fn download_image(State(host): State<Arc<Host>>, headers: HeaderMap, Query(query): Query<ImageFileQuery>) -> Result<Response, Refused> {
+    const MISSING: Refused = (StatusCode::NOT_FOUND, "Image not found.");
+    identify_for(&host, &headers, query.token.as_deref(), "read")?;
     let path = match super::workers::files::guarded_image(&host, &query.path) {
         Ok(path) => path,
-        Err(err) => return (StatusCode::FORBIDDEN, err.message).into_response(),
+        Err(err) => return Ok((StatusCode::FORBIDDEN, err.message).into_response()),
     };
-    let Some(mime) = image_mime(&path) else {
-        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "Not a supported image file.").into_response();
-    };
-    let Ok(meta) = tokio::fs::metadata(&path).await else {
-        return (StatusCode::NOT_FOUND, "Image not found.").into_response();
-    };
+    let mime = image_mime(&path).ok_or((StatusCode::UNSUPPORTED_MEDIA_TYPE, "Not a supported image file."))?;
+    let meta = tokio::fs::metadata(&path).await.map_err(|_| MISSING)?;
     if !meta.is_file() {
-        return (StatusCode::NOT_FOUND, "Image not found.").into_response();
+        return Err(MISSING);
     }
     if meta.len() > MAX_UPLOAD as u64 {
-        return (StatusCode::PAYLOAD_TOO_LARGE, "Image is too large.").into_response();
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "Image is too large."));
     }
-    match tokio::fs::read(&path).await {
-        Ok(bytes) => (
-            [
-                (header::CONTENT_TYPE, mime),
-                (header::HeaderName::from_static("content-security-policy"), "sandbox"),
-            ],
-            bytes,
-        )
-            .into_response(),
-        Err(_) => (StatusCode::NOT_FOUND, "Image not found.").into_response(),
-    }
+    let bytes = tokio::fs::read(&path).await.map_err(|_| MISSING)?;
+    let headers = [(header::CONTENT_TYPE, mime), (header::CONTENT_SECURITY_POLICY, "sandbox")];
+    Ok((headers, bytes).into_response())
 }
 
 #[derive(Deserialize)]
@@ -783,7 +778,8 @@ async fn pair(State(host): State<Arc<Host>>, headers: HeaderMap, axum::Json(body
             if let Some(backlink) = body.peer {
                 super::peers::accept_backlink(&host, backlink, device_id).await;
             } else if let Some(old) = replaced {
-                super::peers::move_return_device(&host, &old, &device_id);
+                // `device_id` is now what its link calls with, so an unlink from it still matches.
+                host.db.move_return_device(&old, &device_id);
             }
             let cookie = format!("m4code_token={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000");
             let mut response = axum::Json(json!({
@@ -797,11 +793,11 @@ async fn pair(State(host): State<Arc<Host>>, headers: HeaderMap, axum::Json(body
             }
             response
         }
-        Err(why) => (StatusCode::FORBIDDEN, axum::Json(json!({"error": why}))).into_response(),
+        Err(why) => PeerRefused(StatusCode::FORBIDDEN, why).into_response(),
     }
 }
 
-fn require_orchestrate(host: &Host, headers: &HeaderMap) -> Result<Identity, (StatusCode, &'static str)> {
+fn require_orchestrate(host: &Host, headers: &HeaderMap) -> Result<Identity, Refused> {
     let (identity, _) = identify(host, headers, None)?;
     if !identity.allows("orchestrate") {
         return Err((StatusCode::FORBIDDEN, "This device lacks orchestrate permission."));
@@ -812,55 +808,39 @@ fn require_orchestrate(host: &Host, headers: &HeaderMap) -> Result<Identity, (St
 async fn session_sync(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
-    axum::Json(body): axum::Json<serde_json::Value>,
-) -> Response {
-    if let Err(err) = ensure_protocol_version(&body) {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": err.message}))).into_response();
-    }
-    let identity = match require_orchestrate(&host, &headers) {
-        Ok(identity) => identity,
-        Err((status, why)) => return (status, axum::Json(json!({"error": why}))).into_response(),
-    };
+    axum::Json(body): axum::Json<Value>,
+) -> Result<Response, PeerRefused> {
+    let bad = |err: RpcError| PeerRefused(StatusCode::BAD_REQUEST, err.message);
+    ensure_protocol_version(&body).map_err(bad)?;
+    let identity = require_orchestrate(&host, &headers)?;
     let Some(sender) = super::peers::authenticated_sender(&host, identity.device.as_deref()) else {
-        return StatusCode::FORBIDDEN.into_response();
+        return Ok(StatusCode::FORBIDDEN.into_response());
     };
     match tokio::task::spawn_blocking(move || super::replication::peer_read(&host, &sender, body)).await {
-        Ok(Ok(reply)) => axum::Json(reply).into_response(),
-        Ok(Err(err)) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": err.message}))).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Ok(reply) => Ok(axum::Json(reply.map_err(bad)?).into_response()),
+        Err(_) => Ok(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
     }
 }
 
 async fn peer_sync(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
-    axum::Json(body): axum::Json<serde_json::Value>,
-) -> Response {
-    let identity = match require_orchestrate(&host, &headers) {
-        Ok(identity) => identity,
-        Err((status, why)) => return (status, axum::Json(json!({"error": why}))).into_response(),
-    };
-    if let Err(err) = ensure_protocol_version(&body) {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": err.message}))).into_response();
-    }
-    let mut payload = match serde_json::from_value::<super::peers::SyncPayload>(body) {
-        Ok(payload) => payload,
-        Err(err) => return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": err.to_string()}))).into_response(),
-    };
+    axum::Json(body): axum::Json<Value>,
+) -> Result<impl IntoResponse, PeerRefused> {
+    let identity = require_orchestrate(&host, &headers)?;
+    ensure_protocol_version(&body).map_err(|err| PeerRefused(StatusCode::BAD_REQUEST, err.message))?;
+    let mut payload = serde_json::from_value::<super::peers::SyncPayload>(body)
+        .map_err(|err| PeerRefused(StatusCode::BAD_REQUEST, err.to_string()))?;
     payload.from_environment_id =
         super::peers::authenticated_sender(&host, identity.device.as_deref()).unwrap_or_default();
     let (reply, _) = super::peers::apply_sync_payload(&host, payload).await;
-    axum::Json(reply).into_response()
+    Ok(axum::Json(reply))
 }
 
-async fn peer_code(State(host): State<Arc<Host>>, headers: HeaderMap) -> Response {
-    if let Err((status, why)) = require_orchestrate(&host, &headers) {
-        return (status, axum::Json(json!({"error": why}))).into_response();
-    }
-    match super::peers::invite_peer(&host, &host.environment_id, 0).await {
-        Ok(invite) => axum::Json(invite).into_response(),
-        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error": err.message}))).into_response(),
-    }
+async fn peer_code(State(host): State<Arc<Host>>, headers: HeaderMap) -> Result<impl IntoResponse, PeerRefused> {
+    require_orchestrate(&host, &headers)?;
+    let invite = super::peers::invite_peer(&host, &host.environment_id, 0).await;
+    invite.map(axum::Json).map_err(|err| PeerRefused(StatusCode::INTERNAL_SERVER_ERROR, err.message))
 }
 
 #[derive(Deserialize)]
@@ -875,14 +855,10 @@ async fn peer_invite(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
     axum::Json(body): axum::Json<PeerInviteBody>,
-) -> Response {
-    if let Err((status, why)) = require_orchestrate(&host, &headers) {
-        return (status, axum::Json(json!({"error": why}))).into_response();
-    }
-    match super::peers::invite_peer(&host, &body.host_id, body.hops).await {
-        Ok(invite) => axum::Json(invite).into_response(),
-        Err(err) => (StatusCode::BAD_GATEWAY, axum::Json(json!({"error": err.message}))).into_response(),
-    }
+) -> Result<impl IntoResponse, PeerRefused> {
+    require_orchestrate(&host, &headers)?;
+    let invite = super::peers::invite_peer(&host, &body.host_id, body.hops).await;
+    invite.map(axum::Json).map_err(|err| PeerRefused(StatusCode::BAD_GATEWAY, err.message))
 }
 
 #[derive(Deserialize)]
@@ -895,27 +871,21 @@ async fn peer_unlink(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
     axum::Json(body): axum::Json<PeerUnlinkBody>,
-) -> Response {
-    let identity = match require_orchestrate(&host, &headers) {
-        Ok(identity) => identity,
-        Err((status, why)) => return (status, axum::Json(json!({"error": why}))).into_response(),
-    };
+) -> Result<impl IntoResponse, PeerRefused> {
+    let identity = require_orchestrate(&host, &headers)?;
     super::peers::handle_remote_unlink(&host, &body.environment_id, identity.device.as_deref());
-    axum::Json(json!({"ok": true})).into_response()
+    Ok(axum::Json(json!({"ok": true})))
 }
 
 async fn peer_bridge(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
     axum::Json(body): axum::Json<super::bridge::PeerBridgeRequest>,
-) -> Response {
-    if let Err((status, why)) = require_orchestrate(&host, &headers) {
-        return (status, axum::Json(json!({"error": why}))).into_response();
-    }
-    match super::bridge::handle_peer(&host, body).await {
-        Ok(text) => axum::Json(json!({"ok": true, "text": text})).into_response(),
-        Err(text) => axum::Json(json!({"ok": false, "text": text})).into_response(),
-    }
+) -> Result<impl IntoResponse, PeerRefused> {
+    require_orchestrate(&host, &headers)?;
+    let answer = super::bridge::handle_peer(&host, body).await;
+    let ok = answer.is_ok();
+    Ok(axum::Json(json!({"ok": ok, "text": answer.unwrap_or_else(|why| why)})))
 }
 
 #[cfg(test)]
@@ -950,8 +920,7 @@ mod tests {
 
     #[tokio::test]
     async fn only_the_local_desktop_can_release_an_idle_background_host() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_owned()).unwrap();
+        let (dir, host) = crate::host::test_host();
         let lock = crate::datadir::lock(dir.path(), Duration::ZERO).unwrap().unwrap();
         let (bound, server) = serve(host.clone(), "127.0.0.1:0".parse().unwrap(), false).await.unwrap();
         let request = |token: String| {
@@ -987,8 +956,7 @@ mod tests {
 
     #[tokio::test]
     async fn disabling_remote_access_rejects_forwarded_requests_but_keeps_local_access() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_owned()).unwrap();
+        let (_dir, host) = crate::host::test_host();
         assert!(host.settings().tailscale_serve);
         host.set_setting("tailscale_serve", json!(false)).unwrap();
         let (bound, server) = serve(host, "127.0.0.1:0".parse().unwrap(), false).await.unwrap();
@@ -1013,8 +981,7 @@ mod tests {
 
     #[test]
     fn cross_origin_bearer_is_allowed_while_cross_origin_cookie_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (_dir, host) = crate::host::test_host();
         let (code, _) = host.auth.open_pairing();
         let (_, token) = host.auth.redeem(&host.db, &code, "Hosted Web", None).unwrap();
 
@@ -1051,7 +1018,7 @@ mod tests {
     /// A socket following "t", with nothing read from it until the test does.
     fn forwarding(bus: &tokio::sync::broadcast::Sender<super::super::Published>) -> (Arc<Waiting>, tokio::sync::mpsc::Receiver<String>, tokio::task::JoinHandle<()>) {
         let identity = Identity { device: None, scopes: vec![] };
-        let client = Client { connection: "c".into(), identity, subscriptions: ["t".to_string()].into(), appends: true };
+        let client = Client { connection: "c".into(), identity, subscriptions: ["t".to_string()].into(), appends: true, lazy_images: true };
         let waiting = Arc::new(Waiting::default());
         let (socket, read) = tokio::sync::mpsc::channel(1);
         let task = tokio::spawn(forward(bus.subscribe(), "c".into(), Arc::new(tokio::sync::Mutex::new(client)), waiting.clone(), socket));
@@ -1105,6 +1072,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_tool_result_goes_out_without_its_pictures() {
+        use crate::harness::thread::{ToolCall, ToolContent};
+        let (bus, _) = tokio::sync::broadcast::channel(8);
+        let (_, mut socket, _) = forwarding(&bus);
+        let call = ToolCall { content: vec![ToolContent::Image { mime: "image/png".into(), data: "AAAA".into() }], ..Default::default() };
+        let mut published = reply("");
+        published.event = Event::Entry { thread_id: "t".into(), index: 0, entry: Entry::Tool(call), origin: None };
+        bus.send(published).unwrap();
+        assert_eq!(read(&mut socket).await["params"]["entry"]["Tool"]["content"][0]["Image"]["data"], "");
+    }
+
+    #[tokio::test]
     async fn an_owed_resync_goes_out_once_the_client_reads_with_nothing_else_published() {
         let (bus, _) = tokio::sync::broadcast::channel(8);
         let (waiting, mut socket, _) = forwarding(&bus);
@@ -1143,8 +1122,7 @@ mod tests {
 
     #[test]
     fn a_revoke_moves_the_epoch_an_open_socket_trusts() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = crate::host::Host::open(dir.path().to_path_buf()).unwrap();
+        let (_dir, host) = crate::host::test_host();
         let before = crate::store::db::devices_epoch();
         let (id, _) = host.auth.mint_device(&host.db, "phone");
         host.db.revoke_device(&id);
@@ -1192,8 +1170,7 @@ mod tests {
 
     #[tokio::test]
     async fn preflight_replies_with_private_network_access_header() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (_dir, host) = crate::host::test_host();
         let app = router(host);
         let (bound, handle) = {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1224,18 +1201,13 @@ mod tests {
 
     #[tokio::test]
     async fn only_the_peer_itself_can_move_its_address_through_sync() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (_dir, host) = crate::host::test_host();
         let (b_device, b_token) = host.auth.mint_device(&host.db, "Peer · b");
         let (_, phone_token) = host.auth.mint_device(&host.db, "phone");
         host.db.upsert_peer(&crate::store::db::StoredPeer {
-            host_id: "b".into(),
-            host_name: "b".into(),
-            address: "http://127.0.0.1:9".into(),
             token: "secret-for-b".into(),
             return_device_id: Some(b_device),
-            last_reached_at: None,
-            last_error: None,
+            ..crate::host::peers::test_peer("b")
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/sync/v2", listener.local_addr().unwrap());

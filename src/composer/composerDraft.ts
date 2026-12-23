@@ -25,16 +25,6 @@ export function clipQuote(text: string): string {
   return trimmed.length > MAX_QUOTE_CHARS ? `${trimmed.slice(0, MAX_QUOTE_CHARS).trimEnd()}…` : trimmed;
 }
 
-/** A quoted copy of a message, every line marked so the agent reads it as a reference rather than a request. */
-export function quoteBlock(text: string): string {
-  const clipped = clipQuote(text);
-  if (clipped.length === 0) return "";
-  return clipped
-    .split("\n")
-    .map((line) => (line.trim().length === 0 ? ">" : `> ${line}`))
-    .join("\n");
-}
-
 /** The draft-store key of the box that starts a new session, which has no session id yet. */
 export const NEW_SESSION_DRAFT = "new-session";
 

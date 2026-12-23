@@ -124,7 +124,7 @@ describe("thread details", () => {
     const first = deferred<ThreadDetail>();
     mocks.getThread.mockReturnValueOnce(first.promise).mockResolvedValueOnce(detail([user, agent, user]));
     const loading = loadThread("t1");
-    routeEvent({ type: "entry", threadId: "t1", index: 2, entry: user });
+    routeEvent({ type: "entry", threadId: "t1", index: 2, entry: user }, "env-1");
     first.resolve(detail([user]));
     await loading;
     await vi.waitFor(() => expect(useAppStore.getState().details.t1?.entries).toHaveLength(3));
@@ -153,8 +153,8 @@ describe("thread details", () => {
     mocks.getThread.mockReturnValue(answer.promise);
 
     const loading = loadThread("t1");
-    routeEvent({ type: "entry", threadId: "t1", index: 1, entry: agent });
-    routeEvent({ type: "entry", threadId: "t1", index: 0, entry: user });
+    routeEvent({ type: "entry", threadId: "t1", index: 1, entry: agent }, "env-1");
+    routeEvent({ type: "entry", threadId: "t1", index: 0, entry: user }, "env-1");
     answer.resolve(detail([user]));
     await loading;
 
@@ -165,7 +165,7 @@ describe("thread details", () => {
     mocks.getThread.mockResolvedValue(detail([user]));
     await loadThread("t1");
 
-    routeEvent({ type: "entry", threadId: "t1", index: 5, entry: agent });
+    routeEvent({ type: "entry", threadId: "t1", index: 5, entry: agent }, "env-1");
     expect(mocks.getThread).toHaveBeenCalledTimes(2);
     // The gap is not patched locally: the conversation comes back from the host whole.
     expect(useAppStore.getState().details.t1?.entries).toEqual([user]);
@@ -176,7 +176,7 @@ describe("thread details", () => {
     try {
       // Each fetch misses one more event while it is on its way.
       mocks.getThread.mockImplementation(async () => {
-        routeEvent({ type: "entry", threadId: "t1", index: 5, entry: agent });
+        routeEvent({ type: "entry", threadId: "t1", index: 5, entry: agent }, "env-1");
         return detail([user]);
       });
       await loadThread("t1");
@@ -256,7 +256,7 @@ describe("thread details", () => {
     mocks.getThread.mockReturnValue(get.promise);
 
     const loading = loadThread("t1", { refresh: true });
-    routeEvent({ type: "thread", seq: 10, thread: detail([user, agent]).summary });
+    routeEvent({ type: "thread", seq: 10, thread: detail([user, agent]).summary }, "env-1");
     expect(useAppStore.getState().threads.t1?.status).toEqual("idle");
 
     const stale = detail([user, agent]);
@@ -301,7 +301,7 @@ describe("thread details", () => {
   });
 
   it("joins streamed text to the message, over the answer of a fetch too, and fetches again when some was lost", async () => {
-    const append = (at: number, text: string) => routeEvent({ type: "append", threadId: "t1", index: 1, at, text });
+    const append = (at: number, text: string) => routeEvent({ type: "append", threadId: "t1", index: 1, at, text }, "env-1");
     const get = deferred<ThreadDetail>();
     mocks.getThread.mockReturnValueOnce(get.promise);
     const loading = loadThread("t1");

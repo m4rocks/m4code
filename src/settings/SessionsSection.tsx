@@ -3,26 +3,19 @@ import { useState } from "react";
 import { cacheBudget, setCacheBudget } from "@/runtime/relay";
 import { modelEfforts } from "@/composer/controls.logic";
 import { ModelPicker, modelCatalog, type PickerModel } from "@/components/ModelPicker";
-import {
-  defaultHandoffTarget,
-  LIMIT_KINDS,
-  limitKindHint,
-  limitKindLabel,
-  toPolicy,
-  type LimitKind,
-} from "@/context/session.logic";
 import { config as intelligenceConfig, DEFAULTS as INTELLIGENCE, path as intelligencePath, type Config as IntelligenceConfig } from "@/intelligence/config";
 import { HARNESSES, harnessLabel } from "@/lib/harness";
+import { cn } from "@/lib/utils";
 import type { Effort } from "@/protocol/Effort";
 import type { Harness } from "@/protocol/Harness";
+import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { LimitPolicy } from "@/protocol/LimitPolicy";
 import type { Permission } from "@/protocol/Permission";
 import type { JsonValue } from "@/protocol/serde_json/JsonValue";
 import { useAppStore } from "@/runtime/store";
 import { Slider } from "@/ui/slider";
-import { Switch } from "@/ui/switch";
 
-import { SettingNumber, SettingRow, SettingSelect, SettingsSection } from "./rows";
+import { FlagRow, SelectRow, SettingNumber, SettingRow, SettingsSection, SwitchRow } from "./rows";
 import {
   MODEL_DEFAULT,
   PERMISSIONS,
@@ -41,6 +34,64 @@ import { writeSetting, writeSettings } from "./writer";
 
 const EFFORTS: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"];
 
+type LimitKind = LimitPolicy["kind"];
+
+/** What happens when a usage window runs out (D48), one choice for every session. */
+const LIMITS: Record<LimitKind, { label: string; hint: string }> = {
+  pause: { label: "Pause", hint: "The turn stops and waits for you when the window runs out." },
+  autoResume: { label: "Auto-resume", hint: "The turn resumes by itself once the window reopens." },
+  handoff: { label: "Hand off", hint: "Another harness takes the turn over with the conversation so far." },
+};
+
+/** Hands off to the first harness that can actually run, so picking it chooses something workable. */
+function handoffPolicy(harnesses: HarnessInfo[]): LimitPolicy | null {
+  const runnable =
+    harnesses.find((info) => info.enabled && info.problem === null) ??
+    harnesses.find((info) => info.enabled) ??
+    harnesses[0];
+  return runnable === undefined ? null : { kind: "handoff", harness: runnable.harness, model: null };
+}
+
+/** The agent's own default, then what it offers; a stored value it does not offer stays listed, and says so. */
+function choicesOf<T extends string>(stored: T | typeof MODEL_DEFAULT, offered: readonly T[], labelOf: (value: T) => string) {
+  return [
+    { value: MODEL_DEFAULT, label: "Agent default" },
+    ...(stored !== MODEL_DEFAULT && !offered.includes(stored) ? [{ value: stored, label: `${labelOf(stored)} (not supported)` }] : []),
+    ...offered.map((value) => ({ value, label: labelOf(value) })),
+  ];
+}
+
+/** A setting that is a model, with the shared model picker. */
+function ModelRow({ label, name, description, picker, reset, resetLabel, className }: {
+  label: string;
+  /** What the picker is called. */
+  name: string;
+  description?: string;
+  picker: PickerModel;
+  reset: (() => void) | undefined;
+  resetLabel: string;
+  className?: string;
+}) {
+  return (
+    <SettingRow
+      label={label}
+      description={description}
+      onReset={reset}
+      resetLabel={resetLabel}
+      control={
+        <ModelPicker
+          picker={picker}
+          side="bottom"
+          align="end"
+          modal
+          ariaLabel={name}
+          className={cn("min-w-40 max-sm:col-span-full max-sm:w-full", className)}
+        />
+      }
+    />
+  );
+}
+
 /**
  * Settings → Sessions: what a new session starts with, how a running one takes messages, thinks and keeps its context,
  * what happens near and at a usage limit, the models that name things, and how finished turns went.
@@ -54,7 +105,6 @@ export function SessionsSection() {
   const defaultHarness = settingChoice<Harness>(settings, "harness", known, known[0] ?? "claude");
   const info = infos.find((candidate) => candidate.harness === defaultHarness);
   const modelStored = settingText(settings, "new_session.model");
-  const models = modelCatalog(infos);
   const effortStored = settingChoice<Effort | typeof MODEL_DEFAULT>(
     settings,
     "new_session.effort",
@@ -62,13 +112,6 @@ export function SessionsSection() {
     MODEL_DEFAULT,
   );
   const efforts = info !== undefined ? modelEfforts(info, modelStored) : EFFORTS;
-  const effortChoices = [
-    { value: MODEL_DEFAULT, label: "Agent default" },
-    ...(effortStored !== MODEL_DEFAULT && !efforts.includes(effortStored)
-      ? [{ value: effortStored, label: `${effortLabel(effortStored)} (not supported)` }]
-      : []),
-    ...efforts.map((effort) => ({ value: effort, label: effortLabel(effort) })),
-  ];
   const permissionStored = settingChoice<Permission | typeof MODEL_DEFAULT>(
     settings,
     "new_session.permission_mode",
@@ -76,16 +119,9 @@ export function SessionsSection() {
     MODEL_DEFAULT,
   );
   const permissions = info !== undefined && info.permissions.length > 0 ? info.permissions : PERMISSIONS;
-  const permissionChoices = [
-    { value: MODEL_DEFAULT, label: "Agent default" },
-    ...(permissionStored !== MODEL_DEFAULT && !permissions.includes(permissionStored)
-      ? [{ value: permissionStored, label: `${permissionLabel(permissionStored)} (not supported)` }]
-      : []),
-    ...permissions.map((permission) => ({ value: permission, label: permissionLabel(permission) })),
-  ];
 
   const newSessionPickerModel: PickerModel = {
-    models,
+    models: modelCatalog(infos),
     selected: {
       harness: infos.length > 0 || modelStored !== "" ? defaultHarness : null,
       model: modelStored === "" ? null : modelStored,
@@ -127,98 +163,67 @@ export function SessionsSection() {
   const advisor = useModelSetting("advisor_model", "Automatic");
   const scout = useModelSetting("scout_model", "Automatic", { none: true });
 
-  const idleCompact = settingFlag(settings, "idle_compact", true);
-  const autoCompact = settingFlag(settings, "auto_compact", true);
   const threshold = compactThresholdK(settings);
-  const followUp = followUpSetting(settings);
-  const notifyModelOnLimit = settingFlag(settings, "notify_model_on_limit", true);
-  const autoClose = settingFlag(settings, "auto_close_github", true);
-  const removeMerged = settingFlag(settings, "remove_merged_worktrees", true);
   const auto = intelligenceConfig(settings);
   const saveAuto = (patch: Partial<IntelligenceConfig>) => writeSetting(intelligencePath, { ...auto, ...patch });
   const limit = (readSetting(settings, "limit_policy") as LimitPolicy | null) ?? { kind: "pause" };
   const pickLimit = (kind: LimitKind) => {
-    const policy = toPolicy(kind, limit.kind === "handoff" ? limit : defaultHandoffTarget(infos));
+    const policy = kind === "handoff" ? handoffPolicy(infos) : { kind };
     if (policy !== null) writeSetting("limit_policy", policy);
   };
 
   return (
     <div>
       <SettingsSection title="New sessions">
-        <SettingRow
+        <ModelRow
           label="Model"
+          name="Default model"
           description="Agent default leaves the choice to the agent."
-          onReset={modelStored !== "" ? () => writeSetting("new_session.model", null) : undefined}
+          picker={newSessionPickerModel}
+          reset={modelStored !== "" ? () => writeSetting("new_session.model", null) : undefined}
           resetLabel="Revert default model to default"
-          control={
-            <ModelPicker
-              picker={newSessionPickerModel}
-              side="bottom"
-              align="end"
-              modal
-              ariaLabel="Default model"
-              className="min-w-40 bg-background dark:bg-background max-sm:col-span-full max-sm:w-full"
-            />
-          }
+          className="bg-background dark:bg-background"
         />
-        <SettingRow
+        <SelectRow
           label="Thinking level"
+          name="Default thinking level"
           description="How long the model thinks before it answers."
-          onReset={effortStored !== MODEL_DEFAULT ? () => writeSetting("new_session.effort", null) : undefined}
-          control={
-            <SettingSelect
-              label="Default thinking level"
-              value={effortStored}
-              choices={effortChoices}
-              onPick={(next) => writeSetting("new_session.effort", next === MODEL_DEFAULT ? null : next)}
-            />
-          }
+          value={effortStored}
+          fallback={MODEL_DEFAULT}
+          choices={choicesOf(effortStored, efforts, effortLabel)}
+          onPick={(next) => writeSetting("new_session.effort", next === MODEL_DEFAULT ? null : next)}
         />
-        <SettingRow
+        <SelectRow
           label="Permission mode"
+          name="Default permission mode"
           description="What the agent may do without asking you."
-          onReset={permissionStored !== MODEL_DEFAULT ? () => writeSetting("new_session.permission_mode", null) : undefined}
-          control={
-            <SettingSelect
-              label="Default permission mode"
-              value={permissionStored}
-              choices={permissionChoices}
-              onPick={(next) => writeSetting("new_session.permission_mode", next === MODEL_DEFAULT ? null : next)}
-            />
-          }
+          value={permissionStored}
+          fallback={MODEL_DEFAULT}
+          choices={choicesOf(permissionStored, permissions, permissionLabel)}
+          onPick={(next) => writeSetting("new_session.permission_mode", next === MODEL_DEFAULT ? null : next)}
         />
       </SettingsSection>
 
       <SettingsSection title="While a session runs">
-        <SettingRow
+        <SelectRow
           label="Messages sent while the agent works"
+          name="While the agent is working"
           description="Steer reaches the agent mid-turn. Queue waits for it to finish. Cmd/Ctrl+Enter does the other one."
-          onReset={followUp !== "steer" ? () => writeSetting("follow_up", "steer") : undefined}
-          control={
-            <SettingSelect
-              label="While the agent is working"
-              value={followUp}
-              choices={[
-                { value: "queue", label: "Queue" },
-                { value: "steer", label: "Steer" },
-              ]}
-              onPick={(next) => writeSetting("follow_up", next)}
-            />
-          }
+          value={followUpSetting(settings)}
+          fallback="steer"
+          choices={[
+            { value: "queue", label: "Queue" },
+            { value: "steer", label: "Steer" },
+          ]}
+          onPick={(next) => writeSetting("follow_up", next)}
         />
-        <SettingRow
+        <FlagRow
+          settings={settings}
+          path="auto_compact"
           label="Auto-compact"
           description="Summarise a long conversation between turns to free up context."
-          onReset={!autoCompact ? () => writeSetting("auto_compact", true) : undefined}
-          control={
-            <Switch
-              aria-label="Auto-compact"
-              checked={autoCompact}
-              onCheckedChange={(next) => writeSetting("auto_compact", next)}
-            />
-          }
         />
-        {autoCompact ? (
+        {settingFlag(settings, "auto_compact", true) ? (
           <SettingRow
             label="Auto-compact at"
             description="In thousands of tokens."
@@ -235,53 +240,36 @@ export function SessionsSection() {
             }
           />
         ) : null}
-        <SettingRow
+        <FlagRow
+          settings={settings}
+          path="idle_compact"
           label="Compact when idle"
           description="Summarise an unused session just before its cache expires. Uses some tokens and can lose detail."
-          onReset={!idleCompact ? () => writeSetting("idle_compact", true) : undefined}
-          control={
-            <Switch
-              aria-label="Compact when idle"
-              checked={idleCompact}
-              onCheckedChange={(next) => writeSetting("idle_compact", next)}
-            />
-          }
         />
       </SettingsSection>
 
       <SettingsSection title="Closing">
-        <SettingRow
+        <FlagRow
+          settings={settings}
+          path="auto_close_github"
           label="Close the session when all GitHub items close"
           description="The agent gets one last turn to clean up first."
-          onReset={!autoClose ? () => writeSetting("auto_close_github", true) : undefined}
-          control={
-            <Switch
-              aria-label="Close the session when all GitHub items close"
-              checked={autoClose}
-              onCheckedChange={(next) => writeSetting("auto_close_github", next)}
-            />
-          }
         />
-        <SettingRow
+        <FlagRow
+          settings={settings}
+          path="remove_merged_worktrees"
           label="Remove its worktree once merged"
           description="Closing a session deletes its worktree when nothing in it would be lost."
-          onReset={!removeMerged ? () => writeSetting("remove_merged_worktrees", true) : undefined}
-          control={
-            <Switch
-              aria-label="Remove its worktree once merged"
-              checked={removeMerged}
-              onCheckedChange={(next) => writeSetting("remove_merged_worktrees", next)}
-            />
-          }
         />
       </SettingsSection>
 
       <SettingsSection title="Usage limits" footnote="You always pick the agent and model. Suggestions only offer a switch.">
-        <SettingRow
+        <SwitchRow
           label="Agent suggestions"
           description="Offer another agent when this one runs low, or when switching costs little."
-          onReset={auto.suggestions !== INTELLIGENCE.suggestions ? () => saveAuto({ suggestions: INTELLIGENCE.suggestions }) : undefined}
-          control={<Switch aria-label="Agent suggestions" checked={auto.suggestions} onCheckedChange={(suggestions) => saveAuto({ suggestions })} />}
+          checked={auto.suggestions}
+          fallback={INTELLIGENCE.suggestions}
+          onChange={(suggestions) => saveAuto({ suggestions })}
         />
         {auto.suggestions ? (
           <SettingRow
@@ -304,44 +292,28 @@ export function SessionsSection() {
             </div>
           </SettingRow>
         ) : null}
-        <SettingRow
+        <SelectRow
           label="When a usage limit runs out"
-          description={limitKindHint(limit.kind)}
-          onReset={limit.kind !== "pause" ? () => writeSetting("limit_policy", { kind: "pause" }) : undefined}
-          control={
-            <SettingSelect
-              label="When a usage limit runs out"
-              value={limit.kind}
-              choices={LIMIT_KINDS.map((value) => ({ value, label: limitKindLabel(value) }))}
-              onPick={pickLimit}
-            />
-          }
+          description={LIMITS[limit.kind]?.hint}
+          value={limit.kind}
+          fallback="pause"
+          choices={(Object.keys(LIMITS) as LimitKind[]).map((value) => ({ value, label: LIMITS[value].label }))}
+          onPick={pickLimit}
         />
         {limit.kind === "handoff" ? (
-          <SettingRow
+          <SelectRow
             label="Hand off to"
             description="This agent takes the turn over, with its default model."
-            control={
-              <SettingSelect
-                label="Hand off to"
-                value={limit.harness}
-                choices={infos.map((candidate) => ({ value: candidate.harness, label: harnessLabel(candidate.harness) }))}
-                onPick={(harness: Harness) => writeSetting("limit_policy", { kind: "handoff", harness, model: null })}
-              />
-            }
+            value={limit.harness}
+            choices={infos.map((candidate) => ({ value: candidate.harness, label: harnessLabel(candidate.harness) }))}
+            onPick={(harness) => writeSetting("limit_policy", { kind: "handoff", harness, model: null })}
           />
         ) : null}
-        <SettingRow
+        <FlagRow
+          settings={settings}
+          path="notify_model_on_limit"
           label="Notify agents on usage pace and limits"
           description="The agent hears when it spends too fast, and once more at 90%, so it can wrap up."
-          onReset={!notifyModelOnLimit ? () => writeSetting("notify_model_on_limit", true) : undefined}
-          control={
-            <Switch
-              aria-label="Notify agents on usage pace and limits"
-              checked={notifyModelOnLimit}
-              onCheckedChange={(next) => writeSetting("notify_model_on_limit", next)}
-            />
-          }
         />
       </SettingsSection>
 
@@ -356,65 +328,19 @@ export function SessionsSection() {
         title="Background models"
         footnote="Titles and commit messages come from the text model; Local summary keeps them on the host. The architecture model names a project's components from an outline of its source, so a mid-size model is enough. Advisor is the default for ask_advisor, and a session can set its own in the Context panel; Automatic picks a strong, permitted model with quota left. Context scout gathers a compact Context Pack for scout_context; Automatic picks a fast, smaller model, and None disables it."
       >
-        <SettingRow
+        <ModelRow
           label="Titles and commit messages"
-          onReset={generation.reset}
+          name="Text generation model"
+          {...generation}
           resetLabel="Revert text generation model to default"
-          control={
-            <ModelPicker
-              picker={generation.picker}
-              side="bottom"
-              align="end"
-              modal
-              ariaLabel="Text generation model"
-              className="min-w-40 max-sm:col-span-full max-sm:w-full"
-            />
-          }
         />
-        <SettingRow
-          label="Architecture"
-          onReset={architecture.reset}
-          resetLabel="Clear the architecture model"
-          control={
-            <ModelPicker
-              picker={architecture.picker}
-              side="bottom"
-              align="end"
-              modal
-              ariaLabel="Architecture model"
-              className="min-w-40 max-sm:col-span-full max-sm:w-full"
-            />
-          }
-        />
-        <SettingRow
-          label="Advisor"
-          onReset={advisor.reset}
-          resetLabel="Revert the advisor model to automatic"
-          control={
-            <ModelPicker
-              picker={advisor.picker}
-              side="bottom"
-              align="end"
-              modal
-              ariaLabel="Advisor model"
-              className="min-w-40 max-sm:col-span-full max-sm:w-full"
-            />
-          }
-        />
-        <SettingRow
+        <ModelRow label="Architecture" name="Architecture model" {...architecture} resetLabel="Clear the architecture model" />
+        <ModelRow label="Advisor" name="Advisor model" {...advisor} resetLabel="Revert the advisor model to automatic" />
+        <ModelRow
           label="Context scout"
-          onReset={scout.reset}
+          name="Context scout model"
+          {...scout}
           resetLabel="Revert the context scout model to automatic"
-          control={
-            <ModelPicker
-              picker={scout.picker}
-              side="bottom"
-              align="end"
-              modal
-              ariaLabel="Context scout model"
-              className="min-w-40 max-sm:col-span-full max-sm:w-full"
-            />
-          }
         />
       </SettingsSection>
     </div>

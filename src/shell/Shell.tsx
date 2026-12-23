@@ -1,7 +1,8 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ContinueDialog } from "@/composer/ContinueDialog";
 import { ChatView } from "@/chat/ChatView";
+import { useFind } from "@/chat/find/useFind";
 import { ContextPanel } from "@/context/ContextPanel";
 import { Home } from "@/home/Home";
 import { useNarrow, useWindowMinWidth } from "@/hooks/useMediaQuery";
@@ -20,7 +21,8 @@ import { SessionRail } from "@/sessions/SessionRail";
 import { SessionsPanel } from "@/sessions/SessionsPanel";
 import { SettingsDialog } from "@/settings/SettingsDialog";
 import { chooseTheme } from "@/settings/writer";
-import { allTabs, toggleTerminal, useTerminalOpen, useTerminals } from "@/terminal/tabs.logic";
+import { allTabs, hideTerminals, toggleTerminal, useTerminalOpen, useTerminals } from "@/terminal/tabs.logic";
+import { Drawer, DrawerContent } from "@/ui/drawer";
 
 import { APP_SHORTCUTS, installKeybindings } from "./commands/keybindings";
 import { registerCommands } from "./commands/registry";
@@ -47,8 +49,8 @@ const RAIL_WIDTH = 112;
  * `thread`) that keeps the conversation mounted underneath so drafts survive navigation.
  *
  * Both the right context column and the universal splitscreen pane (editor, GitHub, subagents, future side chats)
- * dock beside the conversation while it keeps its minimum width; past that, on a phone too, they open over it
- * instead (`RightOverlay`).
+ * dock beside the conversation while it keeps its minimum width; past that they open over it instead
+ * (`RightOverlay`). On a phone the context column is a bottom sheet, and the terminal takes the conversation's place.
  */
 export function Shell() {
   const narrow = useNarrow();
@@ -110,6 +112,14 @@ export function Shell() {
   if (fitsBefore !== rightFits) {
     setFitsBefore(rightFits);
     if (rightFits) setOverlayOpen(false);
+  }
+  // On a phone the sheet covers what its own rows lead to: the find bar, or another session.
+  const findOpen = useFind((state) => state.open);
+  const leadsTo = `${threadId ?? ""}:${findOpen}`;
+  const [leadBefore, setLeadBefore] = useState(leadsTo);
+  if (leadBefore !== leadsTo) {
+    setLeadBefore(leadsTo);
+    if (narrow) setOverlayOpen(false);
   }
   const [splitBefore, setSplitBefore] = useState(splitActive);
   if (splitBefore !== splitActive) {
@@ -228,18 +238,27 @@ export function Shell() {
     else if (pageMotion === "push") setPageMotion(null);
   }
   const showSessionsPage = narrow && (mobilePage === "sessions" || pageMotion === "push");
-  const hasMobileOverlay = narrow && ((splitActive && !splitFits) || (!splitActive && !rightFits && overlayOpen));
-  const closeMobileOverlay = () => {
-    if (splitActive && !splitFits) useShellLayout.getState().closeSplit();
+  const splitOverlay = splitActive && !splitFits;
+  const contextOverlay = !splitActive && !rightFits && overlayOpen;
+  const contextSheet = narrow && !hideThread && contextOverlay;
+  // What stands in for the conversation under the top bar on a phone, which then leads back to it.
+  const mobilePane = !narrow || hideThread ? null : splitOverlay ? "split" : terminalOpen ? "terminal" : null;
+  const closeOverlay = () => {
+    if (splitOverlay) useShellLayout.getState().closeSplit();
+    else if (narrow) hideTerminals();
     else setOverlayOpen(false);
   };
-  const { goToSessions, dismissOverlay } = useMobileNavigation({
+  const { goToSessions } = useMobileNavigation({
     narrow,
     mobilePage,
     setMobilePage,
-    hasOverlay: hasMobileOverlay,
-    closeOverlay: closeMobileOverlay,
+    hasOverlay: mobilePane !== null,
+    closeOverlay,
   });
+  // A phone's terminal covers the conversation, so opening a session never lands on a shell left open earlier.
+  useLayoutEffect(() => {
+    if (narrow) hideTerminals();
+  }, [narrow, mobilePage, threadId]);
 
   const splitNode = <SplitPaneRoot />;
   const terminalNode = terminalMounted ? (
@@ -248,12 +267,12 @@ export function Shell() {
     </Suspense>
   ) : null;
   const overlay =
-    splitActive && !splitFits ? (
-      <RightOverlay size="full" onClose={dismissOverlay}>
+    splitOverlay ? (
+      <RightOverlay size="full" onClose={closeOverlay}>
         {splitNode}
       </RightOverlay>
-    ) : !splitActive && !rightFits && overlayOpen ? (
-      <RightOverlay size="cards" onClose={dismissOverlay}>
+    ) : contextOverlay && !narrow ? (
+      <RightOverlay size="cards" onClose={closeOverlay}>
         <ContextPanel />
       </RightOverlay>
     ) : null;
@@ -312,7 +331,8 @@ export function Shell() {
                     goToSessions();
                   }}
                   onOpenRight={toggleRight}
-                  onCloseOverlay={hasMobileOverlay ? dismissOverlay : undefined}
+                  mobilePane={mobilePane}
+                  onClosePane={closeOverlay}
                 />
                 <ConnectionBanner />
               </>
@@ -350,6 +370,13 @@ export function Shell() {
         ) : null}
       </div>
 
+      {narrow ? (
+        <Drawer open={contextSheet} onOpenChange={setOverlayOpen}>
+          <DrawerContent title="Session actions" className="pb-2">
+            <ContextPanel />
+          </DrawerContent>
+        </Drawer>
+      ) : null}
       <Suspense fallback={null}>
         <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
       </Suspense>

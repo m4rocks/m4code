@@ -1,5 +1,3 @@
-"use client"
-
 import * as React from "react"
 import { Slider as SliderPrimitive } from "radix-ui"
 
@@ -7,29 +5,13 @@ import { cn } from "@/lib/utils"
 
 function Slider({
   className,
-  defaultValue,
   value,
-  min = 0,
-  max = 100,
   ...props
-}: React.ComponentProps<typeof SliderPrimitive.Root>) {
-  const _values = React.useMemo(
-    () =>
-      Array.isArray(value)
-        ? value
-        : Array.isArray(defaultValue)
-          ? defaultValue
-          : [min, max],
-    [value, defaultValue, min, max]
-  )
-
+}: React.ComponentProps<typeof SliderPrimitive.Root> & { value: number[] }) {
   return (
     <SliderPrimitive.Root
       data-slot="slider"
-      defaultValue={defaultValue}
       value={value}
-      min={min}
-      max={max}
       className={cn(
         "relative flex w-full touch-none items-center select-none data-[disabled]:opacity-50 data-[orientation=vertical]:h-full data-[orientation=vertical]:min-h-44 data-[orientation=vertical]:w-auto data-[orientation=vertical]:flex-col",
         className
@@ -45,7 +27,7 @@ function Slider({
           className="absolute bg-primary data-[orientation=horizontal]:h-full data-[orientation=vertical]:w-full"
         />
       </SliderPrimitive.Track>
-      {Array.from({ length: _values.length }, (_, index) => (
+      {value.map((_, index) => (
         <SliderPrimitive.Thumb
           data-slot="slider-thumb"
           key={index}
