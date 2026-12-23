@@ -1625,7 +1625,7 @@ mod tests {
         let evil_server = tokio::spawn(async move {
             let app = axum::Router::new().route(
                 "/sync/v2",
-                axum::routing::post(|| async {
+                axum::routing::post(|_: axum::body::Bytes| async {
                     axum::Json(json!({
                         "protocolVersion": PROTOCOL_VERSION,
                         "fromEnvironmentId": "c",
@@ -1663,7 +1663,8 @@ mod tests {
                         axum::Json(json!({"protocolVersion": 1, "fromEnvironmentId": "old", "fromHostName": "Old"}))
                     }
                 }),
-            );
+            // Reads what it refuses: Windows drops an answer sent while the request is still coming in.
+            ).fallback(|_: axum::body::Bytes| async { axum::http::StatusCode::NOT_FOUND });
             let _ = axum::serve(listener, app).await;
         });
         a.db.upsert_peer(&StoredPeer { host_name: "Old".into(), address, ..test_peer("old") });

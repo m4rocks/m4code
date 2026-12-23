@@ -265,7 +265,8 @@ async function main() {
   ] });
   const brainstorm = await client.call("threads.create", { cwd: work, harness: "claude", model: "fake-default", side: false, worktree: false, prompt: "Brainstorm a dashboard", attachments: [] });
   await client.call("threads.get", { id: brainstorm.id });
-  await client.until("brainstorm complete", () => client.threads[brainstorm.id]?.status === "idle");
+  // The reply first: a session also reads idle for a moment between its agent's start and its first message.
+  await client.until("brainstorm complete", () => client.text(brainstorm.id).includes("ok: Brainstorm") && client.threads[brainstorm.id]?.status === "idle");
 
   await client.call("threads.setHarness", { id: brainstorm.id, harness: "codex", model: "fake-fast" });
   await client.call("message.send", { threadId: brainstorm.id, text: "continue here", attachments: [], steer: false });
