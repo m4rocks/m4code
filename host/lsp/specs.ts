@@ -1,12 +1,12 @@
 /** Language server definitions (`SERVERS`), lookup by Monaco language or file extension, and command resolution. */
 import { readFileSync } from "node:fs";
-import { extname, join } from "node:path";
+import { extname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { Effect } from "effect";
 
 import { messageOf, refuse, type RpcError } from "../base/errors.ts";
-import { writeAtomic } from "../datadir.ts";
+import { installBundledScript } from "../platform/bundled-script.ts";
 import { findExecutable } from "../platform/find.ts";
 
 export type Program =
@@ -96,32 +96,7 @@ export function specForPath(filePath: string): readonly [spec: Spec, languageId:
   return null;
 }
 
-/** Content-addressed folder name (64-bit FNV-1a, matching `harness/claude/helper.rs`). */
-function hashedFolderName(prefix: string, source: string): string {
-  const bytes = Buffer.from(source, "utf8");
-  let hash = 0xcbf29ce484222325n;
-  const prime = 0x0100000001b3n;
-  const mask = 0xffffffffffffffffn;
-  for (const byte of bytes) {
-    hash = ((hash ^ BigInt(byte)) * prime) & mask;
-  }
-  return `${prefix}-${hash.toString(16).padStart(16, "0")}`;
-}
-
-/**
- * Write a bundled script into a content-hashed folder inside `dataDir`, leaving matching files untouched so dev and
- * release builds never overwrite each other.
- */
-export function installBundledScript(dataDir: string, prefix: string, source: string): string {
-  const path = join(dataDir, hashedFolderName(prefix, source), "helper.mjs");
-  try {
-    if (readFileSync(path, "utf8") === source) return path;
-  } catch {
-    // Missing or unreadable: write fresh below.
-  }
-  writeAtomic(path, source);
-  return path;
-}
+export { installBundledScript };
 
 const BUNDLED_TS_SERVER = fileURLToPath(new URL("./typescript-language-server.mjs", import.meta.url));
 let cachedTsSource: string | null = null;
