@@ -1,3 +1,4 @@
+import type { HostDescriptor } from "@/protocol/HostDescriptor";
 import { machineLabel, savedHostToken, type SavedHost } from "@/runtime/hosts";
 import { httpBase } from "@/runtime/upload";
 
@@ -77,6 +78,24 @@ export async function isUnpaired(wsUrl: string, token: string | null = null): Pr
     return response.status === 401;
   } catch {
     // Unreachable is not unpaired: the connection banner already says the host is away.
+    return false;
+  }
+}
+
+/**
+ * Whether the host at `wsUrl` says it is `environmentId`. Asked without credentials, so a saved token is never sent to
+ * an address that now belongs to another machine.
+ */
+export async function answersAs(wsUrl: string, environmentId: string): Promise<boolean> {
+  try {
+    const response = await fetch(`${httpBase(wsUrl)}/.well-known/m4code/host`, {
+      credentials: "omit",
+      signal: AbortSignal.timeout(PAIR_TIMEOUT_MS),
+    });
+    const body = (await response.json()) as Partial<HostDescriptor> | null;
+    return response.ok && body?.environmentId === environmentId;
+  } catch {
+    // Nothing there, or something that is not an m4code host: either way not the one asked for.
     return false;
   }
 }

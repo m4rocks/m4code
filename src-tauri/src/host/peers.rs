@@ -486,7 +486,9 @@ pub async fn apply_sync_payload(host: &Arc<Host>, incoming: SyncPayload) -> (Syn
             existing.host_name = incoming.from_host_name.clone();
         }
         let address = incoming.from_address.as_deref().and_then(|a| normalize_peer_origin(a).ok());
-        peers_changed |= host.db.update_peer_status(&existing, address.as_deref()) && !was_reachable;
+        // Clients hold the address too: one that moved is news even from a peer that never stopped answering.
+        let moved = address.as_ref().is_some_and(|address| *address != existing.address);
+        peers_changed |= host.db.update_peer_status(&existing, address.as_deref()) && (!was_reachable || moved);
     }
 
     // Record paired clients reported by the sender and its advertised peers.
@@ -1444,6 +1446,24 @@ mod tests {
         handle_remote_unlink(&a, "b", Some(&b_device));
         assert!(a.db.peer("b").is_none());
         assert!(a.auth.check(&a.db, &b_token).is_none());
+    }
+
+    #[tokio::test]
+    async fn clients_hear_that_a_reachable_peer_moved() {
+        let (_da, a) = test_host();
+        a.db.upsert_peer(&StoredPeer { last_reached_at: Some(now_ms()), ..test_peer("b") });
+        let mut events = a.subscribe();
+        let from_b = |address: &str| SyncPayload { from_environment_id: "b".into(), from_address: Some(address.into()), ..Default::default() };
+        let mut heard = || std::iter::from_fn(|| events.try_recv().ok()).filter(|published| matches!(published.event, Event::Peers { .. })).count();
+
+        // First contact is news of its own, whatever the address.
+        apply_sync_payload(&a, from_b("http://127.0.0.1:9")).await;
+        heard();
+        apply_sync_payload(&a, from_b("http://100.64.0.7:50001")).await;
+        assert_eq!(heard(), 1, "it moved");
+        assert_eq!(list_peers(&a)[0].address, "http://100.64.0.7:50001");
+        apply_sync_payload(&a, from_b("http://100.64.0.7:50001")).await;
+        assert_eq!(heard(), 0, "it is where it was");
     }
 
     #[test]
