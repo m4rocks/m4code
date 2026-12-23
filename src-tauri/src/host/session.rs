@@ -555,6 +555,13 @@ async fn run(
                         stop_reason = reason;
                         break None;
                     }
+                    // An agent started ahead of any message has nothing to lose, so an update may stop it.
+                    Some(Command::StopIfIdle(reply)) => {
+                        let idle = ahead && early.is_empty() && host.db.queued(&id).is_empty();
+                        if reply.send(idle).is_ok() && idle {
+                            break None;
+                        }
+                    }
                     Some(command) => {
                         // Someone is waiting for the agent now, so its start shows, and so does its failure.
                         if std::mem::take(&mut ahead) {
@@ -842,9 +849,7 @@ impl Actor {
             chrome: settings.chrome_default,
         };
         // Tests and the dev runner point every harness at one fake agent, which needs none of the harness's setup.
-        let override_server = std::env::var("M4CODE_ACP_SERVER")
-            .ok()
-            .filter(|s| !s.is_empty());
+        let override_server = crate::harness::override_server();
         if override_server.is_none() {
             (adapter.prepare)(&input, &mut plan)?;
         }
@@ -905,13 +910,7 @@ impl Actor {
         let mut args = plan.args.clone();
         args.extend((adapter.launch_args)(model));
         let (program, mut server_args) = match override_server {
-            Some(server) => {
-                let mut parts = server.split_whitespace().map(String::from);
-                (
-                    PathBuf::from(parts.next().unwrap_or_default()),
-                    parts.collect(),
-                )
-            }
+            Some(server) => server,
             None => (adapter.server)()?,
         };
         server_args.extend(args);
@@ -1464,6 +1463,9 @@ impl Actor {
             }
             Command::Truncate(len) => {
                 self.interrupt();
+                // The agent's own subagents end with its session, and the next session does not know them.
+                self.settle_running_tools(true);
+                self.native_subagents.clear();
                 // The prompt in flight is cancelled with the session that asked for it; end its run here, and forget
                 // the turn, so the result it eventually answers cannot mark the reopened thread failed.
                 if let Some(turn) = self.turn.take() {
@@ -1736,7 +1738,12 @@ impl Actor {
         {
             c.notify("session/cancel", json!({"sessionId": sid}));
         }
-        // A tool's own question is dismissed by dropping its reply; one answered by a later message stays open.
+        self.dismiss_requests();
+    }
+
+    /// Cancel every request the turn was waiting on. A tool's own question is dismissed by dropping its reply; one
+    /// answered by a later message stays open.
+    fn dismiss_requests(&mut self) {
         let (later, dropped): (Vec<_>, Vec<_>) = self
             .waiting
             .drain(..)
@@ -1898,7 +1905,8 @@ impl Actor {
 
     /// Start the next queued message when no turn is running.
     async fn send_next(&mut self) {
-        if self.turn.is_some() || self.gone || self.host.queue_held(&self.id) {
+        // The hold keeps the user's messages for the next agent; the brief that agent waits for goes ahead of it.
+        if self.turn.is_some() || self.gone || (self.brief.is_none() && self.host.queue_held(&self.id)) {
             return;
         }
         // Look for somewhere to send before taking a message: with no live session the message must stay queued, not be
@@ -2061,7 +2069,8 @@ impl Actor {
                     self.ended(update["error"].as_str().map(String::from));
                     return;
                 }
-                self.heard(&update);
+                let child = self.child_call(&update);
+                self.heard(&update, child.is_some());
                 if update["sessionUpdate"] == "subagent_update" {
                     self.apply_acp_subagent_update(&update);
                     return;
@@ -2069,21 +2078,8 @@ impl Actor {
                 if update["sessionUpdate"] == "session_message" {
                     return;
                 }
-                if let Some(subagent_call_id) = update
-                    .pointer("/_meta/m4code/subagentCallId")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                {
-                    self.apply_native_subagent_update(&subagent_call_id, &update);
-                    return;
-                }
-                if self.harness == Harness::Antigravity
-                    && !self.native_subagents.is_empty()
-                    && matches!(update["sessionUpdate"].as_str(), Some("tool_call" | "tool_call_update"))
-                    && let Some(forwarded_call_id) = self.antigravity_forwarded_subagent_call(&update)
-                {
-                    self.apply_native_subagent_update(&forwarded_call_id, &update);
+                if let Some(call_id) = child {
+                    self.apply_native_subagent_update(&call_id, &update);
                     return;
                 }
                 if update["sessionUpdate"] == "compaction_update"
@@ -2438,7 +2434,8 @@ impl Actor {
     /// (`works_unprompted`), new words, thoughts or tool calls are work it took up on its own, which runs as a turn of
     /// its own until its step closes, so the session reads as working while it does. A late update to a tool from the
     /// turn before is not new work.
-    fn heard(&mut self, update: &Value) {
+    /// A native child's update keeps a held turn alive, but is never the parent's own work.
+    fn heard(&mut self, update: &Value, from_child: bool) {
         let closes = self.closes_step(update);
         if let Some(hold) = self.turn.as_mut().and_then(|turn| turn.hold.as_mut()) {
             hold.heard = tokio::time::Instant::now();
@@ -2446,6 +2443,7 @@ impl Actor {
             return;
         }
         if self.turn.is_some()
+            || from_child
             || !is_new_work(update)
             || !self.works_unprompted()
             || self.connection.is_none()
@@ -2558,7 +2556,7 @@ impl Actor {
         }
         self.thread.turn_over();
         self.settle_running_tools(false);
-        self.waiting.retain(|w| matches!(w.asker, Asker::Message));
+        self.dismiss_requests();
         let thread_title = self.title();
         let result = match result {
             Err(why) => Err(compact_limit.unwrap_or(why)),
@@ -3100,6 +3098,18 @@ impl Actor {
 
     /// `agy acp` forwards concurrent child tool calls onto the root session with
     /// `toolCallId = "<childConversationId>:<toolCallId>"`. Matches the prefix to a tracked child's `external_id`.
+    /// The parent's call whose native subagent sent this update, if one did.
+    fn child_call(&self, update: &Value) -> Option<String> {
+        if let Some(call_id) = update.pointer("/_meta/m4code/subagentCallId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            return Some(call_id.to_string());
+        }
+        (self.harness == Harness::Antigravity
+            && !self.native_subagents.is_empty()
+            && matches!(update["sessionUpdate"].as_str(), Some("tool_call" | "tool_call_update")))
+        .then(|| self.antigravity_forwarded_subagent_call(update))
+        .flatten()
+    }
+
     fn antigravity_forwarded_subagent_call(&self, update: &Value) -> Option<String> {
         let (prefix, rest) = update["toolCallId"].as_str()?.split_once(':')?;
         if prefix.is_empty() || rest.is_empty() {
@@ -3514,6 +3524,7 @@ impl Actor {
         self.idle_due = None;
         self.set_cache_deadline(None);
         self.interrupt();
+        self.settle_running_tools(true);
         self.flush_publish();
         self.save();
         if let Some(c) = self.connection.take() {
@@ -4180,6 +4191,73 @@ mod tests {
         actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
         assert_eq!(host.db.thread(&summary.id).unwrap().status, ThreadStatus::Idle);
         assert!(matches!(actor.thread.entries.as_slice(), [Entry::Notice { error: true, .. }]));
+    }
+
+    #[tokio::test]
+    async fn a_brief_is_written_while_the_queue_is_held_for_its_own_handoff() {
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Claude);
+        host.hold_queue(&summary.id);
+        let (reply, _rx) = oneshot::channel();
+        actor.on_command(Command::Brief(reply)).await;
+        assert!(actor.turn.is_some() && actor.queue.is_empty(), "the brief must not wait behind the hold");
+        actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
+        actor.queue.push_back(message("held"));
+        actor.send_next().await;
+        assert!(actor.turn.is_none(), "the user's messages stay held");
+    }
+
+    fn running_child(id: &str) -> AcpEvent {
+        update(json!({"sessionUpdate":"tool_call","toolCallId":id,"title":"Audit","kind":"think","status":"in_progress",
+            "rawInput":{"subagent_type":"Explore","description":"Audit","prompt":"Look."},
+            "_meta":{"m4code":{"subagent":"Explore"}}}))
+    }
+
+    #[tokio::test]
+    async fn stopping_or_rewinding_settles_native_children_so_updates_are_not_blocked() {
+        for rewind in [false, true] {
+            let (_dir, host, _, mut actor, _agent) = live(Harness::Claude);
+            actor.queue.push_back(message("go"));
+            actor.send_next().await;
+            actor.on_event(running_child("call_1")).await;
+            let child = actor.native_subagents["call_1"].thread_id.clone();
+            assert_eq!(host.db.thread(&child).unwrap().status, ThreadStatus::Working);
+            if rewind {
+                actor.on_command(Command::Truncate(0)).await;
+                assert!(actor.native_subagents.is_empty(), "the new session knows none of the old children");
+            } else {
+                actor.shutdown(None);
+            }
+            assert_eq!(host.db.thread(&child).unwrap().status, ThreadStatus::Stopped, "rewind: {rewind}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_background_childs_words_do_not_start_a_turn_on_its_idle_parent() {
+        let (_dir, _host, _, mut actor, _agent) = live(Harness::Claude);
+        actor.queue.push_back(message("go"));
+        actor.send_next().await;
+        actor.on_event(running_child("call_1")).await;
+        actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
+        let words = |meta: Value| update(json!({"sessionUpdate":"agent_message_chunk",
+            "content":{"type":"text","text":"Still looking."}, "_meta":meta}));
+        actor.on_event(words(json!({"m4code":{"subagentCallId":"call_1"}}))).await;
+        assert!(actor.turn.is_none(), "the child spoke, not the parent");
+        actor.on_event(words(Value::Null)).await;
+        assert!(actor.turn.is_some(), "the parent's own unprompted work still shows");
+    }
+
+    #[tokio::test]
+    async fn a_request_still_open_when_its_turn_ends_is_answered() {
+        let (_dir, _host, _, mut actor, agent) = live(Harness::Claude);
+        actor.queue.push_back(message("go"));
+        actor.send_next().await;
+        actor.wait_on(PendingRequest::Permission {
+            id: "request-1".into(), title: "Count files".into(), tool: None, options: vec![],
+        }, json!(12), vec![], Asker::Agent);
+        actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
+        assert!(actor.waiting.is_empty());
+        agent.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        assert_eq!(acp_response(agent, 12)["result"]["outcome"]["outcome"], "cancelled");
     }
 
     #[tokio::test]
