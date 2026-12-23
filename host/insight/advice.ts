@@ -99,6 +99,15 @@ export class Advice {
     return this.#config.suggestions;
   }
 
+  get reserve(): number {
+    return this.#config.reserve;
+  }
+
+  /** The share left of a model's tightest usage window that was read in the last hour; null when none was. */
+  roomLeft(harness: Harness, model: string | null, now = Date.now()): number | null {
+    return roomIn(this.#needs.db.usageWindows(), harness, model, now)?.left ?? null;
+  }
+
   /** The efforts a model takes, as far as its agent said. */
   #efforts(harness: Harness, model: string | null): readonly Effort[] {
     const info = this.#needs.agents().find((agent) => agent.harness === harness);

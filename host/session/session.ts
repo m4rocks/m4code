@@ -16,6 +16,7 @@ import { at, count, list, text } from "../base/json.ts";
 import type { OneShot } from "../base/one-shot.ts";
 import { firstChars } from "../base/text.ts";
 import { v7 as uuidv7 } from "../base/uuid.ts";
+import { isSubagent } from "../core/sessions.ts";
 import { type AgentEvent, sessionOf } from "../harness/acp/connection.ts";
 import { cancel, decline, parseElicitation } from "../harness/acp/elicitation.ts";
 import { authenticationRequired } from "../harness/acp/errors.ts";
@@ -71,7 +72,6 @@ const COMPACT_REPLY_CHARS = 4_096;
 const NEW_SESSION = "New session";
 
 const BUSY: readonly ThreadStatus[] = ["working", "starting", "needsYou"];
-const isSubagent = (thread: ThreadSummary) => thread.parentId !== null && !thread.side;
 const isFollowUp = (message: QueuedMessage | undefined) => message?.origin?.kind === "steer" || message?.origin?.kind === "answer";
 
 /**

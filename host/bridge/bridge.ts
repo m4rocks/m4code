@@ -1,0 +1,257 @@
+/**
+ * Answers the calls agents make through m4code's MCP server, and those linked desktops forward. Answering here, in the
+ * host, means a tool works with no window open and reaches across devices.
+ */
+import { Cause, Effect, type Scope } from "effect";
+
+import type { PeerSummary } from "@/protocol/PeerSummary";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
+
+import { word } from "../agents/args.ts";
+import type { SubagentTools } from "../agents/subagents.ts";
+import type { Architecture } from "../architecture/architecture.ts";
+import { type Failure, failure } from "../base/errors.ts";
+import { at, count, isObject, text } from "../base/json.ts";
+import { Checks, runCheck } from "../checks/checks.ts";
+import type { Host } from "../host.ts";
+import type { Advice } from "../insight/advice.ts";
+import { createAsymmetric } from "../insight/asymmetric.ts";
+import type { LspPool } from "../lsp/pool.ts";
+import { profileAllows } from "../mcp/features.ts";
+import { type Answer, answerRequest, type BridgeRequest, CANCEL, DETACH_ASK, takeRequests } from "../mcp/files.ts";
+import { ASYMMETRIC_TOOLS, LSP_TOOLS, SUBAGENT_TOOLS } from "../mcp/tool-names.ts";
+import type { PeerTransport } from "../peers/peers.ts";
+import type { Identity } from "../server/auth.ts";
+import type { PeerAnswer } from "../server/http.ts";
+import { parseProfile } from "../session/ports.ts";
+import { HARNESSES } from "../store/wire.ts";
+import type { WorktreeService } from "../threads/worktrees.ts";
+import type { Usage } from "../usage/usage.ts";
+import { managing } from "./manage.ts";
+import { questions } from "./questions.ts";
+import { forwarder } from "./routing.ts";
+import { reading } from "./sessions.ts";
+
+/** How often the request folder is read. */
+const TICK_MS = 200;
+
+export interface BridgeNeeds {
+  readonly subagents: SubagentTools;
+  readonly worktrees: Pick<WorktreeService, "describe" | "switchAfterTurn">;
+  readonly architecture: Pick<Architecture, "tool">;
+  readonly lsp: Pick<LspPool, "tool">;
+  readonly advice: Advice;
+  readonly usage: Pick<Usage, "overview">;
+  readonly transport: PeerTransport;
+  /** This host's linked and discovered desktops, as `peers.list` answers them. */
+  readonly peers: () => readonly PeerSummary[];
+}
+
+export interface Bridge {
+  /** Reads and answers the request folder until the scope closes. */
+  readonly start: Effect.Effect<void, never, Scope.Scope>;
+  /** `POST /peer-bridge`. */
+  readonly peerHttp: (caller: Identity, body: unknown) => Effect.Effect<PeerAnswer>;
+  readonly cancelChecks: (sessionId: string) => void;
+  readonly canAdvise: (thread: ThreadSummary) => boolean;
+  /** One call of a session's agent. */
+  readonly handle: (request: BridgeRequest) => Effect.Effect<string, Failure>;
+}
+
+/** The session a request came from: `code:<session id>`. */
+const requester = (from: string): string => from.slice(from.indexOf(":") + 1);
+
+export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
+  const forward = forwarder(host, needs.transport);
+  const read = reading(host, { forward, peers: needs.peers, usage: needs.usage });
+  const manage = managing(host, { forward, peers: needs.peers, subagents: needs.subagents });
+  const ask = questions(host);
+  const asymmetric = createAsymmetric(host, { advice: needs.advice, targets: (parent) => needs.subagents.targets(parent) });
+  const checks = new Checks();
+  const checkNeeds = { ...ask.approval, canFix: asymmetric.canFix, canAdvise: asymmetric.canAdvise };
+
+  /**
+   * A worker's profile limits it here too, not only in the server that lists its tools: a request is a file, which
+   * anything that writes to the data folder can make.
+   */
+  const refused = (asking: string, tool: string): Failure | null => {
+    if (host.db.thread(asking) === null) return null;
+    const profile = parseProfile(host.db.threadMeta(asking)["mcpProfile"]);
+    return profileAllows(profile, tool) ? null : failure(`This session may not use ${tool}.`);
+  };
+
+  const answer = (asking: string, request: BridgeRequest): Effect.Effect<string, Failure> => {
+    const { tool, args } = request;
+    const deadline = request.deadline * 1000;
+    switch (tool) {
+      case "list_devices":
+        return Effect.sync(read.listDevices);
+      case "list_code_sessions":
+        return read.list(asking, args);
+      case "search_sessions":
+        return read.search(asking, args);
+      case "search_projects":
+        return read.projects(args);
+      case "read_code_session":
+        return read.readSession(args);
+      case "list_models":
+        return read.models(asking, args);
+      case "set_model":
+        return manage.setModel(asking, args);
+      case "start_code_session":
+        return manage.start(asking, args);
+      case "send_session_message":
+        return manage.send(asking, args, deadline);
+      case "set_session_device":
+        return manage.move(asking, args);
+      case "close_session":
+        return manage.close(asking, args);
+      case "list_worktrees":
+        return needs.worktrees.describe(asking).pipe(Effect.mapError((error) => failure(error.message)));
+      case "switch_worktree": {
+        const wanted = word(args, "worktree");
+        if (wanted === null) return Effect.fail(failure("Name the worktree: `main`, one list_worktrees prints, or a new name."));
+        const base = text(at(args, "base")) === "current" ? "current" : "main";
+        return needs.worktrees.switchAfterTurn(asking, wanted, base).pipe(Effect.mapError((error) => failure(error.message)));
+      }
+      case "architecture_map":
+      case "architecture_lookup":
+        return needs.architecture.tool(asking, tool, args);
+      case "ask_user_async":
+        return ask.askLater(asking, args);
+    }
+    if ((LSP_TOOLS as readonly string[]).includes(tool)) return needs.lsp.tool(asking, tool, args);
+    if ((ASYMMETRIC_TOOLS as readonly string[]).includes(tool)) return asymmetric.tool(asking, tool, args, deadline);
+    if ((SUBAGENT_TOOLS as readonly string[]).includes(tool)) return needs.subagents.tool(asking, tool, args, deadline);
+    return Effect.fail(failure(`m4code has no answer for ${tool}.`));
+  };
+
+  /**
+   * Starts one call. What has to be on record before anything can stop it (a question, a check) happens now, and the rest
+   * is the effect it answers with.
+   */
+  const begin = (request: BridgeRequest): Effect.Effect<string, Failure> => {
+    const asking = requester(request.from);
+    const no = refused(asking, request.tool);
+    if (no !== null) return Effect.fail(no);
+    if (request.tool === "ask_user") return ask.askUser(asking, request.args, request.deadline * 1000, request.id);
+    if (request.tool === "run_check") {
+      const stop = checks.begin(asking, request.id);
+      // The check answers a little before its deadline, as every tool does.
+      return runCheck(host, checkNeeds, asking, request.args, request.deadline * 1000 - 2_000, stop).pipe(
+        Effect.ensuring(Effect.sync(() => checks.end(request.id))),
+      );
+    }
+    return Effect.suspend(() => answer(asking, request));
+  };
+
+  /** Word from a helper that stopped waiting for a call. */
+  const abandoned = (request: BridgeRequest): void => {
+    const id = word(request.args, "id");
+    if (id === null) return;
+    const asking = requester(request.from);
+    if (request.tool === DETACH_ASK) host.sessions.tellRunning(asking, { type: "defer", requestId: id });
+    else checks.cancel(asking, id);
+  };
+
+  const respond = (request: BridgeRequest, reply: Answer): void => {
+    // Nobody reads an answer past the deadline; the file would only linger.
+    if (request.deadline * 1000 <= Date.now()) return;
+    answerRequest(host.data, request.id, reply);
+  };
+
+  const run = (request: BridgeRequest, work: Effect.Effect<string, Failure>) =>
+    work.pipe(
+      Effect.match({
+        onSuccess: (words) => ({ ok: true, text: words }),
+        onFailure: (error) => ({ ok: false, text: error.message }),
+      }),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.as(Effect.logError("a tool call broke", { tool: request.tool }, cause), {
+              ok: false,
+              text: "m4code could not answer this call.",
+            }),
+      ),
+      Effect.flatMap((reply) => Effect.sync(() => respond(request, reply))),
+      Effect.catchCause((cause) => Effect.logWarning("a tool call's answer was not written", cause)),
+    );
+
+  const start = Effect.gen(function* () {
+    const scope = yield* Effect.scope;
+    const pass = Effect.gen(function* () {
+      const taken = yield* Effect.promise(() => takeRequests(host.data));
+      // Word that a call was given up can be collected in the same scan as the call: the call goes first.
+      const givingUp = (request: BridgeRequest) => Number(request.tool === DETACH_ASK || request.tool === CANCEL);
+      for (const request of taken.sort((a, b) => givingUp(a) - givingUp(b))) {
+        if (givingUp(request) === 1) abandoned(request);
+        // Each call answers on its own: a question or a wait must not hold up the rest.
+        else yield* run(request, begin(request)).pipe(Effect.forkIn(scope, { startImmediately: true }));
+      }
+    });
+    yield* Effect.forever(
+      Effect.andThen(
+        pass.pipe(Effect.catchCause((cause) => Effect.logError("reading tool calls failed", cause))),
+        Effect.sleep(TICK_MS),
+      ),
+    ).pipe(Effect.forkScoped);
+  });
+
+  /** A call forwarded by a linked desktop. Never forwarded again, so routing stays one hop and cannot loop. */
+  const fromPeer = (body: Readonly<Record<string, unknown>>, tool: string): Effect.Effect<string, Failure> => {
+    const args = body["args"] ?? null;
+    const given = body["origin"];
+    const [id, title] = [text(at(given, "id")), text(at(given, "title"))];
+    const origin =
+      at(given, "kind") === "session" && id !== null && title !== null ? ({ kind: "session", id, title } as const) : null;
+    const from = HARNESSES.find((known) => known === body["fromHarness"]) ?? null;
+    const seconds = count(body["deadline"]);
+    const deadline = seconds === null ? Date.now() + 240_000 : seconds * 1000;
+    switch (tool) {
+      case "list_code_sessions":
+        return Effect.sync(() => read.listLocal("", args, false));
+      case "search_sessions":
+        return Effect.sync(() => read.searchLocal("", args, false));
+      case "search_projects":
+        return Effect.sync(() => read.projectsLocal(args));
+      case "read_code_session":
+        return read.readLocal(args);
+      case "list_models":
+        return read.modelLines("");
+      case "start_code_session":
+        return manage.startLocal("", origin, from, args);
+      case "send_session_message":
+        return manage.sendLocal("", origin, from, args, deadline);
+      case "set_model":
+        return manage.setModelLocal("", args);
+      case "close_session":
+        return manage.closeLocal(args);
+      case "export_session":
+        return manage.exportLocal(args);
+      case "receive_session":
+        return manage.receiveLocal(args, text(body["fromHost"]));
+      default:
+        return Effect.fail(failure(`m4code peer bridge does not handle ${tool}.`));
+    }
+  };
+
+  return {
+    start,
+    cancelChecks: (sessionId) => checks.cancel(sessionId),
+    canAdvise: asymmetric.canAdvise,
+    handle: begin,
+    peerHttp: (caller, body) => {
+      if (!caller.scopes.includes("orchestrate")) return Effect.succeed({ status: 403, body: null });
+      const tool = isObject(body) ? text(body["tool"]) : null;
+      if (!isObject(body) || tool === null) return Effect.succeed({ status: 400, body: { error: "missing field `tool`" } });
+      return fromPeer(body, tool).pipe(
+        Effect.match({
+          onSuccess: (words) => ({ ok: true, text: words }),
+          onFailure: (error) => ({ ok: false, text: error.message }),
+        }),
+        Effect.map((reply) => ({ status: 200, body: reply })),
+      );
+    },
+  };
+}

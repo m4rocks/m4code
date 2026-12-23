@@ -8,7 +8,7 @@ import { defaultSettings } from "../../store/settings.ts";
 import { parseRfc3339 } from "../limits/rfc3339.ts";
 import { fakeProgram, scratch, throwawayHome, WINDOWS } from "../test-kit.ts";
 import { claude } from "./adapter.ts";
-import { allowedTools } from "./allowed-tools.ts";
+import { allowedTools } from "../../mcp/features.ts";
 import { claudeHome, findCostly, NO_CACHE, readFileEnv, scanCostly } from "./costly.ts";
 import { discover, entrypoint, ENTRYPOINT_ENV, prepareSession, probeEnv, server } from "./launch.ts";
 import { findTranscript, worktreeSessionState } from "./transcript.ts";

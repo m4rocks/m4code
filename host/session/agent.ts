@@ -5,6 +5,7 @@ import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 import { Failure, failure } from "../base/errors.ts";
 import { at, text } from "../base/json.ts";
+import { isSubagent } from "../core/sessions.ts";
 import type { AgentEvent, Connection } from "../harness/acp/connection.ts";
 import { CANNOT_REOPEN, initializeParams, initialMode, reopenMethod } from "../harness/acp/messages.ts";
 import { RequestError } from "../harness/acp/errors.ts";
@@ -22,8 +23,6 @@ export type AgentNews =
 
 /** How long an agent gets to answer a request that is not a prompt. */
 const REQUEST_LIMIT = "90 seconds";
-
-const isSubagent = (thread: ThreadSummary) => thread.parentId !== null && !thread.side;
 
 /**
  * Whether a session that could not apply its requested options fails its start: bounded workers and delegated children

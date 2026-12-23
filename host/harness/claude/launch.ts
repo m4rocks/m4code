@@ -13,7 +13,7 @@ import { findExecutable } from "../../platform/find.ts";
 import type { Settings } from "../../store/settings.ts";
 import type { Environment, Server } from "../adapter.ts";
 import { find } from "../subagents.ts";
-import { allowedTools } from "./allowed-tools.ts";
+import { allowedTools } from "../../mcp/features.ts";
 import { claudeHome, readFileEnv } from "./costly.ts";
 import { sessionSettings } from "./trim.ts";
 

@@ -11,7 +11,13 @@ import { processRunning } from "../platform/process.ts";
 import { Checks, executeShell, runCheck, CANCELLED } from "./checks.ts";
 
 afterEach(closeTestHosts);
-const needs = { canFix: () => false, canAdvise: () => true, approve: () => Effect.succeed(true) };
+const needs = {
+  canFix: () => false,
+  canAdvise: () => true,
+  approve: () => Effect.succeed(true),
+  withdraw: () => undefined,
+  defer: () => undefined,
+};
 
 test("read only cannot run; full access runs and saves log", async () => {
   const h = await testHost();

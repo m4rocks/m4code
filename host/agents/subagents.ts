@@ -330,6 +330,11 @@ export class SubagentTools implements Subagents, SubagentSupport {
     );
   }
 
+  /** Whether the turn that began at entry `since` of any session ended within `patienceMs`. */
+  turnEnded(id: string, since: number, patienceMs: number): Effect.Effect<boolean> {
+    return this.#turnEnded(id, since, patienceMs, false);
+  }
+
   /**
    * Whether the turn that began at entry `since` ended in time. A message just sent may not have started its turn yet, so it
    * counts as over only once it was seen running, or once the session answered. `orAsks` also stops the wait when the child

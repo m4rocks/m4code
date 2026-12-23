@@ -8,6 +8,7 @@ import type { Harness } from "@/protocol/Harness";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 import { refuse, type RpcError } from "./base/errors.ts";
+import { isSubagent } from "./core/sessions.ts";
 import type { Host } from "./host.ts";
 import { modelWindows } from "./usage/windows.ts";
 import { newMessage } from "./threads/create.ts";
@@ -23,8 +24,6 @@ const EVENT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 /** What a session that carries on after a limit is sent. */
 const CONTINUE = "Continue where you left off.";
 const RESUME_AT = "resumeAtReset";
-
-const isSubagent = (thread: ThreadSummary): boolean => thread.parentId !== null && !thread.side;
 
 /**
  * When a limited session's usage window resets, remembered from the first reading that says it, so a refresh before the

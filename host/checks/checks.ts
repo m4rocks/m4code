@@ -39,8 +39,12 @@ export class Checks {
 export interface CheckNeeds {
   readonly canFix: (thread: ThreadSummary) => boolean;
   readonly canAdvise: (thread: ThreadSummary) => boolean;
-  /** Cancelling the effect must withdraw the question; timeout must defer it, just as a session tool does. */
-  readonly approve: (session: string, question: PendingRequest, deadline: number) => Effect.Effect<boolean | null, Failure>;
+  /** Shows the question in the session and waits for the answer: whether it was allowed, or null when it was dismissed. */
+  readonly approve: (session: string, question: PendingRequest) => Effect.Effect<boolean | null, Failure>;
+  /** Takes the question away: the check it asked about is gone. */
+  readonly withdraw: (session: string, questionId: string) => void;
+  /** Leaves the question open for the user, though nobody waits for the answer any more. */
+  readonly defer: (session: string, questionId: string) => void;
 }
 export interface ShellResult {
   readonly code: number;
@@ -180,11 +184,18 @@ export const runCheck = (
           },
         ],
       };
-      const answer = yield* Effect.raceFirst(
-        needs.approve(asking, shown, deadline).pipe(Effect.timeoutOption(remaining * 1000)),
-        Effect.andThen(Deferred.await(stop), Effect.fail(failure(CANCELLED))),
+      const stopped = Effect.andThen(Deferred.await(stop), Effect.fail(failure(CANCELLED)));
+      // Withdrawn once the race is settled: taking the question away answers it, which must not win.
+      const withdrawn = Effect.gen(function* () {
+        if (yield* Deferred.isDone(stop)) needs.withdraw(asking, shown.id);
+      });
+      const answer = yield* Effect.raceFirst(needs.approve(asking, shown).pipe(Effect.timeoutOption(remaining * 1000)), stopped).pipe(
+        Effect.tapError(() => withdrawn),
       );
-      if (Option.isNone(answer)) return yield* failure("Timed out waiting for command approval.");
+      if (Option.isNone(answer)) {
+        needs.defer(asking, shown.id);
+        return yield* failure("Timed out waiting for command approval.");
+      }
       if (answer.value === null) return yield* failure("The approval prompt closed before an answer arrived.");
       if (!answer.value) return yield* failure("The user declined run_check for this command.");
       if ((yield* resolveFolder(host, thread.cwd, optString(args, "cwd"))) !== cwd)

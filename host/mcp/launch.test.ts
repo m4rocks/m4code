@@ -1,0 +1,114 @@
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
+
+import { Effect } from "effect";
+import { afterEach, expect, test, vi } from "vite-plus/test";
+
+import { SubagentTools } from "../agents/subagents.ts";
+import { createBridge } from "../bridge/bridge.ts";
+import { tempDir } from "../git/test-repo.ts";
+import { closeTestHosts, type TestHost, testHost } from "../test-host.ts";
+import { createMcp } from "./launch.ts";
+import { MCP_FLAG } from "./server.ts";
+
+vi.setConfig({ testTimeout: 60_000 });
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await closeTestHosts();
+});
+
+const support = (h: TestHost, map = false) =>
+  createMcp(h.host, { subagents: { targets: () => ["codex"] }, architecture: { hasMap: () => Effect.succeed(map) } });
+
+test("what could do nothing in a session is left out of it", async () => {
+  const h = await testHost();
+  const empty = tempDir();
+  const project = tempDir();
+  writeFileSync(join(project, "package.json"), "{}");
+  const off = (permission: "read-only" | "auto" | null, folder = empty, map = false) =>
+    Effect.runPromise(support(h, map).toolsOff({ thread: h.add({ permission }), folder, profile: "main", targets: [] }));
+  expect(await off("auto")).toEqual(["list_devices", "set_session_device", "architecture", "lsp"]);
+  expect(await off("read-only", empty, true)).toEqual(["list_devices", "set_session_device", "lsp", "check"]);
+  // With no permission of its own the default decides, and none at all asks.
+  expect(h.host.settings.set([["new_session.permission_mode", "read-only"]], false)).toBe(null);
+  expect(await off(null)).toContain("check");
+  h.host.db.upsertPeer({
+    hostId: "p",
+    hostName: "P",
+    address: "http://p",
+    token: "t",
+    returnDeviceId: null,
+    lastReachedAt: null,
+    lastError: null,
+  });
+  expect(h.host.settings.set([["m4code_tools_off", ["sessions", "lsp"]]], false)).toBe(null);
+  expect(await off("auto", project, true)).toEqual(["sessions", "lsp"]);
+});
+
+test("the helper a session is started with serves its tools and reaches the host", async () => {
+  const h = await testHost();
+  const thread = h.add({ title: "Lead" });
+  const mcp = support(h);
+  const request = { thread, folder: thread.cwd, profile: "main" as const, targets: ["codex" as const] };
+  // A profile inherited from a parent agent must not stand in for this session's.
+  vi.stubEnv("M4CODE_MCP_PROFILE", "readonly_worker");
+  const off = await Effect.runPromise(mcp.toolsOff(request));
+  const prepared = await Effect.runPromise(mcp.tools({ ...request, off }));
+  const env = Object.fromEntries(prepared.server.env);
+  expect(env).toMatchObject({
+    M4CODE_RECORD: thread.id,
+    M4CODE_MCP_PROFILE: "main",
+    M4CODE_SUBAGENT_TARGETS: "codex",
+    M4CODE_DATA_DIR: h.host.data,
+  });
+  expect(prepared.server.args.at(-1)).toBe(MCP_FLAG);
+  expect(mcp.subagentTargets("claude")).toEqual(["codex"]);
+
+  const subagents = new SubagentTools(h.host);
+  const bridge = createBridge(h.host, {
+    subagents,
+    worktrees: { describe: () => Effect.succeed("- main"), switchAfterTurn: () => Effect.succeed("") },
+    architecture: { tool: () => Effect.succeed("") },
+    lsp: { tool: () => Effect.succeed("") },
+    advice: h.advice,
+    usage: h.usage,
+    transport: { request: () => Effect.die("no desktop") },
+    peers: () => [],
+  });
+  const server = JSON.stringify(pathToFileURL(join(import.meta.dirname, "server.ts")).href);
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* bridge.start;
+        yield* Effect.promise(async () => {
+          const child = spawn(
+            process.execPath,
+            ["--input-type=module", "-e", `const { runMcp } = await import(${server}); process.exitCode = await runMcp();`],
+            { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "inherit"] },
+          );
+          try {
+            const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+            const ask = async (id: number, method: string, params: object = {}) => {
+              child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+              return JSON.parse((await lines.next()).value as string) as { result: Record<string, unknown> };
+            };
+            expect((await ask(1, "initialize")).result["instructions"]).toBe(prepared.instructions);
+            const listed = (await ask(2, "tools/list")).result["tools"] as { name: string }[];
+            expect(listed.map((tool) => tool.name)).toContain("workspace_context");
+            const answered = await ask(3, "tools/call", { name: "list_code_sessions", arguments: {} });
+            expect(JSON.stringify(answered.result)).toContain("Lead");
+            expect(JSON.stringify(answered.result)).toContain("this session");
+            const gone = new Promise((done) => child.once("exit", done));
+            child.stdin.end();
+            expect(await gone).toBe(0);
+          } finally {
+            child.kill();
+          }
+        });
+      }),
+    ),
+  );
+});

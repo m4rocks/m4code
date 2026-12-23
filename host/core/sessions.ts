@@ -153,6 +153,9 @@ export class Sessions {
   }
 }
 
+/** A delegated worker of another session; a side chat has a parent too but is the user's. */
+export const isSubagent = (thread: ThreadSummary): boolean => thread.parentId !== null && !thread.side;
+
 /** A row for a new session. */
 export const newThread = (cwd: string, projectId: string | null, harness: Harness, now: number = Date.now()): ThreadSummary => ({
   id: v7(),

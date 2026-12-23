@@ -1,0 +1,108 @@
+/** Questions m4code itself puts to the user in a session's chat: the `ask_user` tools and a check's approval. */
+import { Effect } from "effect";
+
+import type { PendingRequest } from "@/protocol/PendingRequest";
+
+import { word } from "../agents/args.ts";
+import { type Failure, failure } from "../base/errors.ts";
+import { at, list, text } from "../base/json.ts";
+import { OneShot } from "../base/one-shot.ts";
+import { v7 } from "../base/uuid.ts";
+import type { CheckNeeds } from "../checks/checks.ts";
+import type { Host } from "../host.ts";
+import { DETACHED_ASK } from "../mcp/files.ts";
+import type { Answers } from "../session/rules.ts";
+
+const NOBODY = "This session is not running, so nobody can see a question.";
+const TOO_LATE = "This session stopped before the question could be shown.";
+const NO_OPTIONS = "Give at least one option in `options`.";
+
+type Question = Extract<PendingRequest, { readonly kind: "question" }>;
+
+/** The `ask_user` arguments as a one-field question whose option values are their labels, so the answer reads back. */
+export function questionOf(args: unknown, id: string): Question | Failure {
+  const title = word(args, "question");
+  if (title === null) return failure("Give a non-empty `question`.");
+  const options = list(at(args, "options")).flatMap((option) => {
+    const label = (text(at(option, "label")) ?? text(option))?.trim();
+    const description = text(at(option, "description"))?.trim() || null;
+    return label ? [{ value: label, label, description }] : [];
+  });
+  if (options.length === 0) return failure(NO_OPTIONS);
+  const kind = at(args, "multi_select") === true ? "MultiChoice" : "Choice";
+  return { kind: "question", id, title, fields: [{ title, field: "answer", kind, options, note: null }] };
+}
+
+function chosen(answers: Answers): string | Failure {
+  const answer = at(answers, "answer");
+  if (Array.isArray(answer)) return answer.filter((one) => typeof one === "string").join(", ");
+  return typeof answer === "string" ? answer : failure("The user answered with nothing selected.");
+}
+
+export function questions(host: Host) {
+  /** Puts `shown` to the user of a running session. */
+  const show = (session: string, shown: PendingRequest, reply: OneShot<Answers> | null, otherwise: readonly [string, string]) => {
+    const running = host.sessions.running(session);
+    if (running === null) return failure(otherwise[0]);
+    const asker = reply === null ? ({ kind: "message" } as const) : ({ kind: "tool", reply } as const);
+    return running.send({ type: "ask", shown, asker }) ? running : failure(otherwise[1]);
+  };
+
+  /**
+   * `ask_user`: shows the question at once, so that word of the asker giving up always finds it, and answers with the
+   * wait for the user. One that runs out of time stays open, and the answer then comes as the user's message.
+   */
+  const askUser = (session: string, args: unknown, deadlineMs: number, id: string): Effect.Effect<string, Failure> => {
+    const shown = questionOf(args, id);
+    if (shown instanceof Error) return Effect.fail(shown);
+    const reply = new OneShot<Answers>();
+    const running = show(session, shown, reply, [NOBODY, TOO_LATE]);
+    if (running instanceof Error) return Effect.fail(running);
+    return reply.wait.pipe(
+      Effect.timeoutOrElse({
+        duration: Math.max(deadlineMs - Date.now(), 0),
+        orElse: () =>
+          Effect.andThen(
+            Effect.sync(() => void running.send({ type: "defer", requestId: id })),
+            Effect.fail(failure(DETACHED_ASK)),
+          ),
+      }),
+      Effect.flatMap((answers) => {
+        if (answers === null) return Effect.fail(failure("The user dismissed the question."));
+        const answer = chosen(answers);
+        return typeof answer === "string" ? Effect.succeed(answer) : Effect.fail(answer);
+      }),
+    );
+  };
+
+  /** `ask_user_async`: shows the question and returns at once. */
+  const askLater = (session: string, args: unknown): Effect.Effect<string, Failure> =>
+    Effect.suspend(() => {
+      const shown = questionOf(args, v7());
+      if (shown instanceof Error) return Effect.fail(shown);
+      const running = show(session, shown, null, [NOBODY, TOO_LATE]);
+      if (running instanceof Error) return Effect.fail(running);
+      return Effect.succeed(
+        "The question is showing in m4code. The user's answer will reach you as their next message, quoting the question; don't ask again.",
+      );
+    });
+
+  /** How `run_check` asks before a command in a session that asks. Only an explicit "allow" runs it. */
+  const approval: Pick<CheckNeeds, "approve" | "withdraw" | "defer"> = {
+    approve: (session, question) =>
+      Effect.suspend(() => {
+        const reply = new OneShot<Answers>();
+        const running = show(session, question, reply, [
+          "This session is not running, so command approval cannot be requested.",
+          "This session stopped before command approval could be requested.",
+        ]);
+        if (running instanceof Error) return Effect.fail(running);
+        return Effect.map(reply.wait, (answers) => (answers === null ? null : at(answers, "answer") === "allow"));
+      }),
+    withdraw: (session, questionId) =>
+      void host.sessions.tellRunning(session, { type: "answer", requestId: questionId, answers: null }),
+    defer: (session, questionId) => void host.sessions.tellRunning(session, { type: "defer", requestId: questionId }),
+  };
+
+  return { askUser, askLater, approval };
+}

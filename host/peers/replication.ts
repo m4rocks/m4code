@@ -17,6 +17,7 @@ import { gitMaybe } from "../git/exec.ts";
 import { detect } from "../git/info.ts";
 import { notice } from "../harness/thread/entry.ts";
 import type { Host } from "../host.ts";
+import type { Db } from "../store/db.ts";
 import type { Area } from "../rpc/dispatch.ts";
 import { read } from "../rpc/params.ts";
 import * as d from "../store/decode.ts";
@@ -127,6 +128,33 @@ export const checkout = (path: string): Effect.Effect<{ branch: string | null; h
     const state = yield* gitMaybe(path, ["status", "--porcelain", "--untracked-files=all"]);
     return { branch: git.branch, head: head?.trim() ?? null, dirty: state === null ? null : state.trim() !== "" };
   });
+
+/**
+ * Gives a session just stored the history it was moved or continued with: the entries, a closing notice, and the note that
+ * its agent reads them as a hand-off first. Call inside the transaction that made the session.
+ */
+export function seedImportedHistory(
+  db: Db,
+  threadId: string,
+  entries: readonly (readonly [Entry, number | null, EntryOrigin | null])[],
+  fromHost: string,
+  words: string,
+  extraMeta: Readonly<Record<string, unknown>> = {},
+  lastVisitedAt: number | null = null,
+): void {
+  // Written with `prepare`, which throws: a failure has to undo the whole transaction.
+  const meta = { ...db.threadMeta(threadId), seedHistory: entries.length > 0, seedFrom: `device ${fromHost}`, ...extraMeta };
+  db.prepare("UPDATE threads SET meta=?2,last_visited_at=COALESCE(?3,last_visited_at) WHERE id=?1").run(
+    threadId,
+    JSON.stringify(meta),
+    lastVisitedAt,
+  );
+  const insert = db.prepare("INSERT INTO thread_items(thread_id,position,item,created_at,origin) VALUES(?1,?2,?3,?4,?5)");
+  for (const [position, [item, at, origin]] of entries.entries()) {
+    insert.run(threadId, position, JSON.stringify(item), at, origin === null ? null : JSON.stringify(origin));
+  }
+  insert.run(threadId, entries.length, JSON.stringify(notice(words, false)), Date.now(), null);
+}
 
 export interface ReplicationNeeds {
   readonly transport?: PeerTransport;
@@ -488,29 +516,14 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
           );
           db.insertThread(thread);
           linkNow(thread.id, request.id);
-          const meta = {
-            seedHistory: imported.length > 0,
-            seedFrom: `device ${row.hostName}`,
-            continuedFromReplica: { hostId: request.hostId, id: request.id, version: request.version },
-          };
-          db.prepare("UPDATE threads SET meta=?2,last_visited_at=COALESCE(?3,last_visited_at) WHERE id=?1").run(
+          seedImportedHistory(
+            db,
             thread.id,
-            JSON.stringify(meta),
+            imported,
+            row.hostName,
+            `Continued from ${row.hostName} in ${project.name}.`,
+            { continuedFromReplica: { hostId: request.hostId, id: request.id, version: request.version } },
             thread.lastVisitedAt,
-          );
-          for (const [n, [item, at, origin]] of imported.entries())
-            db.prepare("INSERT INTO thread_items(thread_id,position,item,created_at,origin) VALUES(?1,?2,?3,?4,?5)").run(
-              thread.id,
-              n,
-              JSON.stringify(item),
-              at,
-              origin === null ? null : JSON.stringify(origin),
-            );
-          db.prepare("INSERT INTO thread_items(thread_id,position,item,created_at) VALUES(?1,?2,?3,?4)").run(
-            thread.id,
-            imported.length,
-            JSON.stringify(notice(`Continued from ${row.hostName} in ${project.name}.`, false)),
-            Date.now(),
           );
           db.prepare("INSERT INTO continuations VALUES(?1,?2,?3,?4,?5)").run(
             request.hostId,

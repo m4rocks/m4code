@@ -3,6 +3,7 @@ import { basename } from "node:path";
 
 import { Effect } from "effect";
 
+import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import type { StoredWorktree } from "@/protocol/StoredWorktree";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { WorktreeBase } from "@/protocol/WorktreeBase";
@@ -23,6 +24,8 @@ import { generateName } from "../git/worktree-names.ts";
 import { notice } from "../harness/thread/entry.ts";
 import type { Host, Worktrees } from "../host.ts";
 import { isSameOrUnder, pathKey } from "../platform/paths.ts";
+import { newMessage } from "./create.ts";
+import { turnEnds } from "./end.ts";
 import { isClosed } from "./tree.ts";
 
 const failed = <A>(effect: Effect.Effect<A, { readonly message: string }>): Effect.Effect<A, RpcError> =>
@@ -36,6 +39,8 @@ const directory = (path: string) => {
 };
 const sessionOf = (t: ThreadSummary): WorktreeSession => ({ id: t.id, title: t.title, status: t.status });
 const BUSY = "Wait until the session finishes, then switch.";
+/** How long a switch waits for the turn that asked for it: one that never ends must not move a session hours later. */
+const SWITCH_PATIENCE_MS = 30 * 60 * 1000;
 
 export interface WorktreeNeeds {
   readonly store?: string;
@@ -47,6 +52,13 @@ export interface WorktreeService extends Worktrees {
   readonly switch: (id: string, wanted: string, base: WorktreeBase, force: boolean) => Effect.Effect<WorktreeSwitch, RpcError>;
   readonly remove: (folder: string, main: string | null, discard: boolean) => Effect.Effect<string, RpcError>;
   readonly deleteUnlisted: (folder: string) => Effect.Effect<string, RpcError>;
+  /** `list_worktrees`, the model's own tool: one line per working tree of the session's repository. */
+  readonly describe: (id: string) => Effect.Effect<string, RpcError>;
+  /**
+   * `switch_worktree`, the model's own tool: checked now, done once the turn that asked for it ends, since the switch
+   * stops the agent and the tool's answer has to reach it first. Uncommitted files stay behind, as the model asked.
+   */
+  readonly switchAfterTurn: (id: string, wanted: string, base: WorktreeBase) => Effect.Effect<string, RpcError>;
 }
 
 export function createWorktrees(host: Host, needs: WorktreeNeeds = {}): WorktreeService {
@@ -272,8 +284,63 @@ export function createWorktrees(host: Host, needs: WorktreeNeeds = {}): Worktree
       host.live.appendEntries(id, [notice(text, false)]);
       host.live.publishRow(id);
     }).pipe(Effect.catch(() => Effect.void));
+  const describe: WorktreeService["describe"] = (id) =>
+    Effect.gen(function* () {
+      const thread = host.db.thread(id);
+      if (thread === null) return yield* refuse("failed", "m4code doesn't know this session.");
+      const found = yield* list(thread.cwd);
+      const lines = found.worktrees.map((w) => {
+        const name = w.main ? "main" : w.label;
+        const branch = w.branch === null ? "" : ` · branch ${w.branch}`;
+        const here = w.current ? " · this session is here" : "";
+        const missing = w.missing ? " · folder missing" : "";
+        const others = w.sessions.filter((session) => session.id !== id).length;
+        const busy = others === 0 ? "" : others === 1 ? " · 1 other session" : ` · ${others} other sessions`;
+        return `- ${name}${branch}${here}${missing}${busy} · ${w.folder}`;
+      });
+      const create =
+        found.cannotCreate ??
+        `Pass one of these names, \`main\`, or a new name such as ${found.suggestedName} to switch_worktree.`;
+      return `${lines.join("\n")}\n${create}`;
+    });
+  const switchAfterTurn: WorktreeService["switchAfterTurn"] = (id, wanted, base) =>
+    Effect.gen(function* () {
+      const thread = host.db.thread(id);
+      if (thread === null) return yield* refuse("failed", "m4code doesn't know this session.");
+      const { git, target } = yield* plan(thread.cwd, wanted);
+      const name = pathKey(target.folder) === pathKey(mainCheckout(git)) ? "the main checkout" : basename(target.folder);
+      // An existing worktree goes by its folder, while a new one keeps the typed name so that switching creates it.
+      const to = target.new ? wanted.trim() : target.folder;
+      const release = (message: QueuedMessage | null) => {
+        if (!host.sessions.running(id)?.send({ type: "release", message })) host.holds.release(id);
+      };
+      // Nothing queued may start in the old folder between this turn and the switch.
+      host.holds.hold(id);
+      host.fork(
+        Effect.gen(function* () {
+          if (!(yield* turnEnds(host, id, SWITCH_PATIENCE_MS, 500))) return release(null);
+          const switched = yield* switchTo(id, to, base, true);
+          if (switched.kind !== "switched") return release(null);
+          // The agent ended its turn only so that the move could happen; it carries on in the new folder.
+          const words = `[m4code notice] This session now works in ${switched.label} (${switched.folder}). Continue the task where you left off.`;
+          if (!host.sessions.start(id).send({ type: "release", message: newMessage(words) })) host.holds.release(id);
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.sync(() => {
+              host.sessions.addNotice(id, `Couldn't switch worktrees: ${error.message}`);
+              host.live.publishRow(id);
+              release(null);
+            }),
+          ),
+        ),
+      );
+      const made = target.new ? "makes the worktree and " : "";
+      return `m4code ${made}moves this session to ${name} as soon as your turn ends, so end your turn now: reply in one line and make no more tool calls. m4code then restarts you there with a message to continue, so you keep working on the task in the new folder.`;
+    });
   return {
     startIn,
+    describe,
+    switchAfterTurn,
     switch: switchTo,
     list,
     remove,
