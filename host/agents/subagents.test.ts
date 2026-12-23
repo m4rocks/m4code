@@ -361,6 +361,9 @@ test("spawn effort and model are only checked against what the child would actua
   expect(modelEffortRefusal(model("vibe", "flash", null), "medium")).toBe(null);
   expect(modelEffortRefusal(model("vibe", "flash", []), "medium")?.message).toContain("no effort control");
   expect(modelEffortRefusal(model("vibe", "flash", ["low", "high"]), "high")).toBe(null);
+  expect(modelEffortRefusal(model("vibe", "flash", ["low", "high"]), "medium")?.message).toContain("low, high");
+  expect(modelEffortRefusal(model("vibe", "flash", ["low", "high"]), "medium")?.message).toContain("`medium`");
+  expect(effortRefusal("banana")?.message).toContain("Choose low, medium, high, xhigh or max");
   expect(effortRefusal("max")).toBe(null);
   expect(effortRefusal("Max")).toBeInstanceOf(Failure);
 
