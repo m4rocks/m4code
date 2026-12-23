@@ -188,6 +188,7 @@ async fn execute_shell(command: &str, cwd: &Path, timeout: Duration) -> Result<(
     let mut cmd = std::process::Command::new(shell);
     cmd.args(flags).arg(command).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     crate::platform::no_window(&mut cmd);
+    let mut cmd = crate::platform::on_login_path(cmd).await?;
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut cmd = tokio::process::Command::from(cmd);
@@ -265,8 +266,9 @@ pub fn strip_ansi(input: &str) -> String {
                 }
                 Some(']') => {
                     chars.next();
-                    for ch in chars.by_ref() {
-                        if ch == '\x07' {
+                    // It ends at a BEL, or at ESC \\ (ST).
+                    while let Some(ch) = chars.next() {
+                        if ch == '\x07' || (ch == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
                             break;
                         }
                     }
@@ -546,6 +548,12 @@ fn distill_generic(text: &str, passed: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_ended_by_an_escape_does_not_swallow_the_rest() {
+        assert_eq!(strip_ansi("a\n\x1b]8;;file:///x\x1b\\FAIL\x1b]8;;\x1b\\\nb\x1b]0;t\x07c"), "a\nFAIL\nbc");
+    }
+
 
     #[cfg(unix)]
     #[tokio::test]

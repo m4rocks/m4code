@@ -167,7 +167,8 @@ fn side_path(value: &str, prefix: char) -> Option<Option<PathBuf>> {
 fn parse_file_patches(patch: &str) -> Result<Vec<FilePatch>, String> {
     let mut out: Vec<FilePatch> = Vec::new();
     let mut in_header = false;
-    for line in patch.lines() {
+    // Not `lines`, which drops the carriage returns a CRLF file's patch needs to apply.
+    for line in patch.split_inclusive('\n').map(|line| line.strip_suffix('\n').unwrap_or(line)) {
         if let Some(rest) = line.strip_prefix("diff --git ") {
             in_header = true;
             let (old, new) = if rest.starts_with('"') {
@@ -176,7 +177,10 @@ fn parse_file_patches(patch: &str) -> Result<Vec<FilePatch>, String> {
                     None => (None, None),
                 }
             } else {
-                match rest.strip_prefix("a/").and_then(|paths| paths.rsplit_once(" b/")) {
+                // Without renames both halves name the same path, which may itself hold " b/".
+                let same = (rest.len().saturating_sub(5) / 2).checked_add(2).and_then(|end| Some((rest.get(2..end)?, rest.get(end..)?.strip_prefix(" b/")?)))
+                    .filter(|(old, new)| old == new);
+                match same.or_else(|| rest.strip_prefix("a/")?.rsplit_once(" b/")) {
                     Some((old, new)) => (Some(old.to_string()), Some(new.to_string())),
                     None => (None, None),
                 }
@@ -258,6 +262,15 @@ pub fn restore(cwd: &Path, before: &str, patch: &str) -> Result<Vec<PathBuf>, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_patch_keeps_carriage_returns_and_reads_paths_that_look_like_two() {
+        let patch = "diff --git a/foo b/bar.bin b/foo b/bar.bin\nBinary files differ\ndiff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\r\n+two\r\n";
+        let files = parse_file_patches(patch).unwrap();
+        assert_eq!(files[0].new.as_deref(), Some(Path::new("foo b/bar.bin")));
+        assert_eq!(files.iter().map(|f| f.text.as_str()).collect::<String>(), patch);
+    }
+
 
     #[test]
     fn snapshot_and_restore_leave_user_index_alone_and_revert_files() {

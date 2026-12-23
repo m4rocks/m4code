@@ -180,6 +180,7 @@ async fn start(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     let mut command = std::process::Command::new(program);
     command.args(args).current_dir(&root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     crate::platform::no_window(&mut command);
+    let command = crate::platform::on_login_path(command).await.map_err(|why| RpcError::new(ErrorCode::Failed, why))?;
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
     let mut child = command.spawn().map_err(|e| RpcError::new(ErrorCode::Failed, format!("The {} language server did not start: {e}", spec.name)))?;

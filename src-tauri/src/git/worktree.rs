@@ -156,8 +156,10 @@ pub(crate) fn main_checkout_of(folder: &Path) -> Option<PathBuf> {
 
 /// Delete a folder from m4code's data folder that git no longer lists, which `remove` cannot handle. Blocking.
 pub fn delete_unlisted(folder: &Path) -> Result<String, String> {
+    // `Path::parent` takes `..` for a name, so `<store>/<repository>/..` would pass for a worktree and delete the store.
+    let climbs = folder.components().any(|part| part == std::path::Component::ParentDir);
     let in_store = folder.parent().and_then(Path::parent).is_some_and(|p| path_key(p) == path_key(&store()));
-    if !in_store {
+    if climbs || !in_store {
         return Err(format!("{} is not in m4code's worktrees folder, so m4code leaves it alone.", folder.display()));
     }
     let name = folder.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -424,6 +426,22 @@ fn lock_pid(reason: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_a_folder_named_through_its_parent_is_refused() {
+        let store = use_throwaway_data_folder();
+        let (one, two) = (store.join("dots-a/wt"), store.join("dots-b/wt"));
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&two).unwrap();
+        // Two parents up is the store by name, but the folder itself is the whole store. A missing middle folder keeps
+        // this test from deleting anything on the code it guards against.
+        let gone = store.join("dots-gone/..");
+        assert!(delete_unlisted(&gone).unwrap_err().contains("worktrees folder"));
+        assert!(one.is_dir() && two.is_dir());
+        delete_unlisted(&one).unwrap();
+        assert!(!one.exists() && two.is_dir());
+    }
+
 
     const NO_WAIT: std::time::Duration = std::time::Duration::ZERO;
 

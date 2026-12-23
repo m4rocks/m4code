@@ -341,16 +341,27 @@ async fn rename(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     let (from, to) = (guarded_entry(host, &params.from)?, guarded_entry(host, &params.to)?);
     run(move || {
         existing(&from)?;
-        if std::fs::symlink_metadata(&to).is_ok() {
+        let recased = only_case_differs(&from, &to);
+        if !recased && std::fs::symlink_metadata(&to).is_ok() {
             return Err(taken(&to));
         }
-        if crate::platform::is_same_or_under(&to, &from) {
+        if !recased && crate::platform::is_same_or_under(&to, &from) {
             return Err(RpcError::new(ErrorCode::BadRequest, "A folder cannot move into itself."));
         }
         std::fs::rename(&from, &to).map_err(|e| io_failed("move it", e))
     })
     .await?;
     Ok(Value::Null)
+}
+
+/// Whether `to` is `from` with other capitals, on a disk that takes both for one file. The folder's own listing tells
+/// that from a second file under the new name, which a rename would replace.
+fn only_case_differs(from: &Path, to: &Path) -> bool {
+    let (Some(folder), Some(old), Some(new)) = (from.parent(), from.file_name(), to.file_name()) else { return false };
+    to.parent() == Some(folder)
+        && old != new
+        && old.to_string_lossy().to_lowercase() == new.to_string_lossy().to_lowercase()
+        && std::fs::read_dir(folder).is_ok_and(|entries| entries.flatten().all(|entry| entry.file_name() != new))
 }
 
 /// The first of `name`, `name copy`, `name copy 2`… that is free in `folder`, the extension kept at the end.
@@ -369,6 +380,14 @@ fn free_name(folder: &Path, name: &str) -> PathBuf {
         .expect("some name is free")
 }
 
+fn copy_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    let target = std::fs::read_link(from)?;
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, to);
+    #[cfg(windows)]
+    return if from.is_dir() { std::os::windows::fs::symlink_dir(target, to) } else { std::os::windows::fs::symlink_file(target, to) };
+}
+
 fn copy_entry(from: &Path, to: &Path) -> std::io::Result<()> {
     let meta = std::fs::symlink_metadata(from)?;
     if meta.is_dir() {
@@ -378,6 +397,9 @@ fn copy_entry(from: &Path, to: &Path) -> std::io::Result<()> {
             copy_entry(&entry.path(), &to.join(entry.file_name()))?;
         }
         Ok(())
+    } else if meta.is_symlink() {
+        // A link is copied as a link: following it would bring a file from outside the project into it.
+        copy_link(from, to)
     } else {
         std::fs::copy(from, to).map(drop)
     }
@@ -579,6 +601,39 @@ fn relative(path: &Path, root: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn copying_a_link_copies_the_link_and_not_what_it_points_to() {
+        let (host, dir) = host();
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret.txt"), work.join("leak")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), work.join("folder")).unwrap();
+        for name in ["leak", "folder"] {
+            ask(&host, "files.copy", json!({ "from": work.join(name), "into": work })).await.unwrap();
+            let copy = work.join(format!("{name} copy"));
+            assert_eq!(std::fs::read_link(&copy).unwrap(), std::fs::read_link(work.join(name)).unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rename_may_change_only_the_case_but_never_replace_another_file() {
+        let (host, dir) = host();
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        std::fs::write(work.join("readme.md"), "hi").unwrap();
+        std::fs::write(work.join("other.md"), "other").unwrap();
+        ask(&host, "files.rename", json!({ "from": work.join("readme.md"), "to": work.join("README.md") })).await.unwrap();
+        let names: Vec<_> = std::fs::read_dir(&work).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(names.contains(&"README.md".into()) && !names.contains(&"readme.md".into()), "{names:?}");
+        for to in ["other.md", "README.md"] {
+            assert!(ask(&host, "files.rename", json!({ "from": work.join("README.md"), "to": work.join(to) })).await.is_err());
+        }
+    }
+
 
     fn host() -> (Arc<Host>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();

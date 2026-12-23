@@ -166,7 +166,8 @@ fn hidden(path: &Path, rules: &Ignored) -> bool {
 /// Publish what changed, one event per root.
 fn publish(host: &Host, pending: &mut BTreeMap<PathBuf, BTreeSet<String>>) {
     for (root, paths) in std::mem::take(pending) {
-        let paths: Vec<String> = paths.into_iter().take(MAX_PATHS).collect();
+        // No paths means the whole root changed: a list cut short would hide the rest.
+        let paths: Vec<String> = if paths.len() > MAX_PATHS { Vec::new() } else { paths.into_iter().collect() };
         host.publish(Event::FilesChanged { root: root.to_string_lossy().into_owned(), paths });
     }
 }
@@ -203,6 +204,17 @@ impl Ignored {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_burst_too_wide_to_list_reports_the_whole_root() {
+        let (_dir, host) = crate::host::test_host();
+        let mut events = host.events.subscribe();
+        let wide = (0..=MAX_PATHS).map(|n| format!("{n}.txt")).collect();
+        publish(&host, &mut BTreeMap::from([(PathBuf::from("/work"), wide)]));
+        let Event::FilesChanged { paths, .. } = events.try_recv().unwrap().event else { panic!("no change published") };
+        assert!(paths.is_empty(), "a cut list would hide what it left out");
+    }
+
 
     fn watched(project: &Path) -> Vec<Watched> {
         vec![Watched::new(project.to_path_buf())]

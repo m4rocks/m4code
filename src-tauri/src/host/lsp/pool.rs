@@ -70,6 +70,7 @@ impl PoolClient {
         let mut command = std::process::Command::new(&program);
         command.args(&args).current_dir(&root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         crate::platform::no_window(&mut command);
+        let command = crate::platform::on_login_path(command).await?;
         let mut command = tokio::process::Command::from(command);
         command.kill_on_drop(true);
         let mut child = command.spawn().map_err(|e| format!("Could not start the {name} language server: {e}"))?;
@@ -288,9 +289,6 @@ impl PoolClient {
         }
     }
 
-    fn cached_diagnostics(&self, uri: &str) -> Option<Vec<Value>> {
-        self.diagnostics.lock().unwrap_or_else(|e| e.into_inner()).get(&normalize_uri_key(uri)).map(|e| e.items.clone())
-    }
 }
 
 fn server_request_reply(method: &str, params: &Value, workspace_folders: &Value) -> Value {
@@ -516,6 +514,10 @@ async fn open_and_sync(host: &Arc<Host>, cwd: &str, project_id: Option<&str>, ra
     Ok(SyncedFile { workspace, rel, client, uri, changed, before_gen })
 }
 
+fn still_computing(s: &SyncedFile) -> String {
+    format!("{}: diagnostics are still being computed by {} (try again shortly or run a check).", s.rel, s.client.name)
+}
+
 /// Entry point for `lsp_*` MCP tools called by an agent in session `asking`.
 pub async fn tool(host: &Arc<Host>, asking: &str, tool: &str, args: &Value) -> Result<String, String> {
     let thread = host.db.thread(asking).ok_or("m4code doesn't know this session.")?;
@@ -532,10 +534,14 @@ pub async fn tool(host: &Arc<Host>, asking: &str, tool: &str, args: &Value) -> R
                     if s.changed {
                         match s.client.wait_fresh_diagnostics(&s.uri, s.before_gen).await {
                             Some(fresh) => fresh,
-                            None => return Ok(format!("{}: diagnostics are still being computed by {} (try again shortly or run a check).", s.rel, s.client.name)),
+                            None => return Ok(still_computing(&s)),
                         }
                     } else {
-                        s.client.cached_diagnostics(&s.uri).unwrap_or_default()
+                        // Nothing published yet is not the same as nothing wrong.
+                        match s.client.wait_fresh_diagnostics(&s.uri, 0).await {
+                            Some(known) => known,
+                            None => return Ok(still_computing(&s)),
+                        }
                     }
                 }
             };

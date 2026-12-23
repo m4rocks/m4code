@@ -34,9 +34,6 @@ const READ_TOOLS: &[&str] = &[
     "web_search",
     "read_url",
     "read_url_content",
-    "mcp__m4code__workspace_context",
-    "mcp_m4code_workspace_context",
-    "m4code_workspace_context",
 ];
 
 /// ASCII only: the script's fallback echoes it through cmd, whose code page could garble anything else into JSON agy
@@ -108,7 +105,7 @@ fn hook_script(m4code: &Path) -> String {
 pub fn decision(payload: &str) -> Value {
     let tool = serde_json::from_str::<Value>(payload).ok().and_then(|p| p["toolCall"]["name"].as_str().map(str::to_owned));
     match tool {
-        Some(name) if READ_TOOLS.contains(&name.as_str()) => json!({ "decision": "allow" }),
+        Some(name) if READ_TOOLS.contains(&name.as_str()) || crate::mcp::m4code_tool_name(&name).is_some_and(|tool| crate::mcp::McpProfile::ReadOnlyWorker.allows_tool(tool)) => json!({ "decision": "allow" }),
         _ => json!({ "decision": "deny", "reason": DENIED }),
     }
 }
@@ -124,6 +121,16 @@ pub fn run_hook() -> i32 {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    #[test]
+    fn m4codes_own_reading_tools_are_allowed_and_its_others_are_not() {
+        for (name, answer) in [("mcp_m4code_lsp_definition", "allow"), ("mcp__m4code__architecture_map", "allow"),
+            ("m4code_workspace_context", "allow"), ("mcp__m4code__run_check", "deny"), ("mcp__other__lsp_definition", "deny")] {
+            let payload = json!({ "toolCall": { "name": name } }).to_string();
+            assert_eq!(decision(&payload)["decision"], answer, "{name}");
+        }
+    }
+
 
     /// Runs a hook script just written. A process another test forks before it execs holds an inherited copy of the
     /// script's write handle, and Linux refuses to run a file open for writing until that child has exec'd.

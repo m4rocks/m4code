@@ -20,14 +20,13 @@ use crate::store::db::{PushSubscription, now_ms};
 /// A subscription as a browser sends it, decoded and checked so nothing malformed reaches the table; or which part is
 /// wrong.
 pub fn parse_subscription(endpoint: &str, p256dh: &str, auth: &str, vapid_private: &str, vapid_public: &str) -> Result<PushSubscription, String> {
-    let Some(origin) = origin(endpoint) else {
+    let Some(url) = https(endpoint) else {
         return Err("endpoint is not an https URL".into());
     };
     // Push services are public names (fcm.googleapis.com, web.push.apple.com, …): an address or a local name would make
     // this host post to something on its own network every time a session needs someone.
-    let name = origin["https://".len()..].rsplit_once(':').map_or(&origin["https://".len()..], |(name, _)| name);
-    let name = name.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
-    if name.parse::<std::net::IpAddr>().is_ok() || !name.contains('.') || name.ends_with(".local") || name.ends_with(".ts.net") {
+    let name = url.domain().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
+    if !url.username().is_empty() || url.password().is_some() || !name.contains('.') || name.ends_with(".local") || name.ends_with(".ts.net") {
         return Err("endpoint is not a push service".into());
     }
     let decode = |name: &str, value: &str, len: usize| -> Result<Vec<u8>, String> {
@@ -81,7 +80,7 @@ pub fn deliver(host: &Arc<Host>, thread_id: Option<&str>, title: &str, body: &st
             match send(&subscription, payload.as_bytes()) {
                 Ok(Sent::Delivered) => {}
                 Ok(Sent::Gone) => host.db.remove_push_subscription(&subscription.endpoint),
-                Err(why) => eprintln!("push to {} failed: {why}", origin(&subscription.endpoint).unwrap_or("?")),
+                Err(why) => eprintln!("push to {} failed: {why}", origin(&subscription.endpoint).as_deref().unwrap_or("?")),
             }
         }
     });
@@ -119,10 +118,12 @@ fn send(subscription: &PushSubscription, payload: &[u8]) -> Result<Sent, String>
 }
 
 /// `scheme://host[:port]` of a URL, which is what a VAPID token's audience must be.
-fn origin(url: &str) -> Option<&str> {
-    let rest = url.strip_prefix("https://")?;
-    let end = rest.find('/').unwrap_or(rest.len());
-    Some(&url[..("https://".len() + end)])
+fn origin(url: &str) -> Option<String> {
+    https(url).map(|url| url.origin().ascii_serialization())
+}
+
+fn https(url: &str) -> Option<url::Url> {
+    url::Url::parse(url).ok().filter(|url| url.scheme() == "https")
 }
 
 fn signing_key(private: &[u8], public: &[u8]) -> Result<signature::EcdsaKeyPair, Unspecified> {
@@ -200,6 +201,16 @@ fn encrypt(payload: &[u8], ua_public: &[u8], auth: &[u8]) -> Result<Vec<u8>, Uns
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_endpoint_cannot_hide_a_local_host() {
+        let check = |endpoint: &str| parse_subscription(endpoint, "", "", "", "").unwrap_err();
+        for endpoint in ["https://desk.tail1.ts.net.:8734/x", "https://127.0.0.1?a=.x", "https://a.b@127.0.0.1:8443/x", "https://[::1]/x", "https://a:b@push.example.com/x"] {
+            assert_eq!(check(endpoint), "endpoint is not a push service", "{endpoint}");
+        }
+        assert_ne!(check("https://fcm.googleapis.com/fcm/send/x"), "endpoint is not a push service");
+    }
+
 
     /// The browser's side of RFC 8291, written from the RFC rather than from `encrypt`: what a push service hands the
     /// browser, opened with its own private key.

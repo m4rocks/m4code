@@ -505,7 +505,15 @@ fn diffs(root: &Path, range: Range<'_>, only: Option<&str>) -> Result<Vec<FileDi
         })
         .collect();
     if let Some(only) = untracked {
-        for path in untracked_files(root, only)? {
+        // A checkpoint holds the untracked files of its time, which git lists as deleted since its index never had them.
+        // Those are in `files` already, and read the same on both sides when nothing touched them.
+        let mut known = std::collections::HashSet::new();
+        let new_files = untracked_files(root, only)?;
+        files.retain(|file| {
+            known.insert(file.path.clone());
+            file.binary || file.old != file.new || !new_files.contains(&file.path)
+        });
+        for path in new_files.into_iter().filter(|path| !known.contains(path)) {
             let new = side(root, From::Worktree, &path);
             files.push(file_diff(path, None, Side::Missing, new));
         }
@@ -665,9 +673,21 @@ fn untracked_files(root: &Path, only: Option<&str>) -> Result<Vec<String>, Strin
 /// The text one side of `path` holds.
 fn side(root: &Path, from: From<'_>, path: &str) -> Side {
     match from {
-        From::Worktree => std::fs::read(root.join(path)).map_or(Side::Missing, read_text),
+        From::Worktree => worktree_side(&root.join(path)),
         From::Commit(rev) => blob(root, &format!("{rev}:{path}")),
         From::Index => blob(root, &format!(":{path}")),
+    }
+}
+
+/// A file as git would store it: a link is the path it points to, never what that path holds.
+fn worktree_side(path: &Path) -> Side {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_symlink() => {
+            std::fs::read_link(path).map_or(Side::Missing, |target| Side::Text(target.to_string_lossy().into_owned()))
+        }
+        Ok(meta) if meta.is_file() && meta.len() > MAX_TEXT as u64 => Side::Binary,
+        Ok(meta) if meta.is_file() => std::fs::read(path).map_or(Side::Missing, read_text),
+        _ => Side::Missing,
     }
 }
 
@@ -968,6 +988,41 @@ fn short_id(thread_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plain_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for args in [&["init", "-q", "-b", "main"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]] {
+            git(dir.path(), args).unwrap();
+        }
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_diff_shows_where_a_link_points_and_never_reads_through_it() {
+        let dir = plain_repo();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.txt");
+        std::fs::write(&secret, "secret").unwrap();
+        std::os::unix::fs::symlink(&secret, dir.path().join("leak")).unwrap();
+        let found = diffs(dir.path(), Range::Unstaged, None).unwrap();
+        assert_eq!(found[0].new.as_deref(), secret.to_str());
+    }
+
+    #[test]
+    fn a_checkpoint_lists_each_changed_untracked_file_once_and_untouched_ones_never() {
+        let dir = plain_repo();
+        for name in ["untouched.txt", "edited.txt"] {
+            std::fs::write(dir.path().join(name), "one").unwrap();
+        }
+        let before = crate::git::snapshot::take(dir.path(), "s1").unwrap();
+        std::fs::write(dir.path().join("edited.txt"), "two").unwrap();
+        std::fs::write(dir.path().join("made.txt"), "new").unwrap();
+        let found = diffs(dir.path(), Range::Since(&before), None).unwrap();
+        let seen: Vec<_> = found.iter().map(|f| (f.path.as_str(), f.old.as_deref(), f.new.as_deref())).collect();
+        assert_eq!(seen, [("edited.txt", Some("one"), Some("two")), ("made.txt", None, Some("new"))]);
+    }
+
 
     #[test]
     fn worktree_names_differ_for_sessions_made_together() {
