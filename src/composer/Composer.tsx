@@ -394,7 +394,13 @@ export function Composer({
     uploadFiles(files, (file) => api.uploadAttachment(file, targetHostId))
       .then((result) => {
         const box = editorRef.current;
-        if (box === null) {
+        if (box === null && useSelection.getState().threadId === startedOn) {
+          // Left and come back to: another box shows this draft now, and would save over a change made under it.
+          useComposerDraft.getState().insert(startedOn ?? NEW_SESSION_DRAFT, {
+            kind: "files",
+            files: result.uploaded.map(({ attachment, file }) => ({ attachment, preview: isImageFile(file) ? URL.createObjectURL(file) : "" })),
+          });
+        } else if (box === null) {
           const chips = attachmentNodes(
             result.uploaded.map(({ attachment }) => ({ attachment, preview: "" })),
             nextImageNumber(draftContent(readDraft(drafts, startedOn))),
@@ -430,10 +436,20 @@ export function Composer({
     setMenu(null);
   };
 
+  /** Puts a message the host refused back where its writer is: this box, the one that replaced it, or the saved draft. */
+  const giveBack = (doc: JSONContent) => {
+    const back = editorRef.current;
+    if (back !== null) back.restore(doc);
+    else if (useSelection.getState().threadId === threadId) useComposerDraft.getState().insert(draftKey, { kind: "message", doc });
+    else writeDraft(drafts, threadId, addToDraft(readDraft(drafts, threadId), doc.content ?? [], true));
+  };
+
   const createSession = async (prompt: string, attachmentIds: string[], doc: JSONContent) => {
     if (!project) return void toast.error("Pick a project first", { description: "A session runs inside a project folder." });
     if (!newSession.harness) return void toast.error("No agent can run", { description: "Enable one in Settings, or sign it in." });
     if (!prompt) return void toast.error("Write the first message", { description: "A session starts from what you ask it." });
+    // Emptied now, as for any message: what is written while the session is made belongs to the next one.
+    cleared();
     try {
       const payload = {
         cwd: project.path,
@@ -457,12 +473,13 @@ export function Composer({
       if (targetHostId !== null && useAppStore.getState().threads[created.id] === undefined) {
         useAppStore.getState().applyEnvironmentEvent(targetHostId, { type: "thread", seq: 0, thread: created });
       }
-      cleared();
       useNewSessionTarget.getState().clearPicked();
       usePendingSends.getState().add({ threadId: created.id, text: prompt, after: 0 });
-      useSelection.getState().select(created.id);
+      // Whoever opened another session meanwhile stays there.
+      if (useSelection.getState().threadId === null) useSelection.getState().select(created.id);
       onCreated?.(created.id);
     } catch (error) {
+      giveBack(doc);
       notifyFailure("Could not start the session", error);
     }
   };
@@ -523,13 +540,7 @@ export function Composer({
       rollbackHandoff?.();
       if (handoff !== null) useComposerDraft.getState().setHandoff(threadId, handoff);
       takeBack?.();
-      const back = editorRef.current;
-      if (back !== null) back.restore(sent);
-      else if (useSelection.getState().threadId === threadId) {
-        useComposerDraft.getState().insert(threadId, { kind: "text", text });
-      } else {
-        writeDraft(drafts, threadId, addToDraft(readDraft(drafts, threadId), sent.content ?? [], true));
-      }
+      giveBack(sent);
       notifyFailure(intent === "steer" ? "Could not steer the turn" : "Could not send the message", error);
     }
   };

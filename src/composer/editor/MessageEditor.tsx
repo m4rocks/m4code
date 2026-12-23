@@ -234,9 +234,13 @@ export function MessageEditor({
     return () => void editor.off("mount", apply);
   }, [editor, enterKeyHint]);
 
-  useImperativeHandle(
-    ref,
-    () => ({
+  useImperativeHandle(ref, () => {
+    const restore = (doc: JSONContent) => {
+      if (editor.isEmpty) editor.commands.setContent(doc);
+      else editor.chain().insertContentAt(0, doc.content ?? []).run();
+      editor.commands.focus("end");
+    };
+    return {
       focus: () => editor.commands.focus(),
       clear: () => void editor.commands.clearContent(true),
       isEmpty: () => editor.isEmpty,
@@ -253,18 +257,15 @@ export function MessageEditor({
           .insertContent(attachmentNodes(files, nextImageNumber(editor.getJSON())))
           .run();
       },
-      restore: (doc) => {
-        if (editor.isEmpty) editor.commands.setContent(doc);
-        else editor.chain().insertContentAt(0, doc.content ?? []).run();
-        editor.commands.focus("end");
-      },
+      restore,
       receive: (received) => {
         // A file or line already referenced in the draft is not added again, so adding a traced path twice is harmless.
         const seen = new Set<string>();
         editor.state.doc.descendants((node) => {
           if (node.type.name === "fileRef" && !node.attrs.endLine) seen.add(`${node.attrs.path}:${node.attrs.line ?? ""}`);
         });
-        const items = received.filter((item) => {
+        for (const item of received) if (item.kind === "message") restore(item.doc);
+        const items = received.filter((item) => item.kind !== "message").filter((item) => {
           if (item.kind !== "file") return true;
           const key = `${item.path}:${item.line ?? ""}`;
           if (seen.has(key)) return false;
@@ -291,9 +292,8 @@ export function MessageEditor({
           if (caret?.isCollapsed && caret.anchorNode) caret.collapse(caret.anchorNode, caret.anchorOffset);
         });
       },
-    }),
-    [editor],
-  );
+    };
+  }, [editor]);
 
   return (
     <EditorContent

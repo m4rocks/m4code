@@ -23,7 +23,7 @@ import {
   TraceTitle,
 } from "@/ui/trace";
 
-import { openFile } from "../actions";
+import { linkBase, openFile } from "../actions";
 import { formatDuration } from "./status.logic";
 import { CodeBlock, outputBlock } from "../markdown/CodeBlock";
 import {
@@ -197,7 +197,7 @@ export function ToolCard({
             title={`Open ${path}`}
             onClick={(event) => {
               event.stopPropagation();
-              openFile(path);
+              openFile(path, linkBase(threadId).hostId);
             }}
             className={cn(CHIP, "max-w-[240px] overflow-hidden font-mono text-ellipsis whitespace-nowrap")}
           >

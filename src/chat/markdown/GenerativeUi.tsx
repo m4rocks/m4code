@@ -1,32 +1,34 @@
 import { defineCatalog, type Spec } from "@json-render/core";
 import { defineRegistry, JSONUIProvider, Renderer, schema, useBoundProp } from "@json-render/react";
 import { shadcnComponentDefinitions, shadcnComponents } from "@json-render/shadcn";
-import { Component, memo, useMemo, useState, type ReactNode } from "react";
+import { Component, memo, useContext, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { cn } from "@/lib/utils";
 
-import { copyText, openFile, selectedCwd } from "../actions";
+import { copyText, InThread, linkBase, openFile } from "../actions";
 import { DrawingUi } from "../parts";
 import { isFollowUpOnlySpec, parseGenerativeUiSpec, stripSendMessageButtons } from "./generativeUi.logic";
 import { linkTarget } from "./link.logic";
+import { DATA_IMAGE, MarkdownImage } from "./MarkdownImage";
 
 /** All stock shadcn/ui components from `@json-render/shadcn`, styled via `theme.css`. */
 const catalog = defineCatalog(schema, { components: shadcnComponentDefinitions, actions: {} });
 
 /** m4code's own actions, so generated UI can open files (optionally with `:line`) in the editor or copy snippets. */
-const ACTION_HANDLERS = {
+const actionHandlers = (threadId: string | null) => ({
   open_file: ({ path }: Record<string, unknown>) => {
     if (typeof path !== "string" || path === "") return;
-    const target = linkTarget(path, selectedCwd());
-    openFile(target.kind === "file" ? target.path : path);
+    const { cwd, hostId } = linkBase(threadId);
+    const target = linkTarget(path, cwd);
+    openFile(target.kind === "file" ? target.path : path, hostId);
   },
   copy: ({ text }: Record<string, unknown>) => {
     if (typeof text !== "string" || text === "") return;
     copyText(text);
     toast.success("Copied");
   },
-};
+});
 
 const RESPONSIVE_GRID_COLS: Record<number, string> = {
   1: "grid-cols-1",
@@ -63,6 +65,13 @@ const STACK_JUSTIFY: Record<string, string> = {
 const { registry } = defineRegistry(catalog, {
   components: {
     ...shadcnComponents,
+    // The stock ones load a web address at once, which tells its site that this was read and what the agent put in it.
+    // An image asks first, as one in a reply does; an avatar is too small to ask and shows its initials.
+    Image: (context) => (context.props.src ? <MarkdownImage src={context.props.src} alt={context.props.alt ?? ""} /> : shadcnComponents.Image(context)),
+    Avatar: (context) => {
+      const { src } = context.props;
+      return shadcnComponents.Avatar({ ...context, props: { ...context.props, src: src && DATA_IMAGE.test(src) ? src : null } });
+    },
     // Stock `@json-render/shadcn` Stack defaults vertical stacks to `items-start` without `w-full`, which collapses
     // full-width children (`Progress`, `Grid`, `justify-between` rows) and lets flex children overflow on mobile.
     Stack: ({ props, children }) => {
@@ -148,6 +157,8 @@ export const GenerativeUi = memo(function GenerativeUi({ code, fallback }: { cod
 
 function GenerativeUiBlock({ spec, streaming, fallback }: { spec: Spec; streaming: boolean; fallback: ReactNode }) {
   const initialState = useMemo(() => spec.state ?? {}, [spec.state]);
+  const threadId = useContext(InThread);
+  const handlers = useMemo(() => actionHandlers(threadId), [threadId]);
 
   return (
     <GenerativeUiBoundary fallback={fallback}>
@@ -155,7 +166,7 @@ function GenerativeUiBlock({ spec, streaming, fallback }: { spec: Spec; streamin
         data-generative-ui
         className="@container my-4 w-full min-w-0 max-w-full text-[14px] leading-normal text-foreground [&_[data-slot=card]]:min-w-0 [&_[data-slot=card-content]]:min-w-0 [&_[data-slot=table-container]]:w-full [&_[data-slot=table-container]]:max-w-full [&_[data-slot=table-container]]:overflow-x-auto [&_[data-slot=tabs-list]]:max-w-full [&_[data-slot=tabs-list]]:overflow-x-auto"
       >
-        <JSONUIProvider registry={registry} initialState={initialState} handlers={ACTION_HANDLERS}>
+        <JSONUIProvider registry={registry} initialState={initialState} handlers={handlers}>
           <Renderer spec={spec} registry={registry} loading={streaming} />
         </JSONUIProvider>
       </div>

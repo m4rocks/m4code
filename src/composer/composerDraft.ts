@@ -1,3 +1,4 @@
+import type { JSONContent } from "@tiptap/react";
 import { create } from "zustand";
 
 import type { Attachment } from "@/protocol/Attachment";
@@ -29,6 +30,8 @@ export function clipQuote(text: string): string {
 export const NEW_SESSION_DRAFT = "new-session";
 
 export type ComposerInsert =
+  /** A message the host refused, whole, in front of whatever was written since. */
+  | { kind: "message"; doc: JSONContent }
   | { kind: "text"; text: string }
   /** A cited message, or part of one, drawn as a citation block. */
   | { kind: "citation"; text: string }
@@ -38,6 +41,7 @@ export type ComposerInsert =
   | { kind: "file"; path: string; line?: number };
 
 function isEmpty(item: ComposerInsert): boolean {
+  if (item.kind === "message") return false;
   if (item.kind === "files") return item.files.length === 0;
   if (item.kind === "file") return item.path.length === 0;
   return item.text.trim().length === 0;

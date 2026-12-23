@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { createContext, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { create } from "zustand";
 
@@ -15,6 +15,7 @@ import { patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 
 import { clipQuote, useComposerDraft } from "@/composer/composerDraft";
+import { withoutAttachments } from "@/composer/editor/references.logic";
 import { buildRetryPrompt, nextThinkingLevel } from "./message/retry.logic";
 import { checkpointForEntry } from "./timeline/timeline.logic";
 
@@ -37,17 +38,21 @@ async function attempt(failure: string, work: () => Promise<unknown>, takeBack?:
   }
 }
 
-/** The folder relative links resolve against: the conversation on screen. Read at click time, not through a hook. */
-export function selectedCwd(): string | null {
-  const { threadId } = useSelection.getState();
-  return threadId === null ? null : (useAppStore.getState().threads[threadId]?.cwd ?? null);
+/** The conversation something is drawn in, which is not the selected one in a pane beside it. */
+export const InThread = createContext<string | null>(null);
+
+/** Where relative links resolve: the folder and host of the conversation they are in, else of the one selected. */
+export function linkBase(threadId: string | null): { cwd: string | null; hostId: string | undefined } {
+  const id = threadId ?? useSelection.getState().threadId;
+  const { threads, threadHosts } = useAppStore.getState();
+  return id === null ? { cwd: null, hostId: undefined } : { cwd: threads[id]?.cwd ?? null, hostId: threadHosts[id] };
 }
 
-export function openFile(path: string): void {
+export function openFile(path: string, hostId?: string): void {
   // The editor pane can be collapsed; a location or a checkpoint is only useful with the pane showing.
   const layout = useShellLayout.getState();
   if (layout.split?.kind !== "editor") layout.openSplit({ kind: "editor" });
-  useEditor.getState().open({ kind: "file", path });
+  useEditor.getState().open({ kind: "file", path, hostId });
 }
 
 export function copyText(text: string): void {
@@ -118,10 +123,11 @@ export async function editQueuedInComposer(threadId: string, message: QueuedMess
   );
 }
 
-/** Puts a message's words and files in the composer. */
+/** Puts a message's words and files in the composer. The files come back as chips, so the words lose their markers. */
 function draftAgain(threadId: string, text: string, files: Awaited<ReturnType<typeof downloadAll>>): void {
   const draft = useComposerDraft.getState();
-  draft.insert(threadId, { kind: "text", text });
+  const words = files.length === 0 ? text : withoutAttachments(text, files.map(({ attachment }) => attachment.name));
+  draft.insert(threadId, { kind: "text", text: words });
   draft.insert(threadId, { kind: "files", files });
   focusComposer();
 }

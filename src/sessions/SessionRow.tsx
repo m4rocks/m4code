@@ -26,6 +26,7 @@ import {
 } from "react";
 
 import { harnessLabel } from "@/lib/harness";
+import { isImeKey } from "@/lib/ime";
 import { cn } from "@/lib/utils";
 import { useSelection } from "@/runtime/selection";
 import type { HostAway } from "@/runtime/store";
@@ -202,6 +203,8 @@ function TitleEditor({
       onChange={(event) => setDraft(event.target.value)}
       onBlur={commit}
       onKeyDown={(event) => {
+        // The Enter that takes a word from an input method is not the one that ends the title.
+        if (isImeKey(event.nativeEvent)) return;
         if (event.key === "Enter") {
           event.preventDefault();
           commit();

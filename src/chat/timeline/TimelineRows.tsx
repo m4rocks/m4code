@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import {
   ArrowLeftRight,
   Bot,
@@ -9,9 +10,11 @@ import {
   Minimize2,
   type LucideIcon,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 
+import { imagesOf } from "@/composer/sentImages";
 import { cn } from "@/lib/utils";
+import { api } from "@/runtime/api";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import { Bubble, BubbleContent } from "@/ui/bubble";
@@ -101,6 +104,19 @@ function MessageFooter({
   );
 }
 
+/** Which pictures the message at `index` went out with; null until the host says, or for a message without any. */
+function useSentImages(threadId: string, index: number | null, text: string, sentAt: number | null): Map<string, string> | null {
+  const { data } = useQuery({
+    // Its text and time too: after a rewind another message can take the same place.
+    queryKey: ["sent-images", threadId, index, text, sentAt],
+    queryFn: () => api.entryAttachments(threadId, index!),
+    enabled: index !== null && text.includes("[image "),
+    staleTime: Infinity,
+    retry: false,
+  });
+  return useMemo(() => (data === undefined || data.length === 0 ? null : imagesOf(text, data)), [data, text]);
+}
+
 export function UserMessageRow({
   threadId,
   row,
@@ -116,6 +132,7 @@ export function UserMessageRow({
 }) {
   const shown = shownText(row.text, row.origin);
   const text = shown.trim();
+  const images = useSentImages(threadId, row.pending ? null : row.index, shown, row.timestamp ?? null);
   return (
     <Message align="end" className="group">
       <MessageContent className="gap-2">
@@ -128,7 +145,7 @@ export function UserMessageRow({
         {text.length === 0 ? null : (
           <Bubble align="end">
             <BubbleContent className="rounded-2xl px-4 py-2.5">
-              <ChatMarkdown text={keepLineBreaks(shown)} sentIn={threadId} />
+              <ChatMarkdown text={keepLineBreaks(shown)} sentIn={threadId} sentImages={images} />
             </BubbleContent>
           </Bubble>
         )}

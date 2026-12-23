@@ -1,23 +1,22 @@
 import { Check, Copy, FileCode, Link as LinkIcon, WrapText } from "lucide-react";
-import { Children, Suspense, createContext, memo, useCallback, useContext, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { Children, Suspense, createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-import { ImageViewer } from "@/components/ImageViewer";
 import { QuoteCard, ReferenceBadge } from "@/components/InlineBadge";
 import { referenceFromHref, referenceLinks, type InlineReference } from "@/composer/editor/references.logic";
 import { sentImage } from "@/composer/sentImages";
 import { cn } from "@/lib/utils";
 import { lazyWarm } from "@/lib/warm";
 import { getPlatform } from "@/platform";
-import { useImageFile } from "@/hooks/useImageFile";
 import { useShellLayout } from "@/shell/layout";
 
-import { openFile, selectedCwd, useCopy } from "../actions";
+import { InThread, linkBase, openFile, useCopy } from "../actions";
 import { DrawingUi } from "../parts";
 import { stripSuggestionsFences } from "./suggestions.logic";
 import { getCachedHighlight, highlightCode } from "./highlight";
 import { githubItem, isLocalFileHref, linkTarget } from "./link.logic";
+import { DATA_IMAGE, MarkdownImage } from "./MarkdownImage";
 import { isGenerativeUiLanguage, markdownBlocks } from "./markdown.logic";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { useThemeMode } from "@/hooks/useThemeMode";
@@ -29,8 +28,6 @@ const GenerativeUi = lazyWarm(() =>
 );
 
 const REMARK_PLUGINS = [remarkGfm];
-const WEB_URL = /^https?:\/\//i;
-const DATA_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp|bmp|ico|avif|svg\+xml);/i;
 
 /**
  * Markdown for messages and thoughts: GFM, Shiki code blocks and a copy button on each block.
@@ -138,7 +135,7 @@ function CodeFence({ children, allowGenerativeUi = true }: { children?: ReactNod
 const Anchor: NonNullable<Components["a"]> = ({ node: _node, href, children, ...props }) => {
   // A link with nowhere to go — another scheme, or a path with no conversation to resolve it against — reads as
   // plain text instead of a link that swallows the click.
-  const target = linkTarget(href ?? "", selectedCwd());
+  const target = linkTarget(href ?? "", linkBase(useContext(InThread)).cwd);
   if (target.kind === "none") {
     return <span className="text-foreground"><Prose>{children}</Prose></span>;
   }
@@ -228,82 +225,18 @@ const components: Components = {
   img: ({ node: _node, src, alt }) => <MarkdownImage src={src} alt={alt ?? ""} />,
 };
 
-/** Web images the reader asked for, so one scrolled out of view and back does not ask again. */
-const shownRemote = new Set<string>();
-
-/** The site a web image would come from; `null` for one that needs no request. */
-function remoteImageHost(src: string | undefined): string | null {
-  if (!src || !WEB_URL.test(src)) return null;
-  try {
-    return new URL(src).host;
-  } catch {
-    return null;
-  }
-}
-
-function MarkdownImage({ src, alt }: { src?: string; alt: string }) {
-  const [open, setOpen] = useState(false);
-  const [asked, setAsked] = useState<string | null>(null);
-  const target = linkTarget(src ?? "", selectedCwd());
-  const loaded = useImageFile(target.kind === "file" ? target.path : null);
-  const resolvedSrc = target.kind === "file" ? loaded?.url : src && (WEB_URL.test(src) || DATA_IMAGE.test(src)) ? src : null;
-  if (!resolvedSrc) {
-    return alt ? <span className="text-[13px] text-muted-foreground">{alt}</span> : null;
-  }
-  // Loading a web image tells its site that this was read, and its address can carry what the agent read elsewhere.
-  const site = remoteImageHost(src);
-  if (site !== null && asked !== resolvedSrc && !shownRemote.has(resolvedSrc)) {
-    return (
-      <button
-        type="button"
-        title={resolvedSrc}
-        onClick={() => {
-          shownRemote.add(resolvedSrc);
-          setAsked(resolvedSrc);
-        }}
-        className="my-1 inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] bg-card px-2 py-1 align-middle text-[13px] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-      >
-        <span className="truncate">{alt ? `Show image “${alt}”` : "Show image"} from {site}</span>
-      </button>
-    );
-  }
-
-  return (
-    <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        aria-label={alt ? `View image: ${alt}` : "View image"}
-        className="my-2 inline-flex max-w-[200px] cursor-pointer items-center overflow-hidden rounded-[6px] bg-card align-middle transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-      >
-        <img
-          src={resolvedSrc}
-          alt={alt}
-          loading="lazy"
-          draggable={false}
-          className="max-h-[120px] max-w-[200px] object-contain"
-        />
-      </button>
-      <ImageViewer
-        open={open}
-        onOpenChange={setOpen}
-        src={resolvedSrc}
-        alt={alt}
-        className="w-auto max-w-[90vw] p-2 sm:max-w-[90vw]"
-        imageClassName="max-h-[85vh] max-w-full rounded-[6px] object-contain"
-      />
-    </>
-  );
-}
-
-/** The session a sent message belongs to, which its images are looked up in (`composer/sentImages.ts`). */
-const SentIn = createContext<string | null>(null);
+/**
+ * The session a sent message belongs to, and the files it went out with once the host has said which: its images are
+ * looked up among those, else in what this device remembers sending (`composer/sentImages.ts`).
+ */
+const SentIn = createContext<{ threadId: string; images: Map<string, string> | null } | null>(null);
 
 function SentBadge({ reference }: { reference: InlineReference }) {
-  const threadId = useContext(SentIn);
+  const sentIn = useContext(SentIn);
+  const threadId = sentIn?.threadId ?? null;
   const image =
-    threadId !== null && reference.kind === "attachment" && reference.index !== null
-      ? sentImage(threadId, reference.index, reference.name)
+    sentIn !== null && reference.kind === "attachment" && reference.index !== null
+      ? sentImage(sentIn.threadId, reference.index, reference.name, sentIn.images)
       : null;
   return (
     <ReferenceBadge
@@ -348,19 +281,19 @@ function sentUrlTransform(url: string): string {
  * Links leave the app through the platform seam for a URL, and become an editor tab for a path the agent wrote:
  * the desktop window refuses anything that is not http(s), so `src/foo.ts:42` would otherwise do nothing at all.
  */
-function handleLinkClick(event: MouseEvent<HTMLElement>): void {
+function handleLinkClick(event: MouseEvent<HTMLElement>, threadId: string | null): void {
   const anchor = (event.target as HTMLElement | null)?.closest("a");
   const href = anchor?.getAttribute("href");
   if (!href) return;
-  const target = linkTarget(href, selectedCwd());
+  const { cwd, hostId } = linkBase(threadId);
+  const target = linkTarget(href, cwd);
   if (target.kind === "none") return;
   event.preventDefault();
   if (target.kind === "file") {
-    openFile(target.path);
+    openFile(target.path, hostId);
     return;
   }
   const item = githubItem(target.href);
-  const cwd = selectedCwd();
   if (item && cwd !== null) {
     useShellLayout.getState().openSplit({ kind: "github", cwd, repo: item.repo, item: { pull: item.pull, number: item.number } });
     return;
@@ -374,24 +307,29 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   text: source,
   streaming = false,
   sentIn = null,
+  sentImages = null,
   className,
 }: {
   text: string;
   streaming?: boolean;
   /** For the user's own message, the session it was sent in: its references and quotes are drawn as the composer drew them. */
   sentIn?: string | null;
+  /** The ids of that message's own images, by `imageKey`. */
+  sentImages?: Map<string, string> | null;
   className?: string;
 }) {
   const sent = sentIn !== null;
+  const inThread = useContext(InThread);
   const text = sent ? referenceLinks(source) : stripSuggestionsFences(source);
   // One renderer per top-level block, each skipped while its text holds: a streaming reply re-parses only the block
   // still growing. react-markdown renders a fragment, so the blocks' elements stay direct children of this element and
   // its `first:` and `last:` spacing still applies.
   const blocks = markdownBlocks(text);
+  const sentWith = useMemo(() => (sentIn === null ? null : { threadId: sentIn, images: sentImages }), [sentIn, sentImages]);
   return (
-    <SentIn.Provider value={sentIn}>
+    <SentIn.Provider value={sentWith}>
       <div
-        onClick={handleLinkClick}
+        onClick={(event) => handleLinkClick(event, inThread)}
         className={cn("min-w-0 text-[15px] leading-[1.6] break-words text-foreground select-text", className)}
       >
         <Streaming.Provider value={streaming}>

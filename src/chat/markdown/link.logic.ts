@@ -56,8 +56,8 @@ function pathOfFileUrl(url: string): string | null {
 }
 
 /**
- * Whether react-markdown's URL check must leave `href` alone: a `file://` URL or a Windows path such as `C:/a.ts`,
- * which it would otherwise read as an unknown scheme and blank out.
+ * Whether react-markdown's URL check must leave `href` alone: a `file://` URL, a Windows path such as `C:/a.ts` or
+ * `README.md:12`, which it would otherwise read as an unknown scheme and blank out.
  */
 export function isLocalFileHref(href: string): boolean {
   return /^file:\/\//i.test(href) || isAbsolutePath(href) || FILE_LINE.test(href);

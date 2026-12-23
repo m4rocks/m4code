@@ -16,6 +16,7 @@ import { toast } from "sonner";
 import { RefreshButton } from "@/components/RefreshButton";
 import { initialNewSession } from "@/composer/controls.logic";
 import { messageOf } from "@/lib/errors";
+import { takesTyping } from "@/lib/typing";
 import { cn } from "@/lib/utils";
 import { usePlatform } from "@/platform/usePlatform";
 import type { GithubDetail } from "@/protocol/GithubDetail";
@@ -288,8 +289,7 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
         if (e.key !== "Escape") return;
         // Escape inside a field (the comment editor) belongs to the field: closing the detail here would discard
         // the unsent draft with it.
-        const target = e.target as HTMLElement | null;
-        if (target !== null && (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable)) return;
+        if (takesTyping(e.target)) return;
         if (e.defaultPrevented) return;
         if (activeNumber !== null) setSelected(null);
         else closeGithub();

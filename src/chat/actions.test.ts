@@ -9,14 +9,17 @@ const mocks = vi.hoisted(() => ({
   sendQueued: vi.fn(),
   sendMessage: vi.fn(),
   entryAttachments: vi.fn(),
+  downloadAttachment: vi.fn(),
+  removeQueued: vi.fn(),
 }));
 
 vi.mock("@/runtime/api", () => ({ api: mocks }));
 
+import { useComposerDraft } from "@/composer/composerDraft";
 import { usePendingSends } from "@/runtime/pendingSends";
 import { useAppStore } from "@/runtime/store";
 
-import { interruptThread, retryTurn, sendQueuedNow, useStopping } from "./actions";
+import { editQueuedInComposer, interruptThread, retryTurn, sendQueuedNow, useStopping } from "./actions";
 
 const message: QueuedMessage = { id: "q1", text: "next", attachments: [], createdAt: 1 };
 
@@ -60,6 +63,14 @@ describe("interruptThread", () => {
     await act(() => interruptThread("t1"));
     expect(result.current).toBe(false);
   });
+});
+
+it("brings a message's files back as chips alone, not as markers in its words too", async () => {
+  mocks.downloadAttachment.mockResolvedValue({ attachment: { id: "a", name: "shot.pdf", mime: "application/pdf", bytes: 1 }, blob: new Blob() });
+  await editQueuedInComposer("t1", { ...message, text: "look at [file: shot.pdf] in @src/a.ts, not [file: other.pdf]", attachments: ["a"] });
+  const [words, files] = useComposerDraft.getState().take("t1");
+  expect(words).toEqual({ kind: "text", text: "look at  in @src/a.ts, not [file: other.pdf]" });
+  expect(files?.kind).toBe("files");
 });
 
 describe("sendQueuedNow", () => {

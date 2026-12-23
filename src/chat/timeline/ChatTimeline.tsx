@@ -13,7 +13,8 @@ import { registerCommands } from "@/shell/commands/registry";
 import { Button } from "@/ui/button";
 import { LoadingRows } from "@/ui/loading-rows";
 
-import { focusComposer, interruptThread } from "../actions";
+import { takesTyping } from "@/lib/typing";
+import { focusComposer, InThread, interruptThread } from "../actions";
 import { matchesForFolded } from "../find/find.logic";
 import { useFind } from "../find/useFind";
 import { FindBar } from "../find/FindBar";
@@ -361,10 +362,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   useEffect(() => {
     if (readOnly) return;
     const onKey = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      const typing =
-        target !== null &&
-        (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable);
+      const typing = takesTyping(event.target);
       if (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === "o" && !event.defaultPrevented && !overlayOpen()) {
         event.preventDefault();
         dispatch({ type: "detail" });
@@ -388,6 +386,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   }, [busy, readOnly, threadId]);
 
   return (
+    <InThread.Provider value={threadId}>
     <div className="flex min-h-0 flex-1 flex-col">
       {readOnly ? null : <FindBar />}
       <div className="relative min-h-0 flex-1">
@@ -545,6 +544,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
         )}
       </div>
     </div>
+    </InThread.Provider>
   );
 }
 

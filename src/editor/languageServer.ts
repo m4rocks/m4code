@@ -5,6 +5,7 @@ import type { Event } from "@/protocol/Event";
 import { activeSessionHostId, api, callForSession } from "@/runtime/api";
 import { subscribeHostEvents } from "@/runtime/boot";
 import { RpcError } from "@/runtime/rpc";
+import { useAppStore } from "@/runtime/store";
 
 import { isTransientLspError, scopeCapabilities } from "./editor.logic";
 import { useEditor } from "./editorStore";
@@ -97,6 +98,20 @@ function hostTransport(hostId: string, serverId: string, languages: readonly str
       flushing = null;
     }
   };
+  const end = () => {
+    unsubscribe();
+    unwatch();
+    state = { state: "closed", error: undefined };
+    for (const notify of stateListeners) notify(state);
+    onExit(initialized);
+  };
+  // A server stops with the socket that started it, and the news of that has no socket left to arrive on.
+  const unwatch = useAppStore.subscribe((app, before) => {
+    if (before.environments[hostId]?.status === "open" && app.environments[hostId]?.status !== "open") {
+      initialized = true;
+      end();
+    }
+  });
   const unsubscribe = subscribeHostEvents((method, params) => {
     if (method !== "event") return;
     const event = params as Event;
@@ -123,10 +138,7 @@ function hostTransport(hostId: string, serverId: string, languages: readonly str
           else early.push(message);
         });
     } else if (event.type === "lspExit" && event.id === serverId) {
-      unsubscribe();
-      state = { state: "closed", error: undefined };
-      for (const notify of stateListeners) notify(state);
-      onExit(initialized);
+      end();
     }
   });
   return {
@@ -218,6 +230,8 @@ export function ensureLanguageServer(root: string, language: string, hostId = ac
       // No server for this language, or a host from before `lsp.*`: the file stays plain, and nobody asks again. A
       // server this machine lacks says once how to install it.
       if (error instanceof RpcError && error.code === "not_found") toast.info("No language server", { description: error.message });
+      // Not an answer from the host (the connection dropped): the next file asks again.
+      if (!(error instanceof RpcError)) settled.delete(key);
     });
 }
 

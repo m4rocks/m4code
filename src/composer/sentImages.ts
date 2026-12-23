@@ -1,5 +1,7 @@
 import type { JSONContent } from "@tiptap/react";
 
+import { parseReferences } from "./editor/references.logic";
+
 /**
  * Which picture each numbered image of a sent message was. The message's text says only `[image 2: shot.png]`, which is
  * all the agent needs; the conversation needs the attachment to show it, so the composer notes it here as it sends, per
@@ -15,7 +17,7 @@ interface SentImage {
 const STORAGE_KEY = "m4code.sentImages";
 const previews = new Map<string, string>();
 
-function key(index: number, name: string): string {
+export function imageKey(index: number, name: string): string {
   return `${index}:${name}`;
 }
 
@@ -33,12 +35,24 @@ export function attachmentsIn(doc: JSONContent | undefined): Record<string, unkn
   return doc?.content?.flatMap(attachmentsIn) ?? [];
 }
 
+/** The numbered images of a sent message, by `imageKey`, out of the files it went out with, which are in its order. */
+export function imagesOf(text: string, attachments: string[]): Map<string, string> {
+  const images = new Map<string, string>();
+  let at = 0;
+  for (const part of parseReferences(text, { attachmentsOnly: true })) {
+    if (typeof part === "string" || part.kind !== "attachment") continue;
+    const id = attachments[at++];
+    if (id !== undefined && part.index !== null) images.set(imageKey(part.index, part.name), id);
+  }
+  return images;
+}
+
 /** Notes the numbered images in a message the composer is sending to `threadId`. */
 export function rememberSentImages(threadId: string, doc: JSONContent): void {
   const found: Record<string, string> = {};
   for (const { index, id, name, preview } of attachmentsIn(doc)) {
     if (typeof index !== "number" || typeof id !== "string") continue;
-    found[key(index, typeof name === "string" ? name : "")] = id;
+    found[imageKey(index, typeof name === "string" ? name : "")] = id;
     if (typeof preview === "string" && preview !== "") previews.set(id, preview);
   }
   if (Object.keys(found).length === 0) return;
@@ -51,8 +65,12 @@ export function rememberSentImages(threadId: string, doc: JSONContent): void {
   }
 }
 
-/** The picture behind `[image index: name]` in one of `threadId`'s messages, if this device sent it. */
-export function sentImage(threadId: string, index: number, name: string): SentImage | null {
-  const id = stored()[threadId]?.[key(index, name)];
+/**
+ * The picture behind `[image index: name]` in one of `threadId`'s messages: among `images`, the message's own, when the
+ * host has said which those are, else the last one this device sent under that number and name.
+ */
+export function sentImage(threadId: string, index: number, name: string, images: Map<string, string> | null): SentImage | null {
+  const key = imageKey(index, name);
+  const id = images === null ? stored()[threadId]?.[key] : images.get(key);
   return id === undefined ? null : { id, preview: previews.get(id) ?? "" };
 }

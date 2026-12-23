@@ -281,7 +281,9 @@ describe("Composer", () => {
     view.unmount();
     useSelection.setState({ threadId: "t1" });
     await act(async () => refuse(new Error("offline")));
-    expect(useComposerDraft.getState().take("t1")).toEqual([{ kind: "text", text: "sent before the switch" }]);
+    expect(useComposerDraft.getState().take("t1")).toEqual([
+      { kind: "message", doc: expect.objectContaining({ content: [{ type: "paragraph", content: [{ type: "text", text: "sent before the switch" }] }] }) },
+    ]);
     useSelection.setState({ threadId: null });
   });
 
@@ -324,6 +326,30 @@ describe("Composer", () => {
     fireEvent.keyDown(box, { key: "Enter" });
 
     await waitFor(() => expect(createThread).toHaveBeenCalledTimes(1));
+  });
+
+  it("keeps what is written while a session is made, and stays where the writer went", async () => {
+    seed();
+    let made: (thread: { id: string }) => void = () => undefined;
+    let refuse: (error: Error) => void = () => undefined;
+    createThread.mockReturnValueOnce(new Promise((resolve) => (made = resolve)));
+    render(<Composer threadId={null} />);
+    const box = screen.getByLabelText("First message");
+    type(box, "first");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(createThread).toHaveBeenCalledTimes(1));
+    type(box, "next idea");
+    useSelection.setState({ threadId: "t1" });
+    await act(async () => made({ id: "t2" }));
+    expect(box.textContent).toBe("next idea");
+    expect(useSelection.getState().threadId).toBe("t1");
+
+    useSelection.setState({ threadId: null });
+    createThread.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(createThread).toHaveBeenCalledTimes(2));
+    await act(async () => refuse(new Error("offline")));
+    expect(box.textContent).toBe("next idea");
   });
 
   it("waits for an upload before sending", async () => {

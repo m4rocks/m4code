@@ -4,6 +4,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { isImeKey } from "@/lib/ime";
 import { useGitStatus } from "@/context/useGitStatus";
 import { lastPathSegment } from "@/lib/path";
+import { takesTyping } from "@/lib/typing";
 import { cn } from "@/lib/utils";
 import type { ElicitationField } from "@/protocol/ElicitationField";
 import type { PendingRequest } from "@/protocol/PendingRequest";
@@ -291,7 +292,7 @@ export function PendingRequestCard({
     if (!focused && (embedded || document.querySelectorAll('[data-pending-request="chat"]').length > 1)) return;
     // A key pressed inside another card belongs to that card alone.
     if (!focused && target instanceof Element && target.closest("[data-pending-request]")) return;
-    if (target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? "")) return;
+    if (takesTyping(target)) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "Escape") {
       event.preventDefault();

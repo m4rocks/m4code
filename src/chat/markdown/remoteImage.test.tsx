@@ -16,3 +16,18 @@ it("asks nothing of a web image's site until the reader wants to see it", async 
   await screen.findByRole("button", { name: "Show image “chart” from other.example" });
   expect(container.querySelector("img")).toBeNull();
 });
+
+it("asks before a web image in generated UI too, and never loads an avatar's", async () => {
+  const spec = {
+    root: "s",
+    elements: {
+      s: { type: "Stack", props: {}, children: ["i", "a"] },
+      i: { type: "Image", props: { src: "https://ui.example/a.png?d=secret", alt: "plot" } },
+      a: { type: "Avatar", props: { src: "https://ui.example/me.png?d=secret", name: "Ada Lovelace" } },
+    },
+  };
+  const { container } = render(<ChatMarkdown text={`\`\`\`json-render\n${JSON.stringify(spec)}\n\`\`\``} />);
+  await screen.findByRole("button", { name: "Show image “plot” from ui.example" });
+  expect(await screen.findByText("AL")).toBeTruthy();
+  expect(container.querySelector("img")).toBeNull();
+});
