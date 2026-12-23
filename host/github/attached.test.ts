@@ -11,6 +11,7 @@ import { repo, sh, tempDir } from "../git/test-repo.ts";
 import { newCall } from "../harness/thread/entry.ts";
 import { testProgram } from "../platform/test-program.ts";
 import { closeTestHosts, type TestHost, testHost } from "../test-host.ts";
+import { setClosed } from "../threads/end.ts";
 import { CLEANUP, createAttachedGithub } from "./attached.ts";
 import * as cli from "./cli.ts";
 
@@ -37,8 +38,15 @@ test("close needs open then closed and a fresh check after cleanup", async () =>
   g.applyAnswers(answers.slice(0, 1), [id]);
   g.applyAnswers(answers, []);
   expect(h.host.db.thread(id)?.closedAt).toBe(null);
+  // Reopening an attached item clears its cleanup; closing it again needs a fresh check before the thread closes.
+  h.host.live.setGithubStatus(id, null, false, 2, "Bug", "open");
+  expect(h.host.db.githubCleanup(id)).toBe(null);
+  h.host.live.setGithubStatus(id, null, false, 2, "Bug", "closed");
+  expect(h.host.db.advanceCleanup(id, null, "ready")).toBe(true);
   g.applyAnswers(answers, [id]);
   expect(h.host.db.thread(id)?.closedAt).not.toBe(null);
+  expect(setClosed(h.host, id, false)).toBeNull();
+  expect(h.host.db.advanceCleanup(id, null, "pending")).toBe(false);
 });
 
 /** Runs the loop under a test clock, with a lookup the test scripts and can count. */

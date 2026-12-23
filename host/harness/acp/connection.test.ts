@@ -113,11 +113,14 @@ describe("a connection", () => {
   });
 
   it("shows the detail behind a generic internal error", async () => {
-    const { agent, say } = await played();
+    const { agent, events, say } = await played();
     const limit = "You've hit your usage limit. Try again at 5:18 PM.";
     const first = refused(agent, "a");
-    say({ id: 1, error: { code: -32603, message: "Internal error", data: { message: ` ${limit} ` } } });
+    say({ id: 1, error: { code: -32603, message: "Internal error", data: { message: ` ${limit} `, codexErrorInfo: "usageLimitExceeded" } } });
     expect((await first).message).toBe(limit);
+    expect(events).toEqual([
+      { type: "requestFailed", error: { code: -32603, message: "Internal error", data: { message: ` ${limit} `, codexErrorInfo: "usageLimitExceeded" } } },
+    ]);
     const second = refused(agent, "b");
     say({ id: 2, error: { code: -32603, message: "Internal error" } });
     expect((await second).message).toBe("Internal error");

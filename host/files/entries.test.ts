@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -181,7 +181,10 @@ describe("files", () => {
     const outside = tempDir();
     write(outside, { "secret.txt": "secret" });
     symlinkSync(join(outside, "secret.txt"), at("leak"));
-    await run(entries.copyInto(access, at("leak"), work));
-    expect(lstatSync(at("leak copy")).isSymbolicLink()).toBe(true);
+    symlinkSync(outside, at("folder"));
+    for (const name of ["leak", "folder"]) {
+      await run(entries.copyInto(access, at(name), work));
+      expect(readlinkSync(at(`${name} copy`))).toBe(readlinkSync(at(name)));
+    }
   });
 });

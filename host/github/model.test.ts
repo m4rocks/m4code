@@ -77,6 +77,37 @@ describe("github model", () => {
     expect(draft).toMatchObject({ kind: "pulls", state: "open", draft: true, milestone: { title: "1.0" }, base: "main", checks: null });
   });
 
+  it("list rows carry everything the column draws", () => {
+    const page = model.parsePage({
+      open: { issueCount: 2 }, closed: { issueCount: 5 },
+      search: { issueCount: 2, pageInfo: { hasNextPage: true, endCursor: "cursor-2" }, nodes: [
+        { __typename: "Issue", id: "I_1", number: 7, title: "Crash on open", state: "CLOSED", stateReason: "NOT_PLANNED",
+          url: "https://github.com/o/r/issues/7", createdAt: "2026-01-01T10:00:00Z", updatedAt: "2026-01-02T10:00:00Z",
+          author: { login: "ana" }, comments: { totalCount: 3 },
+          labels: { nodes: [{ id: "L_1", name: "bug", color: "d73a4a" }] },
+          assignees: { nodes: [{ id: "U_1", login: "mario" }] }, milestone: { id: "M_1", title: "1.0" } },
+        { __typename: "PullRequest", id: "P_1", number: 482, title: "Breadcrumbs", state: "OPEN", isDraft: true, merged: false,
+          url: "https://github.com/o/r/pull/482", createdAt: "2026-01-01T10:00:00Z", updatedAt: "2026-01-03T10:00:00Z",
+          author: { login: "ana" }, comments: { totalCount: 0 }, reviewDecision: "APPROVED", labels: { nodes: [] },
+          assignees: { nodes: [] }, milestone: null, headRefName: "feature/breadcrumb", baseRefName: "main",
+          commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] } },
+        null, { __typename: "Repository" },
+      ] },
+    });
+    expect([page.total, page.open, page.closed, page.next]).toEqual([2, 2, 5, "cursor-2"]);
+    expect(page.items).toHaveLength(2);
+    expect(page.items[0]).toMatchObject({
+      kind: "issues", state: "closed", notPlanned: true, draft: false, author: "ana", comments: 3,
+      created: 1767261600, milestone: { title: "1.0" },
+    });
+    expect(page.items[0]!.labels[0]!.color).toBe("#d73a4a");
+    expect(page.items[0]!.assignees[0]).toMatchObject({ login: "mario" });
+    expect(page.items[1]).toMatchObject({
+      kind: "pulls", state: "open", draft: true, review: "APPROVED", checks: "SUCCESS",
+      head: "feature/breadcrumb", base: "main", milestone: null,
+    });
+  });
+
   it("skips unknown timeline events", () => {
     const at = "2026-01-01T00:00:00Z";
     const entries = model.parseTimeline(
