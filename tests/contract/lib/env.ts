@@ -1,0 +1,127 @@
+// What the suite drives: the host under test, the fake agent, and an environment that keeps both away from the real
+// user's folders, accounts and network.
+//
+//   M4CODE_HOST            which host is under test: `rust` (default, the reference) or `node` (the TypeScript host). It
+//                          picks what is run and, where the two differ on purpose, what is expected (differences.test.ts).
+//   M4CODE_HOST_BIN        the Rust host: a program, or a JSON array of program and arguments. Default: the reference.
+//   M4CODE_HOST_MAIN       the Node host's entry point, run with this Node. Default: host/main.ts.
+//   M4CODE_FAKE_AGENT      `rust` (default) or `ts`.
+//   M4CODE_FAKE_AGENT_BIN  the Rust fake agent.
+//   M4CODE_FAKE_AGENT_TS   the TypeScript fake agent, for trying a changed copy.
+
+import { execFileSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+const windows = process.platform === "win32";
+
+export const RUST_FAKE = process.env.M4CODE_FAKE_AGENT_BIN ?? "D:\\m4code-ref\\bin\\fake-agent.exe";
+export const TS_FAKE = process.env.M4CODE_FAKE_AGENT_TS ?? resolve(import.meta.dirname, "../../fake-agent/fake-agent.ts");
+
+export type HostKind = "rust" | "node";
+
+function hostKind(): HostKind {
+  const set = process.env.M4CODE_HOST ?? "rust";
+  if (set !== "rust" && set !== "node") throw new Error(`M4CODE_HOST is rust or node, not ${set}`);
+  return set;
+}
+
+export const HOST: HostKind = hostKind();
+
+export function hostCommand(): string[] {
+  if (HOST === "node") return [process.execPath, resolve(process.env.M4CODE_HOST_MAIN ?? resolve(import.meta.dirname, "../../../host/main.ts"))];
+  const set = process.env.M4CODE_HOST_BIN ?? "D:\\m4code-ref\\bin\\m4code.exe";
+  return set.startsWith("[") ? (JSON.parse(set) as string[]) : [set];
+}
+
+/** `M4CODE_ACP_SERVER`: a path, or a command split on spaces, so `node` is named bare and found on the PATH. */
+export function fakeAgent(): string {
+  if ((process.env.M4CODE_FAKE_AGENT ?? "rust") !== "ts") return RUST_FAKE;
+  if (/\s/.test(TS_FAKE)) throw new Error("The TypeScript fake agent's path must hold no spaces: " + TS_FAKE);
+  return `node ${TS_FAKE}`;
+}
+
+let git: string | undefined;
+/** The folder of the `git` the host and the tests share. */
+function gitDir(): string {
+  if (git === undefined) {
+    const found = execFileSync(windows ? "where" : "which", [windows ? "git" : "git"], { encoding: "utf8" })
+      .split(/\r?\n/).filter(Boolean);
+    git = dirname(found.find((path) => /[\\/]cmd[\\/]git\.exe$/i.test(path)) ?? found[0]);
+  }
+  return git;
+}
+
+export type Folders = {
+  root: string;
+  data: string;
+  home: string;
+  /** A git repository inside `home`, where a host may work without being told about it. */
+  work: string;
+  fake: string;
+};
+
+/**
+ * The reference on Windows ignores USERPROFILE for the home folder: it asks for the known folders, which it finds only
+ * when the AppData folders under USERPROFILE exist, and then answers with the real user's profile. So they are left out
+ * by default, and the host has no home it could write to. `home: true` is for the few read-only checks that need one.
+ */
+export function makeFolders(root: string, home = false): Folders {
+  const folders = {
+    root,
+    data: join(root, "data"),
+    home: join(root, "home"),
+    work: join(root, "home", "work"),
+    fake: join(root, "fake"),
+  };
+  const appData = home || !windows ? ["Roaming", "Local"].map((d) => join(folders.home, "AppData", d)) : [];
+  for (const dir of [folders.data, folders.work, folders.fake, ...appData]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  return folders;
+}
+
+/**
+ * The host's whole environment, built from nothing: home, config and credential folders are temporary; the PATH holds
+ * only Node, git and the system; and every outbound request goes to a proxy nobody listens on.
+ */
+export function hostEnv(folders: Folders, extra: Record<string, string> = {}): Record<string, string> {
+  const { home } = folders;
+  const kept = ["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "TEMP", "TMP", "TMPDIR", "OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "LANG"];
+  const env: Record<string, string> = {};
+  for (const key of kept) if (process.env[key] !== undefined) env[key] = process.env[key]!;
+  const system = windows
+    ? [`${env.SystemRoot}\\System32`, env.SystemRoot, `${env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0`]
+    : ["/usr/bin", "/bin"];
+  const dead = "http://127.0.0.1:9";
+  return {
+    ...env,
+    PATH: [dirname(process.execPath), gitDir(), ...system].join(windows ? ";" : ":"),
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: join(home, "AppData", "Roaming"),
+    LOCALAPPDATA: join(home, "AppData", "Local"),
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_DATA_HOME: join(home, ".local", "share"),
+    CLAUDE_CONFIG_DIR: join(home, ".claude"),
+    CODEX_HOME: join(home, ".codex"),
+    GH_CONFIG_DIR: join(home, ".gh"),
+    GH_TOKEN: "contract-suite-no-token",
+    HTTP_PROXY: dead,
+    HTTPS_PROXY: dead,
+    ALL_PROXY: dead,
+    NO_PROXY: "127.0.0.1,localhost",
+    // Node's own `fetch` and `http` read the proxy variables only when asked to.
+    NODE_USE_ENV_PROXY: "1",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "Contract",
+    GIT_AUTHOR_EMAIL: "contract@example.invalid",
+    GIT_COMMITTER_NAME: "Contract",
+    GIT_COMMITTER_EMAIL: "contract@example.invalid",
+    M4CODE_DATA_DIR: folders.data,
+    M4CODE_HOST_NAME: "contract-host",
+    M4CODE_ACP_SERVER: fakeAgent(),
+    FAKE_AGENT_STATE: folders.fake,
+    ...extra,
+  };
+}
