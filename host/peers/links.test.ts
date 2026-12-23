@@ -9,6 +9,7 @@ import { makeDispatch } from "../rpc/dispatch.ts";
 import { serve } from "../server/http.ts";
 import { devicesEpoch } from "../store/devices.ts";
 import { closeTestHosts, testHost, type TestHost } from "../test-host.ts";
+import { setClosed } from "../threads/end.ts";
 import { createPeers, type PeerService, transport } from "./peers.ts";
 import { createReplication } from "./replication.ts";
 import { callPeerBridge, peerForThread, resolveDevice } from "./targets.ts";
@@ -139,6 +140,20 @@ test("three desktops: links go both ways, settings and sessions travel on, and o
   expect(sessionsAt(c.peers.list(), a)).toEqual(["On A", "Closed"]);
 }, 30_000);
 
+test("closed sessions sync with peers and clear when reopened", async () => {
+  const [a, b] = [await served("A"), await served("B")];
+  await link(a, b);
+  a.add({ id: "t-closed", title: "Closed before sync" });
+  expect(setClosed(a.host, "t-closed", true)).toBeNull();
+  await pushAll(a);
+  const atB = () => b.peers.list().find((p) => p.hostId === a.host.environmentId)?.threads.find((t) => t.id === "t-closed");
+  await until(() => atB()?.closedAt != null);
+  expect(setClosed(a.host, "t-closed", false)).toBeNull();
+  await pushAll(a);
+  await until(() => atB() !== undefined && atB()!.closedAt == null);
+  expect(atB()).toMatchObject({ id: "t-closed", closedAt: null });
+}, 30_000);
+
 test("linking again replaces both tokens, and unlinking from the other side revokes them", async () => {
   const [a, b] = [await served("A"), await served("B")];
   await link(a, b);
@@ -208,6 +223,23 @@ test("clients hear that a desktop came back, and hear only once that it is away"
   await Effect.runPromise(answers.syncPeer(peer.hostId));
   expect(news().length).toBeGreaterThan(0);
   expect(answers.list()[0]).toMatchObject({ reachable: true, lastError: null });
+
+  // A reachable peer that moves to a new address is news once; staying there is not.
+  const moved = createPeers(a.host, {
+    lock: Effect.runSync(Semaphore.make(1)),
+    targets: [],
+    home: () => null,
+    syncSkills: () => undefined,
+    transport: {
+      request: () =>
+        Effect.succeed({ protocolVersion: 2, fromEnvironmentId: peer.hostId, fromHostName: "B", fromAddress: "http://100.64.0.7:50001" }),
+    },
+  });
+  await Effect.runPromise(moved.syncPeer(peer.hostId));
+  expect(news()).toHaveLength(1);
+  expect(moved.list()[0]).toMatchObject({ address: "http://100.64.0.7:50001" });
+  await Effect.runPromise(moved.syncPeer(peer.hostId));
+  expect(news()).toHaveLength(0);
 }, 30_000);
 
 test("unlinking takes that desktop's window along, and leaves the window of another one with its name", async () => {
@@ -218,11 +250,22 @@ test("unlinking takes that desktop's window along, and leaves the window of anot
     return redeemed.token;
   };
   const [b, c, unknown] = [window("b"), window("c"), window(null)];
+  const peerDevice = a.host.auth.mintDevice("Peer · Bravo");
+  const phone = a.host.auth.mintDevice("Safari on iPhone");
   for (const [n, id] of ["b", "c"].entries()) {
-    a.host.db.upsertPeer({ hostId: id, hostName: "Twin", address: `http://127.0.0.1:${n + 1}`, token: "t", returnDeviceId: null, lastReachedAt: null, lastError: null });
+    a.host.db.upsertPeer({
+      hostId: id,
+      hostName: "Twin",
+      address: `http://127.0.0.1:${n + 1}`,
+      token: "t",
+      returnDeviceId: id === "b" ? peerDevice.deviceId : null,
+      lastReachedAt: null,
+      lastError: null,
+    });
   }
   await Effect.runPromise(a.peers.unlink("b"));
   expect([holds(a, b), holds(a, c), holds(a, unknown)]).toEqual([false, true, false]);
+  expect([holds(a, peerDevice.token), holds(a, phone.token), a.host.db.peer("b")]).toEqual([false, true, null]);
 });
 
 test("a tool call finds its desktop by name, id or session, and says why it cannot", async () => {

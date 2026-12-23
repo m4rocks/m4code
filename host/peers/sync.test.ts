@@ -42,6 +42,44 @@ test("LWW settings propagate shared keys, backfill non-defaults and ignore local
   expect(a.host.settings.value).toHaveProperty("client.theme", "light");
 });
 
+test("non-default settings saved before sync existed are backfilled at the baseline", async () => {
+  const a = await testHost();
+  const b = await testHost();
+  const lock = Effect.runSync(Semaphore.make(1));
+  const make = (h: typeof a) =>
+    createSharedSync(h.host, { lock, targets: [], home: () => h.folder, syncSkills: () => undefined, now: () => 1000 });
+  const sa = make(a);
+  const sb = make(b);
+  // Written without recording a change, as settings saved before peer sync existed were.
+  a.host.settings.set(
+    [
+      ["follow_up", "queue"],
+      ["auto_compact_k", 50],
+      ["new_session.model", "opus"],
+      ["client.theme", "dark"],
+      ["shell", "/bin/zsh"],
+    ],
+    false,
+  );
+  expect([...a.host.db.settingsInScope("sync")]).toEqual([]);
+  const payload = sa.build();
+  expect(payload.settings["follow_up"]).toMatchObject({ value: "queue", updatedAt: 1 });
+  expect(payload.settings["auto_compact_k"]).toMatchObject({ value: 50, updatedAt: 1 });
+  expect(payload.settings["new_session.model"]).toMatchObject({ value: "opus", updatedAt: 1 });
+  expect(payload.settings["client.theme"]).toMatchObject({ value: "dark", updatedAt: 1 });
+  expect(payload.settings).not.toHaveProperty("harness");
+  expect(payload.settings).not.toHaveProperty("shell");
+  b.host.settings.set([["auto_compact_k", 75]], false);
+  sb.recordChange("auto_compact_k", 75);
+  expect(await Effect.runPromise(sb.apply(payload))).toBe(true);
+  expect(b.host.settings.current.follow_up).toBe("queue");
+  expect(b.host.settings.current.new_session.model).toBe("opus");
+  expect(b.host.settings.value).toHaveProperty("client.theme", "dark");
+  expect(b.host.settings.current.auto_compact_k).toBe(75);
+  expect(b.host.settings.current.shell).toBe(null);
+  expect(await Effect.runPromise(sb.apply(payload))).toBe(false);
+});
+
 test("skills propagate installation, updates and tombstones; future clocks remain editable", async () => {
   const a = await testHost();
   const b = await testHost();
@@ -63,13 +101,23 @@ test("skills propagate installation, updates and tombstones; future clocks remai
   await Effect.runPromise(sb.apply(sa.build()));
   expect(b.host.settings.current.skills.global_enabled).toEqual(["review-skill"]);
   expect(readFileSync(join(b.host.data, "skills/review-skill/SKILL.md"), "utf8")).toContain("Body");
+  const built = sa.build();
+  const entry = built.skills["review-skill"]!;
+  await Effect.runPromise(sb.apply({ ...built, skills: { "review-skill": { ...entry, updatedAt: entry.updatedAt + 1, skillMd: "Updated body" } } }));
+  expect(readFileSync(join(b.host.data, "skills/review-skill/SKILL.md"), "utf8")).toBe("Updated body");
   sa.recordRemove("review-skill");
-  await Effect.runPromise(sb.apply(sa.build()));
+  const removed = sa.build();
+  const tombstone = removed.skills["review-skill"]!;
+  await Effect.runPromise(sb.apply({ ...removed, skills: { "review-skill": { ...tombstone, updatedAt: entry.updatedAt + 2 } } }));
   expect(b.host.settings.current.skills.installed).toEqual([]);
   const incoming = { ...sa.build(), settings: { scale: { value: 110, updatedAt: Number.MAX_SAFE_INTEGER, origin: "future" } } };
   await Effect.runPromise(sb.apply(incoming));
   sb.recordChange("scale", 120);
   expect(sb.build().settings["scale"]?.updatedAt).toBe(301001);
+  // A row already holding the largest timestamp saturates instead of overflowing.
+  b.host.db.setSetting("sync", "scale", { value: 100, updatedAt: Number.MAX_SAFE_INTEGER, origin: "z" });
+  sb.recordChange("scale", 130);
+  expect(sb.build().settings["scale"]).toMatchObject({ value: 130, updatedAt: Number.MAX_SAFE_INTEGER });
 });
 
 test("the client lists the same shared settings as the host", () => {

@@ -87,20 +87,24 @@ test("direct pull fetches only the linked sender and publishes complete history"
 });
 
 test("missing blocks roll back; a continuation is idempotent even after a newer checkpoint", async () => {
-  const { a, b, t, ra, rb } = await setup();
+  const { a, b, t, ra, rb, close } = await setup();
   const control = b.add({ status: "idle" });
+  const edit = close((await Effect.runPromise(rb.inventory({}))).rows.find((r) => r.id === control.id)!);
   a.host.db.saveEntries(t.id, [[1, { Agent: "📱".repeat(100000) }]], 2);
   const version = (await Effect.runPromise(ra.inventory({}))).rows[0]!.contentVersion;
   const cp = await Effect.runPromise(ra.snapshot(t.id, version));
   expect(cp.blocks.length).toBeGreaterThan(1);
   const rows = (await Effect.runPromise(ra.inventory({}))).rows;
-  expect(await Effect.runPromise(rb.apply({ rows }).pipe(Effect.result))).toMatchObject({
+  const batch = { rows, changes: [edit] };
+  expect(await Effect.runPromise(rb.apply(batch).pipe(Effect.result))).toMatchObject({
     _tag: "Failure",
     failure: { code: "conflict" },
   });
   expect((await Effect.runPromise(rb.inventory({}))).rows).toHaveLength(1);
+  expect(b.host.db.thread(control.id)?.closedAt).toBe(null);
   for (const hash of cp.blocks) await Effect.runPromise(rb.upload(hash, await Effect.runPromise(ra.block(hash))));
-  await Effect.runPromise(rb.apply({ rows }));
+  await Effect.runPromise(rb.apply(batch));
+  expect(b.host.db.thread(control.id)?.closedAt).not.toBe(null);
   const projectId = b.host.db.addProject(b.folder, "project", true);
   const request = { hostId: a.host.environmentId, id: t.id, version, projectId, confirmed: true };
   const first = await Effect.runPromise(rb.continue(request));
@@ -108,14 +112,18 @@ test("missing blocks roll back; a continuation is idempotent even after a newer 
   expect(await Effect.runPromise(rb.continue(request))).toEqual(first);
   if (!("thread" in first)) throw new Error("warning");
   expect(b.host.db.entries(first.thread.id)[1]).toEqual({ Agent: "📱".repeat(100000) });
+  expect(b.host.db.threadMeta(first.thread.id)["seedHistory"]).toBe(true);
   expect(b.host.db.linkedSessions(first.thread.id)).toEqual([t.id]);
+  b.host.db.deleteThread(first.thread.id);
+  const replacement = await Effect.runPromise(rb.continue(request));
+  if (!("thread" in replacement)) throw new Error("warning");
+  expect(replacement.thread.id).not.toBe(first.thread.id);
   a.host.db.saveEntries(t.id, [[2, { Agent: "later" }]], 3);
   const nextVersion = (await Effect.runPromise(ra.inventory({}))).rows[0]!.contentVersion;
   const next = await Effect.runPromise(ra.snapshot(t.id, nextVersion));
   for (const hash of next.blocks) await Effect.runPromise(rb.upload(hash, await Effect.runPromise(ra.block(hash))));
   await Effect.runPromise(rb.apply({ rows: (await Effect.runPromise(ra.inventory({}))).rows }));
-  expect(await Effect.runPromise(rb.continue(request))).toEqual(first);
-  b.host.db.deleteThread(first.thread.id);
+  expect(await Effect.runPromise(rb.continue(request))).toEqual(replacement);
   expect(b.host.db.thread(control.id)).not.toBe(null);
 });
 
@@ -139,7 +147,12 @@ test("a newer title accepts late history but rewind and unlink discard it", asyn
   await Effect.runPromise(rb.apply(await Effect.runPromise(ra.inventory({}))));
   await Effect.runPromise(rb.apply({ rows: [earlier] }));
   expect((await Effect.runPromise(rb.inventory({}))).rows[0]).not.toHaveProperty("checkpoint");
+  expect(await Effect.runPromise(rb.block(hash).pipe(Effect.result))).toMatchObject({ _tag: "Failure" });
+  const next = await Effect.runPromise(ra.snapshot(t.id, (await Effect.runPromise(ra.inventory({}))).rows[0]!.contentVersion));
+  for (const blockHash of next.blocks) await Effect.runPromise(rb.upload(blockHash, await Effect.runPromise(ra.block(blockHash))));
+  await Effect.runPromise(rb.apply({ rows: (await Effect.runPromise(ra.inventory({}))).rows }));
   b.host.db.removePeer(a.host.environmentId);
+  expect(await Effect.runPromise(rb.block(next.blocks[0]!).pipe(Effect.result))).toMatchObject({ _tag: "Failure" });
   expect((await Effect.runPromise(rb.inventory({}))).rows).toEqual([]);
 });
 
@@ -251,4 +264,6 @@ test("fresh-session legacy metadata does not break inventory; untracked files ar
   rmSync(join(dir, "new.txt"));
   writeFileSync(join(dir, "debug.log"), "ignored");
   expect((await Effect.runPromise(checkout(dir))).dirty).toBe(false);
+  writeFileSync(join(dir, "tracked.txt"), "changed");
+  expect((await Effect.runPromise(checkout(dir))).dirty).toBe(true);
 });

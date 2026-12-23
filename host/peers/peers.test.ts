@@ -168,6 +168,9 @@ test("caller identity pins sync and remote unlink cannot remove another peer", a
   expect(h.host.db.peer("B")).not.toBe(null);
   expect(h.host.auth.check(a.token)).toBe(null);
   expect(h.host.auth.check(b.token)).not.toBe(null);
+  await Effect.runPromise(p.peer("/peer-unlink", { device: b.deviceId, scopes: ["orchestrate"] }, { environmentId: "B" }));
+  expect(h.host.db.peer("B")).toBe(null);
+  expect(h.host.auth.check(b.token)).toBe(null);
 });
 
 test("two loopback hosts link both ways, sync settings, invite and revoke both tokens on unlink", async () => {
