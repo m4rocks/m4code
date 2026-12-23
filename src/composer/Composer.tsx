@@ -683,7 +683,7 @@ export function Composer({
     <TooltipProvider delayDuration={200}>
       {/* On a phone the strip's finger-sized chips already leave room under their labels, above the home indicator. */}
       <div className={cn("w-full px-3 pb-1 md:px-4 md:pb-4", hideContextStrip && "px-2")}>
-        <div className="mx-auto w-full max-w-3xl">
+        <div className="@container/composer mx-auto w-full max-w-3xl">
           <div
             onDragOver={(e) => {
               if (!Array.from(e.dataTransfer.types).includes("Files")) return;
@@ -701,17 +701,6 @@ export function Composer({
               dragging && "border-ring bg-accent/40",
             )}
           >
-            {menu && (
-              <ComposerMenu
-                kind={menu.kind}
-                symbols={menu.kind === "mention" && menu.query.startsWith("#")}
-                rows={rows}
-                index={highlighted}
-                onPick={accept}
-                onHighlight={(index) => setMenu((cur) => (cur ? { ...cur, index } : cur))}
-              />
-            )}
-
             {threadId !== null && state?.pending.length ? (
               <PendingRequestCard threadId={threadId} requests={state.pending} answeredBelow={answers !== null} embedded={beside} />
             ) : null}
@@ -821,6 +810,7 @@ export function Composer({
               placeholder={answers !== null ? "Or type your own answer…" : state?.pending.length ? "Or send the agent a message instead…" : !working ? "Ask anything…" : primaryFollowUp === "steer" ? "Steer the agent while it works…" : "Queue a message for after this turn…"}
               enterKeyHint={narrow ? "enter" : "send"}
               initial={initial}
+              empty={empty}
               // A waiting request answers to the digits, which a focused box would take as text.
               autoFocus={!beside && summary?.status !== "needsYou"}
               onChange={(isEmpty, attachments) => {
@@ -857,7 +847,7 @@ export function Composer({
                 // never shifts the button out from under the pointer before `click` fires.
                 e.preventDefault();
               }}
-              className="flex items-center gap-2 px-2.5 py-1.5 max-md:gap-0.5 md:flex-wrap md:px-3 md:py-2.5"
+              className="flex items-center gap-2 px-2.5 py-1.5 tight:gap-0.5 md:px-3 md:py-2.5"
             >
               <ModelPicker picker={{ ...picker, usage }} appearance="composer" />
               <PermissionChip
@@ -872,7 +862,6 @@ export function Composer({
                   });
                 }}
               />
-
 
               <div className="ms-auto flex shrink-0 items-center gap-1.5">
                 <button
@@ -915,6 +904,17 @@ export function Composer({
               </div>
             </div>
 
+            {menu && (
+              <ComposerMenu
+                kind={menu.kind}
+                symbols={menu.kind === "mention" && menu.query.startsWith("#")}
+                rows={rows}
+                index={highlighted}
+                onPick={accept}
+                onHighlight={(index) => setMenu((cur) => (cur ? { ...cur, index } : cur))}
+              />
+            )}
+
             <input
               ref={fileInputRef}
               type="file"
@@ -931,7 +931,7 @@ export function Composer({
           </div>
 
           {!hideContextStrip && (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5 px-1">
+            <div className="mt-2 flex items-center gap-1.5 px-1 tight:gap-0.5">
               <DeviceChip
                 environments={orderedEnvironments}
                 value={targetHostId}

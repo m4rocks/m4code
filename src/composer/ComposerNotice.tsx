@@ -25,8 +25,8 @@ const TONE_ICON = {
 } as const;
 
 /**
- * One line along the top of the message box, about what the next message will meet: a staged handoff, a spent usage
- * window, a failed turn, files still uploading. Every such line uses this, so they stack the same way.
+ * A line along the top of the message box, about what the next message will meet: a staged handoff, a spent usage
+ * window, a failed turn, files still uploading. Every such line uses this, so they stack and fold the same way.
  */
 export function ComposerNotice({
   icon,
@@ -49,24 +49,31 @@ export function ComposerNotice({
   return (
     <div
       role="status"
-      className="flex items-center gap-2 rounded-t-[14px] bg-card-header/70 px-3.5 py-2 text-[13px] text-muted-foreground"
+      className={cn(
+        // Stacked notices are one block along the box's top edge: only the first of them is rounded with it.
+        "grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-2.5 gap-y-2 bg-card-header/70 px-3.5 py-2 text-[13px] text-muted-foreground first:rounded-t-[14px] [[role=status]+&]:border-t [[role=status]+&]:border-foreground/6",
+        // Where the box is tight the words get its whole width, and what to do about them goes on a line of its own.
+        "tight:grid-cols-[auto_minmax(0,1fr)_auto] tight:items-start tight:py-3",
+      )}
     >
-      <span aria-hidden className={cn("flex shrink-0 items-center [&_svg]:size-3.5", TONE_ICON[tone])}>
+      <span aria-hidden className={cn("flex h-5 shrink-0 items-center [&_svg]:size-3.5 tight:[&_svg]:size-4", TONE_ICON[tone])}>
         {icon}
       </span>
-      <span className="min-w-0 flex-1 text-pretty break-words" title={title}>
+      <span className="col-start-2 min-w-0 leading-5 text-pretty break-words tight:text-[13.5px]" title={title}>
         {children}
       </span>
-      {action}
+      {action ? <span className="col-start-3 flex flex-wrap items-center gap-2 tight:col-span-full tight:col-start-2 tight:row-start-2 tight:[&_[data-slot=button]]:px-3 tight:[&_[data-slot=button]]:text-[13px]">{action}</span> : null}
       {onDismiss ? (
         <button
           type="button"
+          data-touch="off"
           aria-label={dismissLabel}
           title={dismissLabel}
           onClick={onDismiss}
-          className="flex size-5 shrink-0 items-center justify-center rounded-md text-subtle-foreground transition-colors hover:bg-row-hover hover:text-foreground"
+          // Drawn small so a one-line notice stays one line tall; pressed anywhere in a finger's reach of it.
+          className="relative col-start-4 flex size-5 shrink-0 items-center justify-center rounded-md text-subtle-foreground transition-colors after:absolute after:-inset-2.5 hover:bg-row-hover hover:text-foreground tight:col-start-3 tight:row-start-1"
         >
-          <X className="size-3.5" aria-hidden />
+          <X className="size-3.5 tight:size-4" aria-hidden />
         </button>
       ) : null}
     </div>

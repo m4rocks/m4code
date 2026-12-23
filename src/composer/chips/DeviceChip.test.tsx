@@ -62,6 +62,14 @@ describe("DeviceChip — new session (locked=false)", () => {
     expect(screen.getByText("Office desktop")).toBeTruthy();
   });
 
+  it("tells two desktops of one name apart by address", () => {
+    render(<DeviceChip environments={[desktop, { ...laptop, name: "Office desktop" }, env({ id: "c", name: "Studio", isLocal: false, address: "100.x.y.u" })]} value="desktop" locked={false} onPick={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button"));
+    expect(screen.getByText("100.x.y.z")).toBeTruthy();
+    expect(screen.getByText("100.x.y.w")).toBeTruthy();
+    expect(screen.getByText("Connected")).toBeTruthy();
+  });
+
   it("shows the picked host when it is connected", () => {
     render(
       <DeviceChip

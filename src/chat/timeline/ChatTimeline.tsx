@@ -1,4 +1,4 @@
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { elementScroll, useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownToLine } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { shallow } from "zustand/shallow";
@@ -11,7 +11,6 @@ import { loadThread, useLoadFailures } from "@/runtime/details";
 import { useAppStore } from "@/runtime/store";
 import { registerCommands } from "@/shell/commands/registry";
 import { Button } from "@/ui/button";
-import { LoadingRows } from "@/ui/loading-rows";
 
 import { focusComposer, interruptThread } from "../actions";
 import { matchesForFolded } from "../find/find.logic";
@@ -93,8 +92,11 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   const entryOrigins = useAppStore((state) => state.details[threadId]?.entryOrigins);
   const state = useAppStore((state) => state.details[threadId]?.state) ?? null;
   const thread = useAppStore((store) => store.threads[threadId]);
-  // A turn waiting on the user is still running: only the host clearing its start says it is over.
-  const busy = turnIsRunning(thread?.status, state?.turnStartedAt);
+  const seeded = useAppStore((state) => state.details[threadId]?.seeded === true);
+  // A turn waiting on the user is still running: only the host clearing its start says it is over. A copy kept from
+  // before this turn (which has no state) does not hold it, and must not show its own last turn as the running one.
+  const running = turnIsRunning(thread?.status, state?.turnStartedAt);
+  const busy = running && !(seeded && state === null);
   const cwd = thread?.cwd ?? null;
   const waiting = state?.pending[0]?.kind ?? null;
 
@@ -122,7 +124,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   // A steer the host holds until the agent reads it shows here rather than in the queue dock. A notice m4code steers in
   // for the model (a usage warning) shows as its compact notice row, not as the user's words.
   // Which send each of the host's rows was, by its index. A row takes the key its pending bubble had: under a key of its
-  // own the bubble on screen would be thrown away and drawn again, in the middle of rising in.
+  // own the bubble on screen would be thrown away and drawn again, in the middle of fading in.
   const [delivered, setDelivered] = useState<Delivered>(NOTHING_DELIVERED);
   // A steer the host holds until the agent reads it shows here rather than in the queue dock. A notice m4code steers in
   // for the model (a usage warning) shows as its compact notice row, not as the user's words.
@@ -209,8 +211,6 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   useEffect(() => {
     if (!readOnly) useFind.getState().setCount(matchCount);
   }, [matchCount, readOnly]);
-  // The last content item gets the wider bottom gap; only the last item can be the starting line.
-  const lastRowIndex = items.length - (items.at(-1)?.kind === "starting" ? 2 : 1);
 
   // Track visible user openers so sending a message anchors that bubble at the top of the viewport, while
   // acknowledging a pending send (same visible count) does not restart the scroll.
@@ -222,22 +222,32 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     latestUserIndex = index;
   }
   const loaded = entries !== EMPTY;
-  const [turn, setTurn] = useState({ loaded, count: userCount, anchored: !readOnly && pendingRows.length > 0 });
-  if (turn.count !== userCount || turn.loaded !== loaded) {
+  // Messages the host's answer adds to a kept copy were sent before it was opened, so they do not slide in.
+  const settledIn = loaded && !seeded;
+  const [turn, setTurn] = useState({ loaded: settledIn, count: userCount, anchored: !readOnly && pendingRows.length > 0 });
+  if (turn.count !== userCount || turn.loaded !== settledIn) {
     const newTurn = !readOnly && userCount > turn.count && (turn.loaded || pendingRows.length > 0);
     setTurn({
-      loaded,
+      loaded: settledIn,
       count: userCount,
       anchored: newTurn || (turn.anchored && userCount === turn.count),
     });
   }
   const anchor = readOnly ? undefined : latestUserIndex;
-  // The sent bubble rises in once per turn: a row remounted by the virtualizer must not play it again.
+  // The sent bubble fades in once per turn: a row remounted by the virtualizer must not play it again.
   const [animated, setAnimated] = useState<number | null>(null);
 
   // A virtualizer correction can reach the end too. Only a user scroll or Jump to latest opts into following.
   const follow = useRef<"opening" | "sending" | "latest" | "idle">("opening");
   const userScrolling = useRef(false);
+  const lastTop = useRef(0);
+  /** Holds the view to the end. Where that is counts as the last place seen, so a drag up from it reads as one. */
+  const pinToEnd = useCallback(() => {
+    const scroller = scrollRef.current;
+    if (scroller === null) return;
+    scroller.scrollTop = scroller.scrollHeight;
+    lastTop.current = scroller.scrollTop;
+  }, []);
 
   const virtualizer = useVirtualizer({
     count: items.length,
@@ -251,6 +261,11 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     // Sizes belong to rows, not positions: a streamed reply replaces the "working" row at the same index, and a
     // height measured for one must not place the other.
     getItemKey: (index) => items[index]?.key ?? index,
+    // While the view is held to the end, or slides to a sent message, the effects below place it. The virtualizer
+    // correcting for a measured row as well threw the view to the end in the middle of the slide.
+    scrollToFn: (offset, options, instance) => {
+      if (follow.current === "idle") elementScroll(offset, options, instance);
+    },
     overscan: 6,
   });
 
@@ -265,6 +280,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     const scroller = scrollRef.current;
     if (!scroller || !turn.anchored || anchorTarget === undefined) {
       slide.current = null;
+      // The message it slid to was folded into the host's answer: nothing else would move the view on from here.
+      if (follow.current === "sending") follow.current = "latest";
       return;
     }
     if (slide.current?.count !== turn.count) {
@@ -284,16 +301,19 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
         frame = requestAnimationFrame(move);
       } else {
         follow.current = "latest";
-        scroller.scrollTop = scroller.scrollHeight;
+        pinToEnd();
       }
     };
     move();
     return () => cancelAnimationFrame(frame);
-  }, [anchorTarget, turn.anchored, turn.count]);
+  }, [anchorTarget, turn.anchored, turn.count, pinToEnd]);
 
   const beginScroll = () => {
+    // With nothing here yet to scroll, the gesture is the tail of the one that opened the session.
+    if (!loaded) return;
+    if (!userScrolling.current) lastTop.current = scrollRef.current?.scrollTop ?? 0;
     userScrolling.current = true;
-    if (follow.current !== "latest") follow.current = "idle";
+    if (follow.current === "sending") follow.current = "idle";
   };
 
   // The cursor's match scrolls into view; the query or the match set changing is what moves it, not every render.
@@ -335,7 +355,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     const content = contentRef.current;
     if (!scroller || !content || !loaded) return;
     const syncEnd = () => {
-      if (follow.current === "latest" || follow.current === "opening") scroller.scrollTop = scroller.scrollHeight;
+      if (follow.current === "latest" || follow.current === "opening") pinToEnd();
       setAtEnd(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1);
     };
     syncEnd();
@@ -343,16 +363,13 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     sizes.observe(content);
     sizes.observe(scroller);
     return () => sizes.disconnect();
-  }, [anchorTarget, loaded]);
+  }, [anchorTarget, loaded, pinToEnd]);
 
   // Pin before paint when virtualized rows grow while following the bottom.
   useLayoutEffect(() => {
-    const scroller = scrollRef.current;
-    if (!scroller || !loaded) return;
-    if (follow.current === "latest" || follow.current === "opening") {
-      scroller.scrollTop = scroller.scrollHeight;
-    }
-  }, [height, loaded]);
+    if (!loaded) return;
+    if (follow.current === "latest" || follow.current === "opening") pinToEnd();
+  }, [height, loaded, pinToEnd]);
 
   const onToggle = useCallback((key: string) => dispatch({ type: "toggle", key }), []);
   const isStepOpen = useCallback((key: string) => isExpanded(expand, key), [expand]);
@@ -375,7 +392,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
         useFind.getState().close();
         return;
       }
-      if (event.key === "Escape" && !typing && busy && !event.defaultPrevented) {
+      if (event.key === "Escape" && !typing && running && !event.defaultPrevented) {
         // An overlay or dialog that is open owns Escape: it closes (or the pane inside it steps back) instead of
         // stopping the turn behind it.
         if (overlayOpen()) return;
@@ -385,7 +402,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [busy, readOnly, threadId]);
+  }, [running, readOnly, threadId]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -396,12 +413,16 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
           onScroll={(event) => {
             const scroller = event.currentTarget;
             const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-            if (userScrolling.current) follow.current = distance <= 1 ? "latest" : "idle";
+            // Only moving up leaves the end: a reply growing under the finger puts it further away as well.
+            if (userScrolling.current && distance <= 1) follow.current = "latest";
+            else if (userScrolling.current && scroller.scrollTop < lastTop.current) follow.current = "idle";
+            lastTop.current = scroller.scrollTop;
             setAtEnd(distance <= 1);
             setAtStart(scroller.scrollTop <= 1);
           }}
           onScrollEnd={() => { userScrolling.current = false; }}
           onWheel={(event) => {
+            if (!loaded) return;
             if (event.deltaY > 0 && atEnd) follow.current = "latest";
             else {
               beginScroll();
@@ -410,7 +431,10 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
           }}
           onTouchMove={beginScroll}
           onPointerDown={(event) => {
-            if (event.pointerType === "mouse" && event.target === event.currentTarget) beginScroll();
+            if (loaded && event.pointerType === "mouse" && event.target === event.currentTarget) {
+              beginScroll();
+              if (follow.current === "opening") follow.current = "idle";
+            }
           }}
           onKeyDown={(event) => {
             if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
@@ -443,7 +467,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
           >
             {virtualizer.getVirtualItems().map((virtual) => {
               const item = items[virtual.index]!;
-              const lastEntryRow = virtual.index === lastRowIndex;
+              const lastEntryRow = virtual.index === items.length - 1;
               return (
                 <div
                   key={item.key}
@@ -505,7 +529,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
           </div>
         </div>
 
-        <LoadState threadId={threadId} />
+        <LoadState threadId={threadId} sending={pendingRows.length > 0} />
 
         {readOnly ? null : <SelectionQuote threadId={threadId} container={scrollRef} />}
 
@@ -533,8 +557,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                 onClick={() => {
                   userScrolling.current = false;
                   follow.current = "latest";
-                  const scroller = scrollRef.current;
-                  if (scroller !== null) scroller.scrollTop = scroller.scrollHeight;
+                  pinToEnd();
                   setAtEnd(true);
                 }}
               >
@@ -548,15 +571,28 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   );
 }
 
-/** Over a conversation that is not here yet: that it is on its way, or why it did not come, with another try. */
-function LoadState({ threadId }: { threadId: string }) {
+/**
+ * Over a conversation that is not here yet: that it is on its way, or why it did not come, with another try. The first
+ * message of a new session is on screen before the host answers, and nothing is drawn over it.
+ */
+function LoadState({ threadId, sending }: { threadId: string; sending: boolean }) {
   const held = useAppStore((store) => store.details[threadId] !== undefined);
   const failure = useLoadFailures((failures) => failures[threadId]);
-  if (held) return null;
+  if (held || (sending && failure === undefined)) return null;
   if (failure === undefined) {
     return (
-      <div className="pointer-events-none absolute inset-0 mx-auto max-w-3xl">
-        <LoadingRows label="Loading the conversation…" rows={5} />
+      // Where the conversation's end will be: a message, its turn and the reply, in the timeline's own column.
+      <div role="status" className="pointer-events-none absolute inset-0 overflow-hidden px-6 pt-4 motion-safe:animate-in motion-safe:fade-in motion-safe:delay-150 motion-safe:fill-mode-backwards">
+        <span className="sr-only">Loading the conversation…</span>
+        <div aria-hidden className={`${COLUMN} flex flex-col gap-4 [&_*]:shrink-0 motion-safe:[&_[data-bone]]:animate-pulse`}>
+          <div data-bone className="h-11 w-3/5 self-end rounded-2xl bg-muted" />
+          <div data-bone className="mt-6 h-3.5 w-28 rounded-full bg-muted/70" />
+          <div className="flex flex-col gap-2.5 pt-1">
+            {["w-full", "w-[94%]", "w-[97%]", "w-2/5"].map((width) => (
+              <div key={width} data-bone className={`h-3.5 rounded-full bg-muted/70 ${width}`} />
+            ))}
+          </div>
+        </div>
       </div>
     );
   }

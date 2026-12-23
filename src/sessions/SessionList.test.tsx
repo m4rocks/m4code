@@ -378,7 +378,7 @@ describe("the session list", () => {
 const DAY_MS = 24 * HOUR;
 
 describe("a session's row", () => {
-  it("says a state in words, beside the time and with no status mark or step", () => {
+  it("says a state in words beside the time, and marks a session at work with a turning icon", () => {
     useAppStore.setState({ threads: { t1: thread({ status: "working", currentStep: "Running the tests" }), t2: thread({ id: "t2", title: "Session two" }) } });
     render(<SessionList />);
     const row = (id: string) => document.querySelector<HTMLElement>(`[data-session-id="${id}"]`)!;
@@ -386,8 +386,9 @@ describe("a session's row", () => {
     expect(row("t1").textContent).toContain("1m");
     expect(row("t1").textContent).not.toContain("Running the tests");
     expect(row("t2").textContent).toContain("1m");
-    // The agent's own mark is all a resting row draws; the rest are its hover actions.
-    expect([...row("t2").querySelectorAll("svg")].filter((svg) => !svg.closest("button"))).toHaveLength(1);
+    const turning = (id: string) => row(id).querySelectorAll("svg[class*='animate-[spin']");
+    expect(turning("t1")).toHaveLength(1);
+    expect(turning("t2")).toHaveLength(0);
   });
 
   it("sets an unread session's title apart by weight", () => {

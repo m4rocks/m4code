@@ -217,6 +217,8 @@ describe("Composer", () => {
       steer: false,
     });
     await waitFor(() => expect(editorOf(box).isEmpty).toBe(true));
+    // The hint is back without a click.
+    expect(box.closest("[data-empty]")).not.toBeNull();
   });
 
   it("puts a refused message back in the box, ahead of anything typed since", async () => {
