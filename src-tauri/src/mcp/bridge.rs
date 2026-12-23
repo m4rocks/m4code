@@ -150,13 +150,17 @@ mod tests {
     fn a_check_given_up_after_m4code_took_it_is_cancelled() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let tmp = tempfile::tempdir().unwrap();
-        let next = |base: &Path| loop {
-            if let Some(request) = take_requests_in(base).pop() {
-                break request;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
         let give_up = AtomicBool::new(false);
+        let next = |base: &Path| {
+            for _ in 0..500 {
+                if let Some(request) = take_requests_in(base).pop() {
+                    return request;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            give_up.store(true, Ordering::Relaxed);
+            panic!("no request came");
+        };
         std::thread::scope(|scope| {
             let asker = scope.spawn(|| ask_in(tmp.path(), "code:c1", "run_check", &serde_json::json!({}), Some(&give_up)));
             let check = next(tmp.path());

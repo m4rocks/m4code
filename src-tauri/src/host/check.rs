@@ -740,6 +740,15 @@ test result: FAILED. 119 passed; 1 failed; 0 ignored
     }
 
     #[tokio::test]
+    async fn a_check_cancelled_before_it_begins_starts_nothing() {
+        let stop = Notify::new();
+        stop.notify_one();
+        // A folder that is not there fails any attempt to start.
+        let ended = execute_shell("echo hi", Path::new("not-a-folder"), Duration::from_secs(5), &stop).await;
+        assert_eq!(ended.unwrap_err(), CANCELLED);
+    }
+
+    #[tokio::test]
     async fn a_cancelled_check_takes_what_its_command_started_with_it() {
         let dir = tempfile::tempdir().unwrap();
         let command = if cfg!(windows) {
