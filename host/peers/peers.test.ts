@@ -262,6 +262,45 @@ test("two loopback hosts link both ways, sync settings, invite and revoke both t
   }
 }, 20000);
 
+test("a host its peer stops naming is forgotten and never passed on", async () => {
+  const h = await testHost();
+  for (const id of ["b", "d"]) {
+    const device = h.host.auth.mintDevice(`Peer · ${id}`);
+    h.host.db.upsertPeer({
+      hostId: id,
+      hostName: id.toUpperCase(),
+      address: `http://${id}`,
+      token: "t",
+      returnDeviceId: device.deviceId,
+      lastReachedAt: null,
+      lastError: null,
+    });
+  }
+  const c = { hostId: "c", hostName: "C", address: "http://127.0.0.3:1", reachable: true, clients: [], threads: [], machine: null };
+  let reply: unknown = { protocolVersion: 2, fromEnvironmentId: "b", fromHostName: "B", peers: [c] };
+  const p = createPeers(h.host, {
+    lock: Effect.runSync(Semaphore.make(1)),
+    targets: [],
+    home: () => h.folder,
+    syncSkills: () => undefined,
+    transport: { request: () => Effect.succeed(reply) },
+  });
+  await Effect.runPromise(p.syncPeer("b"));
+  expect(p.list().find((peer) => peer.hostId === "c")).toMatchObject({ viaHostId: "b" });
+  // A passes on only the hosts it links to itself.
+  expect(p.build().peers.some((peer) => peer.hostId === "c")).toBe(false);
+
+  // D names C too, but C stays under B rather than flipping on every sync.
+  reply = { ...(reply as object), fromEnvironmentId: "d", fromHostName: "D", peers: [c] };
+  await Effect.runPromise(p.syncPeer("d"));
+  expect(p.list().find((peer) => peer.hostId === "c")).toMatchObject({ viaHostId: "b" });
+
+  // B no longer names C, so A forgets it.
+  reply = { protocolVersion: 2, fromEnvironmentId: "b", fromHostName: "B", peers: [] };
+  await Effect.runPromise(p.syncPeer("b"));
+  expect(p.list().some((peer) => peer.hostId === "c")).toBe(false);
+});
+
 test("a host back at an address with a new id replaces its old row, and that row's token", async () => {
   const h = await testHost();
   const old = h.host.auth.mintDevice("Peer · b");
