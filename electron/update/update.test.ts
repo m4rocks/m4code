@@ -89,6 +89,10 @@ describe("manifest", () => {
     expect(() => newerRelease({}, "1.0.0", windows)).toThrow("no version");
     expect(() => newerRelease(feed("2.0.0", {}), "1.0.0", windows)).toThrow("no download");
     expect(() => newerRelease(feed("2.0.0", { "windows-x86_64": { url: "http://x/a", signature: "a" } }), "1.0.0", windows)).toThrow("HTTPS");
+    const local = feed("2.0.0", { "windows-x86_64": { url: "http://127.0.0.1:8797/a", signature: "a" } });
+    expect(() => newerRelease(local, "1.0.0", windows)).toThrow("HTTPS");
+    expect(newerRelease(local, "1.0.0", windows, true)?.version).toBe("2.0.0");
+    expect(() => newerRelease(feed("2.0.0", { "windows-x86_64": { url: "http://127.0.0.1.evil/a", signature: "a" } }), "1.0.0", windows, true)).toThrow("HTTPS");
   });
 });
 

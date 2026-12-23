@@ -39,15 +39,18 @@ export function compareVersions(a: string, b: string): number {
   return left.pre.length - right.pre.length;
 }
 
-/** The newer release for this machine, or null when there is none. Throws for a manifest that cannot be read. */
-export function newerRelease(manifest: unknown, current: string, targets: readonly string[]): Release | null {
+/**
+ * The newer release for this machine, or null when there is none. Throws for a manifest that cannot be read. Downloads
+ * are over HTTPS; `loopback` also takes one from this machine, for a trial feed. Either way the signature decides.
+ */
+export function newerRelease(manifest: unknown, current: string, targets: readonly string[], loopback = false): Release | null {
   const feed = manifest as { version?: unknown; platforms?: Record<string, { url?: unknown; signature?: unknown }> } | null;
   if (typeof feed?.version !== "string") throw new Error("The update feed has no version.");
   if (compareVersions(feed.version, current) <= 0) return null;
   for (const target of targets) {
     const entry = feed.platforms?.[target];
     if (typeof entry?.url === "string" && typeof entry.signature === "string") {
-      if (!entry.url.startsWith("https://")) throw new Error("The update feed names a download that is not over HTTPS.");
+      if (!entry.url.startsWith("https://") && !(loopback && entry.url.startsWith("http://127.0.0.1:"))) throw new Error("The update feed names a download that is not over HTTPS.");
       return { version: feed.version.replace(/^v/, ""), url: entry.url, signature: entry.signature };
     }
   }

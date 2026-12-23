@@ -11,8 +11,13 @@ export const ENDPOINT = "https://github.com/m4rocks/m4code/releases/latest/downl
  * The feed and key for this build, or why it does not update itself. A spike build trusts the test key and feed it was
  * built with, so that an update can be tried end to end; the bundler writes both into the code, and a release has neither.
  */
-export function updateFeed(identity: Identity, packaged: boolean, testEndpoint?: string, testKey?: string): { endpoint: string; publicKey: string } {
-  if (identity.flavor === "release" && packaged) return { endpoint: ENDPOINT, publicKey: PUBLIC_KEY };
-  if (identity.flavor === "spike" && testEndpoint && testKey) return { endpoint: testEndpoint, publicKey: testKey };
+export function updateFeed(
+  identity: Identity,
+  packaged: boolean,
+  testEndpoint?: string,
+  testKey?: string,
+): { endpoint: string; publicKey: string; loopback: boolean } {
+  if (identity.flavor === "release" && packaged) return { endpoint: ENDPOINT, publicKey: PUBLIC_KEY, loopback: false };
+  if (identity.flavor === "spike" && testEndpoint && testKey) return { endpoint: testEndpoint, publicKey: testKey, loopback: true };
   throw new Error("Check for updates from an installed desktop build.");
 }

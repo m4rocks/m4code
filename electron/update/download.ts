@@ -13,6 +13,8 @@ export interface UpdateSource {
   readonly current: string;
   readonly targets: readonly string[];
   readonly fetch: typeof fetch;
+  /** A trial feed on this machine may name a download on this machine. */
+  readonly loopback?: boolean;
   readonly stallMs?: number;
 }
 
@@ -25,7 +27,7 @@ export async function findRelease(source: UpdateSource): Promise<Release | null>
   const response = await source.fetch(source.endpoint, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(CHECK_MS) });
   if (response.status === 204) return null;
   if (!response.ok) throw new Error(`Could not check for updates: the server answered ${response.status}.`);
-  return newerRelease(await response.json(), source.current, source.targets);
+  return newerRelease(await response.json(), source.current, source.targets, source.loopback);
 }
 
 export async function downloadRelease(source: UpdateSource, release: Release): Promise<Downloaded> {

@@ -20,12 +20,12 @@ describe("the update feed", () => {
   const release = identityOf("1", "");
 
   it("is the release's for a packaged release, whatever it was built to try", () => {
-    expect(updateFeed(release, true, "http://evil", "key")).toEqual({ endpoint: ENDPOINT, publicKey: PUBLIC_KEY });
+    expect(updateFeed(release, true, "http://evil", "key")).toEqual({ endpoint: ENDPOINT, publicKey: PUBLIC_KEY, loopback: false });
   });
 
   it("is the test one only for a spike that was built with both", () => {
     const spike = identityOf("", "spike");
-    expect(updateFeed(spike, false, "http://test", "key")).toEqual({ endpoint: "http://test", publicKey: "key" });
+    expect(updateFeed(spike, false, "http://test", "key")).toEqual({ endpoint: "http://test", publicKey: "key", loopback: true });
     expect(() => updateFeed(spike, true, "http://test", "")).toThrow("installed desktop build");
     expect(() => updateFeed(identityOf("", ""), true, "http://test", "key")).toThrow("installed desktop build");
     expect(() => updateFeed(release, false)).toThrow("installed desktop build");
