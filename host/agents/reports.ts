@@ -1,0 +1,138 @@
+import type { Entry } from "@/protocol/Entry";
+
+/** The start of its last turn: everything after the last prompt it was given. */
+function lastTurn(entries: readonly Entry[], since: number): readonly Entry[] {
+  const tail = entries.slice(since);
+  return tail.slice(tail.findLastIndex((entry) => "User" in entry) + 1);
+}
+
+/** The pieces of one answer back together: it can be split by a tool call that ended while it streamed, even mid-sentence or
+ * inside a code block. Only two pieces with no space between them get a line break, so messages do not run into a word. */
+function joined(entries: readonly Entry[]): string {
+  let said = "";
+  for (const entry of entries) {
+    if (!("Agent" in entry) || entry.Agent.trim() === "") continue;
+    if (said !== "" && !/\s$/.test(said) && !/^\s/.test(entry.Agent)) said += "\n";
+    said += entry.Agent;
+  }
+  return said.trim();
+}
+
+/** What a session said in its latest turn since entry `since`. */
+export const saidInLastTurn = (entries: readonly Entry[], since: number): string | null =>
+  joined(lastTurn(entries, since)) || null;
+
+/** Everything a session said since entry `since`, over however many prompts, a blank line between their answers. */
+export function saidSince(entries: readonly Entry[], since: number): string | null {
+  const answers: Entry[][] = [[]];
+  for (const entry of entries.slice(since)) {
+    if ("User" in entry) answers.push([]);
+    else answers.at(-1)!.push(entry);
+  }
+  return answers.map(joined).filter(Boolean).join("\n\n") || null;
+}
+
+/** The last thing a session said, for a glance at how far it is. */
+export function lastSaid(entries: readonly Entry[]): string | null {
+  const last = lastTurn(entries, 0).findLast((entry) => "Agent" in entry && entry.Agent.trim() !== "");
+  return last !== undefined && "Agent" in last ? last.Agent.trim() : null;
+}
+
+/** The work of a child that somebody waits for. */
+export interface Turn {
+  /** How many entries there were when its latest message went in: the turn has not run until something follows. */
+  readonly at: number;
+  /** Where its report starts: before `at` when a follow-up took over a report that had not been sent. */
+  readonly from: number;
+  /** Its report was taken: by whoever waited, or by the watcher that sends it. */
+  claimed: boolean;
+  /** The message the watcher sent the parent with it. */
+  sent: string | null;
+}
+
+/** Entries leave when they are used; this only guards against a pile-up. */
+const MAX_KEPT = 1_000;
+
+/** Makes sure a child's report reaches its parent once, whichever of `wait_subagent` and the watcher sees the turn end
+ * first, and never after the child was stopped. */
+export class Reports {
+  readonly #turns = new Map<string, Turn>();
+  /** Where a report on its way to the parent stands, by message, while neither the queue nor a turn holds it: steered into
+   * the running turn, or taken back before the parent's session got to it. */
+  readonly #moving = new Map<string, "live" | "retracted">();
+
+  watch(child: string, at: number, from: number = at): Turn {
+    const turn: Turn = { at, from, claimed: false, sent: null };
+    this.#turns.set(child, turn);
+    return turn;
+  }
+
+  /** The child's latest work, watched or not. */
+  current(child: string): Turn {
+    return this.#turns.get(child) ?? this.watch(child, 0);
+  }
+
+  /** Where a report nobody has had starts, or null when nothing is owed. */
+  owedFrom(child: string): number | null {
+    const turn = this.#turns.get(child);
+    return turn === undefined || turn.claimed ? null : turn.from;
+  }
+
+  /** The watcher's claim: `deliver` runs, and the message is remembered, unless the turn was claimed or is not the latest. */
+  handOff(child: string, turn: Turn, messageId: string, deliver: () => void): boolean {
+    if (this.#turns.get(child) !== turn || turn.claimed) return false;
+    turn.claimed = true;
+    turn.sent = messageId;
+    deliver();
+    return true;
+  }
+
+  /** The claim of a wait, which returns the report itself: the message the watcher already sent with it, to be taken back.
+   * A newer turn, from a follow-up sent meanwhile, keeps its own report. */
+  takeForWait(child: string, turn: Turn): string | null {
+    if (this.#turns.get(child) !== turn) return null;
+    const { sent } = turn;
+    turn.claimed = true;
+    turn.sent = null;
+    return sent;
+  }
+
+  /** Nobody waits for this child any more. The message with its report, if it was sent. */
+  silence(child: string): string | null {
+    const turn = this.#turns.get(child);
+    return turn === undefined ? null : this.takeForWait(child, turn);
+  }
+
+  /** The parent's session is about to steer a report into its turn. False when it was taken back meanwhile. */
+  beginLive(messageId: string): boolean {
+    if (this.#take(messageId) === "retracted") return false;
+    this.#move(messageId, "live");
+    return true;
+  }
+
+  /** The report could not be steered in, or its session is ending: it goes to the queue. False when it was taken back. */
+  notLive(messageId: string): boolean {
+    return this.#take(messageId) !== "retracted";
+  }
+
+  /** Whether a report already reached the running turn. */
+  takeLive(messageId: string): boolean {
+    return this.#take(messageId) === "live";
+  }
+
+  /** Taken back before the parent's session got to it, which then drops it. */
+  retract(messageId: string): void {
+    this.#move(messageId, "retracted");
+  }
+
+  #move(messageId: string, to: "live" | "retracted"): void {
+    if (this.#moving.size >= MAX_KEPT) this.#moving.clear();
+    this.#moving.set(messageId, to);
+  }
+
+  #take(messageId: string): "live" | "retracted" | undefined {
+    const state = this.#moving.get(messageId);
+    this.#moving.delete(messageId);
+    return state;
+  }
+}

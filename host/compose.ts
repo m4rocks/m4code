@@ -20,6 +20,7 @@ import { migrateScoutSetting, SettingsService } from "./core/settings.ts";
 import { Titles } from "./core/titles.ts";
 import type { Adapter } from "./harness/adapter.ts";
 import type { Host, Network, Peers, Subagents, Worktrees } from "./host.ts";
+import { SubagentTools } from "./agents/subagents.ts";
 import { Advice } from "./insight/advice.ts";
 import { Observations } from "./insight/observations.ts";
 import { applyLimitPolicy, resumes } from "./jobs.ts";
@@ -53,7 +54,8 @@ export interface Outside {
 /** The parts that need the whole host, made once it stands. */
 export interface Extensions {
   readonly worktrees: Worktrees;
-  readonly subagents: Subagents & SubagentSupport & { readonly targets: UsageNeeds["targets"] };
+  /** Stands in for m4code's own subagent tools, in a test. */
+  readonly subagents?: (Subagents & SubagentSupport & { readonly targets: UsageNeeds["targets"] }) | undefined;
   readonly peers: Peers & { readonly recordChange: (path: string, value: unknown) => void };
   readonly github: GithubSupport;
   readonly launch: LaunchSupport;
@@ -61,6 +63,9 @@ export interface Extensions {
   readonly canAdvise: SessionHost["insight"]["canAdvise"];
   readonly syncSkills: Host["syncSkills"];
 }
+
+/** The extensions, with what `compose` supplies itself filled in. */
+type Parts = Extensions & { readonly subagents: NonNullable<Extensions["subagents"]> };
 
 export interface Composed {
   readonly host: Host;
@@ -92,8 +97,8 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
       return found;
     };
     // The parts made last are looked up when they are used, never while the host is put together.
-    let made: Extensions | null = null;
-    const later = (): Extensions => {
+    let made: Parts | null = null;
+    const later = (): Parts => {
       if (made === null) throw new Error("The host is still being put together.");
       return made;
     };
@@ -256,7 +261,8 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
       },
     };
     const composed: Composed = { host, usage, advice, observations };
-    made = extend(composed);
+    const parts = extend(composed);
+    made = { ...parts, subagents: parts.subagents ?? new SubagentTools(host) };
     return composed;
   });
 
