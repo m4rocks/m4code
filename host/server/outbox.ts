@@ -14,7 +14,7 @@ export const OUTBOX_LIMIT = 1024;
 
 export type Outgoing =
   /** `appends`: the client takes growing text as what was added to it. */
-  | { readonly kind: "event"; event: Event; appends: boolean }
+  | { readonly kind: "event"; event: Event; appends: boolean; readonly sent?: (() => void) | undefined }
   /** An answer holding a snapshot. It keeps its place among the events, so none from before it lands on top of it. */
   | { readonly kind: "snapshot"; readonly reply: string }
   /** Events were dropped: the client has to load everything again. */
@@ -56,9 +56,12 @@ export class Outbox {
     return this.#waiting.length === 0 && !this.#behind;
   }
 
-  event(event: Event, appends: boolean): void {
+  event(event: Event, appends: boolean, sent?: () => void): void {
     // A resync that is owed covers what comes until it goes out.
-    if (this.#behind) return;
+    if (this.#behind) {
+      sent?.();
+      return;
+    }
     if (event.type === "truncate") {
       const { threadId, len } = event;
       this.#drop((held) => held.type === "entry" && held.threadId === threadId && held.index >= len);
@@ -77,7 +80,7 @@ export class Outbox {
         return;
       }
     }
-    this.#push({ kind: "event", event, appends });
+    this.#push({ kind: "event", event, appends, sent });
   }
 
   snapshot(reply: string): void {
@@ -86,8 +89,10 @@ export class Outbox {
 
   /** Past the limit an answer is dropped like the events: a client that asks and never reads must not fill memory. */
   #push(message: Outgoing): void {
-    if (this.#waiting.length >= OUTBOX_LIMIT) this.#behind = true;
-    else this.#waiting.push(message);
+    if (this.#waiting.length >= OUTBOX_LIMIT) {
+      this.#behind = true;
+      if (message.kind === "event") message.sent?.();
+    } else this.#waiting.push(message);
   }
 
   /** The client left this conversation. What still waits would otherwise land on the one it loads when it comes back. */

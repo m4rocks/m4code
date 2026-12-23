@@ -206,11 +206,14 @@ export class ClientSocket {
     if (published.nativeOnly || (published.socket !== null && published.socket !== this.connection)) return;
     if (this.#held !== null) {
       if (this.#held.length < MAX_HELD) this.#held.push(published);
-      else this.#overflowed = true;
+      else {
+        this.#overflowed = true;
+        published.sent?.();
+      }
       return;
     }
     const { event, thread } = published;
-    if (thread === null) this.#outbox.event(event, false);
+    if (thread === null) this.#outbox.event(event, false, published.sent);
     else if (this.#client.subscriptions.has(thread)) this.#outbox.event(this.#client.lazyImages ? lighter(event) : event, this.#client.appends);
     else return;
     this.#pump();
@@ -232,6 +235,7 @@ export class ClientSocket {
     }
     this.#socket.send(words, () => {
       this.#sending = false;
+      if (next.kind === "event") next.sent?.();
       this.#pump();
     });
   }

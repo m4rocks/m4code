@@ -24,6 +24,15 @@ export const GIT_ENV = {
 
 const missing = () => failure("could not run git: program not found");
 
+function commandName(args: readonly string[]): string {
+  for (let at = 0; at < args.length; at++) {
+    const arg = args[at]!;
+    if (["-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env"].includes(arg)) { at++; continue; }
+    if (!arg.startsWith("-")) return arg;
+  }
+  return args[0] ?? "";
+}
+
 /** git by its full path. Looked up in PATH only: a bare name would let a `git.exe` in the folder run on Windows. */
 export const gitProgram: Effect.Effect<string, Failure> = Effect.suspend(() => {
   // Searching PATH for every command costs as much as a small command, so the answer is kept while it holds.
@@ -52,13 +61,13 @@ export const git = (cwd: string, args: readonly string[], options: GitOptions = 
   Effect.flatMap(gitOutput(cwd, args, options), (out) => {
     if (out.code === 0) return Effect.succeed(out.stdout.toString("utf8"));
     const why = out.stderr.trim() === "" ? out.stdout.toString("utf8") : out.stderr;
-    return Effect.fail(failure(`git ${args[0]} failed: ${why.trim()}`));
+    return Effect.fail(failure(`git ${commandName(args)} failed: ${why.trim()}`));
   });
 
 /** git's output as the bytes it wrote. */
 export const gitBytes = (cwd: string, args: readonly string[], options: GitOptions = {}): Effect.Effect<Buffer, Failure> =>
   Effect.flatMap(gitOutput(cwd, args, options), (out) =>
-    out.code === 0 ? Effect.succeed(out.stdout) : Effect.fail(failure(`git ${args[0]} failed: ${out.stderr.trim()}`)),
+    out.code === 0 ? Effect.succeed(out.stdout) : Effect.fail(failure(`git ${commandName(args)} failed: ${out.stderr.trim()}`)),
   );
 
 /** Whether the command succeeded; false too when git cannot run. */
