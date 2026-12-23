@@ -5,7 +5,7 @@ import { EMPTY_PLAN } from "../../harness/adapter.ts";
 import { adapterOf } from "../../harness/registry.ts";
 import { failsOnConfigErrors } from "../agent.ts";
 import { makeBench, testAdapter } from "../bench.ts";
-import { mergeMeta } from "../rules.ts";
+import { decideSteer, mergeMeta } from "../rules.ts";
 
 const benches: ReturnType<typeof makeBench>[] = [];
 afterEach(async () => {
@@ -61,4 +61,39 @@ it("each real adapter negotiates its steering protocol", () => {
   expect(adapterOf("antigravity").protocol.liveSteering({ agentInfo: { version: "1.5.29" } })).toBe("prompt");
   expect(adapterOf("antigravity").protocol.liveSteering({})).toBe("interruptRestart");
   expect(adapterOf("vibe").protocol.liveSteering(supported)).toBe("interruptRestart");
+});
+
+// session.rs:3969: the guidance goes with the first prompt, never with a command, and again once the context is emptied.
+it("a prompt carries the guidance once, a command never, and again after a compaction", async () => {
+  const b = makeBench(testAdapter("codex"));
+  benches.push(b);
+  const t = b.add({ harness: "codex" });
+  const say = async (words: string) => {
+    const number = b.agents.at(-1)?.prompts.length ?? 0;
+    b.send(t.id, words);
+    await b.settle();
+    const sent = b.agent.promptText(number);
+    b.agent.prompts[number]?.answer({ stopReason: "end_turn" });
+    await b.settle();
+    return sent;
+  };
+  expect(await say("ask Opus for a review")).toBe("ask Opus for a review\n\nm4code: guidance");
+  expect(await say("continue")).toBe("continue");
+  expect(await say("/compact")).toBe("/compact");
+  expect(await say("continue")).toBe("continue\n\nm4code: guidance");
+});
+
+// session.rs:5382: a steer carrying attachments is interrupted and restarted only where the agent cannot take them.
+it("each real adapter steers with attachments the way it takes them", () => {
+  const plans = {
+    claude: ["active", "active"],
+    codex: ["active", "interruptRestart"],
+    opencode: ["active", "interruptRestart"],
+    antigravity: ["active", "active"],
+    vibe: ["active", "active"],
+  } as const;
+  for (const [harness, [plain, withAttachments]] of Object.entries(plans) as [keyof typeof plans, readonly [string, string]][]) {
+    expect([harness, decideSteer(adapterOf(harness), false)]).toEqual([harness, plain]);
+    expect([harness, decideSteer(adapterOf(harness), true)]).toEqual([harness, withAttachments]);
+  }
 });

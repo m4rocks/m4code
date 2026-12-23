@@ -221,6 +221,24 @@ it("opening recovery requeues once", () => {
   expect(b.db.queued(t.id).map((m) => m.id)).toEqual([next.id]);
 });
 
+// session.rs:4913: a message whose turn is on record is not sent again, and one the store shows as sent comes back once.
+it("a message whose turn is on record is not requeued, and one shown as sent goes back once", () => {
+  const { b } = bench();
+  const t = b.add();
+  const lost = message("lost");
+  b.db.enqueue(t.id, lost);
+  b.db.setQueued(lost.id, "sent", null);
+  rememberOpening(b.db, t.id, 0, [lost.id]);
+  const run = b.db.startRun(t.id, "claude", null, null, null, 0);
+  requeueUnsent(b.db, t.id);
+  expect(b.db.queued(t.id)).toEqual([]);
+  b.db.endRun(run, "interrupted", null, null);
+  rememberOpening(b.db, t.id, 0, [lost.id]);
+  requeueUnsent(b.db, t.id);
+  requeueUnsent(b.db, t.id);
+  expect(b.db.queued(t.id).map((m) => m.text)).toEqual(["lost"]);
+});
+
 // session.rs:4811: a cancelled turn must never start a pending harness handoff.
 it("stop holds a queued message for another agent", async () => {
   const { b, held } = bench();

@@ -248,3 +248,32 @@ it("subagents are never warned about pace", async () => {
   await b.pass(MINUTE);
   expect(b.agent.steers).toEqual([]);
 });
+
+// session.rs:5336: while a permission prompt is pending, a steer waits for it instead of sending a concurrent prompt.
+it("Antigravity defers a steer while a permission is pending, and sends it once the answer arrives", async () => {
+  const b = bench("prompt");
+  const t = b.add({ harness: "antigravity" });
+  b.send(t.id, "first");
+  await b.settle();
+  b.agent.emit({
+    type: "permission",
+    id: 99,
+    params: {
+      sessionId: "s1",
+      toolCall: { title: "Edit a file", kind: "edit" },
+      options: [{ optionId: "opt-allow_once", kind: "allow_once", name: "Allow once" }],
+    },
+  });
+  await b.settle();
+  b.send(t.id, "wait for approval", { steer: true });
+  await b.settle();
+  expect(b.agent.prompts).toHaveLength(1);
+  expect(b.db.queued(t.id).map((message) => message.text)).toEqual(["wait for approval"]);
+  const pending = (await Effect.runPromise(b.session(t.id).snapshot))?.state.pending[0];
+  expect(pending).toBeDefined();
+  b.session(t.id).send({ type: "approve", requestId: pending!.id, optionId: "opt-allow_once" });
+  await b.settle();
+  expect(b.db.queued(t.id)).toEqual([]);
+  expect(b.agent.prompts).toHaveLength(2);
+  expect(b.agent.promptText(1)).toBe("wait for approval");
+});

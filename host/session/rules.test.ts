@@ -83,5 +83,9 @@ it("answers a prompt once, and never saves a refusal in the agent's settings", (
   expect(automaticOutcome(options, false)).toEqual({ outcome: "cancelled" });
   const codex = [{ kind: "reject_once", optionId: "cancel" }, { kind: "reject_once", optionId: "decline" }];
   expect(automaticOutcome(codex, false)).toEqual({ outcome: "selected", optionId: "decline" });
+  // Kind decides before order, and an option merely named `decline` of another kind is never the refusal.
+  const refusing = [{ kind: "allow_always", optionId: "allow_always" }, { kind: "allow_once", optionId: "allow_once" }, { kind: "reject_always", optionId: "reject_always" }, { kind: "reject_once", optionId: "reject_once" }];
+  expect(automaticOutcome(refusing, false)).toEqual({ outcome: "selected", optionId: "reject_once" });
+  expect(automaticOutcome([{ kind: "allow_once", optionId: "decline" }, { kind: "reject_always", optionId: "decline" }], false)).toEqual({ outcome: "cancelled" });
   expect(automaticOutcome(null, true)).toEqual({ outcome: "cancelled" });
 });

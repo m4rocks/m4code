@@ -105,6 +105,27 @@ it.each([
   expect(b.agent.prompts).toHaveLength(1);
 });
 
+// session.rs:4254: idle compaction runs once, and only in the last thirty seconds of the five-minute cache window.
+it("idle compaction runs once, and only in the last thirty seconds of the cache window", async () => {
+  const b = bench("opencode");
+  b.settings.auto_compact = false;
+  b.settings.idle_compact = true;
+  const t = b.add({ harness: "opencode" });
+  b.send(t.id, "hello");
+  await b.settle();
+  b.agent.update({ sessionUpdate: "usage_update", used: 100_000, size: 200_000 });
+  b.agent.prompts[0]?.answer({ stopReason: "end_turn", usage: { cacheCreation: { ephemeral_5m_input_tokens: 1 } } });
+  await b.settle();
+  await b.pass(269_999);
+  expect(await compacting(b, t.id)).toBe(false);
+  await b.pass(1);
+  expect(await compacting(b, t.id)).toBe(true);
+  b.agent.prompts[1]?.answer({ stopReason: "end_turn" });
+  await b.settle();
+  await b.pass(600_000);
+  expect(b.agent.prompts).toHaveLength(2);
+});
+
 // session.rs:4571: finishing a delegated child never schedules idle compaction.
 it("finished subagents are not compacted while idle", async () => {
   const b = bench("opencode");
