@@ -26,7 +26,7 @@ export default defineConfig({
     env: {
       builtin: true,
     },
-    ignorePatterns: ["dist", "node_modules", "src-tauri", "scripts", "src/protocol", "host/lsp/typescript-language-server.mjs"],
+    ignorePatterns: ["dist", "node_modules", "src-tauri", "scripts", "src/protocol", "host/lsp/typescript-language-server.mjs", "host/harness/claude/helper.mjs"],
     rules: {
       "no-array-constructor": "error",
       "no-unused-expressions": "error",
