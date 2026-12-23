@@ -64,7 +64,7 @@ const NOTICES = [
 ];
 
 /**
- * The notices the host sends, one switch each: every row here is read by the host (`Host::notify`), so nothing on this
+ * The notices the host sends, one switch each: every row here is read by the host (`host/core/notify.ts`), so nothing on this
  * page is decoration. Usage-limit policies and running-session limit nudges live on Sessions. A browser also says
  * whether it hears them at all (`runtime/push`).
  */

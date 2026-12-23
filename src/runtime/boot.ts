@@ -694,7 +694,7 @@ async function start(): Promise<Runtime> {
 }
 
 function notify(title: string, body: string, kind: NotifyKind, threadId: string | null): void {
-  // The Tauri shell shows `notify` events itself while its window is unfocused; showing them here too doubles them.
+  // The desktop shell shows `notify` events itself while its window is unfocused; showing them here too doubles them.
   if (runtimePlatform === null || runtimePlatform.kind === "desktop") return;
   if (kind === "info") return;
   // Don't pop notifications on mobile/web while the app is open in the foreground.

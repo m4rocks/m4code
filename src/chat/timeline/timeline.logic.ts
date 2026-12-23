@@ -49,7 +49,7 @@ const M4CODE_UNAMBIGUOUS_PREFIXES = [
 
 const M4CODE_AMBIGUOUS_PREFIXES = ["m4code__", "m4code_", "m4code.", "m4code/"] as const;
 
-// Fallback for saved sessions without `details.server`; keep in sync with `is_known_tool` in `src-tauri/src/mcp/mod.rs`.
+// Fallback for saved sessions without `details.server`; keep in sync with the known tools in `host/mcp/tool-names.ts`.
 const KNOWN_M4CODE_TOOLS = new Set([
   "workspace_context",
   "link_session",

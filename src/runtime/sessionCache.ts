@@ -13,7 +13,7 @@ import { migrateCloseChange, migrateThreadSummary } from "./sessionMigration";
  */
 
 const STORAGE_KEY = "m4code.sessions";
-/** As many as a peer passes on (`SHARED_THREADS` in `peers.rs`). */
+/** As many as a peer passes on (`SHARED_THREADS` in `host/peers/sync.ts`). */
 const PER_HOST = 100;
 
 export interface RememberedHost {

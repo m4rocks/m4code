@@ -3,7 +3,7 @@ import { machineLabel, savedHostToken, type SavedHost } from "@/runtime/hosts";
 import { httpBase } from "@/runtime/upload";
 
 /**
- * Pairing a browser or a phone. The socket needs a token and the desktop window gets one from Tauri; a browser
+ * Pairing a browser or a phone. The socket needs a token and the desktop window gets one through the platform seam; a browser
  * arrives with nothing, so the host refuses its WebSocket upgrade. `POST /pair` trades a six-digit code for the
  * `HttpOnly` cookie the socket then carries, which is the only thing that can change that answer.
  */

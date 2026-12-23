@@ -3,7 +3,7 @@ import type { HarnessConfig } from "@/protocol/HarnessConfig";
 import type { HarnessModelRow } from "@/protocol/HarnessModelRow";
 
 /**
- * The Harnesses page's readings, kept out of the components so its rules can be read on their own. The host enforces the same ones (`src-tauri/src/host/workers/harnesses.rs`).
+ * The Harnesses page's readings, kept out of the components so its rules can be read on their own. The host enforces the same ones (`host/harness/page.ts`).
  */
 
 /** The settings path the one delegation switch writes: receiving delegated work and delegating out are one choice. */

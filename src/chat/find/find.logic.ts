@@ -3,7 +3,7 @@ import type { ToolCall } from "@/protocol/ToolCall";
 import type { ActivityStep, FoldedItem } from "../timeline/fold.logic";
 
 /**
- * Find in session (the old app's `Act::Find`): every row's own words, so a match in a folded tool result or a thought
+ * Find in session: every row's own words, so a match in a folded tool result or a thought
  * is found like one in an answer. Pure, so the panel and a test agree on what counts as text.
  */
 

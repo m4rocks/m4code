@@ -487,7 +487,7 @@ const notSaved = (title: string) => (error: string) => void toast.error(title, {
 
 /**
  * Settings → Harnesses: which adapters run and what each one offers. The host holds
- * every rule (`workers/harnesses.rs`); this page names them and draws them.
+ * every rule (`host/harness/page.ts`); this page names them and draws them.
  */
 export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
   const infos = useAppStore((state) =>

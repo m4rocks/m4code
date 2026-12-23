@@ -115,7 +115,7 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
 
   return (
     <header
-      // Tauri's drag region maximizes on a double click of the bar itself; a handler here would also catch double
+      // The shell's drag region maximizes on a double click of the bar itself; a handler here would also catch double
       // clicks that bubble up from the buttons.
       data-tauri-drag-region
       // The padding eases on the session list's own curve (`[data-panes-moving]` in theme.css): switched at once, the
