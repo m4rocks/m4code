@@ -217,12 +217,12 @@ export function hasFilters(query: ListQuery): boolean {
 
 export function ago(seconds: number, now: number): string {
   const elapsed = Math.max(0, Math.floor(now / 1000) - seconds);
-  if (elapsed < 60) return "now";
-  if (elapsed < 3600) return `${Math.floor(elapsed / 60)}m`;
-  if (elapsed < 86_400) return `${Math.floor(elapsed / 3600)}h`;
-  if (elapsed < 604_800) return `${Math.floor(elapsed / 86_400)}d`;
-  if (elapsed < 52 * 604_800) return `${Math.floor(elapsed / 604_800)}w`;
-  return `${Math.floor(elapsed / (52 * 604_800))}y`;
+  if (elapsed < 60) return "just now";
+  if (elapsed < 3600) return `${Math.floor(elapsed / 60)}m ago`;
+  if (elapsed < 86_400) return `${Math.floor(elapsed / 3600)}h ago`;
+  if (elapsed < 604_800) return `${Math.floor(elapsed / 86_400)}d ago`;
+  if (elapsed < 52 * 604_800) return `${Math.floor(elapsed / 604_800)}w ago`;
+  return `${Math.floor(elapsed / (52 * 604_800))}y ago`;
 }
 
 export function rowMeta(item: GithubItem, now: number): string {
@@ -233,11 +233,6 @@ export function rowMeta(item: GithubItem, now: number): string {
 
 export function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
-}
-
-export function openedLine(item: GithubItem, now: number): string {
-  const verb = item.state === "merged" ? "merged" : "opened";
-  return `${item.author} ${verb} ${ago(item.created, now)} · ${plural(item.comments, "comment")}`;
 }
 
 export type Tone = "open" | "closed" | "merged" | "neutral" | "pending";
@@ -278,7 +273,7 @@ export function checkTone(result: string): Tone {
 
 export function reviewTag(review: string | null): { label: string; tone: Tone } | null {
   if (review === "APPROVED") return { label: "Approved", tone: "open" };
-  if (review === "CHANGES_REQUESTED") return { label: "Changes", tone: "closed" };
+  if (review === "CHANGES_REQUESTED") return { label: "Changes requested", tone: "closed" };
   return null;
 }
 
@@ -317,16 +312,7 @@ const EMOJI: Record<string, string> = {
   EYES: "👀",
 };
 export const reactionEmoji = (content: string): string => EMOJI[content] ?? "?";
-
-export function labelStyle(color: string): { background: string; border: string; text: string } {
-  const clean = color.replace("#", "");
-  const rgb = clean.length === 6 ? [0, 2, 4].map((at) => parseInt(clean.slice(at, at + 2), 16)).join(", ") : "136, 136, 136";
-  return {
-    background: `rgba(${rgb}, 0.16)`,
-    border: `rgba(${rgb}, 0.5)`,
-    text: `color-mix(in srgb, rgb(${rgb}) 30%, var(--foreground))`,
-  };
-}
+export const REACTIONS = Object.keys(EMOJI);
 
 const AVATAR_COLORS = ["var(--primary)", "var(--ansi-4)", "var(--ansi-2)", "var(--ansi-5)", "var(--ansi-3)", "var(--ansi-6)"];
 
@@ -350,7 +336,7 @@ export function ghPhase(error: unknown): GhPhase {
   return "failed";
 }
 
-export type AgentAction = "work" | "review" | "address" | "summarize" | "investigate";
+export type AgentAction = "work" | "review" | "address" | "summarize" | "investigate" | "conflicts" | "checks";
 
 export function agentActions(item: Pick<GithubItem, "kind">): { action: AgentAction; label: string }[] {
   return item.kind === "issues"
@@ -379,6 +365,10 @@ export function agentPrompt(item: Pick<GithubItem, "kind" | "number" | "title" |
       return `Review GitHub ${head}. Read it with \`gh pr view ${item.number} --comments\` and \`gh pr diff ${item.number}\`, then tell me what you would change. Do not push anything.`;
     case "address":
       return `Address the review feedback on GitHub ${head}. Check it out with \`gh pr checkout ${item.number}\`, read \`gh pr view ${item.number} --comments\`, and make the changes it asks for. Ask me before pushing.`;
+    case "conflicts":
+      return `Resolve the merge conflicts on GitHub ${head}. Check it out with \`gh pr checkout ${item.number}\`, merge its base branch in, and keep what both sides meant. Ask me before pushing.`;
+    case "checks":
+      return `Fix the failing checks on GitHub ${head}. Check it out with \`gh pr checkout ${item.number}\`, read the failures with \`gh pr checks ${item.number}\` and \`gh run view --log-failed\`, and fix the cause. Ask me before pushing.`;
     case "summarize":
       return `Summarize the discussion on GitHub ${head}. Read it with \`gh ${cli} view ${item.number} --comments\` and give me the state of play in a few lines.`;
   }

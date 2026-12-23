@@ -122,7 +122,7 @@ describe("GithubList", () => {
   it("draws a row with the state, the title, the meta line and the labels", () => {
     renderList({ data: page([item()]) });
     expect(screen.getByText("Keep long titles inside the panel")).toBeDefined();
-    expect(screen.getByText("#482 opened 3h by ana")).toBeDefined();
+    expect(screen.getByText("#482 opened 3h ago by ana")).toBeDefined();
     expect(screen.getByText("ui")).toBeDefined();
     expect(screen.getByText("editor")).toBeDefined();
     expect(screen.getByText("Approved")).toBeDefined();
