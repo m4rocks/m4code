@@ -193,6 +193,11 @@ export default defineConfig({
         },
       },
       {
+        // The host and the desktop shell: plain Node, real files and processes.
+        extends: true,
+        test: { name: "host", environment: "node", include: ["host/**/*.test.ts", "electron/**/*.test.ts"] },
+      },
+      {
         // What only a real browser can show: layout, scrolling and focus.
         extends: true,
         test: {

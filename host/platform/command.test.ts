@@ -1,0 +1,87 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { Effect, Fiber } from "effect";
+import { afterAll, describe, expect, it } from "vite-plus/test";
+
+import { childEnv, run } from "./command.ts";
+
+const folder = mkdtempSync(join(tmpdir(), "m4code command "));
+afterAll(() => rmSync(folder, { recursive: true, force: true }));
+
+const node = process.execPath;
+const echo = "process.stdout.write(JSON.stringify(process.argv.slice(1)))";
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe("run", () => {
+  it("answers with the exit code and both outputs", async () => {
+    const result = await Effect.runPromise(run(node, ["-e", "console.log('out'); console.error('err'); process.exit(3)"]));
+    expect([result.code, result.stdout.toString().trim(), result.stderr.trim()]).toEqual([3, "out", "err"]);
+  });
+
+  it("writes the input and closes it", async () => {
+    const result = await Effect.runPromise(run(node, ["-e", "process.stdin.pipe(process.stdout)"], { input: "héllo" }));
+    expect(result.stdout.toString()).toBe("héllo");
+  });
+
+  it("says why a program did not start", async () => {
+    const error = await Effect.runPromise(Effect.flip(run(join(folder, "missing"), [])));
+    expect(error.message).toContain("ENOENT");
+  });
+
+  it("ends the program and what it started when interrupted", async () => {
+    const pids = join(folder, "pids");
+    const script = `const c = require("child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+      require("fs").writeFileSync(${JSON.stringify(pids)}, process.pid + " " + c.pid); setInterval(() => {}, 1000);`;
+    const fiber = Effect.runFork(run(node, ["-e", script]));
+    const { readFileSync, existsSync } = await import("node:fs");
+    await expect.poll(() => existsSync(pids) && readFileSync(pids, "utf8").includes(" "), { timeout: 10_000 }).toBe(true);
+    const started = readFileSync(pids, "utf8").split(" ").map(Number);
+    expect(started.map(alive)).toEqual([true, true]);
+    await Effect.runPromise(Fiber.interrupt(fiber));
+    await expect.poll(() => started.map(alive), { timeout: 10_000 }).toEqual([false, false]);
+  });
+});
+
+describe.runIf(process.platform === "win32")("a batch file", () => {
+  const args = ["plain", "two words", 'a "quoted" one', "%PATH%", "100% & echo no", "a^b|c>d", "back\\slash\\", 'end\\"', "", "!x!", "ünï"];
+
+  it("gets every argument as it was given", async () => {
+    const batch = join(folder, "show args.cmd");
+    writeFileSync(join(folder, "show.js"), "process.stdout.write(JSON.stringify(process.argv.slice(2)))");
+    writeFileSync(batch, `@"${node}" "%~dp0show.js" %*\r\n`);
+    const result = await Effect.runPromise(run(batch, args));
+    expect(JSON.parse(result.stdout.toString())).toEqual(args);
+  });
+
+  it("refuses an argument with a line break, which would start a second command", async () => {
+    const error = await Effect.runPromise(Effect.flip(run(join(folder, "show args.cmd"), ["a\r\ncalc"])));
+    expect(error.message).toContain("line break");
+  });
+});
+
+it("passes the same arguments to an ordinary program", async () => {
+  const args = ["two words", 'a "quoted" one', "%PATH%"];
+  const result = await Effect.runPromise(run(node, ["-e", echo, ...args]));
+  expect(JSON.parse(result.stdout.toString())).toEqual(args);
+});
+
+it("never hands down the variable that turns Electron into Node", () => {
+  process.env["ELECTRON_RUN_AS_NODE"] = "1";
+  try {
+    expect(childEnv()["ELECTRON_RUN_AS_NODE"]).toBeUndefined();
+    expect(childEnv({ ELECTRON_RUN_AS_NODE: "1" })["ELECTRON_RUN_AS_NODE"]).toBe("1");
+    expect("REMOVED" in childEnv({ REMOVED: undefined })).toBe(false);
+  } finally {
+    delete process.env["ELECTRON_RUN_AS_NODE"];
+  }
+});
