@@ -1,0 +1,191 @@
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import type { Entry } from "@/protocol/Entry";
+
+import type { Adapter } from "../harness/adapter.ts";
+import { makeBench, testAdapter } from "./bench.ts";
+import type { SessionHost } from "./ports.ts";
+
+type Made = ReturnType<typeof makeBench>;
+const benches: Made[] = [];
+const bench = (adapter: Adapter = testAdapter("claude"), override: Partial<SessionHost> = {}): Made => {
+  const made = makeBench(adapter, override);
+  benches.push(made);
+  return made;
+};
+afterEach(async () => {
+  for (const made of benches.splice(0)) await made.close();
+});
+
+/** What the conversation says, without the line that a harness started. */
+const said = (entries: Entry[]) => entries.filter((entry) => !("Tool" in entry && entry.Tool.title.startsWith("Starting ")));
+
+describe("a turn", () => {
+  it("opens the agent, sends the message, streams the answer and ends", async () => {
+    const b = bench();
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    expect(b.status(thread.id)).toBe("working");
+    expect(b.agent.promptText(0)).toMatch(/^hello\n\nm4code: guidance/);
+    b.agent.says("Hi ");
+    b.agent.says("there");
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5 } });
+    await b.settle();
+    expect(b.status(thread.id)).toBe("idle");
+    expect(said(b.entries(thread.id))).toEqual([{ User: "hello" }, { Agent: "Hi there" }]);
+    expect(b.statuses(thread.id)).toEqual(["starting", "idle", "working", "idle"]);
+    expect(b.notified).toEqual([{ threadId: thread.id, title: "New session", body: "Finished.", kind: "finished" }]);
+    expect(b.db.thread(thread.id)).toMatchObject({ tokens: 15 });
+    expect(b.db.checkpoints(thread.id)).toMatchObject([{ ordinal: 1, gitRef: "refs/test", entryIndex: 0, prompt: "hello" }]);
+    expect(b.db.turnSpans(thread.id)).toMatchObject([{ entryIndex: 0 }]);
+  });
+
+  it("publishes streamed words together, every 40 ms, and saves them within 250", async () => {
+    const b = bench();
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    await b.pass(300);
+    b.published.length = 0;
+    for (const word of ["a", "b", "c"]) b.agent.says(word);
+    await b.settle();
+    expect(b.published).toEqual([]);
+    await b.pass(40);
+    expect(b.published).toMatchObject([{ type: "entry", entry: { Agent: "abc" } }]);
+    expect(said(b.entries(thread.id))).toEqual([{ User: "hello" }]);
+    await b.pass(210);
+    expect(said(b.entries(thread.id))).toEqual([{ User: "hello" }, { Agent: "abc" }]);
+  });
+
+  it("sends what waited straight after, without reading idle in between", async () => {
+    const b = bench();
+    const thread = b.add();
+    b.send(thread.id, "first");
+    await b.settle();
+    b.published.length = 0;
+    b.send(thread.id, "second");
+    await b.settle();
+    expect(b.db.queued(thread.id).map((message) => message.text)).toEqual(["second"]);
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+    await b.settle();
+    expect(b.agent.promptText(1)).toBe("second");
+    expect(b.db.queued(thread.id)).toEqual([]);
+    expect(b.statuses(thread.id)).not.toContain("idle");
+    expect(b.notified).toEqual([]);
+  });
+
+  it("says why it failed, and tells the user", async () => {
+    const b = bench();
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    b.agent.prompts[0]?.refuse("The model is overloaded.");
+    await b.pass(250);
+    expect(b.db.thread(thread.id)).toMatchObject({ status: "failed", statusReason: "The model is overloaded." });
+    expect(said(b.entries(thread.id)).at(-1)).toEqual({ Notice: { text: "The model is overloaded.", error: true } });
+    expect(b.notified).toMatchObject([{ kind: "failed", body: "The model is overloaded." }]);
+  });
+});
+
+describe("the user", () => {
+  it("steers a message into the running turn", async () => {
+    const b = bench();
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    b.send(thread.id, "also this", { steer: true });
+    await b.settle();
+    expect(b.agent.steers).toHaveLength(1);
+    b.agent.steers[0]?.answer({ outcome: "injected" });
+    await b.settle();
+    await b.pass(250);
+    expect(said(b.entries(thread.id))).toEqual([{ User: "hello" }, { User: "also this" }]);
+    expect(b.db.entryOrigins(thread.id).at(-1)).toEqual({ kind: "steer" });
+    expect(b.agent.cancels).toBe(0);
+  });
+
+  it("restarts the turn with a steer the agent would not take", async () => {
+    const b = bench();
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    b.send(thread.id, "also this", { steer: true });
+    await b.settle();
+    b.agent.steers[0]?.answer({ outcome: "promptRequired" });
+    await b.settle();
+    expect(b.agent.cancels).toBe(1);
+    b.agent.prompts[0]?.answer({ stopReason: "cancelled" });
+    await b.settle();
+    expect(b.agent.promptText(1)).toBe("also this");
+    expect(JSON.stringify(b.entries(thread.id))).not.toContain("Stopped.");
+  });
+
+  it("stops the turn, and what waited stays until they send again", async () => {
+    const b = bench();
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    b.send(thread.id, "later");
+    b.session(thread.id).send({ type: "interrupt" });
+    await b.settle();
+    expect(b.agent.cancels).toBe(1);
+    b.agent.prompts[0]?.answer({ stopReason: "cancelled" });
+    await b.settle();
+    expect(b.status(thread.id)).toBe("idle");
+    expect(b.agent.prompts).toHaveLength(1);
+    expect(said(b.entries(thread.id)).at(-1)).toEqual({ Notice: { text: "Stopped.", error: false } });
+    expect(b.db.queued(thread.id).map((message) => message.text)).toEqual(["later"]);
+    b.send(thread.id, "go on");
+    await b.settle();
+    expect(b.agent.promptText(1)).toBe("later");
+  });
+
+  it("answers a permission request, which the agent then gets", async () => {
+    const b = bench();
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    const options = [{ optionId: "yes", name: "Allow", kind: "allow_once" }];
+    b.agent.emit({ type: "permission", id: 7, params: { sessionId: "s1", toolCall: { title: "Run rm", kind: "execute" }, options } });
+    await b.settle();
+    expect(b.status(thread.id)).toBe("needsYou");
+    expect(b.notified).toMatchObject([{ kind: "needsYou", body: "Run rm" }]);
+    const state = b.published.findLast((event) => event.type === "state");
+    const pending = state?.type === "state" ? state.state.pending[0] : undefined;
+    b.session(thread.id).send({ type: "approve", requestId: pending?.id ?? "", optionId: "yes" });
+    await b.settle();
+    expect(b.agent.answered).toEqual([{ id: 7, result: { outcome: { outcome: "selected", optionId: "yes" } } }]);
+    expect(b.status(thread.id)).toBe("working");
+  });
+});
+
+describe("the end of an agent", () => {
+  it("fails the turn with its last words, and the next message starts another agent that resumes", async () => {
+    const b = bench();
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    b.agent.prompts[0]?.refuse("the agent stopped");
+    b.agent.emit({ type: "processExited", code: 1, message: "out of memory" });
+    await b.settle();
+    expect(b.db.thread(thread.id)).toMatchObject({ status: "failed", statusReason: "The agent exited (code 1). out of memory" });
+    b.send(thread.id, "again");
+    await b.settle();
+    expect(b.agents).toHaveLength(2);
+    expect(b.agent.others.map((asked) => asked.method)).toEqual(["initialize", "session/load"]);
+    expect(b.agent.promptText(0)).toMatch(/^again/);
+  });
+
+  it("a failed start says why and keeps the message", async () => {
+    const b = bench();
+    b.onConnect = (agent) => {
+      agent.replies["session/new"] = new Error("no such model");
+    };
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    expect(b.db.thread(thread.id)).toMatchObject({ status: "failed", statusReason: "Claude Code couldn't start a session: no such model" });
+    expect(b.db.queued(thread.id).map((message) => message.text)).toEqual(["hello"]);
+  });
+});

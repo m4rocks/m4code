@@ -5,6 +5,7 @@ import type { Permission } from "@/protocol/Permission";
 import type { SteeringMode } from "@/protocol/SteeringMode";
 
 import type { Failure } from "../base/errors.ts";
+import { at } from "../base/json.ts";
 import type { SessionTools } from "../mcp/session.ts";
 import type { AgentModel, Settings } from "../store/settings.ts";
 import type { NoteField } from "./acp/elicitation.ts";
@@ -175,6 +176,16 @@ export interface ProtocolHooks {
   readonly sessionMeta: (initialized: unknown, instructions: string) => object | null;
   /** How an active-steering session executes mid-turn steering, given the agent's `initialize` reply. */
   readonly liveSteering: (initialized: unknown) => LiveSteering;
+  /** Whether the agent may start work with no prompt asking: agy resumes once a command it moved to the background is
+   * done, and Claude Code starts turns on its own (a background task's report, a scheduled wakeup). */
+  readonly worksUnprompted: boolean;
+  /** Whether an update closes the step the agent was on, for an agent that works unprompted. */
+  readonly closesStep: (update: unknown) => boolean;
+  /** The agent's own request to rename its session, or null when it has none. */
+  readonly renameMethod: string | null;
+  /** For an agent whose subagents run on after the call that started them: reads the id of the conversation it started
+   * from the call's answer. Its later messages name that id. Null for the others. */
+  readonly startedConversation: ((answer: string) => string | null) | null;
 }
 
 export const DEFAULT_PROTOCOL: ProtocolHooks = {
@@ -186,6 +197,10 @@ export const DEFAULT_PROTOCOL: ProtocolHooks = {
   elicitationNote: () => null,
   sessionMeta: () => null,
   liveSteering: () => "followUp",
+  worksUnprompted: false,
+  closesStep: (update) => at(update, "sessionUpdate") === "usage_update",
+  renameMethod: null,
+  startedConversation: null,
 };
 
 export interface WorktreeHooks {

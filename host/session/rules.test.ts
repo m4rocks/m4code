@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import type { ElicitationField } from "@/protocol/ElicitationField";
+import type { Entry } from "@/protocol/Entry";
+
+import { adapterStarted, newCall } from "../harness/thread/entry.ts";
+import { answerMessage, automaticOutcome, currentStepOf, decideSteer, formContent, isNativeWorktreeTool, isNewWork, mergeMeta, promptText } from "./rules.ts";
+
+const field = (name: string, rest: Partial<ElicitationField> = {}): ElicitationField => ({ title: name, field: name, kind: "Text", options: [], note: null, ...rest });
+const option = (value: string) => ({ value, label: value, description: null });
+
+it("steers by what the adapter says, never by its name", () => {
+  const plan = (steering: "active" | "followUp" | "queueOnly", steeringAcceptsAttachments: boolean, files: boolean) => decideSteer({ steering, steeringAcceptsAttachments }, files);
+  expect([plan("queueOnly", true, false), plan("followUp", true, true), plan("active", false, false), plan("active", false, true), plan("active", true, true)]).toEqual(["refuse", "followUp", "active", "interruptRestart", "active"]);
+});
+
+it("reads a prompt's text without its files", () => {
+  expect(promptText([{ type: "text", text: "a" }, { type: "image", text: "no" }, { type: "text", text: "b" }])).toBe("ab");
+});
+
+it("knows the agent's own worktree tools by their whole name", () => {
+  expect(["EnterWorktree", " ExitWorktree x", "EnterWorktrees", "Bash EnterWorktree"].map(isNativeWorktreeTool)).toEqual([true, true, false, false]);
+});
+
+it("tells new work from a note set into the transcript", () => {
+  const says = (text: string) => ({ sessionUpdate: "agent_message_chunk", content: { text } });
+  expect([says("On it"), says("\n\n> Task stopped"), { sessionUpdate: "tool_call" }, { sessionUpdate: "tool_call_update" }].map(isNewWork)).toEqual([true, false, true, false]);
+});
+
+it("puts two sets of session fields side by side", () => {
+  const claude = { claudeCode: { options: { a: 1 } } };
+  expect(mergeMeta(claude, { claudeCode: { options: { b: 2 } }, x: 1 })).toEqual({ claudeCode: { options: { a: 1, b: 2 } }, x: 1 });
+  expect([mergeMeta(null, { a: 1 }), claude]).toEqual([{ a: 1 }, { claudeCode: { options: { a: 1 } } }]);
+});
+
+describe("answers", () => {
+  const fields = [field("a"), field("b")];
+  const shown = { kind: "question", id: "q", title: "Which one?\n\nPick", fields } as const;
+
+  it("go out as a message that quotes the question", () => {
+    expect(answerMessage({ ...shown, fields }, { a: ["x", "y"], b: "z" })).toBe("> Which one?\n>\n> Pick\n\nx, y; z");
+    expect(answerMessage({ ...shown, fields }, { a: true })).toBe("> Which one?\n>\n> Pick\n\ntrue");
+    expect(answerMessage({ ...shown, fields }, { a: "", b: [] })).toBeNull();
+  });
+
+  it("go into the form in the types it asked for", () => {
+    const form = [field("yes", { kind: "Boolean" }), field("no", { kind: "Boolean" }), field("n", { kind: { Number: { whole: true } } }), field("t"), field("skipped")];
+    expect(formContent(form, { yes: "true", no: false, n: "4", t: "x" })).toEqual({ yes: true, no: false, n: 4, t: "x" });
+  });
+
+  it("put the user's own words where the agent wants them", () => {
+    const note = { field: "own", value: "None of the above" };
+    const choice = [field("c", { kind: "Choice", options: [option("a")], note })];
+    expect(formContent(choice, { c: "a" })).toEqual({ c: "a" });
+    expect(formContent(choice, { c: "mine" })).toEqual({ own: "mine", c: "None of the above" });
+    const many = [field("m", { kind: "MultiChoice", options: [option("a")], note })];
+    expect(formContent(many, { m: ["a"], own: "mine" })).toEqual({ m: ["a", "None of the above"], own: "mine" });
+    expect(formContent(many, { m: ["a"] })).toEqual({ m: ["a"] });
+  });
+});
+
+describe("the current step", () => {
+  const tool = (title: string, status: "Running" | "Done" = "Done", kind = "read"): Entry => ({ Tool: { ...newCall(title), title, status, kind } });
+  const step = (...entries: Entry[]) => currentStepOf(entries, "C:\\repo\\", true);
+
+  it("is the running tool, else the last one of this turn, else thinking or working", () => {
+    expect(step({ User: "x" }, tool("a", "Running"), tool("b"))).toBe("a");
+    expect(step(tool("old"), { User: "x" }, tool("a"), tool("b"), { Agent: "hm" })).toBe("b");
+    expect(step(tool("a"), { Thought: "hm" })).toBe("Thinking…");
+    expect(step(tool("old"), { User: "x" }, adapterStarted("Codex"))).toBe("Working…");
+    expect(step(tool("", "Running", "edit"))).toBe("edit");
+    expect(currentStepOf([tool("a", "Running")], "/r", false)).toBeNull();
+  });
+
+  it("names files without the session's folder", () => {
+    expect(step(tool("Read file://C:/repo/a.ts and C:/repo/b.ts", "Running"))).toBe("Read a.ts and b.ts");
+  });
+});
+
+it("answers a prompt once, and never saves a refusal in the agent's settings", () => {
+  const options = ["reject_always", "allow_always", "allow_once"].map((kind) => ({ kind, optionId: kind }));
+  expect(automaticOutcome(options, true)).toEqual({ outcome: "selected", optionId: "allow_once" });
+  expect(automaticOutcome(options, false)).toEqual({ outcome: "cancelled" });
+  const codex = [{ kind: "reject_once", optionId: "cancel" }, { kind: "reject_once", optionId: "decline" }];
+  expect(automaticOutcome(codex, false)).toEqual({ outcome: "selected", optionId: "decline" });
+  expect(automaticOutcome(null, true)).toEqual({ outcome: "cancelled" });
+});
