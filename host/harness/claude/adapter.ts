@@ -8,7 +8,17 @@ import { Effect } from "effect";
 
 import { failure } from "../../base/errors.ts";
 import { at } from "../../base/json.ts";
-import { type Adapter, DEFAULT_PROTOCOL, EMPTY_PLAN, type SessionInput, type SessionPlan } from "../adapter.ts";
+import {
+  type Adapter,
+  AUTH_UNKNOWN,
+  type AuthReading,
+  DEFAULT_PROTOCOL,
+  EMPTY_PLAN,
+  type SessionInput,
+  type SessionPlan,
+  SIGNED_OUT,
+  signedInAs,
+} from "../adapter.ts";
 import { sharedCapabilities, supported, type Terms } from "../capabilities.ts";
 import { find, isAgentText, noLaunchArgs, stdioMcp } from "../subagents.ts";
 import { discover, prepareSession, probeEnv, server } from "./launch.ts";
@@ -38,6 +48,21 @@ const prepare = (input: SessionInput) =>
  * set to start with every session reports, each time, that m4code's own setting refused it.
  */
 const OWN_NOTICES = ["> **Could not start Remote Control:**"];
+
+function readAuthStatus(stdout: string): AuthReading {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return AUTH_UNKNOWN;
+  }
+  const loggedIn = at(parsed, "loggedIn");
+  if (typeof loggedIn !== "boolean") return AUTH_UNKNOWN;
+  if (!loggedIn) return SIGNED_OUT;
+  const name = ["email", "subscriptionType", "authMethod"].map((key) => at(parsed, key)).find((value) => typeof value === "string");
+  const account = typeof name === "string" ? name.trim() : "";
+  return signedInAs(account === "" || account.toLowerCase() === "none" ? null : account);
+}
 
 export const claude: Adapter = {
   harness: "claude",
@@ -80,6 +105,7 @@ export const claude: Adapter = {
     program: "claude",
     locate: (configured) => (configured === null ? find("claude") : Effect.succeed(configured)),
     args: ["auth", "login"],
+    status: { args: ["auth", "status"], read: (_ok, stdout) => readAuthStatus(stdout) },
     logoutArgs: ["auth", "logout"],
     sessionHint: "Sign in with `claude auth login`, then retry the session.",
     runHint: "Sign in to Claude Code (`claude auth login`) first.",

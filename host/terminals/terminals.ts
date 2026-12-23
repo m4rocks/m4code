@@ -55,11 +55,6 @@ interface Session {
 }
 
 const missing = () => refuse("not_found", "No such terminal.");
-const u16: d.Decoder<number> = (value) => {
-  if (typeof value !== "number" || !Number.isInteger(value)) throw d.wrongType(value, "u16");
-  if (value < 0 || value > 65535) throw new d.Invalid(`invalid value: integer \`${value}\`, expected u16`);
-  return value;
-};
 
 function folder(needs: TerminalNeeds, raw: string): Effect.Effect<string, RpcError> {
   return Effect.suspend(() => {
@@ -239,8 +234,8 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
         if (method === "terminal.open") {
           const asked = yield* read(params, (p) => ({
             cwd: d.required(p, "cwd", d.string),
-            cols: d.required(p, "cols", u16),
-            rows: d.required(p, "rows", u16),
+            cols: d.required(p, "cols", d.u16),
+            rows: d.required(p, "rows", d.u16),
           }));
           const cwd = yield* folder(needs, asked.cwd);
           const custom = needs.shell()?.trim() || null;
@@ -252,8 +247,8 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
         const parsed = yield* read(params, (p) => ({
           id: d.required(p, "id", d.string),
           data: method === "terminal.input" ? d.required(p, "data", d.string) : "",
-          cols: method === "terminal.resize" ? d.required(p, "cols", u16) : 1,
-          rows: method === "terminal.resize" ? d.required(p, "rows", u16) : 1,
+          cols: method === "terminal.resize" ? d.required(p, "cols", d.u16) : 1,
+          rows: method === "terminal.resize" ? d.required(p, "rows", d.u16) : 1,
         }));
         const session = sessions.get(parsed.id);
         if (session !== undefined && session.owner !== client.connection) return yield* missing();

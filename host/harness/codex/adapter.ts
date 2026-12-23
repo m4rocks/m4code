@@ -11,7 +11,19 @@ import { at, isObject, type JsonObject, text } from "../../base/json.ts";
 import type { SessionTools } from "../../mcp/session.ts";
 import { findExecutable } from "../../platform/find.ts";
 import type { NoteField } from "../acp/elicitation.ts";
-import { type Adapter, DEFAULT_PROTOCOL, EMPTY_PLAN, type Provider, type SessionPlan, withEnv } from "../adapter.ts";
+import {
+  type Adapter,
+  AUTH_UNKNOWN,
+  type AuthReading,
+  DEFAULT_PROTOCOL,
+  EMPTY_PLAN,
+  type Provider,
+  type SessionPlan,
+  SIGNED_OUT,
+  signedInAs,
+  statusLines,
+  withEnv,
+} from "../adapter.ts";
 import { sharedCapabilities, supported, type Terms } from "../capabilities.ts";
 import { callNews, compactionUpdate } from "../compaction.ts";
 import { inlineConfig } from "../inline-config.ts";
@@ -143,6 +155,15 @@ const PROVIDER: Provider = {
   resumesAfterBackground: false,
 };
 
+function readAuthStatus(ok: boolean, stdout: string, stderr: string): AuthReading {
+  for (const line of statusLines(stdout, stderr)) {
+    if (line.startsWith("Not logged in")) return SIGNED_OUT;
+    const account = ok ? /^Logged in (?:using|as) (.*)$/.exec(line)?.[1] : undefined;
+    if (account !== undefined) return signedInAs(account.trim());
+  }
+  return AUTH_UNKNOWN;
+}
+
 export const codex: Adapter = {
   harness: "codex",
   installer: { npm: "@openai/codex" },
@@ -183,6 +204,7 @@ export const codex: Adapter = {
     program: "codex",
     locate: () => find("codex"),
     args: ["login"],
+    status: { args: ["login", "status"], read: readAuthStatus },
     logoutArgs: ["logout"],
     sessionHint: "Sign in with `codex login`, then retry the session.",
     runHint: "Codex isn't signed in. Run `codex login`, then try again.",

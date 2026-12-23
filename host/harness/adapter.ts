@@ -141,6 +141,8 @@ export interface SignIn {
   /** The sign-in CLI, given the executable set in Settings. */
   readonly locate: (configured: string | null) => Effect.Effect<string | null>;
   readonly args: readonly string[];
+  /** How the CLI says whether it is signed in; null for one with no command that answers without asking the user. */
+  readonly status: AuthStatus | null;
   /** Arguments to clear saved credentials before switching accounts; empty when it has none. */
   readonly logoutArgs: readonly string[];
   /** When an open session finds the agent signed out. */
@@ -148,6 +150,25 @@ export interface SignIn {
   /** When a one-shot run (listing models, a subagent's task) finds it signed out. */
   readonly runHint: string;
 }
+
+export interface AuthStatus {
+  readonly args: readonly string[];
+  /** `ok`: the command exited with success. */
+  readonly read: (ok: boolean, stdout: string, stderr: string) => AuthReading;
+}
+
+/** Whether a CLI is signed in, and as whom. Null where its answer does not say. */
+export interface AuthReading {
+  readonly authenticated: boolean | null;
+  readonly account: string | null;
+}
+
+export const AUTH_UNKNOWN: AuthReading = { authenticated: null, account: null };
+export const SIGNED_OUT: AuthReading = { authenticated: false, account: null };
+export const signedInAs = (account: string | null): AuthReading => ({ authenticated: true, account });
+
+/** The lines of both streams, for a CLI that writes its status to either. */
+export const statusLines = (stdout: string, stderr: string): string[] => `${stdout}\n${stderr}`.split("\n").map((line) => line.trim());
 
 /**
  * How an active-steering session executes a mid-turn steer, negotiated from `initialize`:

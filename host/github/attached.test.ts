@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { Effect } from "effect";
@@ -9,6 +9,7 @@ import type { GithubState } from "@/protocol/GithubState";
 
 import { repo, sh, tempDir } from "../git/test-repo.ts";
 import { newCall } from "../harness/thread/entry.ts";
+import { testProgram } from "../platform/test-program.ts";
 import { closeTestHosts, type TestHost, testHost } from "../test-host.ts";
 import { CLEANUP, createAttachedGithub } from "./attached.ts";
 import * as cli from "./cli.ts";
@@ -210,21 +211,13 @@ test("the folder's repository is asked for once per pass, and a named one keeps 
   const h = await testHost();
   const cwd = tempDir();
   const log = join(cwd, "calls.log");
-  const script = join(cwd, "gh.cjs");
-  writeFileSync(
-    script,
+  const exe = testProgram(
+    cwd,
+    "gh",
     `const a = process.argv.slice(2); require("node:fs").appendFileSync(${JSON.stringify(log)}, a.join(" ") + "\\n");
 if (a[0] === "repo") process.stdout.write(JSON.stringify({ nameWithOwner: "o/r", url: "https://ghe.test.invalid/o/r" }));
 else if (a[0] === "auth") process.stdout.write("token");`,
   );
-  const exe = join(cwd, process.platform === "win32" ? "gh.cmd" : "gh");
-  writeFileSync(
-    exe,
-    process.platform === "win32"
-      ? `@"${process.execPath}" "${script}" %*\r\n`
-      : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`,
-  );
-  chmodSync(exe, 0o755);
   const urls: string[] = [];
   const fetcher: typeof fetch = async (url) => {
     urls.push(url as string);

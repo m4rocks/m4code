@@ -4,6 +4,7 @@ import { expect, test } from "vite-plus/test";
 import type { Client } from "../server/client.ts";
 import { tempDir } from "../git/test-repo.ts";
 import { gh } from "../github/cli.ts";
+import { testProgram } from "../platform/test-program.ts";
 import { githubMethods, searchText, decodeChange } from "./github-methods.ts";
 import { refuse } from "../base/errors.ts";
 
@@ -16,19 +17,7 @@ const client: Client = {
   isGone: () => false,
 };
 /** A `gh` that only ever hands out a token; the API itself is the injected `fetch`. */
-function fakeGh(cwd: string): string {
-  const script = join(cwd, "gh.cjs");
-  writeFileSync(script, "process.stdout.write('fake-token');");
-  const exe = join(cwd, process.platform === "win32" ? "gh.cmd" : "gh");
-  writeFileSync(
-    exe,
-    process.platform === "win32"
-      ? `@"${process.execPath}" "${script}" %*\r\n`
-      : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`,
-  );
-  chmodSync(exe, 0o755);
-  return exe;
-}
+const fakeGh = (cwd: string): string => testProgram(cwd, "gh", "process.stdout.write('fake-token');");
 
 test("the filters become one scoped search", () => {
   expect(
@@ -107,9 +96,6 @@ test("kind state and blank changes are refused before contacting github", async 
   expect(decodeChange({ type: "autoMerge", id: "P_1", method: null })).toEqual({ type: "autoMerge", id: "P_1", method: null });
   expect(() => decodeChange({ type: "merge", method: "unsafe", head: "abc" })).toThrow();
 });
-import { chmodSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-
 test("each refusal carries the code that tells a client which screen to draw", async () => {
   const cwd = tempDir();
   const answers = (status: number, body: unknown) => {

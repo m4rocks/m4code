@@ -114,13 +114,15 @@ export class Harnesses {
 
   /** Look again and tell every client, in the background. */
   refresh(): void {
-    this.#needs.fork(this.#refreshed);
+    this.#needs.fork(this.refreshed);
   }
 
-  get #refreshed(): Effect.Effect<void> {
+  /** Look again, tell every client, and answer what was found: for a caller that shows it at once. */
+  get refreshed(): Effect.Effect<readonly HarnessInfo[]> {
     return Effect.map(this.look, (fresh) => {
       this.#known = fresh;
       this.#needs.publish({ type: "harnesses", harnesses: [...fresh] });
+      return fresh;
     });
   }
 
@@ -141,7 +143,7 @@ export class Harnesses {
           onSuccess: (catalog) => this.#found(harness, catalog),
           onFailure: (error) => this.#notFound(harness, error, attempt),
         }),
-        Effect.andThen(this.#refreshed),
+        Effect.andThen(this.refreshed),
       ),
     );
   }

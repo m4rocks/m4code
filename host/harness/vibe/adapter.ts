@@ -87,6 +87,7 @@ export const vibe: Adapter = {
     program: PROGRAM,
     locate: () => find(PROGRAM),
     args: ["--setup"],
+    status: null,
     logoutArgs: [],
     sessionHint: "Sign in with `vibe-acp --setup`, then retry the session.",
     runHint: "Run `vibe-acp --setup` to sign in or register an API key.",

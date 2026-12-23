@@ -151,7 +151,7 @@ const TRIMS = [
   "background_tasks",
 ] as const;
 
-const AGENTS = HARNESSES.filter((h): h is Agent => h !== "claude");
+export const AGENTS = HARNESSES.filter((h): h is Agent => h !== "claude");
 
 const effort = d.variant<Effort>(["low", "medium", "high", "xhigh", "max"]);
 const strings = d.array(d.string);

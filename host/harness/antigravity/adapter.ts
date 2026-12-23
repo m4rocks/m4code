@@ -10,7 +10,18 @@ import { failure, messageOf } from "../../base/errors.ts";
 import { at, isObject, text } from "../../base/json.ts";
 import { dataDir } from "../../datadir.ts";
 import { ownCommand } from "../../platform/process.ts";
-import { type Adapter, DEFAULT_PROTOCOL, EMPTY_PLAN, type Provider, type SessionInput } from "../adapter.ts";
+import {
+  type Adapter,
+  AUTH_UNKNOWN,
+  type AuthReading,
+  DEFAULT_PROTOCOL,
+  EMPTY_PLAN,
+  type Provider,
+  type SessionInput,
+  SIGNED_OUT,
+  signedInAs,
+  statusLines,
+} from "../adapter.ts";
 import { sharedCapabilities, supported, type Terms } from "../capabilities.ts";
 import { find, locate, noLaunchArgs, noProbeEnv, stdioMcp, subagentServer } from "../subagents.ts";
 import { readLimits } from "./limits.ts";
@@ -117,6 +128,17 @@ const PROVIDER: Provider = {
   resumesAfterBackground: true,
 };
 
+function readAuthStatus(ok: boolean, stdout: string, stderr: string): AuthReading {
+  for (const line of statusLines(stdout, stderr)) {
+    if (line.startsWith("Not signed in")) return SIGNED_OUT;
+    if (!ok || !line.startsWith("Signed in as ")) continue;
+    // "Signed in as dev@example.com (Google OAuth)."
+    const account = line.slice("Signed in as ".length).split(" (")[0]!.trim().replace(/\.+$/, "");
+    return signedInAs(account === "" ? null : account);
+  }
+  return AUTH_UNKNOWN;
+}
+
 export const antigravity: Adapter = {
   harness: "antigravity",
   installer: "antigravity",
@@ -156,6 +178,7 @@ export const antigravity: Adapter = {
     program: "agy",
     locate: () => find("agy"),
     args: ["login"],
+    status: { args: ["login", "--status"], read: readAuthStatus },
     logoutArgs: ["logout"],
     sessionHint: "Run `agy login` and sign in, then retry the session.",
     runHint: "Antigravity isn't signed in. Run `agy login` and sign in, then try again.",

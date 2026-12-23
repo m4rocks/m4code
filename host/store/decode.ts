@@ -47,6 +47,7 @@ const integer =
     return value;
   };
 
+export const u16 = integer("u16", 0, 0xffff);
 export const u32 = integer("u32", 0, 0xffff_ffff);
 export const u64 = integer("u64", 0, Number.MAX_SAFE_INTEGER);
 export const i64 = integer("i64", Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);

@@ -7,7 +7,18 @@ import { type Failure, failure } from "../../base/errors.ts";
 import { at, isObject, type JsonObject, text } from "../../base/json.ts";
 import { ARCHITECTURE_TOOLS, LSP_TOOLS, WORKSPACE_TOOL } from "../../mcp/tool-names.ts";
 import { findExecutable } from "../../platform/find.ts";
-import { type Adapter, DEFAULT_PROTOCOL, EMPTY_PLAN, type Provider, type SessionInput, withEnv } from "../adapter.ts";
+import {
+  type Adapter,
+  AUTH_UNKNOWN,
+  type AuthReading,
+  DEFAULT_PROTOCOL,
+  EMPTY_PLAN,
+  type Provider,
+  type SessionInput,
+  SIGNED_OUT,
+  signedInAs,
+  withEnv,
+} from "../adapter.ts";
 import { sharedCapabilities, supported, type Terms, unsupported } from "../capabilities.ts";
 import { compactionNews, compactionUpdate } from "../compaction.ts";
 import { inlineConfig, parseConfig } from "../inline-config.ts";
@@ -147,6 +158,17 @@ const PROVIDER: Provider = {
   resumesAfterBackground: false,
 };
 
+/** `opencode auth list` prints a tree with one bulleted line per provider. */
+function readCredentials(stdout: string): AuthReading {
+  const lower = stdout.toLowerCase();
+  if (lower.includes("0 credentials") || lower.includes("no credentials")) return SIGNED_OUT;
+  const providers = stdout
+    .split("\n")
+    .map((line) => line.trim().replace(/^[│├└●◆◇•\- ]+/, ""))
+    .filter((line) => line !== "" && !/^credentials|auth\.json|credentials?$/i.test(line));
+  return providers.length === 0 ? SIGNED_OUT : signedInAs(providers[0]!);
+}
+
 export const opencode: Adapter = {
   harness: "opencode",
   installer: { npm: "opencode-ai" },
@@ -181,6 +203,7 @@ export const opencode: Adapter = {
     program: "opencode",
     locate: () => find("opencode"),
     args: ["auth", "login"],
+    status: { args: ["auth", "list"], read: (ok, stdout) => (ok ? readCredentials(stdout) : AUTH_UNKNOWN) },
     logoutArgs: [],
     sessionHint: "Sign in with `opencode auth login`, then retry the session.",
     runHint: "OpenCode isn't signed in. Run `opencode auth login`, then try again.",

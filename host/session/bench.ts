@@ -53,7 +53,7 @@ export function testAdapter(harness: Harness, rest: Partial<Adapter> = {}, proto
     resetCommands: ["clear"],
     worktree: { canResume: () => Effect.succeed(true), followed: null },
     protocol: { ...DEFAULT_PROTOCOL, liveSteering: () => "sessionSteering", ...protocol },
-    signIn: { program: "agent", locate: () => Effect.succeed(null), args: [], logoutArgs: [], sessionHint: "Sign in, then retry the session.", runHint: "Sign in first." },
+    signIn: { program: "agent", locate: () => Effect.succeed(null), args: [], status: null, logoutArgs: [], sessionHint: "Sign in, then retry the session.", runHint: "Sign in first." },
     usage: null,
     textGeneration: () => Effect.succeed({ env: [], args: [], meta: null }),
     probeSessionMeta: null,
