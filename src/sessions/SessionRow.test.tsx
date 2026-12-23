@@ -40,7 +40,7 @@ function row(renaming: boolean) {
       renaming={renaming}
       projectName="app"
       hostName={null}
-      isLocalHost
+      hostId={null}
       hostAway={null}
       onEndRename={vi.fn()}
     />,
@@ -73,7 +73,7 @@ it("opens the session on Enter on the row itself", () => {
 it("shows the last-opened session unread on a phone, where the list covers it", () => {
   useSelection.setState({ threadId: "t1" });
   const unread = { ...thread, lastActivity: 5, lastVisitedAt: 2 };
-  const shared = { thread: unread, renaming: false, projectName: "app", hostName: null, isLocalHost: true, hostAway: null, onEndRename: vi.fn() };
+  const shared = { thread: unread, renaming: false, projectName: "app", hostName: null, hostId: null, hostAway: null, onEndRename: vi.fn() };
   const { container, unmount } = render(<SessionRow {...shared} onSelect={vi.fn()} />);
   expect(container.innerHTML).toMatch(/unread/i);
   unmount();

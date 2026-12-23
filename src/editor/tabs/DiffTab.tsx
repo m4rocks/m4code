@@ -9,6 +9,7 @@ import { notifyFailure } from "@/chat/actions";
 import { editedPaths, splitChanges } from "@/context/sessionFiles.logic";
 import { useGitStatus } from "@/context/useGitStatus";
 import type { FileDiff } from "@/protocol/FileDiff";
+import { sameEndings } from "@/lib/lineEndings";
 import { cn } from "@/lib/utils";
 import { api, hostForThread } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
@@ -196,13 +197,14 @@ const DiffFile = memo(function DiffFile({
 }) {
   // Parse hunks lazily only while expanded so folding a large file skips the diff parser entirely.
   const diff = useMemo(
-    () =>
-      collapsed || entry.binary
-        ? null
-        : parseDiffFromFile(
-            file.old === null ? null : { name: file.oldPath ?? file.path, contents: file.old },
-            file.new === null ? null : { name: file.path, contents: file.new },
-          ),
+    () => {
+      if (collapsed || entry.binary) return null;
+      const [before, after] = sameEndings(file.old, file.new);
+      return parseDiffFromFile(
+        before === null ? null : { name: file.oldPath ?? file.path, contents: before },
+        after === null ? null : { name: file.path, contents: after },
+      );
+    },
     [collapsed, entry.binary, file.new, file.old, file.oldPath, file.path],
   );
   const [draft, setDraft] = useState<Draft | null>(null);

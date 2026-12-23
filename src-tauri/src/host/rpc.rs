@@ -1137,7 +1137,8 @@ async fn delete_thread(host: &Arc<Host>, id: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// Close or reopen a thread, publishing the updated row and cleaning up a merged worktree when closing.
+/// Close or reopen a thread, publishing the updated row. Closing stops everything in it (`shut_down`) and cleans up a
+/// merged worktree.
 pub(super) fn set_closed(host: &Arc<Host>, id: &str, closed: bool) -> Result<(), RpcError> {
     thread(host, id)?;
     if closed {
@@ -1155,8 +1156,51 @@ pub(super) fn publish_close(host: &Arc<Host>, id: &str, closed: bool) {
     super::peers::schedule_push(host.clone());
     if closed {
         let (host, id) = (host.clone(), id.to_string());
-        tokio::spawn(async move { super::worktrees::remove_if_merged(&host, &id).await });
+        tokio::spawn(async move {
+            shut_down(&host, &id).await;
+            super::worktrees::remove_if_merged(&host, &id).await;
+        });
     }
+}
+
+/// End what a closed session still has running: its agent and every subagent under it, whose reports would otherwise
+/// start it again. What waited in a queue stays there until the user sends something.
+async fn shut_down(host: &Arc<Host>, id: &str) {
+    let closed = || host.db.thread(id).is_some_and(|thread| thread.closed_at.is_some());
+    if !closed() {
+        return;
+    }
+    // Only what waited before the close: a message sent from here on is the user's word to go on.
+    for thread in tree_of(&host.db.threads(), id).iter().filter(|thread| !host.db.queued(thread).is_empty()) {
+        super::session::set_queue_stopped(host, thread, true);
+    }
+    // An agent can start one more subagent while it is being stopped, so look again until nothing runs.
+    for _ in 0..3 {
+        let tree = tree_of(&host.db.threads(), id);
+        if !closed() || !tree.iter().any(|thread| host.running_session(thread).is_some()) {
+            break;
+        }
+        super::subagents::silence(host, &tree);
+        host.stop_sessions(&tree, Duration::from_secs(10)).await;
+    }
+    // A message the user sent while the agent stopped is in the queue, with nobody left to read it.
+    if host.running_session(id).is_none() && !super::session::queue_stopped(host, id) && !host.db.queued(id).is_empty() {
+        host.session(id);
+    }
+}
+
+/// Whether `thread` is closed, itself or with the session it works for.
+pub(super) fn is_closed(all: &[ThreadSummary], thread: &ThreadSummary) -> bool {
+    let mut at = Some(thread);
+    // Bounded by the list, so a row that names itself as its parent cannot hold it.
+    for _ in 0..=all.len() {
+        let Some(current) = at else { return false };
+        if current.closed_at.is_some() {
+            return true;
+        }
+        at = current.parent_id.as_deref().and_then(|parent| all.iter().find(|thread| thread.id == parent));
+    }
+    false
 }
 
 /// `id` and every thread below it, the thread itself first.
@@ -1174,6 +1218,13 @@ pub(super) fn tree_of(all: &[ThreadSummary], id: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_subagent_is_closed_with_the_session_it_works_for() {
+        let row = |id: &str, parent: Option<&str>, closed_at| ThreadSummary { id: id.into(), parent_id: parent.map(String::from), closed_at, ..Default::default() };
+        let all = [row("root", None, Some(1)), row("child", Some("root"), None), row("grandchild", Some("child"), None), row("other", None, None), row("loop", Some("loop"), None)];
+        assert_eq!(all.iter().map(|t| is_closed(&all, t)).collect::<Vec<_>>(), [true, true, true, false, false]);
+    }
 
     #[test]
     fn a_parented_thread_does_not_inherit_the_default_effort() {

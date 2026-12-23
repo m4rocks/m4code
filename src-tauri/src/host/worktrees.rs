@@ -154,10 +154,11 @@ fn live_in(host: &Host, folder: &Path) -> Vec<ThreadSummary> {
         .collect()
 }
 
-/// A session mid-turn in `folder`, which has to finish, leave or stop before the folder can go. An idle agent (say,
-/// of a closed session) does not count: removal stops it.
+/// A session mid-turn in `folder`, which has to finish, leave or stop before the folder can go. An idle agent does not
+/// count, nor one of a closed session, which is on its way out: removal stops both.
 fn busy_in(host: &Host, folder: &Path) -> Option<WorktreeSession> {
-    live_in(host, folder).into_iter().filter(|t| t.status.busy()).max_by_key(|t| t.last_activity).map(|t| session_of(&t))
+    let all = host.db.threads();
+    live_in(host, folder).into_iter().filter(|t| t.status.busy() && !super::rpc::is_closed(&all, t)).max_by_key(|t| t.last_activity).map(|t| session_of(&t))
 }
 
 /// Make `folder` free to delete: refused while a session works there, else every idle agent in it is stopped.

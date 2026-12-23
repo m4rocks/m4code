@@ -4,6 +4,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::protocol::MachineKind;
+
 /// Strips parent-terminal and nested-Claude environment variables so child shells and agents start clean.
 pub fn prepare_child_env() {
     let from_claude_shell = std::env::var_os("CLAUDECODE").is_some();
@@ -533,6 +535,31 @@ fn system_host_name() -> Option<String> {
 #[cfg(not(unix))]
 fn system_host_name() -> Option<String> {
     None
+}
+
+/// Whether this computer is a laptop or a desktop, as its firmware or its built-in battery says. A battery alone is not
+/// enough on Windows, where a desktop's UPS reports one.
+#[cfg(windows)]
+pub fn machine_kind() -> MachineKind {
+    use windows_sys::Win32::System::Power::{POWER_PLATFORM_ROLE_V2, PlatformRoleMobile, PlatformRoleSlate, PowerDeterminePlatformRoleEx};
+    // SAFETY: takes a version number and returns an enum.
+    let role = unsafe { PowerDeterminePlatformRoleEx(POWER_PLATFORM_ROLE_V2) };
+    if role == PlatformRoleMobile || role == PlatformRoleSlate { MachineKind::Laptop } else { MachineKind::Desktop }
+}
+
+#[cfg(target_os = "macos")]
+pub fn machine_kind() -> MachineKind {
+    // Newer model names ("Mac15,3") say nothing; only a MacBook has an internal battery.
+    let battery = std::process::Command::new("/usr/bin/pmset").args(["-g", "batt"]).output();
+    let internal = battery.is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains("InternalBattery"));
+    if internal { MachineKind::Laptop } else { MachineKind::Desktop }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn machine_kind() -> MachineKind {
+    let chassis = std::fs::read_to_string("/sys/class/dmi/id/chassis_type").unwrap_or_default();
+    // SMBIOS: portable, laptop, notebook, sub notebook, tablet, convertible, detachable.
+    if matches!(chassis.trim(), "8" | "9" | "10" | "14" | "30" | "31" | "32") { MachineKind::Laptop } else { MachineKind::Desktop }
 }
 
 /// The checked-out branch of the repository at `path`, read without running git.

@@ -160,6 +160,24 @@ function step(name: string) {
   console.log(`· ${name}`);
 }
 
+/** Starts a subagent of `parent` per prompt, over the MCP helper its agent would use. */
+async function spawnSubagents(parent: string, prompts: string[]): Promise<void> {
+  const spawner = spawn(bin, ["--mcp-title"], {
+    env: { ...process.env, M4CODE_DATA_DIR: data, M4CODE_RECORD: parent, M4CODE_SUBAGENT_TARGETS: "claude" },
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  hosts.push(spawner);
+  const answers = createInterface({ input: spawner.stdout });
+  for (const prompt of prompts) {
+    const response = once(answers, "line", { signal: AbortSignal.timeout(30_000) });
+    spawner.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "spawn_subagent", arguments: { harness: "claude", prompt } } }) + "\n");
+    const { result } = JSON.parse((await response)[0]);
+    if (result.isError) throw new Error("spawn_subagent failed: " + result.content[0].text);
+  }
+  answers.close();
+  await stop(spawner);
+}
+
 async function main() {
   let host = await startHost();
   let client = new Client(host.url);
@@ -432,28 +450,30 @@ async function main() {
   const boss = await client.call("threads.create", { cwd: work, harness: "claude", prompt: "please approve this", attachments: [], side: false, worktree: false });
   await client.call("threads.get", { id: boss.id });
   await client.until("the parent at work", () => client.states[boss.id]?.pending?.length === 1);
-  const spawner = spawn(bin, ["--mcp-title"], {
-    env: { ...process.env, M4CODE_DATA_DIR: data, M4CODE_RECORD: boss.id, M4CODE_SUBAGENT_TARGETS: "claude" },
-    stdio: ["pipe", "pipe", "inherit"],
-  });
-  hosts.push(spawner);
-  const answers = createInterface({ input: spawner.stdout });
-  for (const prompt of ["child one", "child two", "child three"]) {
-    const response = once(answers, "line", { signal: AbortSignal.timeout(30_000) });
-    spawner.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "spawn_subagent", arguments: { harness: "claude", prompt } } }) + "\n");
-    const { result } = JSON.parse((await response)[0]);
-    if (result.isError) throw new Error("spawn_subagent failed: " + result.content[0].text);
-  }
-  answers.close();
-  await stop(spawner);
-  const children = () => Object.values(client.threads).filter((t: Json) => t.parentId === boss.id);
-  await client.until("the children to finish", () => children().length === 3 && children().every((t: Json) => t.status === "idle"));
+  await spawnSubagents(boss.id, ["child one", "child two", "child three"]);
+  const childrenOf = (id: string) => Object.values(client.threads).filter((t: Json) => t.parentId === id);
+  await client.until("the children to finish", () => childrenOf(boss.id).length === 3 && childrenOf(boss.id).every((t: Json) => t.status === "idle"));
   await new Promise((resolve) => setTimeout(resolve, 3_000));
   await client.call("approval.respond", { threadId: boss.id, requestId: client.states[boss.id].pending[0].id, optionId: "allow" });
   await client.until("the parent to finish", () => client.threads[boss.id]?.status === "idle");
   await new Promise((resolve) => setTimeout(resolve, 1_000));
   if (sent("reported back")) throw new Error("a subagent's report started a turn of its own after the parent's");
   step("three subagents reported into their parent's running turn");
+
+  // Closing a session ends its agent and its subagents, and nothing they had left to say opens it again.
+  const shut = await client.call("threads.create", { cwd: work, harness: "claude", prompt: "hello", attachments: [], side: false, worktree: false });
+  await client.call("threads.get", { id: shut.id });
+  await client.until("the session to be idle", () => client.threads[shut.id]?.status === "idle");
+  await spawnSubagents(shut.id, ["a slow child", "please approve this, child"]);
+  await client.until("both children at work", () => childrenOf(shut.id).map((t: Json) => t.status).sort().join() === "needsYou,working");
+  await client.call("threads.triage", { id: shut.id, action: "close" });
+  const ended = () => [client.threads[shut.id], ...childrenOf(shut.id)].every((t: Json) => t.status === "stopped");
+  await client.until("the whole session to stop", ended);
+  await new Promise((resolve) => setTimeout(resolve, 4_000));
+  if (!ended() || client.threads[shut.id].closedAt === null) throw new Error("a closed session came back: " + JSON.stringify(client.threads[shut.id]));
+  await client.call("message.send", { threadId: shut.id, text: "back again", attachments: [], steer: false });
+  await client.until("the closed session to answer a new message", () => client.text(shut.id).includes("ok: back again") && client.threads[shut.id].closedAt === null);
+  step("closing a session stopped its agent and subagents, and only a new message reopened it");
 
   const releaseHost = () => fetch(`http://${new URL(host.url).host}/desktop-update`, {
     method: "POST",

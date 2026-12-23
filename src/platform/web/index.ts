@@ -34,9 +34,8 @@ if (import.meta.env.PROD && "serviceWorker" in navigator) {
 }
 
 function kind(): PlatformKind {
-  const coarse = matchMedia("(pointer: coarse)").matches;
-  const narrow = matchMedia("(max-width: 767px)").matches;
-  return coarse && narrow ? "mobile" : "browser";
+  // A phone or a tablet, held either way: a wide one, or a phone on its side, is still one.
+  return matchMedia("(pointer: coarse)").matches ? "mobile" : "browser";
 }
 
 /** A browser tab served by the host: cookie auth, no window controls, no native pickers. */

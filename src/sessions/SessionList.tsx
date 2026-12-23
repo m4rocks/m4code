@@ -26,6 +26,7 @@ import { SessionRow } from "./SessionRow";
 import { SessionShelfRow } from "./SessionShelfRow";
 import { SwipeActions } from "./SwipeActions";
 import { clockNow, useClock } from "./useClock";
+import { useDepartures } from "./useDepartures";
 
 type Confirmation = { id: string; title: string };
 
@@ -173,9 +174,9 @@ export function SessionList({
     return map;
   }, [envSignature]);
 
-  const threadList = useMemo(() => Object.values(threads), [threads]);
   // The list moves with the clock only when a snooze runs out; each row keeps its own time (`useClock`).
-  const placedAt = useClock((now) => placementTime(threadList, now));
+  const placedAt = useClock((now) => placementTime(Object.values(threads), now));
+  const threadList = useDepartures(threads, placedAt);
   const { live, shelves } = useMemo(() => buildSessionList(threadList, placedAt), [threadList, placedAt]);
 
   const { visible, folded, sortableKey } = useMemo(() => {
@@ -249,7 +250,7 @@ export function SessionList({
         projectName={thread.projectId === null ? "" : (projectNames.get(thread.projectId) ?? "")}
         // With one device every row would name the same one.
         hostName={envMeta.size > 1 || owner?.away ? (owner?.name ?? null) : null}
-        isLocalHost={owner?.isLocal ?? false}
+        hostId={ownerId ?? null}
         hostAway={owner?.away ?? null}
         onEndRename={handleEndRename}
         onSelect={onOpenSession}

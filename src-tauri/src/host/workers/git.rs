@@ -524,7 +524,8 @@ fn diffs(root: &Path, range: Range<'_>, only: Option<&str>) -> Result<Vec<FileDi
         let new_files: std::collections::BTreeSet<String> = untracked_files(root, only)?.into_iter().collect();
         files.retain(|file| {
             known.insert(file.path.clone());
-            !new_files.contains(&file.path) || if file.binary { !same_blob(root, from, &file.path) } else { file.old != file.new }
+            // Git stores a CRLF file with LF where it is set to, so the endings alone are no change.
+            !new_files.contains(&file.path) || if file.binary { !same_blob(root, from, &file.path) } else { !same_text(file.old.as_deref(), file.new.as_deref()) }
         });
         for path in new_files.into_iter().filter(|path| !known.contains(path)) {
             let new = side(root, From::Worktree, &path);
@@ -686,6 +687,19 @@ fn side(root: &Path, from: From<'_>, path: &str) -> Side {
         From::Commit(rev) => blob(root, &format!("{rev}:{path}")),
         From::Index => blob(root, &format!(":{path}")),
     }
+}
+
+fn lf(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+fn all_crlf(text: &str) -> bool {
+    text.contains('\n') && text.matches("\r\n").count() == text.matches('\n').count()
+}
+
+/// Whether two texts are the same but for their line endings.
+fn same_text(a: Option<&str>, b: Option<&str>) -> bool {
+    a == b || a.map(lf) == b.map(lf)
 }
 
 /// Whether the working tree still holds what `from` has at `path`, for a file whose text is not read.
@@ -871,11 +885,15 @@ fn put_file(host: &Host, path: &Path, expected: Option<&str>, text: Option<&str>
         Ok(path) if path.is_file() => super::files::read_file(path)?["text"].as_str().map(String::from),
         _ => None,
     };
-    if now.as_deref() != expected || (expected.is_none() && path.exists()) {
+    if !same_text(now.as_deref(), expected) || (expected.is_none() && path.exists()) {
         return Err(RpcError::new(ErrorCode::Conflict, "This file has changed since the review was made. Reload it first."));
     }
+    // A diff can show the file as git stores it, with LF, while the working tree has CRLF: it keeps the endings it has,
+    // unless the endings are the change itself.
+    let crlf = now.as_deref().is_some_and(all_crlf) && !same_text(expected, text);
     match (expected, text) {
         (_, Some(text)) => {
+            let text = &if crlf { lf(text).replace('\n', "\r\n") } else { text.to_string() };
             if let Some(folder) = path.parent().filter(|folder| !folder.exists()) {
                 // Its folder went with the file; the nearest one still there must be ours to write in.
                 let standing = folder.ancestors().find(|folder| folder.exists()).unwrap_or(folder);
@@ -1061,6 +1079,32 @@ mod tests {
         assert_eq!(seen, [("edited.txt", Some("one"), Some("two")), ("made.txt", None, Some("new"))]);
     }
 
+
+    #[test]
+    fn a_crlf_checkout_of_an_lf_file_is_not_a_change_and_keeps_its_endings_when_reverted() {
+        let dir = plain_repo();
+        let root = dir.path();
+        git(root, &["config", "core.autocrlf", "true"]).unwrap();
+        let path = root.join("notes.txt");
+        std::fs::write(&path, "one\r\ntwo\r\n").unwrap();
+        let before = crate::git::snapshot::take(root, "s1").unwrap();
+        assert!(diffs(root, Range::Since(&before), None).unwrap().is_empty());
+
+        std::fs::write(&path, "one\r\nTWO\r\n").unwrap();
+        let (_data, host) = crate::host::test_host();
+        host.db.add_project(&root.to_string_lossy(), "p", true).unwrap();
+        // The review shows both sides with LF, and its undo must still find the file and leave it CRLF.
+        put_file(&host, &path, Some("one\nTWO\n"), Some("one\ntwo\n")).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\r\ntwo\r\n");
+        assert!(put_file(&host, &path, Some("one\nTWO\n"), Some("x\n")).is_err(), "a file that moved on is refused");
+        // Mixed endings are written as given, and a change of nothing but the endings goes through as asked.
+        std::fs::write(&path, "a\r\nb\n").unwrap();
+        put_file(&host, &path, Some("a\nb\n"), Some("a\nc\n")).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\nc\n");
+        std::fs::write(&path, "a\r\n").unwrap();
+        put_file(&host, &path, Some("a\r\n"), Some("a\n")).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\n");
+    }
 
     #[test]
     fn worktree_names_differ_for_sessions_made_together() {

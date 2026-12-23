@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { NewSessionDraft } from "../controls.logic";
-import { newSessionPicker } from "./pickers";
+import type { ThreadState } from "@/protocol/ThreadState";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
+import { newSessionPicker, threadPicker } from "./pickers";
 
 const info: HarnessInfo = {
   harness: "claude", name: "Claude", enabled: true, problem: null,
@@ -18,6 +20,14 @@ const draft: NewSessionDraft = {
   projectId: null, harness: "claude", model: "large", effort: "max", permission: "auto",
   worktree: false, worktreeName: null, worktreeBase: "main",
 };
+
+it("names a model the live session does not list by the catalog", () => {
+  const state = { config: [{ id: "model", category: "model", name: "Model", current: "small", choices: [["small", "Small"]] }] } as unknown as ThreadState;
+  const name = (model: string) => threadPicker({
+    threadId: "t", summary: { harness: "claude", model, effort: null } as ThreadSummary, state, harnesses: [info], staged: null, onStageHandoff: vi.fn(),
+  }).modelName;
+  expect([name("small"), name("large"), name("gone")]).toEqual(["Small", "Large", "gone"]);
+});
 
 describe("model effort availability", () => {
   it("does not invent presets while the model catalog has no effort metadata", () => {

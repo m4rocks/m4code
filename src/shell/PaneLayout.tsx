@@ -235,7 +235,7 @@ export function PaneLayout({
               the list has closed: sooner, the open session's row would part from the sheet while still in view. */}
           <div data-tauri-drag-region className={cn("flex h-full min-h-0", !narrow && "py-[var(--panel-gap)]", !narrow && !showRight && "pr-[var(--panel-gap)]", !narrow && !showLeft && rail == null && "pl-[var(--panel-gap)] transition-[padding-left] delay-[180ms] duration-[80ms] motion-reduce:transition-none")}>
             {rail == null ? null : <div className="-my-[var(--panel-gap)] flex min-h-0">{rail}</div>}
-            <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col bg-background", !narrow && "overflow-hidden rounded-[var(--sheet-radius)]")}>
+            <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col bg-background", !narrow && "overflow-hidden rounded-[var(--sheet-radius)]", showRight && "rounded-r-none")}>
             {top}
             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
               <ResizablePanelGroup
@@ -312,9 +312,12 @@ export function PaneLayout({
           groupResizeBehavior="preserve-pixel-size"
           className="min-w-0"
         >
-          <div inert={!showRight} className="flex h-full min-h-0 flex-col overflow-hidden">
-            {rightTop}
-            <div className="min-h-0 flex-1">{right}</div>
+          {/* The conversation's sheet runs on under the right column, so the two share one ground and one gutter. */}
+          <div inert={!showRight} data-tauri-drag-region className="h-full min-h-0 overflow-hidden py-[var(--panel-gap)] pr-[var(--panel-gap)]">
+            <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-r-[var(--sheet-radius)] bg-background">
+              {rightTop}
+              <div className="min-h-0 flex-1">{right}</div>
+            </div>
           </div>
         </ResizablePanel>
       </ResizablePanelGroup>

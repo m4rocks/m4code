@@ -90,6 +90,7 @@ function welcome(): Welcome {
       version: "1.0.0",
       capabilities: [],
       pairingOpen: false,
+      machine: null,
     },
     home: "/home/me",
     projects: [],
@@ -291,6 +292,10 @@ describe("runtime wiring", () => {
   it("drops the selection when the host removes the thread it points at", async () => {
     const { socket, stop } = await attach("browser");
     socket.open();
+    await settle();
+    const thread = { id: "t1", title: "One", status: "idle", closedAt: null, snoozedUntil: null, parentId: null, side: false, createdAt: 1, lastActivity: 1 };
+    socket.receive({ jsonrpc: "2.0", method: "event", params: { type: "thread", seq: 1, thread } });
+    await settle();
     useSelection.setState({ threadId: "t1" });
 
     socket.receive({ jsonrpc: "2.0", method: "event", params: { type: "threadRemoved", seq: 2, id: "t1" } });

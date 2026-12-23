@@ -293,7 +293,7 @@ describe("the session list", () => {
   });
 
   it("names a session's device only when there is more than one to tell apart, or it is away", () => {
-    const env = (id: string, name: string) => ({ id, name, isLocal: id === "env-1", status: "open" }) as EnvironmentState;
+    const env = (id: string, name: string) => ({ id, name, isLocal: id === "env-1", status: "open", peers: [] as EnvironmentState["peers"] }) as EnvironmentState;
     seed([thread({ id: "t1", title: "Session one" })]);
     useAppStore.setState({ threadHosts: { t1: "env-1" }, environments: { "env-1": env("env-1", "workstation-1") } });
     render(<SessionList />);

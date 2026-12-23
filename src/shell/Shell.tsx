@@ -16,6 +16,7 @@ import { useSelection } from "@/runtime/selection";
 import "@/chat/find/commands";
 import "@/editor/editorCommands";
 import { useEditor } from "@/editor/editorStore";
+import { setListCovers } from "@/sessions/followClosed";
 import "@/sessions/sessionCommands";
 import { SessionRail } from "@/sessions/SessionRail";
 import { SessionsPanel } from "@/sessions/SessionsPanel";
@@ -227,6 +228,8 @@ export function Shell() {
   );
 
   const hideThread = narrow && mobilePage !== "thread";
+
+  useEffect(() => setListCovers(hideThread), [hideThread]);
 
   // The phone's page change, animated: opening a session pushes it over the list, and the back button pops it off. A
   // back gesture or the Android back key (`popstate`) is not animated here: the system animates its own gesture.

@@ -1,11 +1,12 @@
 import { compactThread } from "@/chat/actions";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
+import { setClosed } from "@/runtime/writes";
 import { APP_SHORTCUTS } from "@/shell/commands/keybindings";
 import { registerCommands } from "@/shell/commands/registry";
 
 import { startNewSession } from "./newSession";
-import { orderedSessionIds, regenerateSessionTitle, setClosed, setSnoozed } from "./sessionActions";
+import { orderedSessionIds, regenerateSessionTitle, setSnoozed } from "./sessionActions";
 import { nextWaiting, stepSessionId } from "./sessionList.logic";
 
 /**

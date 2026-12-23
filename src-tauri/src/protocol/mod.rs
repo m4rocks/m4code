@@ -40,6 +40,17 @@ pub struct HostDescriptor {
     pub version: String,
     pub capabilities: Vec<String>,
     pub pairing_open: bool,
+    /// What sort of computer it runs on. A host from before this field says nothing.
+    #[serde(default)]
+    pub machine: Option<MachineKind>,
+}
+
+/// The sort of computer a host runs on, which a client shows as its icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum MachineKind {
+    Laptop,
+    Desktop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -414,6 +425,9 @@ pub enum Event {
     Usage { windows: Vec<UsageWindow> },
     Settings { settings: Value },
     Peers { peers: Vec<PeerSummary> },
+    /// A session of another desktop, which is away, was closed or reopened from one of this host's clients. The others
+    /// show it at once; its own desktop takes it when it is back (`replicas.apply`).
+    CloseChange { change: replica::CloseChange },
     /// One conversation entry changed or was appended (`index == len`). Only sent to subscribers of the thread.
     Entry {
         thread_id: String,
@@ -824,6 +838,8 @@ pub struct PeerSummary {
     pub last_reached_at: Option<i64>,
     pub last_error: Option<String>,
     pub via_host_id: Option<String>,
+    #[serde(default)]
+    pub machine: Option<MachineKind>,
     #[serde(default)]
     pub clients: Vec<Device>,
     /// Its recent sessions as of its last sync, for a client that cannot reach it to list them anyway.

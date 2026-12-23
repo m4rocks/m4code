@@ -23,7 +23,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `replicas.block` | `{ hash }` | UTF-8 string for a SHA-256 digest. Join blocks in order and decode the JSON array of `[Entry, timestamp or null, EntryOrigin or null]` tuples. |
 | `replicas.missing` | `{ blocks: string[] }` | Missing digests to upload. |
 | `replicas.upload` | `{ hash, data }` | `null`. Stage a verified block of at most 256 KiB. |
-| `replicas.apply` | `{ rows?: Replica[], changes?: CloseChange[] }` | `{ stale: string[], unlinked: string[] }`. Commit manifests and triage decisions atomically. Stale operation IDs and unlinked host IDs are skipped. A missing block aborts the transaction. |
+| `replicas.apply` | `{ rows?: Replica[], changes?: CloseChange[] }` | `{ stale: string[], unlinked: string[] }`. A change to another desktop's session goes out to this host's clients as a `closeChange` event. Commit manifests and triage decisions atomically. Stale operation IDs and unlinked host IDs are skipped. A missing block aborts the transaction. |
 | `replicas.continue` | `{ hostId, id, version, projectId, confirmed? }` | `{ warning: string }` to confirm a checkout mismatch, or `{ thread: ThreadSummary }`. A retry for the same source checkpoint and project returns the same local continuation. |
 | `threads.warm` | `{ id }` | `null`. Starts a closed session's agent because a message is being written to it; it stops again if none is sent |
 | `threads.get` | `{ id }` | `ThreadDetail`; also subscribes this socket to the thread's `entry`/`truncate`/`state` events |
@@ -36,7 +36,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `threads.setPermission` | `{ id, permission: Permission }` | `null` |
 | `threads.setHarness` | `{ id, harness, model?, effort? }` hands the conversation to another harness | `null` |
 | `threads.resumeAtReset` | `{ id, on: boolean }` for a `limited` session: carry on by itself when the spent usage window resets. Refused while no reset time is known | `null` |
-| `threads.triage` | `{ id, action: "pin"\|"unpin"\|"close"\|"reopen"\|"snooze"\|"unsnooze"\|"read"\|"unread"\|"move", until?: number, position?: number }`; `move` sets where the session sorts in the list, on the ms scale of `createdAt` | `null` |
+| `threads.triage` | `{ id, action: "pin"\|"unpin"\|"close"\|"reopen"\|"snooze"\|"unsnooze"\|"read"\|"unread"\|"move", until?: number, position?: number }`; `move` sets where the session sorts in the list, on the ms scale of `createdAt`. `close` also stops the session's agent and every subagent under it; what is queued waits until the user sends again | `null` |
 | `threads.interrupt` | `{ id }` stops the running turn | `null` |
 | `threads.compact` | `{ id }` | `null` |
 | `threads.attachGithub` | `{ id, repo?, pull: boolean, number: number, title?, state? }` attaches a GitHub issue or pull request to the session | `null` |

@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 import { create } from "zustand";
 
+import { plural } from "@/chat/markdown/markdown.logic";
 import { localDrafts, moveDraft } from "@/composer/composer.logic";
 import type { CloseChange } from "@/protocol/CloseChange";
 import type { ConversationCheckpoint } from "@/protocol/ConversationCheckpoint";
@@ -21,7 +22,8 @@ import {
   superseded,
   upgradePendingCloses,
 } from "./sessionCache";
-import { refreshReplicas, STALE_BUSY, useAppStore, type EnvironmentState } from "./store";
+import { refreshReplicas, STALE_BUSY, useAppStore, type AppState, type EnvironmentState } from "./store";
+import { setClosed } from "./writes";
 
 type Heads = Record<string, Record<string, [number, number]>>;
 const key = (row: Replica) => replicaKey(row.hostId, row.id);
@@ -30,6 +32,9 @@ export const SESSION_REPLICATION_CAPABILITY = "session-replication-v2";
 const supported = (env: EnvironmentState) => env.status === "open" && env.welcome?.host.capabilities.includes(SESSION_REPLICATION_CAPABILITY);
 const linked = (env: EnvironmentState, owner: string) => env.id === owner || env.peers.some((p) => p.hostId === owner && p.linked);
 const dismissed = (owner: string) => useHosts.getState().dismissedPeerIds.includes(owner);
+/** The desktops whose sessions `env` may carry news of: itself and the ones linked to it. */
+const ownersThrough = (env: EnvironmentState) =>
+  dismissed(env.id) ? [] : [env.id, ...env.peers.filter((peer) => peer.linked).map((peer) => peer.hostId)].filter((owner) => !dismissed(owner));
 
 /** Checkpoints advertised by each connected host (`viaHostId -> Map<replicaKey(owner, threadId), cpVersion>`). */
 const remoteCheckpoints = new Map<string, Map<string, number>>();
@@ -120,9 +125,7 @@ function install(rows: Replica[]) {
   }
   if (changed) refreshReplicas();
   for (const row of rows) {
-    if (useSelection.getState().threadId !== row.id) continue;
-    if (replicaFor(row.hostId, row.id)?.summary === null) useSelection.getState().select(null);
-    else if (row.checkpoint) {
+    if (useSelection.getState().threadId === row.id && row.checkpoint && replicaFor(row.hostId, row.id)?.summary !== null) {
       useAppStore.getState().openThread(row.id);
       showCheckpoint(row.id);
     }
@@ -177,6 +180,24 @@ async function send(host: string, rows: Replica[], changes: CloseChange[]) {
   return unlinked;
 }
 
+/**
+ * Hands the close choices kept here to every desktop in reach at once. The full exchange carries them too, but only
+ * after what else it moves, and it waits for one already running, which left a session open elsewhere for seconds.
+ */
+function pushCloses(): void {
+  for (const env of Object.values(useAppStore.getState().environments)) {
+    if (!supported(env)) continue;
+    const edits = ownersThrough(env).flatMap(closeChanges).filter((edit) => !superseded(edit));
+    // What does not arrive now goes with the next exchange.
+    if (edits.length > 0) void send(env.id, [], edits).catch(() => undefined);
+  }
+}
+
+/** A close or reopen of a session whose desktop is away, made on another client of a desktop this one is connected to. */
+export function receiveClose(edit: CloseChange): void {
+  if (!dismissed(edit.hostId) && acceptChange(edit)) refreshReplicas();
+}
+
 async function sync(id: string, requested?: string) {
   const initial = useAppStore.getState().environments[id];
   if (!initial || !supported(initial)) return;
@@ -202,7 +223,7 @@ async function sync(id: string, requested?: string) {
   if (advertisedChanged && incoming.length === 0) refreshReplicas();
   const current = useAppStore.getState().environments[id];
   if (!current || !allowed(id)) return;
-  const owners = [id, ...current.peers.filter((p) => p.linked).map((p) => p.hostId)].filter(allowed);
+  const owners = ownersThrough(current);
   let changed = false;
   for (const edit of inventory.changes) {
     if (allowed(edit.hostId) && edit.guard >= (replicaFor(edit.hostId, edit.id)?.guard ?? 0)) {
@@ -328,7 +349,11 @@ export function startRelay(): () => void {
       schedule();
     }
   });
-  window.addEventListener("m4code:close", schedule);
+  const closed = () => {
+    pushCloses();
+    schedule();
+  };
+  window.addEventListener("m4code:close", closed);
   const detachSelection = useSelection.subscribe((state) => {
     if (!state.threadId) return;
     const owner = useAppStore.getState().threadHosts[state.threadId];
@@ -346,7 +371,7 @@ export function startRelay(): () => void {
     stopped = true;
     window.clearTimeout(timer);
     window.clearInterval(poll);
-    window.removeEventListener("m4code:close", schedule);
+    window.removeEventListener("m4code:close", closed);
     detachSelection();
     detach();
   };
@@ -365,8 +390,16 @@ function choose(title: string, message: string, options: Choice["options"]): Pro
   });
 }
 
+/** The subagents under `id` that still work, at any depth. */
+function workingUnder(id: string, threads: AppState["threads"]): number {
+  return Object.values(threads)
+    .filter((thread) => thread.parentId === id)
+    .reduce((count, child) => count + (STALE_BUSY.has(child.status) ? 1 : 0) + workingUnder(child.id, threads), 0);
+}
+
+/** Moves a session to another device: it goes on there, and closes here with everything still running in it. */
 export async function continueOnDevice(id: string, hostId: string): Promise<void> {
-  const { environments, threadHosts } = useAppStore.getState();
+  const { environments, threadHosts, threads } = useAppStore.getState();
   const owner = threadHosts[id];
   const target = environments[hostId];
   if (!target || !owner || !supported(target) || !linked(target, owner)) throw new Error("Link both desktops and update m4code first.");
@@ -384,6 +417,10 @@ export async function continueOnDevice(id: string, hostId: string): Promise<void
     `Choose the local project for ${row.projectName ?? row.summary.title}. Files stay on the original desktop.`,
     projects.map((p) => ({ id: p.id, name: p.path })));
   if (!projectId) return;
+  const working = workingUnder(id, threads);
+  if (working > 0 && !await choose(`Continue on ${target.name}?`,
+    `${plural(working, "subagent is", "subagents are")} still working on ${row.hostName}. Continuing stops ${working === 1 ? "it" : "them"}, and unfinished work does not come along.`,
+    [{ id: "yes", name: "Continue" }])) return;
   if ((await send(hostId, [row], [])).length) throw new Error("Link these desktops before continuing.");
   const params = { hostId: owner, id, version: row.checkpoint.version, projectId };
   let result = await api.replicasContinue(params, hostId);
@@ -397,5 +434,7 @@ export async function continueOnDevice(id: string, hostId: string): Promise<void
   moveDraft(localDrafts(), id, result.thread.id);
   useAppStore.getState().applyEnvironmentEvent(hostId, { type: "thread", seq: 0, thread: result.thread });
   useSelection.getState().select(result.thread.id);
+  // The conversation goes on in one place: left open, the old copy stayed listed beside it and its subagents woke it.
+  setClosed(id, true);
   void trimCache().catch(storageFailure);
 }

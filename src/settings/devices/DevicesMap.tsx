@@ -11,10 +11,9 @@ import {
   type NodeTypes,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Globe, Monitor, Smartphone } from "lucide-react";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 
-import { DeviceIcon } from "@/components/DeviceIcon";
+import { ClientIcon, DeviceIcon } from "@/components/DeviceIcon";
 import { FitViewOnChange } from "@/components/FitViewOnChange";
 import { cn } from "@/lib/utils";
 import type { ClientKind } from "@/protocol/ClientKind";
@@ -37,17 +36,16 @@ interface BadgeNodeData extends Record<string, unknown> {
   subtitle: string;
   dotTone: "online" | "warn" | "offline" | "discovered";
   iconKind: "host" | ClientKind;
-  isLocal?: boolean;
   selected: boolean;
   badge?: string;
 }
 
 type DeviceBadgeFlowNode = Node<BadgeNodeData, "deviceBadge">;
 
-function NodeGlyph({ iconKind, label, isLocal }: { iconKind: "host" | ClientKind; label: string; isLocal?: boolean }) {
-  if (iconKind === "host") return <DeviceIcon name={label} isLocal={isLocal} className="size-[15px] shrink-0" />;
-  const Icon = { browser: Globe, mobile: Smartphone, desktop: Monitor }[iconKind];
-  return <Icon aria-hidden className="size-[15px] shrink-0" />;
+function NodeGlyph({ iconKind, label, target }: Pick<BadgeNodeData, "iconKind" | "label" | "target">) {
+  const className = "size-[15px] shrink-0";
+  if (iconKind !== "host") return <ClientIcon kind={iconKind} className={className} />;
+  return <DeviceIcon hostId={target.kind === "host" ? target.hostId : null} name={label} className={className} />;
 }
 
 const DOTS: Record<BadgeNodeData["dotTone"], string> = {
@@ -84,7 +82,7 @@ function DeviceBadgeNode({ data }: NodeProps<DeviceBadgeFlowNode>) {
       ))}
 
       <span className="relative inline-flex shrink-0 text-muted-foreground group-hover:text-foreground">
-        <NodeGlyph iconKind={data.iconKind} label={data.label} isLocal={data.isLocal} />
+        <NodeGlyph iconKind={data.iconKind} label={data.label} target={data.target} />
         <span
           aria-hidden
           className={cn("absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-2 ring-card", DOTS[data.dotTone])}
@@ -138,10 +136,11 @@ function clientSubtitle(client: ScannedClient): string {
 
 function buildGraph(
   snapshot: NetworkScanSnapshot,
-  isDesktop: boolean,
+  platformKind: ClientKind,
   selfLabel: string,
   selected: SelectedMapTarget | null,
 ): { nodes: DeviceBadgeFlowNode[]; edges: Edge[] } {
+  const isDesktop = platformKind === "desktop";
   const nodes: DeviceBadgeFlowNode[] = [];
   const edges: Edge[] = [];
 
@@ -184,7 +183,6 @@ function buildGraph(
       subtitle: hostSubtitle(host),
       dotTone: hostDotTone(host),
       iconKind: "host",
-      isLocal: host.isLocal,
       badge,
       selected: selected?.kind === "host" && selected.hostId === host.id,
     },
@@ -203,7 +201,7 @@ function buildGraph(
         label: selfLabel,
         subtitle: linked.length > 0 ? `this client · ${linked.length} linked` : "this client",
         dotTone: linked.some((host) => host.status === "open") ? "online" : "offline",
-        iconKind: "browser",
+        iconKind: platformKind,
         selected: selected?.kind === "self",
       },
     });
@@ -306,9 +304,9 @@ function buildGraph(
   return { nodes, edges };
 }
 
-export function DevicesMap({ snapshot, isDesktop, selfLabel, selected, onSelect, details }: {
+export function DevicesMap({ snapshot, platformKind, selfLabel, selected, onSelect, details }: {
   snapshot: NetworkScanSnapshot;
-  isDesktop: boolean;
+  platformKind: ClientKind;
   selfLabel: string;
   selected: SelectedMapTarget | null;
   onSelect: (target: SelectedMapTarget | null) => void;
@@ -319,8 +317,8 @@ export function DevicesMap({ snapshot, isDesktop, selfLabel, selected, onSelect,
   /** Where the clicked badge sits inside the map, for the details popover to hang from. */
   const [anchor, setAnchor] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const { nodes, edges } = useMemo(
-    () => buildGraph(snapshot, isDesktop, selfLabel, selected),
-    [snapshot, isDesktop, selfLabel, selected],
+    () => buildGraph(snapshot, platformKind, selfLabel, selected),
+    [snapshot, platformKind, selfLabel, selected],
   );
   const layoutSignature = JSON.stringify(nodes.map(({ id, position }) => [id, position.x, position.y]));
 

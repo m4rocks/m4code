@@ -2,16 +2,19 @@
  * The send-off a session gets when it is closed or snoozed from the live list. A copy of the row takes a mark
  * (a close icon for closed, a clock for snooze), then drops into its shelf at the foot of the list and fades; meanwhile the
  * row's own place folds shut, so the sessions below slide up instead of jumping. The shelf header nods when the copy
- * lands. The write itself waits for the end, so the list rearranges once, under the animation.
+ * lands. The session is closed already: only the list (`useDepartures`) holds the row until the end, so it rearranges
+ * once, under the animation.
  *
- * Without the Web Animations API (tests), with reduced motion, or for a row that is not in the live list, the write
- * happens at once.
+ * Without the Web Animations API (tests), with reduced motion, or for a row that is not in the live list, it lands at
+ * once.
  */
+
+import { flushSync } from "react-dom";
 
 export type SendOffKind = "closed" | "snoozed";
 
-/** Sessions mid-flight; a second click on the same row does nothing until it lands. */
-const flying = new Set<string>();
+/** Sessions mid-flight, and what to do once each lands: the list can be mounted twice, and each holds the row. */
+const flying = new Map<string, (() => void)[]>();
 
 const CLOSE =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/><path d="m14.5 8.5-5 5"/><path d="m9.5 8.5 5 5"/></svg>';
@@ -69,26 +72,29 @@ function landing(kind: SendOffKind, list: HTMLElement): { element: HTMLElement |
 }
 
 /**
- * Plays the send-off for session `id`, then calls `commit` (the store write). `commit` runs exactly once, at once
- * when there is nothing to animate.
+ * Plays the send-off for session `id`, then calls `landed`: exactly once, and at once when there is nothing to animate.
  */
-export function sendOff(id: string, kind: SendOffKind, commit: () => void): void {
-  if (flying.has(id)) return;
+export function sendOff(id: string, kind: SendOffKind, landed: () => void): void {
+  const inFlight = flying.get(id);
+  if (inFlight !== undefined) {
+    inFlight.push(landed);
+    return;
+  }
   const found = typeof document === "undefined" ? null : leaving(id);
   const source = found?.source ?? null;
   const list = found?.list ?? null;
   const target = list === null ? null : landing(kind, list);
   if (source === null || list === null || target === null || typeof source.animate !== "function" || reducedMotion()) {
-    commit();
+    landed();
     return;
   }
   const from = source.getBoundingClientRect();
   // A row with no size (hidden, or a test's DOM without layout) has nothing to show.
   if (!(from.width > 0 && from.height > 0)) {
-    commit();
+    landed();
     return;
   }
-  flying.add(id);
+  flying.set(id, [landed]);
   const look = LOOK[kind];
 
   // The copy flies above everything, where the row was; the row stays behind as an empty slot that folds shut.
@@ -186,14 +192,16 @@ export function sendOff(id: string, kind: SendOffKind, commit: () => void): void
   );
   source.style.overflow = "hidden";
 
-  let landed = false;
   const land = () => {
-    if (landed) return;
-    landed = true;
+    const waiting = flying.get(id);
+    if (waiting === undefined || !ghost.isConnected) return;
     ghost.remove();
     flying.delete(id);
-    commit();
-    // React keeps the element when the write fails and the row stays: give it back its look.
+    // Drawn before the row gets its look back below, or it would show again for a frame.
+    flushSync(() => {
+      for (const done of waiting) done();
+    });
+    // React keeps the element when the host refuses and the row stays: give it back its look.
     requestAnimationFrame(() => {
       fold.cancel();
       source.style.visibility = "";
@@ -202,7 +210,7 @@ export function sendOff(id: string, kind: SendOffKind, commit: () => void): void
     nod(kind, look.ink, list);
   };
   void Promise.all([drop.finished, fold.finished]).then(land, land);
-  // A tab in the background may hold the animations back; the write must not wait on them.
+  // A tab in the background may hold the animations back; the list must not wait on them.
   window.setTimeout(land, total + 400);
 }
 

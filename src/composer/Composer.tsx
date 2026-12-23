@@ -26,7 +26,7 @@ import { useCheckpoint } from "@/runtime/relay";
 import { useSelection } from "@/runtime/selection";
 import { hostOffline, patchThreadOptimistic, useAppStore } from "@/runtime/store";
 import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
-import { wakeTimeLabel } from "@/sessions/sessionList.logic";
+import { closedWithParent, wakeTimeLabel } from "@/sessions/sessionList.logic";
 import { followUpSetting, readSetting, settingChoice } from "@/settings/settings.logic";
 import { runCommand } from "@/shell/commands/registry";
 import { Button } from "@/ui/button";
@@ -631,7 +631,7 @@ export function Composer({
 
   // Two agents in one folder overwrite each other's work: a new session there is offered a checkout of its own.
   const busyHere = allThreads === null || !project ? undefined : Object.values(allThreads).find((thread) =>
-    thread.cwd === project.path && (thread.status === "working" || thread.status === "needsYou") && thread.permission !== "read-only"
+    thread.cwd === project.path && !closedWithParent(allThreads, thread) && (thread.status === "working" || thread.status === "needsYou") && thread.permission !== "read-only"
     && (threadHosts[thread.id] ?? primaryHostId) === targetHostId);
 
   const isolate = async (folder: string) => {

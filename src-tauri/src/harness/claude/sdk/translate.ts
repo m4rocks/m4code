@@ -434,6 +434,18 @@ const EFFORT_LABELS: Record<string, string> = {
   max: "Max",
 };
 
+/**
+ * The entry of `models` that stands for `model`. Claude reports the wire id it resolved to (`claude-opus-5-6`) while the
+ * list offers aliases (`opus`), and only a listed value has a name. The alias in use stays when it covers the id; the
+ * unnamed `default` entry comes last, as it often resolves to the same id as a named one.
+ */
+export function listedModel(models: ModelInfo[], model: string, current = ""): string {
+  if (models.some((m) => m.value === model)) return model;
+  const covering = models.filter((m) => m.resolvedModel === model);
+  const listed = covering.find((m) => m.value === current) ?? covering.find((m) => m.value !== "default") ?? covering[0];
+  return listed?.value ?? model;
+}
+
 /** Build ACP `modes` + `configOptions` payloads from Claude SDK metadata. */
 export function buildSessionMetadata(
   models: ModelInfo[],
@@ -448,10 +460,8 @@ export function buildSessionMetadata(
     value: m.value,
     name: m.displayName || m.value,
   }));
-  const activeModel = currentModel || modelChoices[0]?.value || "";
-  const activeModelInfo = models.find(
-    (m) => m.value === activeModel || m.resolvedModel === activeModel,
-  );
+  const activeModel = listedModel(models, currentModel || modelChoices[0]?.value || "");
+  const activeModelInfo = models.find((m) => m.value === activeModel);
   const effortValues = activeModelInfo?.supportedEffortLevels?.length
     ? activeModelInfo.supportedEffortLevels
     : ["low", "medium", "high", "max"];

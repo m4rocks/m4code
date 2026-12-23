@@ -30,10 +30,10 @@ export function configOption(state: ThreadState | null, category: string): Confi
   return state?.config.find((option) => option.category === category) ?? null;
 }
 
-/** The name of a choice value, for showing the current model or thinking level by its label. */
+/** The name of a choice value, for showing the current model or thinking level by its label; null when it is not offered. */
 export function choiceName(option: ConfigOption | null, value: string | null): string | null {
   if (!option || value === null) return null;
-  return option.choices.find(([id]) => id === value)?.[1] ?? value;
+  return option.choices.find(([id]) => id === value)?.[1] ?? null;
 }
 
 /** Harnesses that can actually run: enabled, initialized with models, and without a problem. */

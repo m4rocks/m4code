@@ -31,10 +31,11 @@ import { isImeKey } from "@/lib/ime";
 import { cn } from "@/lib/utils";
 import { useSelection } from "@/runtime/selection";
 import type { HostAway } from "@/runtime/store";
+import { setClosed } from "@/runtime/writes";
 import { IconButton } from "@/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 
-import { renameSession, setClosed, setSnoozed } from "./sessionActions";
+import { renameSession, setSnoozed } from "./sessionActions";
 import {
   isSnoozed,
   relativeTime,
@@ -54,7 +55,8 @@ export interface SessionRowProps {
   projectName: string;
   /** The device to name under the title, or null when naming it would tell nothing. */
   hostName: string | null;
-  isLocalHost: boolean;
+  /** That device, for its icon. */
+  hostId: string | null;
   /** Its device is down, or up but out of this client's reach: the session is listed as last heard. */
   hostAway: HostAway | null;
   onEndRename: () => void;
@@ -232,7 +234,7 @@ export const SessionRow = memo(function SessionRow({
   renaming,
   projectName,
   hostName,
-  isLocalHost,
+  hostId,
   hostAway,
   onEndRename,
   onSelect,
@@ -367,7 +369,7 @@ export const SessionRow = memo(function SessionRow({
 
       {hostName !== null && (
         <div title={hostName} className="flex min-w-0 items-center gap-1 ps-5 text-[12.5px] leading-[18px] text-subtle-foreground">
-          <DeviceIcon name={hostName} isLocal={isLocalHost} className="size-[11px] shrink-0" />
+          <DeviceIcon hostId={hostId} name={hostName} className="size-[11px] shrink-0" />
           <span className="truncate">{hostName}</span>
           {hostAway !== null && (
             <span className="shrink-0 text-subtle-foreground/70">· {hostAway === "offline" ? "offline" : "not connected"}</span>

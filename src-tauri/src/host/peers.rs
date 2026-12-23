@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::protocol::{Device, ErrorCode, Event, HostDescriptor, PeerInvite, PeerSummary, RpcError, ThreadSummary, PROTOCOL_VERSION, ensure_protocol_version};
+use crate::protocol::{Device, ErrorCode, Event, HostDescriptor, MachineKind, PeerInvite, PeerSummary, RpcError, ThreadSummary, PROTOCOL_VERSION, ensure_protocol_version};
 use crate::skills::{self, InstalledSkill, registry};
 use crate::store::db::{StoredPeer, now_ms};
 
@@ -97,6 +97,8 @@ pub struct AdvertisedPeer {
     pub host_id: String,
     pub host_name: String,
     pub address: String,
+    #[serde(default)]
+    pub machine: Option<MachineKind>,
     #[serde(default = "default_true")]
     pub reachable: bool,
     #[serde(default)]
@@ -135,6 +137,8 @@ pub struct SyncPayload {
     #[serde(default)]
     pub from_address: Option<String>,
     #[serde(default)]
+    pub from_machine: Option<MachineKind>,
+    #[serde(default)]
     pub settings: BTreeMap<String, SyncSettingEntry>,
     #[serde(default)]
     pub skills: BTreeMap<String, SyncSkillEntry>,
@@ -155,6 +159,7 @@ impl Default for SyncPayload {
             from_environment_id: String::new(),
             from_host_name: String::new(),
             from_address: None,
+            from_machine: None,
             settings: BTreeMap::new(),
             skills: BTreeMap::new(),
             peers: Vec::new(),
@@ -403,6 +408,7 @@ pub fn build_sync_payload(host: &Host) -> SyncPayload {
         .peers()
         .into_iter()
         .map(|peer| AdvertisedPeer {
+            machine: host.peer_machine(&peer.host_id),
             clients: host.peer_clients_for(&peer.host_id),
             threads: host.peer_threads_for(&peer.host_id),
             reachable: peer.reachable(),
@@ -417,6 +423,7 @@ pub fn build_sync_payload(host: &Host) -> SyncPayload {
         from_environment_id: host.environment_id.clone(),
         from_host_name: host.host_name.clone(),
         from_address: host.pair_address(),
+        from_machine: Some(host.machine),
         settings,
         skills: all_synced(host, SKILLS_SYNC_SCOPE),
         peers,
@@ -427,6 +434,7 @@ pub fn build_sync_payload(host: &Host) -> SyncPayload {
 
 fn linked_summary(host: &Host, peer: StoredPeer) -> PeerSummary {
     PeerSummary {
+        machine: host.peer_machine(&peer.host_id),
         clients: host.peer_clients_for(&peer.host_id),
         threads: host.peer_threads_for(&peer.host_id),
         linked: true,
@@ -449,6 +457,7 @@ pub fn list_peers(host: &Host) -> Vec<PeerSummary> {
             continue;
         }
         out.push(PeerSummary {
+            machine: host.peer_machine(&discovered.host_id),
             clients: host.peer_clients_for(&discovered.host_id),
             threads: host.peer_threads_for(&discovered.host_id),
             host_id: discovered.host_id,
@@ -493,6 +502,7 @@ pub async fn apply_sync_payload(host: &Arc<Host>, incoming: SyncPayload) -> (Syn
 
     // Record paired clients reported by the sender and its advertised peers.
     if !sender.is_empty() && sender != host.environment_id {
+        peers_changed |= host.record_peer_machine(&sender, incoming.from_machine);
         peers_changed |= host.record_peer_clients(&sender, incoming.devices);
         peers_changed |= host.record_peer_threads(&sender, incoming.threads);
         // The sender's list is the whole truth about what we know through it: what it no longer names goes.
@@ -506,6 +516,7 @@ pub async fn apply_sync_payload(host: &Arc<Host>, incoming: SyncPayload) -> (Syn
             }
             let Ok(address) = normalize_peer_origin(&advertised.address) else { continue };
             advertised_ids.insert(advertised.host_id.clone());
+            peers_changed |= host.record_peer_machine(&advertised.host_id, advertised.machine);
             if advertised.reachable || !advertised.clients.is_empty() {
                 peers_changed |= host.record_peer_clients(&advertised.host_id, advertised.clients);
             }
@@ -861,6 +872,7 @@ pub async fn link_peer(host: &Arc<Host>, address: &str, code: &str) -> Result<Pe
         last_error: None,
     };
     store_peer(host, &peer);
+    host.record_peer_machine(&peer_id, remote.machine);
     host.remove_discovered_peer(&peer_id);
     publish_peers(host);
 
@@ -1406,6 +1418,7 @@ mod tests {
             peers: peers
                 .iter()
                 .map(|id| AdvertisedPeer {
+                    machine: None,
                     host_id: id.to_string(),
                     host_name: id.to_string(),
                     address: "http://127.0.0.1:9".into(),
@@ -1489,6 +1502,7 @@ mod tests {
         let payload = SyncPayload {
             from_environment_id: "b".into(),
             peers: vec![AdvertisedPeer {
+                machine: None,
                 host_id: "c".into(),
                 host_name: "c".into(),
                 address: "http://127.0.0.1:10".into(),

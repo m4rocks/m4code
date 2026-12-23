@@ -2,6 +2,7 @@ import { toast } from "sonner";
 
 import { messageOf } from "@/lib/errors";
 import { answersAs, deviceNameFromUserAgent, isUnpaired, pair } from "@/pairing/pairing";
+import { followClosed } from "@/sessions/followClosed";
 import { getPlatform, type Platform } from "@/platform";
 import type { Event } from "@/protocol/Event";
 import type { NotifyKind } from "@/protocol/NotifyKind";
@@ -22,7 +23,7 @@ import {
   useHosts,
   type SavedHost,
 } from "./hosts";
-import { clearRemoteCheckpoints, startRelay } from "./relay";
+import { clearRemoteCheckpoints, receiveClose, startRelay } from "./relay";
 import { deleteReplicas } from "./replicaDb";
 import { Connection, PROTOCOL_VERSION, ProtocolMismatchError } from "./rpc";
 import { tryRestoreSelection, useSelection } from "./selection";
@@ -78,10 +79,7 @@ let running: Runtime | null = null;
 const hostEvents = createEventBatcher((hostId, event) => {
   routeEvent(event, hostId);
   if (event.type === "notify") notify(event.title, event.body, event.kind, event.threadId);
-  // Nothing is selected rather than a thread that no longer exists.
-  if (event.type === "threadRemoved" && useSelection.getState().threadId === event.id) {
-    useSelection.getState().select(null);
-  }
+  if (event.type === "closeChange") receiveClose(event.change);
 });
 
 function helloFailed(entry: MountedHost, error: unknown, context: string): void {
@@ -546,7 +544,7 @@ function rememberSessions(): () => void {
     timer = undefined;
     const environments = Object.values(useAppStore.getState().environments);
     for (const env of environments) {
-      if (!env.isLocal && env.welcome !== null) rememberHost(env.id, env.name, Object.values(env.threads));
+      if (!env.isLocal && env.welcome !== null) rememberHost(env.id, env.name, Object.values(env.threads), env.welcome.host.machine);
     }
     // A desktop nothing names any more (removed, or back under a new id) would stay listed as offline for good.
     // Wait until every mounted host has reported its peers before pruning, so an offline or slow startup cannot
@@ -664,6 +662,7 @@ async function start(): Promise<Runtime> {
   const detachBadge = platform.kind === "desktop" ? () => {} : installAppBadge();
   const detachMemory = rememberSessions();
   const detachRelay = startRelay();
+  const detachFollow = followClosed();
 
   const runtime: Runtime = {
     platform,
@@ -680,6 +679,7 @@ async function start(): Promise<Runtime> {
       window.removeEventListener("blur", reportAttention);
       detachBadge();
       detachRelay();
+      detachFollow();
       detachMemory();
       for (const entry of [...mounted.values()]) {
         unmountHost(entry);

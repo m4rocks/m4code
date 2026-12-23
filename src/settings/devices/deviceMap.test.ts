@@ -110,6 +110,7 @@ describe("buildNetworkSnapshot", () => {
       lastReachedAt: null,
       lastError: null,
       viaHostId: null,
+      machine: null,
       threads: [],
       clients: [],
     };

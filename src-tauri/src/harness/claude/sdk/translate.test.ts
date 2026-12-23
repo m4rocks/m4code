@@ -8,6 +8,7 @@ import {
   formatRateLimitEvent,
   formatUsageResponse,
   isUnauthenticatedAccount,
+  listedModel,
   todoWriteToPlan,
   toolDiffContent,
   toolKind,
@@ -159,6 +160,18 @@ describe("claude-sdk translation helpers", () => {
       currentValue: "claude-opus-4-6",
       options: [{ value: "claude-opus-4-6", name: "Claude Opus 4.6" }],
     });
+  });
+
+  it("names the model by its listed alias when Claude reports the id it resolved to", () => {
+    const model = (value: string, resolvedModel: string) => ({ value, resolvedModel, displayName: value, description: "", supportedEffortLevels: ["low", "high"] as ("low" | "high")[] });
+    const models = [model("default", "claude-opus-5-6"), model("opus", "claude-opus-5-6"), model("best", "claude-opus-5-6"), model("sonnet", "claude-sonnet-5")];
+    const { configOptions } = buildSessionMetadata(models, "claude-opus-5-6", "low", "auto");
+    expect(configOptions[0]).toMatchObject({ currentValue: "opus" });
+    expect(configOptions[1]).toMatchObject({ currentValue: "low", options: [{ value: "low" }, { value: "high" }] });
+    // The alias the user picked stays, and an id nothing lists is left alone.
+    expect(listedModel(models, "claude-opus-5-6", "best")).toBe("best");
+    expect(listedModel(models, "claude-sonnet-5", "opus")).toBe("sonnet");
+    expect(listedModel(models, "claude-old", "opus")).toBe("claude-old");
   });
 
   it("formats slash commands, rate limit events and usage responses", () => {

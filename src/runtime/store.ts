@@ -4,6 +4,7 @@ import type { Entry } from "@/protocol/Entry";
 import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import type { Event } from "@/protocol/Event";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
+import type { MachineKind } from "@/protocol/MachineKind";
 import type { PeerSummary } from "@/protocol/PeerSummary";
 import type { Project } from "@/protocol/Project";
 import type { JsonValue } from "@/protocol/serde_json/JsonValue";
@@ -117,6 +118,17 @@ export interface AppState {
 /** Whether a host's sessions cannot be reached from here: its socket dropped, or never opened after the first try. */
 export function hostOffline(status: ConnectionStatus): boolean {
   return status === "reconnecting" || status === "offline";
+}
+
+/** What a desktop runs on: as it says itself, else as a linked one passed on, else as last known. */
+export function machineOf(state: Pick<AppState, "environments">, hostId: string): MachineKind | null {
+  const own = state.environments[hostId]?.welcome?.host.machine;
+  if (own) return own;
+  for (const env of Object.values(state.environments)) {
+    const passed = env.peers.find((peer) => peer.hostId === hostId)?.machine;
+    if (passed) return passed;
+  }
+  return rememberedHosts()[hostId]?.machine ?? null;
 }
 
 /** The connected hosts as every list draws them: this computer first, then by name. */

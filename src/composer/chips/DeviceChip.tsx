@@ -89,7 +89,7 @@ export function DeviceChip({
         ) : (
           <ComposerChip tone="strip" aria-label={`Device: ${name!}`} title={locked ? "Continue on another device" : `Run session on ${name!}`}>
             {continuing ? <Spinner className="size-[13px] shrink-0 tight:size-[15px]" /> :
-              <DeviceIcon name={name!} isLocal={chosen?.isLocal ?? false} className="size-[13px] shrink-0 tight:size-[15px]" />}
+              <DeviceIcon hostId={chosen?.id ?? value} name={name!} className="size-[13px] shrink-0 tight:size-[15px]" />}
             <span className="max-w-36 truncate tight:sr-only">{name!}</span>
             <ChevronDown aria-hidden className="size-[11px] opacity-70 tight:hidden" />
           </ComposerChip>
@@ -102,7 +102,7 @@ export function DeviceChip({
             <CommandEmpty className="py-4 text-center text-[13px] text-subtle-foreground">No devices connected.</CommandEmpty>
             <PickerGroup heading={locked ? "Continue on device" : "Run on device"}>
               {locked && !owner && name && (
-                <PickerRow disabled value={value ?? "offline"} icon={<DeviceIcon name={name} isLocal={false} />} title={name}
+                <PickerRow disabled value={value ?? "offline"} icon={<DeviceIcon hostId={value} name={name} />} title={name}
                   detail="Current device · offline" selected />
               )}
               {environments.map((env) => {
@@ -114,7 +114,7 @@ export function DeviceChip({
                     keywords={[env.name, env.address ?? ""]}
                     disabled={unavailable !== null || (locked && env.id === value)}
                     onSelect={() => void pick(env.id)}
-                    icon={<DeviceIcon name={env.name} isLocal={env.isLocal} />}
+                    icon={<DeviceIcon hostId={env.id} name={env.name} />}
                     title={env.name}
                     badge={<span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", env.status === "open" ? "bg-state-open" : env.status === "offline" ? "bg-destructive" : "bg-warning")} />}
                     detail={unavailable ?? (env.isLocal ? "This computer" : sharesName(env) && env.address ? env.address : "Connected")}

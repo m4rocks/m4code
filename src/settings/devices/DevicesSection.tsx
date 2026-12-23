@@ -1,7 +1,6 @@
 import { LoadingRows } from "@/ui/loading-rows";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Globe,
   Link2,
   List,
   Monitor,
@@ -19,7 +18,7 @@ import { useMemo, useState, type ComponentProps, type FormEvent, type ReactNode 
 import { toast } from "sonner";
 
 import { CopyButton } from "@/components/CopyButton";
-import { DeviceIcon } from "@/components/DeviceIcon";
+import { ClientIcon, DeviceIcon } from "@/components/DeviceIcon";
 import { useNow } from "@/hooks/useNow";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
@@ -111,11 +110,7 @@ function DetailCard({
   );
 }
 
-const CLIENT_KINDS: Record<ClientKind, { icon: LucideIcon; label: string }> = {
-  browser: { icon: Globe, label: "web client" },
-  mobile: { icon: Smartphone, label: "mobile" },
-  desktop: { icon: Monitor, label: "client" },
-};
+const CLIENT_LABELS: Record<ClientKind, string> = { browser: "web client", mobile: "mobile", desktop: "client" };
 
 function hostStatusText(host: ScannedHost): string {
   if (host.discovered) return host.viaHostName ? `via ${host.viaHostName}` : "not connected";
@@ -206,7 +201,8 @@ export function DevicesSection(scope: DeviceScope) {
   const { envs, hostId } = scope;
   const settings = useAppStore((state) => hostId && state.environments[hostId] ? state.environments[hostId].settings : state.settings);
   const [view, setView] = useState<"list" | "map">("list");
-  const isDesktop = usePlatform()?.kind === "desktop";
+  const platformKind = usePlatform()?.kind ?? "browser";
+  const isDesktop = platformKind === "desktop";
   const queryClient = useQueryClient();
   const primaryHostId = useAppStore((s) => s.primaryHostId);
 
@@ -381,7 +377,7 @@ export function DevicesSection(scope: DeviceScope) {
     return (
       <DetailCard
         row={row}
-        icon={<DeviceIcon name={host.name} isLocal={host.isLocal} className="size-[17px]" />}
+        icon={<DeviceIcon hostId={host.id} name={host.name} className="size-[17px]" />}
         dotClass={
           host.status === "open" ? "bg-state-open" : connecting || host.status === "reconnecting" ? "bg-warning" : "bg-muted-foreground/50"
         }
@@ -432,12 +428,12 @@ export function DevicesSection(scope: DeviceScope) {
   };
 
   const clientCard = (client: ScannedClient, row: boolean) => {
-    const { icon: Icon, label } = CLIENT_KINDS[client.kind];
+    const label = CLIENT_LABELS[client.kind];
     const revoking = busy === `revoke:${client.key}`;
     return (
       <DetailCard
         row={row}
-        icon={<Icon aria-hidden className="size-[17px]" />}
+        icon={<ClientIcon kind={client.kind} className="size-[17px]" />}
         dotClass={client.online ? "bg-state-open" : "bg-muted-foreground/40"}
         name={client.name}
         tags={[label, client.current && "this client"]}
@@ -466,7 +462,7 @@ export function DevicesSection(scope: DeviceScope) {
   const selfCard = (row: boolean) => (
     <DetailCard
       row={row}
-      icon={<Globe aria-hidden className="size-[17px]" />}
+      icon={<ClientIcon kind={platformKind} className="size-[17px]" />}
       dotClass="bg-state-open"
       name={selfLabel}
       tags={["this browser"]}
@@ -607,7 +603,7 @@ export function DevicesSection(scope: DeviceScope) {
         <>
           <DevicesMap
             snapshot={snapshot}
-            isDesktop={isDesktop}
+            platformKind={platformKind}
             selfLabel={selfLabel}
             selected={selected}
             onSelect={setSelected}

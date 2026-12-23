@@ -15,6 +15,7 @@ import {
   alwaysAllowName,
   askUserQuestionToElicitation,
   buildSessionMetadata,
+  listedModel,
   commandsUpdate,
   elicitationReplyToAnswers,
   formatRateLimitEvent,
@@ -468,7 +469,7 @@ export class ClaudeSession {
       case "system": {
         if (msg.subtype === "init") {
           if (typeof msg.model === "string" && msg.model) {
-            this.currentModel = msg.model;
+            this.currentModel = listedModel(this.models, msg.model, this.currentModel);
           }
           if (typeof msg.permissionMode === "string") {
             this.currentMode = msg.permissionMode as PermissionMode;

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 import { NARROW_QUERY } from "@/hooks/useMediaQuery";
+import { neighbourOf } from "@/lib/neighbour";
 import { readStoredJson, writeStored } from "@/lib/storage";
 import { useSelection } from "@/runtime/selection";
 
@@ -108,11 +109,6 @@ export function preferredCwd(sources: {
   return sources.home && sources.home.length > 0 ? sources.home : null;
 }
 
-/** Which tab the strip selects after the one at `closedIndex` went away: its right neighbour, else its left. */
-function nextActiveKey(remaining: TerminalTab[], closedIndex: number): string | null {
-  return remaining[Math.min(closedIndex, remaining.length - 1)]?.key ?? null;
-}
-
 function readOpen(): Record<string, true> {
   // A phone's terminal covers the conversation, so a session opens on its conversation there, never on its shell.
   if (window.matchMedia(NARROW_QUERY).matches) return {};
@@ -179,7 +175,7 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
         const [id, held] = found;
         const tabs = held.tabs.filter((tab) => tab.key !== key);
         const wasActive = held.activeKey === key;
-        const activeKey = wasActive ? nextActiveKey(tabs, held.tabs.findIndex((tab) => tab.key === key)) : held.activeKey;
+        const activeKey = wasActive ? neighbourOf(held.tabs.map((tab) => tab.key), key) : held.activeKey;
         // Closing the active tab hands the keyboard to the tab that takes its place, as activating one
         // does — but only when that tab is on screen to take it: a background session's tab exiting, or a
         // close behind a shut pane, must not leave a stale focusKey behind to steal the caret later.

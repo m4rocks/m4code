@@ -1,3 +1,4 @@
+import { sameEndings } from "@/lib/lineEndings";
 import type { FileDiff } from "@/protocol/FileDiff";
 
 /**
@@ -52,8 +53,7 @@ function editDistance(before: readonly string[], after: readonly string[]): numb
 
 /** Lines added and removed between two versions of a file, as `git diff --stat` counts them. */
 export function lineStats(oldText: string | null, newText: string | null): DiffTotals {
-  const before = textLines(oldText);
-  const after = textLines(newText);
+  const [before, after] = sameEndings(oldText, newText).map(textLines) as [string[], string[]];
   let head = 0;
   while (head < before.length && head < after.length && before[head] === after[head]) head += 1;
   let tail = 0;

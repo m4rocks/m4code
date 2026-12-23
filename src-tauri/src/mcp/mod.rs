@@ -766,7 +766,7 @@ fn bridge_tools() -> Vec<Value> {
         ),
         tool(
             "close_session",
-            "Close or reopen a session (local or on a linked device). Only call when the user asks to close or reopen sessions.",
+            "Close or reopen a session (local or on a linked device). Closing stops its agent and subagents. Only call when the user asks to close or reopen sessions.",
             json!({
                 "id": text("The session id from list_code_sessions or search_sessions"),
                 "closed": { "type": "boolean", "description": "true to close (default), false to reopen" },

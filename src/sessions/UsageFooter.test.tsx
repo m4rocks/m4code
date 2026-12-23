@@ -193,6 +193,7 @@ describe("UsageFooter", () => {
         version: "test",
         capabilities: [],
         pairingOpen: false,
+        machine: null,
       },
       home: "/tmp",
       projects: [],

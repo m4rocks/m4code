@@ -4,8 +4,8 @@
  * Components stay stock and read these tokens; nothing outside this file invents a color.
  *
  * The dark palette began as the old app's, with its surfaces since set further apart. The shell is one
- * ground (`--sidebar`) that carries the session list and the right sidebar, with the conversation as a darker sheet on
- * it (`--background`); the open session's row is the sheet's colour and runs into it. The type is Geist. `data-theme` picks one; `system` follows `prefers-color-scheme`.
+ * ground (`--sidebar`) that carries the session list, with the conversation and the right sidebar as one darker sheet on
+ * it (`--background`), whose cards are raised (`--card`); the open session's row is the sheet's colour and runs into it. The type is Geist. `data-theme` picks one; `system` follows `prefers-color-scheme`.
  */
 
 @import "tailwindcss";

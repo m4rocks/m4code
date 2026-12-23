@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * A card in the right sidebar: a small sheet beside the conversation's, in the same colour on the window's ground, with
+ * A card in the right sidebar: raised on the sheet it shares with the conversation, as the split pane's panel is, with
  * no line or shadow of its own.
  */
 export function Panel({
@@ -16,7 +16,7 @@ export function Panel({
   return (
     <section
       className={cn(
-        "flex min-h-0 min-w-0 shrink-0 flex-col gap-1.5 overflow-hidden rounded-[var(--sheet-radius)] bg-background p-2",
+        "flex min-h-0 min-w-0 shrink-0 flex-col gap-1.5 overflow-hidden rounded-[var(--sheet-radius)] bg-card p-2",
         className,
       )}
     >

@@ -430,12 +430,19 @@ fn stop(host: &Host, asking: &str, args: &Value) -> Result<String, String> {
     if child.native {
         return Err("That subagent is managed natively by its harness and cannot be stopped individually.".into());
     }
-    let all = host.db.threads();
-    let tree = super::rpc::tree_of(&all, &child.id);
+    let tree = super::rpc::tree_of(&host.db.threads(), &child.id);
     for id in &tree {
         host.tell_running(id, Command::Interrupt);
-        // A stopped child sends no report: the parent asked for the stop. One the watcher already queued, from a
-        // turn that ended before the stop, is taken back while the parent has not read it yet.
+    }
+    silence(host, &tree);
+    Ok(format!("Stopped {} and {} under it. send_subagent_message resumes it.", child.id, tree.len() - 1))
+}
+
+/// Keep subagents that are being stopped from reporting: whoever stopped them does not wait for it. A report the
+/// watcher already queued, from a turn that ended before the stop, is taken back while the parent has not read it yet.
+pub(super) fn silence(host: &Host, tree: &[String]) {
+    let all = host.db.threads();
+    for id in tree {
         let queued = with_turns(|turns| {
             turns.get_mut(id).and_then(|turn| {
                 turn.claimed = true;
@@ -448,7 +455,6 @@ fn stop(host: &Host, asking: &str, args: &Value) -> Result<String, String> {
             retract(host, &parent, queued);
         }
     }
-    Ok(format!("Stopped {} and {} under it. send_subagent_message resumes it.", child.id, tree.len() - 1))
 }
 
 /// Report the turn of `id` that began at entry `since` to its parent once it ends.

@@ -734,7 +734,7 @@ fn parked(host: &Host, id: &str, message: &QueuedMessage) -> bool {
     queue_stopped(host, id) && host.db.queued_state(&message.id).as_deref() == Some("queued")
 }
 
-fn set_queue_stopped(host: &Host, id: &str, stopped: bool) {
+pub(super) fn set_queue_stopped(host: &Host, id: &str, stopped: bool) {
     host.db.update_thread_meta(id, |meta| {
         if stopped {
             meta[QUEUE_STOPPED] = json!(true);

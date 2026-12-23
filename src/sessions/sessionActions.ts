@@ -1,14 +1,11 @@
-import { toast } from "sonner";
-
 import { compactThread } from "@/chat/actions";
 import { api } from "@/runtime/api";
 import { useShellLayout } from "@/shell/layout";
 import { evictCachedThread } from "@/runtime/details";
 import { useSelection } from "@/runtime/selection";
-import { queueClose } from "@/runtime/sessionCache";
 import { patchThreadOptimistic, removeThreadOptimistic, useAppStore } from "@/runtime/store";
+import { call, report, setClosed } from "@/runtime/writes";
 
-import { sendOff } from "./sendOff";
 import { buildSessionList, type SessionThread } from "./sessionList.logic";
 
 /**
@@ -18,17 +15,6 @@ import { buildSessionList, type SessionThread } from "./sessionList.logic";
 
 /** `threads.fork` keeps entries up to and including the index, so the largest index forks the whole session. */
 const FORK_FROM_THE_END = Number.MAX_SAFE_INTEGER;
-
-function report(failure: string, error: unknown): void {
-  toast.error(failure, { description: String(error) });
-}
-
-function call(work: Promise<unknown>, failure: string, rollback?: (() => void) | null): void {
-  void work.catch((error: unknown) => {
-    rollback?.();
-    report(failure, error);
-  });
-}
 
 export function renameSession(id: string, title: string): void {
   const rollback = patchThreadOptimistic(id, { title });
@@ -49,49 +35,16 @@ export function setPinned(id: string, pinned: boolean): void {
   call(api.triageThread(id, pinned ? "pin" : "unpin"), pinned ? "Cannot pin the session" : "Cannot unpin the session", rollback);
 }
 
-export function setClosed(id: string, closed: boolean): void {
-  // A closed session is finished with, so its pane gives way to Home at once.
-  if (closed && useSelection.getState().threadId === id) useSelection.getState().select(null);
-  const write = () => {
-    const { threadHosts, environments, threads } = useAppStore.getState();
-    const owner = threadHosts[id];
-    const thread = threads[id];
-    const closedAt = closed ? Date.now() : null;
-    const offline = owner && (environments[owner]?.status !== "open" || !environments[owner]?.welcome);
-    if (owner && thread && offline) {
-      try {
-        queueClose(owner, thread, closedAt);
-      } catch (error) {
-        report("Cannot save the offline close choice", error);
-        return;
-      }
-    }
-    const rollback = patchThreadOptimistic(id, {
-      closedAt,
-      ...(closed ? { snoozedUntil: null } : {}),
-    });
-    if (offline) return;
-    call(api.triageThread(id, closed ? "close" : "reopen"), closed ? "Cannot close the session" : "Cannot reopen the session", rollback);
-  };
-  // A session leaving the live list drops into the Closed shelf before the list closes over it.
-  if (closed) sendOff(id, "closed", write);
-  else write();
-}
-
 export function setSnoozed(id: string, until: number | null): void {
-  const write = () => {
-    const rollback = patchThreadOptimistic(id, {
-      snoozedUntil: until,
-      ...(until !== null ? { closedAt: null } : {}),
-    });
-    call(
-      until === null ? api.triageThread(id, "unsnooze") : api.triageThread(id, "snooze", until),
-      until === null ? "Cannot unsnooze the session" : "Cannot snooze the session",
-      rollback,
-    );
-  };
-  if (until !== null && until > Date.now()) sendOff(id, "snoozed", write);
-  else write();
+  const rollback = patchThreadOptimistic(id, {
+    snoozedUntil: until,
+    ...(until !== null ? { closedAt: null } : {}),
+  });
+  call(
+    until === null ? api.triageThread(id, "unsnooze") : api.triageThread(id, "snooze", until),
+    until === null ? "Cannot unsnooze the session" : "Cannot snooze the session",
+    rollback,
+  );
 }
 
 /**
@@ -119,10 +72,9 @@ export function forkSession(id: string): void {
 }
 
 export function deleteSession(id: string): void {
-  // Close the conversation first: its events stop arriving before the row disappears.
-  if (useSelection.getState().threadId === id) useSelection.getState().select(null);
-  evictCachedThread(id);
+  // Off the list first: that moves the screen on (`followClosed`), which lets go of the conversation and keeps a copy.
   const rollback = removeThreadOptimistic(id);
+  evictCachedThread(id);
   call(api.deleteThread(id), "Cannot delete the session", rollback);
 }
 

@@ -6,10 +6,9 @@ import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { Welcome } from "@/protocol/Welcome";
 
-import { setClosed } from "@/sessions/sessionActions";
-
 import { forgetHost, pendingCloses, queueClose, rememberHost, syncCloses } from "./sessionCache";
-import { createAppStore, placeEntry, removeThreadOptimistic, useAppStore } from "./store";
+import { createAppStore, machineOf, placeEntry, removeThreadOptimistic, useAppStore } from "./store";
+import { setClosed } from "./writes";
 
 function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
   return {
@@ -89,6 +88,7 @@ function welcome(): Welcome {
       version: "1.0.0",
       capabilities: [],
       pairingOpen: false,
+      machine: null,
     },
     home: "/home/me",
     projects: [project],
@@ -227,6 +227,17 @@ describe("workspace store", () => {
     expect(store.getState().threadHosts).toEqual({ tA: "env-a" });
   });
 
+  it("knows what a desktop runs on from itself, a linked desktop, or before it went away", () => {
+    const store = createAppStore();
+    const host = welcome();
+    host.host = { ...host.host, environmentId: "own", machine: "laptop" };
+    host.peers = [{ hostId: "linked", hostName: "Linked", address: "", linked: true, reachable: false, lastReachedAt: null, lastError: null, viaHostId: null, machine: "desktop", clients: [], threads: [] }];
+    store.getState().applyEnvironmentWelcome("own", host);
+    rememberHost("gone", "Gone", [], "laptop");
+    expect(["own", "linked", "gone", "unknown"].map((id) => machineOf(store.getState(), id))).toEqual(["laptop", "desktop", "laptop", null]);
+    forgetHost("gone");
+  });
+
   it("keeps a relayed close over a disconnected desktop's last welcome", () => {
     const store = createAppStore();
     const buzzard = welcome();
@@ -280,6 +291,7 @@ describe("workspace store", () => {
       lastReachedAt: null,
       lastError: null,
       viaHostId: null,
+      machine: null,
       clients: [],
       threads: [
         thread({ id: "tC", title: "On Gamma", status: "working" }),

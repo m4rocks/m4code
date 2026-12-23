@@ -69,6 +69,16 @@ export function isClosed(thread: Pick<SessionThread, "closedAt">): boolean {
   return thread.closedAt !== null;
 }
 
+/** Whether a session is closed, itself or, for a subagent, with the session it works for: nothing in it runs any more. */
+export function closedWithParent(threads: Readonly<Record<string, SessionThread>>, thread: SessionThread): boolean {
+  const seen = new Set<string>();
+  for (let at: SessionThread | undefined = thread; at !== undefined && !seen.has(at.id); at = threads[at.parentId ?? ""]) {
+    if (isClosed(at)) return true;
+    seen.add(at.id);
+  }
+  return false;
+}
+
 /** Anything that moved after the last visit is unread; a session nobody opened is unread from the start. */
 export function isUnread(thread: Pick<SessionThread, "lastActivity" | "lastVisitedAt">): boolean {
   return thread.lastActivity > (thread.lastVisitedAt ?? 0);
@@ -124,6 +134,31 @@ export function buildSessionList(threads: readonly SessionThread[], now: number)
       .map((shelf) => ({ shelf, threads: placed[shelf] }))
       .filter((held) => held.threads.length > 0),
   };
+}
+
+/** A session on its way out of the list: how it looked there, and the shelf it goes to. */
+export interface Departure {
+  thread: SessionThread;
+  shelf: SessionShelf;
+}
+
+/** Past this many at once (a desktop back after a day away) the list just redraws. */
+const MAX_DEPARTURES = 3;
+
+/** The sessions that were in the list `before` and sit on a shelf `after`, whoever put them there. */
+export function departures(
+  before: Readonly<Record<string, SessionThread>>,
+  after: Readonly<Record<string, SessionThread>>,
+  now: number,
+): Departure[] {
+  const found: Departure[] = [];
+  for (const [id, thread] of Object.entries(before)) {
+    const next = after[id];
+    if (next === undefined || next === thread || thread.parentId !== null || sessionPlacement(thread, now) !== "inbox") continue;
+    const shelf = sessionPlacement(next, now);
+    if (shelf === "closed" || shelf === "snoozed") found.push({ thread, shelf });
+  }
+  return found.length > MAX_DEPARTURES ? [] : found;
 }
 
 function byActivityDesc(left: SessionThread, right: SessionThread): number {

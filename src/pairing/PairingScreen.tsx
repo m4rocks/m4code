@@ -1,4 +1,5 @@
-import { Laptop, Link2, Monitor, Pencil, QrCode, TriangleAlert } from "lucide-react";
+import { DeviceIcon } from "@/components/DeviceIcon";
+import { Laptop, Link2, Pencil, QrCode, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
@@ -269,7 +270,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
                 onClick={() => onSelectSaved(host.id)}
                 className="justify-start gap-2 text-xs"
               >
-                <Monitor aria-hidden className="size-[15px] text-muted-foreground" />
+                <DeviceIcon hostId={host.id} name={host.name} className="size-[15px] text-muted-foreground" />
                 <span className="truncate">{host.name}</span>
                 {machineLabel(host.url) === host.name ? null : (
                   <span className="ml-auto truncate font-mono text-[12.5px] text-subtle-foreground">

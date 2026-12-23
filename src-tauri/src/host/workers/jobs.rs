@@ -28,7 +28,8 @@ pub fn apply_limit_policy(host: &Arc<Host>, id: &str) {
     let Some(thread) = host.db.thread(id) else {
         return;
     };
-    if thread.is_subagent() {
+    // A closed session is finished with, whatever its last turn ran into.
+    if thread.is_subagent() || thread.closed_at.is_some() {
         return;
     }
     // Capture the exhausted window before the post-turn refresh rolls it forward.

@@ -31,7 +31,7 @@ use tokio::sync::broadcast;
 
 use crate::harness::thread::Entry;
 use crate::protocol::github::{AttachedGithub, GithubState};
-use crate::protocol::{Device, EntryOrigin, ErrorCode, Event, HarnessInfo, HostDescriptor, ModelInfo, NotifyKind, QueuedMessage, RpcError, ThreadState, ThreadStatus, ThreadSummary, CAPABILITIES, PROTOCOL_VERSION};
+use crate::protocol::{Device, EntryOrigin, ErrorCode, Event, HarnessInfo, HostDescriptor, MachineKind, ModelInfo, NotifyKind, QueuedMessage, RpcError, ThreadState, ThreadStatus, ThreadSummary, CAPABILITIES, PROTOCOL_VERSION};
 use crate::store::db::{Db, now_ms};
 
 /// A published event and, for thread-scoped ones, the thread it belongs to so only subscribers receive it.
@@ -108,6 +108,9 @@ pub struct Host {
     peer_clients: Mutex<HashMap<String, Vec<Device>>>,
     /// Sessions reported by remote peers during sync, so a client that cannot reach a host still sees its sessions.
     peer_threads: Mutex<HashMap<String, Vec<ThreadSummary>>>,
+    /// This computer's kind, and the kinds other hosts gave during sync.
+    machine: MachineKind,
+    peer_machines: Mutex<HashMap<String, MachineKind>>,
     /// Serializes read-modify-write updates to persisted settings so concurrent writes cannot clobber each other.
     settings_lock: Mutex<()>,
     /// Linked peers whose background replica pull is currently running, so overlapping syncs don't stack pulls.
@@ -231,6 +234,8 @@ impl Host {
             github_recheck: Default::default(),
             peer_clients: Default::default(),
             peer_threads: Default::default(),
+            machine: crate::platform::machine_kind(),
+            peer_machines: Default::default(),
             settings_lock: Default::default(),
             replica_pulls: Default::default(),
             failed_pulls: Default::default(),
@@ -476,6 +481,15 @@ impl Host {
         self.peer_clients.lock().unwrap().get(host_id).cloned().unwrap_or_default()
     }
 
+    /// Keep what a host says it runs on. One that does not say leaves what is known.
+    pub fn record_peer_machine(&self, host_id: &str, machine: Option<MachineKind>) -> bool {
+        machine.is_some_and(|machine| self.peer_machines.lock().unwrap().insert(host_id.to_string(), machine) != Some(machine))
+    }
+
+    pub fn peer_machine(&self, host_id: &str) -> Option<MachineKind> {
+        self.peer_machines.lock().unwrap().get(host_id).copied()
+    }
+
     pub fn record_peer_threads(&self, host_id: &str, threads: Vec<ThreadSummary>) -> bool {
         replace(&mut self.peer_threads.lock().unwrap(), host_id, threads)
     }
@@ -497,6 +511,7 @@ impl Host {
             version: env!("CARGO_PKG_VERSION").into(),
             capabilities: CAPABILITIES.iter().copied().map(str::to_string).collect(),
             pairing_open: self.auth.pairing_open(),
+            machine: Some(self.machine),
         }
     }
 

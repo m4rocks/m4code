@@ -935,16 +935,7 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
         DeviceTarget::Local => {
             host.add_notice(target_id, format!("Moved to {dest_label} (session {new_id})."));
             if moving_self {
-                let host = host.clone();
-                let target = target_id.to_string();
-                tokio::spawn(async move {
-                    let status = || host.db.thread(&target).map(|t| t.status);
-                    // A message the user queued here after the export is this session's own: it stays open to answer it.
-                    if turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await && host.db.queued(&target).is_empty() {
-                        let _ = super::rpc::set_closed(&host, &target, true);
-                        host.stop_session(&target, Duration::from_secs(5)).await;
-                    }
-                });
+                close_after_turn(host, target_id);
             } else {
                 super::rpc::set_closed(host, target_id, true).map_err(|e| partial(e.message))?;
             }
@@ -963,6 +954,18 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
             "Moved “{new_title}” to {dest_label} (new id {new_id} in {new_folder}) and closed the old copy."
         ))
     }
+}
+
+/// Close a session that asked for it itself, once the turn it asked in has ended: closing stops its agent. A message
+/// the user queued meanwhile is this session's own, and it stays open to answer it.
+fn close_after_turn(host: &Arc<Host>, id: &str) {
+    let (host, id) = (host.clone(), id.to_string());
+    tokio::spawn(async move {
+        let status = || host.db.thread(&id).map(|t| t.status);
+        if turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await && host.db.queued(&id).is_empty() {
+            let _ = super::rpc::set_closed(&host, &id, true);
+        }
+    });
 }
 
 fn export_session_local(host: &Host, args: &Value) -> Result<String, String> {
@@ -1072,6 +1075,10 @@ async fn receive_moved_session(host: &Arc<Host>, args: &Value, from_host: Option
 async fn close_session(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
     let id = opt_str(args, "id").ok_or("Pass the session's `id`, from list_code_sessions or search_sessions.")?;
     match resolve_session_target(host, id, opt_str(args, "device"))? {
+        DeviceTarget::Local if id == asking && args["closed"].as_bool().unwrap_or(true) => {
+            close_after_turn(host, id);
+            Ok("This session closes when your turn ends. End it now: reply in one line and make no more tool calls.".into())
+        }
         DeviceTarget::Local => close_session_local(host, args),
         DeviceTarget::Peer(peer) => forward(host, &peer, "close_session", args.clone(), asking).await,
     }

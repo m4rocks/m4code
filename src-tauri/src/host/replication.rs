@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::protocol::replica::{CloseChange, ConversationCheckpoint, Replica};
-use crate::protocol::{Entry, ErrorCode, RpcError, ThreadSummary, PROTOCOL_VERSION, ensure_protocol_version};
+use crate::protocol::{Entry, ErrorCode, Event, RpcError, ThreadSummary, PROTOCOL_VERSION, ensure_protocol_version};
 use crate::store::db::{Db, Stamp, now_ms};
 use super::Host;
 
@@ -260,6 +260,7 @@ struct Batch {
 
 fn apply(host: &Arc<Host>, batch: Batch) -> Result<Value, RpcError> {
     let mut published = Vec::new();
+    let mut relayed = Vec::new();
     let mut stale = Vec::new();
     let mut db = host.db.lock();
     let tx = db.transaction()?;
@@ -284,6 +285,7 @@ fn apply(host: &Arc<Host>, batch: Batch) -> Result<Value, RpcError> {
             if let Some(old) = old && !newer(&edit, &serde_json::from_str(&old)?) { continue; }
             if cached(&tx, &edit.host_id, &edit.id)?.is_some_and(|r| !relevant(&r, &edit)) { stale.push(edit.op); continue; }
             tx.execute("INSERT OR REPLACE INTO close_changes VALUES(?1,?2,?3)", params![edit.host_id, edit.id, data])?;
+            relayed.push(edit);
             continue;
         }
         let state: Option<(i64, Option<String>, i64, String)> = tx.query_row(
@@ -315,6 +317,7 @@ fn apply(host: &Arc<Host>, batch: Batch) -> Result<Value, RpcError> {
     tx.commit()?;
     drop(db);
     for (id, closed) in published { super::rpc::publish_close(host, &id, closed); }
+    for change in relayed { host.publish(Event::CloseChange { change }); }
     for id in attached { host.publish_attached_state(&id); }
     Ok(json!({ "stale": stale, "unlinked": unlinked }))
 }
@@ -635,7 +638,11 @@ mod tests {
         let row = list(&a).rows.remove(0);
         let edit = close(&row);
         drop(a);
-        apply(&b, Batch { rows: vec![row], changes: vec![edit.clone()] }).unwrap();
+        let mut events = b.subscribe();
+        apply(&b, Batch { rows: vec![row], changes: vec![edit.clone(), edit.clone()] }).unwrap();
+        // The relay's other clients hear of it at once, and once.
+        let heard = std::iter::from_fn(|| events.try_recv().ok()).filter(|sent| matches!(&sent.event, Event::CloseChange { change } if change.op == edit.op));
+        assert_eq!(heard.count(), 1);
         drop(b);
         let b = Host::open(b_dir.path().into()).unwrap();
         let phone = list(&b).changes;

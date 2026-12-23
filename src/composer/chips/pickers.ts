@@ -87,6 +87,7 @@ export function threadPicker({
     : ((currentModelValue === null ? null : choiceName(modelOption, currentModelValue)) ??
         ownModels.find(([id]) => id === currentModelValue)?.[1] ??
         currentInfo?.models.find((model) => model.id === currentModelValue)?.name ??
+        currentModelValue ??
         currentInfo?.name ??
         "Model");
 

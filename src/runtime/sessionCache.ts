@@ -1,6 +1,7 @@
 import { writeStored } from "@/lib/storage";
 import { without } from "@/lib/utils";
 import type { CloseChange } from "@/protocol/CloseChange";
+import type { MachineKind } from "@/protocol/MachineKind";
 import type { Replica } from "@/protocol/Replica";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
@@ -18,6 +19,8 @@ const PER_HOST = 100;
 export interface RememberedHost {
   name: string;
   threads: ThreadSummary[];
+  /** What it runs on, for its icon while it is away; absent when it never said. */
+  machine?: MachineKind | null;
 }
 
 export const replicas = new Map<string, Replica>();
@@ -41,7 +44,7 @@ function load(): Record<string, RememberedHost> {
     for (const [id, host] of Object.entries(parsed as Record<string, Partial<RememberedHost>>)) {
       if (typeof host?.name === "string" && Array.isArray(host.threads)) {
         const threads = host.threads.filter((thread) => typeof thread === "object" && thread !== null && !Array.isArray(thread));
-        out[id] = { name: host.name, threads: threads.map(migrateThreadSummary) };
+        out[id] = { name: host.name, threads: threads.map(migrateThreadSummary), ...(host.machine ? { machine: host.machine } : {}) };
       }
     }
     if (JSON.stringify(out) !== raw) writeStored(STORAGE_KEY, JSON.stringify(out));
@@ -60,13 +63,13 @@ export function rememberedHosts(): Readonly<Record<string, RememberedHost>> {
 }
 
 /** Keeps a desktop's most recent sessions (including closed sessions), as a peer passes them on. */
-export function rememberHost(id: string, name: string, threads: readonly ThreadSummary[]): void {
+export function rememberHost(id: string, name: string, threads: readonly ThreadSummary[], machine?: MachineKind | null): void {
   const kept = [...threads]
     .sort((a, b) => b.lastActivity - a.lastActivity)
     .slice(0, PER_HOST);
   const previous = remembered[id];
-  if (previous?.name === name && JSON.stringify(previous.threads) === JSON.stringify(kept)) return;
-  remembered = { ...remembered, [id]: { name, threads: kept } };
+  if (previous?.name === name && (previous.machine ?? null) === (machine ?? null) && JSON.stringify(previous.threads) === JSON.stringify(kept)) return;
+  remembered = { ...remembered, [id]: { name, threads: kept, ...(machine ? { machine } : {}) } };
   persist();
 }
 

@@ -1,11 +1,11 @@
-import { Laptop, RefreshCw, RotateCcw } from "lucide-react";
+import { RefreshCw, RotateCcw } from "lucide-react";
 import { useState, type ComponentProps, type ReactNode } from "react";
 
 import { isImeKey } from "@/lib/ime";
 import { DeviceIcon } from "@/components/DeviceIcon";
 import { cn } from "@/lib/utils";
 import type { JsonValue } from "@/protocol/serde_json/JsonValue";
-import type { EnvironmentState } from "@/runtime/store";
+import { useAppStore, type EnvironmentState } from "@/runtime/store";
 import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
 import {
@@ -346,7 +346,7 @@ export function DeviceScopeSelect({
         {envs.map((env) => (
           <SelectItem key={env.id} value={env.id} className="text-xs">
             <span className="flex items-center gap-1.5">
-              <DeviceIcon name={env.name} isLocal={env.isLocal} className="size-[13px] shrink-0" />
+              <DeviceIcon hostId={env.id} name={env.name} className="size-[13px] shrink-0" />
               <span className="truncate">{env.name}</span>
             </span>
           </SelectItem>
@@ -364,13 +364,14 @@ export function LocalScope(props: ComponentProps<typeof DeviceScopeSelect>) {
 /** Quiet indicator that a page, section or row syncs across `synced` devices, or stays on this one. */
 export function ScopeBadge({ synced, title, className }: { synced?: number; title?: string; className?: string }) {
   const local = synced === undefined;
-  const Icon = local ? Laptop : RefreshCw;
+  const thisDevice = useAppStore((state) => state.primaryHostId);
+  const iconClass = "size-3 shrink-0 text-subtle-foreground";
   return (
     <span
       title={title ?? (local ? "These settings stay on this device and do not sync" : "These settings are the same on every connected device")}
       className={cn("inline-flex h-6 w-fit items-center gap-1.5 rounded-md bg-muted px-2 text-[12px] text-muted-foreground", className)}
     >
-      <Icon aria-hidden className="size-3 shrink-0 text-subtle-foreground" />
+      {local ? <DeviceIcon hostId={thisDevice} name="" className={iconClass} /> : <RefreshCw aria-hidden className={iconClass} />}
       <span className="truncate">{local ? "Local only" : `Synced to ${synced} devices`}</span>
     </span>
   );
