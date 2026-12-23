@@ -173,6 +173,12 @@ export default defineConfig({
   },
   // The highlighter's worker loads each grammar when it is first needed, which only a module worker can.
   worker: { format: "es" },
+  // The host and the desktop shell, each one file: Electron and a plain Node both start them without node_modules,
+  // apart from the terminal module, which is native.
+  pack: [
+    { entry: { host: "host/main.ts" }, outDir: "out", format: "esm", platform: "node", target: "node24", clean: false, dts: false, deps: { neverBundle: ["node-pty"] } },
+    { entry: { main: "electron/main.ts" }, outDir: "out", format: "esm", platform: "node", target: "node24", clean: false, dts: false, deps: { neverBundle: ["electron"] } },
+  ],
   test: {
     projects: [
       {

@@ -14,3 +14,5 @@
 .vitest/
 .vercel
 .env*
+/out
+/release

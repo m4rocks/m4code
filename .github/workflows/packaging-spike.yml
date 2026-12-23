@@ -1,0 +1,71 @@
+name: packaging-spike
+on:
+  push:
+    branches: [electron-port]
+    paths: [".github/workflows/packaging-spike.yml"]
+permissions:
+  contents: read
+jobs:
+  mac-on-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: voidzero-dev/setup-vp@v1.22.0
+        with: { version: 1.10.0, node-version-file: .node-version, run-install: false, cache: true }
+      - run: vp install --frozen-lockfile
+      - run: vp pack
+      - name: Package without signing
+        run: |
+          for v in 0.0.1 0.0.2; do
+            vp exec electron-builder --mac dir --arm64 -c.appId=rocks.m4.code.spike -c.productName="m4code Spike" -c.extraMetadata.version=$v -c.directories.output=release/$v
+          done
+      - name: Ad-hoc signature
+        run: |
+          url=https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
+          curl -fsSL "$url" -o /tmp/rcodesign.tar.gz
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  /tmp/rcodesign.tar.gz" | sha256sum -c
+          mkdir /tmp/rcodesign && tar -xzf /tmp/rcodesign.tar.gz -C /tmp/rcodesign --strip-components=1
+          mkdir out-mac
+          for v in 0.0.1 0.0.2; do
+            app="$(ls -d release/$v/mac-arm64/*.app)"
+            /tmp/rcodesign/rcodesign sign "$app" 2>&1 | tail -5
+            (cd "$(dirname "$app")" && zip -qry "$GITHUB_WORKSPACE/out-mac/spike-$v.zip" "$(basename "$app")")
+          done
+          ls -la out-mac
+      - uses: actions/upload-artifact@v4
+        with: { name: mac-spike, path: out-mac }
+  windows-replace:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: voidzero-dev/setup-vp@v1.22.0
+        with: { version: 1.10.0, node-version-file: .node-version, run-install: false, cache: true }
+      - run: vp install --frozen-lockfile
+      - run: vp pack
+      - run: vp exec electron-builder --win nsis --x64
+      - name: Replace an installed beta.4 the way its updater does
+        shell: pwsh
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          function Show($when) {
+            "== $when"
+            foreach ($p in "$env:LOCALAPPDATA\m4code", "$env:LOCALAPPDATA\Programs\m4code") { "$p : $((Get-ChildItem $p -ErrorAction SilentlyContinue | Measure-Object).Count) items" }
+            Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall -ErrorAction SilentlyContinue | ForEach-Object { $i = Get-ItemProperty $_.PSPath; "uninstall entry: $($i.DisplayName) $($i.DisplayVersion) $($i.InstallLocation) $($i.UninstallString)" }
+            (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run -ErrorAction SilentlyContinue).m4code | ForEach-Object { "run: $_" }
+            $shell = New-Object -ComObject WScript.Shell
+            Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs", "$env:USERPROFILE\Desktop" -Recurse -Filter "m4code*.lnk" -ErrorAction SilentlyContinue | ForEach-Object { "link: $($_.FullName) -> $($shell.CreateShortcut($_.FullName).TargetPath)" }
+          }
+          gh release download v1.0.0-beta.4 -R m4rocks/m4code -p "*_x64-setup.exe" -D old
+          Start-Process (Get-Item old\*.exe) -ArgumentList "/S" -Wait
+          Set-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run -Name m4code -Value "`"$env:LOCALAPPDATA\m4code\m4code.exe`" --hidden"
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\m4rocks\m4code\data\v1" | Out-Null; "keep" | Out-File "$env:LOCALAPPDATA\m4rocks\m4code\data\v1\probe.txt"
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\rocks.m4.code\EBWebView" | Out-Null; "keep" | Out-File "$env:LOCALAPPDATA\rocks.m4.code\EBWebView\probe.txt"
+          Show "after beta.4"
+          $setup = Get-Item release\*-setup.exe
+          $p = Start-Process $setup -ArgumentList "/P", "/R", "/UPDATE", "/ARGS" -PassThru
+          if (-not $p.WaitForExit(180000)) { "installer still running"; $p.Kill() }
+          Start-Sleep 5
+          Show "after the Electron installer"
+          Get-Process m4code -ErrorAction SilentlyContinue | ForEach-Object { "running: $($_.Path)" }
+          "data kept: $(Test-Path "$env:LOCALAPPDATA\m4rocks\m4code\data\v1\probe.txt"), webview data kept: $(Test-Path "$env:LOCALAPPDATA\rocks.m4.code\EBWebView\probe.txt")"
+          & "$env:LOCALAPPDATA\Programs\m4code\m4code.exe" --selfcheck | Out-String
