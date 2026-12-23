@@ -122,3 +122,9 @@ describe("a child's run", () => {
     expect(opencode.protocol.rewriteUpdate(title)).toBe(title);
   });
 });
+
+it("reads its credentials list as the signed-in account, and an empty list as signed out", () => {
+  const read = opencode.signIn.status!.read;
+  expect(read(true, "Credentials ~/.local/share/opencode/auth.json\n● Anthropic\n1 credential\n", "")).toEqual({ authenticated: true, account: "Anthropic" });
+  expect(read(true, "Credentials ~/.local/share/opencode/auth.json\n0 credentials\n", "")).toEqual({ authenticated: false, account: null });
+});

@@ -281,3 +281,10 @@ if (args.startsWith("-p")) console.log(${JSON.stringify(READING)});
     await expect(run(readLimits({ program: join(blind.dir, "gone") }, blind.dir))).rejects.toThrow("agy could not start");
   });
 });
+
+it("reads a sign-in status in its own words, and says nothing it cannot read", () => {
+  const read = antigravity.signIn.status!.read;
+  expect(read(true, "Not signed in", "")).toEqual({ authenticated: false, account: null });
+  expect(read(true, "Signed in as dev@example.com (Google OAuth).\n", "")).toEqual({ authenticated: true, account: "dev@example.com" });
+  expect(read(false, "Not signed in", "")).toEqual({ authenticated: false, account: null });
+});

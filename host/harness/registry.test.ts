@@ -96,6 +96,11 @@ describe("the adapters", () => {
     expect(adapterOf("claude").protocol.closesStep({ ...bare, cost: null })).toBe(false);
   });
 
+  it("name each harness in lowercase in the store, and each adapter by its own harness", () => {
+    expect(HARNESSES.filter((key) => key !== key.toLowerCase())).toEqual([]);
+    expect(ADAPTERS.map((adapter) => adapter.harness).sort()).toEqual([...HARNESSES].sort());
+  });
+
   it("give absent subagent permissions as on and keep explicit choices", () => {
     expect(subagentAccess(decodeSettings({ claude_subagents: {} }), "claude")).toMatchObject({ on: true, edits: true });
     expect(subagentAccess(decodeSettings({ claude_subagents: { on: false, edits: false } }), "claude")).toMatchObject({

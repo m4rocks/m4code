@@ -1,8 +1,13 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { Effect } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 
+import { launch } from "../acp/connection.ts";
+import { initializeParams } from "../acp/messages.ts";
 import { defaultSettings } from "../../store/settings.ts";
 import { availableMode, nativeMode } from "../permission.ts";
 import { scratch, throwawayHome } from "../test-kit.ts";
@@ -93,4 +98,33 @@ describe("Vibe", () => {
     expect(at("rel")).toBe(resolve("rel"));
     expect(at("~other")).toBe(resolve("~other"));
   });
+});
+
+// Needs the real vibe-acp on PATH, as the Rust test does; skipped where it is not installed.
+const vibeOnPath = (() => {
+  try {
+    execFileSync(process.platform === "win32" ? "where" : "which", ["vibe-acp"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+it.skipIf(!vibeOnPath)("the installed vibe-acp answers initialize with the capabilities m4code uses", { timeout: 60_000 }, async () => {
+  const home = mkdtempSync(join(tmpdir(), "vibe-acp-"));
+  const reply = (await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const connection = yield* launch({ program: "vibe-acp", args: [], cwd: home, env: { ...process.env, VIBE_HOME: home } }, () => {});
+        const answer = yield* connection.request("initialize", initializeParams());
+        yield* connection.terminate;
+        return answer;
+      }),
+    ),
+  )) as { agentCapabilities: { promptCapabilities: { image: boolean }; loadSession: boolean; sessionCapabilities: Record<string, unknown> } };
+  const capabilities = reply.agentCapabilities;
+  expect(capabilities.promptCapabilities.image).toBe(true);
+  expect(capabilities.loadSession).toBe(true);
+  expect(capabilities.sessionCapabilities["fork"]).toBeTypeOf("object");
+  expect(capabilities.sessionCapabilities["delete"]).toBeTypeOf("object");
 });
