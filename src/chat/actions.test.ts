@@ -38,6 +38,22 @@ beforeEach(() => {
   open(null);
 });
 
+describe("a queued message for another agent", () => {
+  const handoff = { harness: "codex" as const, model: "gpt", effort: "high" };
+
+  it("keeps its agent when it is edited", async () => {
+    await editQueuedInComposer("t1", { ...message, handoff });
+    expect(useComposerDraft.getState().handoff.t1).toEqual(handoff);
+  });
+
+  it("stays in the queue when sent now, until the session has moved", async () => {
+    await sendQueuedNow("t1", { ...message, handoff });
+    expect(mocks.sendQueued).toHaveBeenCalledWith("t1", "q1");
+    expect(queued()).toEqual([message]);
+    expect(pending()).toEqual([]);
+  });
+});
+
 describe("interruptThread", () => {
   it("stops the turn through the api, which routes to the session's own host", async () => {
     await interruptThread("t1");

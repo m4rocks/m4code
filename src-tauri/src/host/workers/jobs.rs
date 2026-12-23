@@ -89,6 +89,7 @@ pub(crate) fn send_prompt(host: &Arc<Host>, id: &str, text: &str, origin: EntryO
         attachments: vec![],
         created_at: now_ms(),
         origin: Some(origin),
+        handoff: None,
     };
     host.deliver(id, message, false);
 }

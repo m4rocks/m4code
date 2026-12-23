@@ -228,7 +228,7 @@ mod tests {
 
     #[test]
     fn a_message_is_in_the_conversation_before_it_leaves_the_queue() {
-        let queued = crate::protocol::QueuedMessage { id: "q".into(), text: "go".into(), attachments: vec![], created_at: 1, origin: None };
+        let queued = crate::protocol::QueuedMessage { id: "q".into(), text: "go".into(), attachments: vec![], created_at: 1, origin: None, handoff: None };
         let waits = Event::State { thread_id: "t".into(), state: ThreadState { turn_started_at: Some(1), queued: vec![queued], ..Default::default() } };
         assert_eq!(sent(&mut outbox(vec![waits, entry("t", 0, "go"), state(Some(1))])), ["turn Some(1)", "t0=go", "turn Some(1)"]);
     }

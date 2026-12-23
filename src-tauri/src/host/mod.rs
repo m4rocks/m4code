@@ -122,6 +122,8 @@ pub struct Host {
     /// Queued messages someone waits on a reply to (`send_session_message` with `wait`), with the entry their turn
     /// began at once the session sends them.
     watched_sends: Mutex<HashMap<String, Option<usize>>>,
+    /// The `run_check` commands running now.
+    pub(super) checks: check::Checks,
 }
 
 /// One-time migration for the old `client.intelligence.scout` boolean toggle into `settings.scout_model`.
@@ -152,7 +154,7 @@ impl ThreadStatus {
 impl QueuedMessage {
     /// A message made now, with no attachments.
     pub(crate) fn new(text: impl Into<String>, origin: Option<EntryOrigin>) -> Self {
-        Self { id: uuid::Uuid::now_v7().to_string(), text: text.into(), attachments: vec![], created_at: now_ms(), origin }
+        Self { id: uuid::Uuid::now_v7().to_string(), text: text.into(), attachments: vec![], created_at: now_ms(), origin, handoff: None }
     }
 }
 
@@ -234,19 +236,22 @@ impl Host {
             queue_holds: Default::default(),
             blobs: Default::default(),
             watched_sends: Default::default(),
+            checks: Default::default(),
         });
         host.recover();
         Ok(host)
     }
 
     /// Threads that were working when the last host stopped: their runs end as interrupted, and those that had a turn
-    /// in flight reopen so the user sees them again (lifetime rule 6). Nothing is re-sent: the prompt was delivered.
+    /// in flight reopen so the user sees them again (lifetime rule 6). Nothing is re-sent: the prompt was delivered. One
+    /// still being got ready for its agent was not, and goes back to the queue.
     fn recover(self: &Arc<Self>) {
         for (run, thread_id) in self.db.interrupted_runs() {
             self.db.end_run(run, "interrupted", None, Some(("host_stopped", "The host stopped during this turn.")));
             self.db.set_status(&thread_id, ThreadStatus::Stopped, Some("The host stopped during the last turn. Send a message to continue."), false);
         }
         for thread in self.db.threads() {
+            session::requeue_unsent(&self.db, &thread.id);
             if !matches!(thread.status, ThreadStatus::Stopped | ThreadStatus::Failed | ThreadStatus::Limited) {
                 self.db.set_status(&thread.id, ThreadStatus::Stopped, None, false);
             }
@@ -1462,10 +1467,6 @@ pub async fn start(options: Options) -> Result<Launch, String> {
         tracing::warn!(%why, "could not advertise this host");
     }
     workers::start(host.clone());
-    for (thread_id, message, target) in host.db.pending_handoffs() {
-        host.hold_queue(&thread_id);
-        tokio::spawn(rpc::run_pending_handoff(host.clone(), thread_id, message, target));
-    }
     bridge::start(host.clone());
     attached::start(host.clone());
     watch::start(host.clone());

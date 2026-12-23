@@ -6,6 +6,7 @@ import { useEditor } from "@/editor/editorStore";
 import { messageOf } from "@/lib/errors";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
+import type { Effort } from "@/protocol/Effort";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import { api } from "@/runtime/api";
 import { usePendingSends } from "@/runtime/pendingSends";
@@ -118,6 +119,10 @@ export async function editQueuedInComposer(threadId: string, message: QueuedMess
       putBack = hideQueued(threadId, message.id);
       await api.removeQueued(threadId, message.id);
       draftAgain(threadId, message.text, files);
+      const target = message.handoff;
+      if (target?.model) {
+        useComposerDraft.getState().setHandoff(threadId, { ...target, model: target.model, effort: target.effort as Effort | null });
+      }
     },
     () => putBack?.(),
   );
@@ -225,6 +230,11 @@ export function continueFreshThread(threadId: string): Promise<boolean> {
 
 /** Promote by ID so a turn ending during the click cannot send a second copy. */
 export async function sendQueuedNow(threadId: string, message: QueuedMessage): Promise<void> {
+  // The host keeps one for another agent in the queue until the session has moved there.
+  if (message.handoff !== undefined) {
+    await attempt("Could not send the queued message", () => api.sendQueued(threadId, message.id));
+    return;
+  }
   // Out of the queue first: a pending message whose words are still queued counts as shown there.
   const putBack = hideQueued(threadId, message.id);
   const origin = message.origin ?? (turnStart(threadId) !== null ? { kind: "steer" as const } : undefined);

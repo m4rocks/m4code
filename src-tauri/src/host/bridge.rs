@@ -69,8 +69,8 @@ pub fn start(host: Arc<Host>) {
         loop {
             tick.tick().await;
             let mut pending = tokio::task::spawn_blocking(crate::mcp::bridge::take_requests).await.unwrap_or_default();
-            // A cancellation can be collected in the same scan as its question. Queue Ask before Defer.
-            pending.sort_by_key(|r| r.tool == crate::mcp::bridge::DETACH_ASK);
+            // Word that a call was given up can be collected in the same scan as the call: the call goes first.
+            pending.sort_by_key(|r| matches!(r.tool.as_str(), crate::mcp::bridge::DETACH_ASK | crate::mcp::bridge::CANCEL));
             // Each request answers on its own task: a question or wait must not hold up the rest.
             for request in pending {
                 let host = host.clone();
@@ -78,6 +78,22 @@ pub fn start(host: Arc<Host>) {
                     if let Some(id) = opt_str(&request.args, "id") {
                         host.tell_running(requester(&request.from), Command::Defer(id.to_string()));
                     }
+                    continue;
+                }
+                if request.tool == crate::mcp::bridge::CANCEL {
+                    if let Some(id) = opt_str(&request.args, "id") {
+                        host.checks.cancel(requester(&request.from), Some(id));
+                    }
+                    continue;
+                }
+                if request.tool == "run_check" {
+                    // On record before its task runs, so nothing that stops it can come too early.
+                    let check = host.checks.begin(requester(&request.from), &request.id);
+                    tokio::spawn(async move {
+                        let result = super::check::run_check(&host, requester(&request.from), &request.args, request.deadline, &check).await;
+                        host.checks.end(&request.id);
+                        respond(&request, result);
+                    });
                     continue;
                 }
                 if request.tool == "ask_user" {
@@ -127,7 +143,6 @@ async fn handle(host: &Arc<Host>, request: &crate::mcp::bridge::Request) -> Resu
         "list_worktrees" => super::worktrees::describe(host, asking).await,
         "architecture_map" | "architecture_lookup" => super::workers::architecture::tool(host, asking, request.tool.as_str(), args).await,
         tool if crate::mcp::LSP_TOOLS.contains(&tool) => super::lsp::pool::tool(host, asking, tool, args).await,
-        "run_check" => super::check::run_check(host, asking, args, request.deadline).await,
         tool if crate::mcp::ASYMMETRIC_TOOLS.contains(&tool) => super::intelligence::asymmetric::tool(host, asking, tool, args, request.deadline).await,
         "switch_worktree" => {
             let wanted = args["worktree"].as_str().map(str::trim).filter(|w| !w.is_empty())

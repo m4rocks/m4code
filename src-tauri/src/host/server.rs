@@ -842,8 +842,8 @@ async fn peer_sync(
 }
 
 async fn peer_code(State(host): State<Arc<Host>>, headers: HeaderMap) -> Result<impl IntoResponse, PeerRefused> {
-    require_orchestrate(&host, &headers)?;
-    let invite = super::peers::invite_peer(&host, &host.environment_id, 0).await;
+    let caller = require_orchestrate(&host, &headers)?;
+    let invite = super::peers::own_invite(&host, super::peers::authenticated_sender(&host, caller.device.as_deref()));
     invite.map(axum::Json).map_err(|err| PeerRefused(StatusCode::INTERNAL_SERVER_ERROR, err.message))
 }
 

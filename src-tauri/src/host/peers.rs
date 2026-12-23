@@ -894,14 +894,12 @@ fn replace_return_device(host: &Host, peer_id: &str, new_device_id: &str) {
     }
 }
 
-/// Revokes any desktop window device belonging to `peer_host_name`, so unlinking does not leave the remote desktop's
-/// UI window paired and visible as a stray client.
-fn revoke_peer_window_devices(host: &Host, peer_host_name: &str) {
-    let window_name = format!("m4code Desktop ({peer_host_name})");
-    for device in host.db.devices() {
-        if device.name == window_name {
-            host.db.revoke_device(&device.id);
-        }
+/// Revokes any desktop window device belonging to `peer`, so unlinking does not leave the remote desktop's UI window
+/// paired and visible as a stray client. Another linked desktop of the same name keeps its own; a window that does not
+/// say whose it is (paired by a typed code, or before m4code noted it) goes by its name, so no login outlives its link.
+fn revoke_peer_window_devices(host: &Host, peer: &StoredPeer) {
+    for device in host.db.devices_of_peer(&format!("m4code Desktop ({})", peer.host_name), &peer.host_id) {
+        host.db.revoke_device(&device);
     }
 }
 
@@ -910,10 +908,10 @@ pub async fn unlink_peer(host: &Arc<Host>, host_id: &str) -> Result<(), RpcError
     let removed = host.db.remove_peer(host_id);
     host.forget_peer(host_id);
     if let Some(peer) = removed {
-        if let Some(dev_id) = peer.return_device_id {
-            host.db.revoke_device(&dev_id);
+        if let Some(dev_id) = &peer.return_device_id {
+            host.db.revoke_device(dev_id);
         }
-        revoke_peer_window_devices(host, &peer.host_name);
+        revoke_peer_window_devices(host, &peer);
         let body = json!({ "environmentId": host.environment_id });
         tokio::spawn(post::<Value>(format!("{}/peer-unlink", peer.address), Some(peer.token), body));
     }
@@ -931,7 +929,7 @@ pub fn handle_remote_unlink(host: &Host, remote_environment_id: &str, caller_dev
         .is_some_and(|peer| caller_device.is_none() || peer.return_device_id.as_deref() == caller_device);
     if owns_link {
         if let Some(peer) = existing {
-            revoke_peer_window_devices(host, &peer.host_name);
+            revoke_peer_window_devices(host, &peer);
         }
         host.db.remove_peer(remote_environment_id);
         host.forget_peer(remote_environment_id);
@@ -942,6 +940,24 @@ pub fn handle_remote_unlink(host: &Host, remote_environment_id: &str, caller_dev
     publish_peers(host);
 }
 
+/// A one-time pairing code for this host. `asker` is the linked desktop that wants it, for one of its own clients.
+pub fn own_invite(host: &Host, asker: Option<String>) -> Result<PeerInvite, RpcError> {
+    let (code, expires_at) = host
+        .auth
+        .open_invite(asker)
+        .ok_or_else(|| RpcError::new(ErrorCode::Failed, "Too many pairing codes are already open."))?;
+    let address = host
+        .pair_address()
+        .ok_or_else(|| RpcError::new(ErrorCode::Failed, "This host has no reachable address yet."))?;
+    Ok(PeerInvite {
+        host_id: host.environment_id.clone(),
+        host_name: host.host_name.clone(),
+        address,
+        code,
+        expires_at,
+    })
+}
+
 /// Asks a linked peer (or a discovered peer via its intermediary, up to 3 hops) for a fresh one-time pairing code so
 /// an already-authorized client can connect directly to that peer over Tailscale/LAN.
 pub async fn invite_peer(host: &Arc<Host>, target_host_id: &str, hops: u8) -> Result<PeerInvite, RpcError> {
@@ -949,20 +965,7 @@ pub async fn invite_peer(host: &Arc<Host>, target_host_id: &str, hops: u8) -> Re
         return Err(RpcError::new(ErrorCode::Failed, "Peer invite exceeded maximum hop limit."));
     }
     if target_host_id == host.environment_id {
-        let (code, expires_at) = host
-            .auth
-            .open_invite()
-            .ok_or_else(|| RpcError::new(ErrorCode::Failed, "Too many pairing codes are already open."))?;
-        let address = host
-            .pair_address()
-            .ok_or_else(|| RpcError::new(ErrorCode::Failed, "This host has no reachable address yet."))?;
-        return Ok(PeerInvite {
-            host_id: host.environment_id.clone(),
-            host_name: host.host_name.clone(),
-            address,
-            code,
-            expires_at,
-        });
+        return own_invite(host, None);
     }
     if let Some(peer) = host.db.peer(target_host_id) {
         let mut invite: PeerInvite = post(format!("{}/peer-code", peer.address), Some(peer.token), json!({})).await?;
@@ -1498,6 +1501,24 @@ mod tests {
         assert!(a.auth.check(&a.db, &peer_tok).is_none());
         assert!(a.auth.check(&a.db, &win_tok).is_none(), "remote desktop window token should be revoked too");
         assert!(a.auth.check(&a.db, &phone_tok).is_some(), "unrelated client stays paired");
+    }
+
+    #[tokio::test]
+    async fn unlinking_a_peer_leaves_the_window_of_another_one_with_its_name() {
+        let (_da, a) = test_host();
+        *a.listen_addr.lock().unwrap() = Some("127.0.0.1:1".parse().unwrap());
+        let window = |asker: Option<&str>| {
+            let code = own_invite(&a, asker.map(String::from)).unwrap().code;
+            a.auth.redeem(&a.db, &code, "m4code Desktop (Twin)", None).unwrap().1
+        };
+        let (b, c, unknown) = (window(Some("b")), window(Some("c")), window(None));
+        for id in ["b", "c"] {
+            a.db.upsert_peer(&StoredPeer { host_name: "Twin".into(), ..test_peer(id) });
+        }
+        unlink_peer(&a, "b").await.unwrap();
+        assert!(a.auth.check(&a.db, &b).is_none());
+        assert!(a.auth.check(&a.db, &c).is_some(), "the other desktop is still linked");
+        assert!(a.auth.check(&a.db, &unknown).is_none(), "a window nobody can place must not outlive the link");
     }
 
     #[tokio::test]

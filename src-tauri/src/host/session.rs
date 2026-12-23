@@ -705,6 +705,12 @@ async fn run(
         host.publish_attached_state(&id);
     }
     fire_waiters(&waiters);
+    // An agent that cannot start does not keep a message meant for another one.
+    if failed && !ahead && !queue_stopped(&host, &id)
+        && let Some(message) = host.db.queued(&id).into_iter().next().filter(|message| message.handoff.is_some())
+    {
+        super::rpc::start_queued_handoff(&host, &id, message);
+    }
     // A message handed over as the agent died, or as this actor stopped, is in the store's queue: start the actor that
     // will send it. Not after a stop (the user asked for quiet) and not for a session that cannot start at all, unless
     // nobody has been told so yet.
@@ -730,6 +736,30 @@ fn set_queue_stopped(host: &Host, id: &str, stopped: bool) {
 }
 
 const QUEUE_STOPPED: &str = "queueStopped";
+
+/// The turn being opened: the entry it starts at and the queued messages it takes. Kept from the moment they leave the
+/// queue until the turn is on record, as the checkpoint in between can take seconds.
+const OPENING: &str = "openingTurn";
+
+fn forget_opening(db: &crate::store::db::Db, id: &str) -> Option<Value> {
+    db.update_thread_meta(id, |meta| meta.as_object_mut().and_then(|fields| fields.remove(OPENING)))
+}
+
+/// Puts back what a host that stopped while it opened a turn had taken from the queue: the agent never read it. The
+/// conversation goes back to where the turn began, so the message is not shown twice once it is sent.
+pub(super) fn requeue_unsent(db: &crate::store::db::Db, id: &str) {
+    let Some(opening) = forget_opening(db, id) else { return };
+    let Some(at) = opening["at"].as_u64() else { return };
+    if db.entries(id).len() as u64 > at {
+        db.save_entries(id, &[], at as usize);
+    }
+    if let Some(checkpoint) = db.checkpoints(id).iter().find(|c| u64::from(c.entry_index) >= at) {
+        db.drop_checkpoints_after(id, checkpoint.ordinal.saturating_sub(1));
+    }
+    for message in opening["messages"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        db.set_queued(message, "queued", None);
+    }
+}
 
 /// Whether a session that could not apply its requested options fails its start: bounded workers and delegated
 /// children answer to someone, so the refusal reaches them (the parent, as the child's failure reason), while a
@@ -1209,7 +1239,7 @@ impl Actor {
     async fn on_command(&mut self, command: Command) {
         match command {
             Command::Brief(reply) => {
-                if reply.is_closed() || self.turn.is_some() || self.gone || !self.queue.is_empty()
+                if reply.is_closed() || self.turn.is_some() || self.gone || !(self.queue.is_empty() || self.moving())
                     || !self.waiting.is_empty() || self.connection.is_none() || self.session_id.is_none()
                     || self.seed_history
                     || self.cache_deadline.is_some_and(|end| end <= now_ms())
@@ -1253,6 +1283,10 @@ impl Actor {
             }
             Command::Interrupt => {
                 self.steer_restarting = false;
+                // Stopped while the brief for a queued handoff is written: the message stays, and so does the session.
+                if self.brief.is_some() && self.moving() {
+                    set_queue_stopped(&self.host, &self.id, true);
+                }
                 self.interrupt();
                 // A held turn has no prompt left for the cancel to answer, so it ends here, as stopped.
                 if self.holding()
@@ -1451,13 +1485,12 @@ impl Actor {
                 // The hold lifts here, not where the deferred work ended: a session that restarted for it would
                 // otherwise send what waits in its stored queue ahead of `message` while it opens.
                 self.host.release_queue(&self.id);
-                match message {
+                // One taken back while its session moved stays taken back.
+                match message.filter(|m| self.host.db.queued_state(&m.id).as_deref() != Some("cancelled")) {
                     Some(message) => {
                         self.queue.retain(|m| m.id != message.id);
                         self.host.db.enqueue(&self.id, &message);
                         self.host.db.promote_queued(&self.id, &message.id);
-                        // A queued handoff's own record goes once its message is in the stored queue.
-                        self.host.db.remove_pending_handoff(&message.id);
                         self.submit(message, false, true).await;
                     }
                     None if self.holding() => self.let_go("queue released").await,
@@ -1555,7 +1588,10 @@ impl Actor {
 
     /// Promotion takes the existing queue item before deciding whether it can join the live turn.
     async fn submit(&mut self, message: QueuedMessage, steer: bool, promoted: bool) {
-        let steer = steer && self.turn.is_some() && self.brief.is_none() && !message.text.trim_start().starts_with('/');
+        let steer = steer && self.turn.is_some() && self.brief.is_none();
+        // One for another agent cannot join this one's turn: sent now, it ends the turn and the session moves.
+        let cuts_in = steer && message.handoff.is_some() && self.compaction.is_none() && !self.holding();
+        let steer = steer && message.handoff.is_none() && !message.text.trim_start().starts_with('/');
         if steer && self.can_steer() && self.compaction.is_none() && !self.holding() {
             let id = promoted.then(|| message.id.clone());
             self.steer(message).await;
@@ -1573,6 +1609,11 @@ impl Actor {
         } else {
             self.host.db.enqueue(&self.id, &message);
             self.queue.push_back(message);
+        }
+        if cuts_in {
+            self.steer_restarting = true;
+            self.interrupt();
+            return;
         }
         // A held turn has no prompt left to steer. Release it to send the next prompt now.
         if self.holding() {
@@ -1739,7 +1780,17 @@ impl Actor {
         self.publish_state();
     }
 
+    /// Whether the session is about to move to the harness its first queued message names.
+    fn moving(&self) -> bool {
+        self.moves_next() && self.host.queue_held(&self.id)
+    }
+
+    fn moves_next(&self) -> bool {
+        self.queue.front().is_some_and(|message| message.handoff.is_some())
+    }
+
     fn interrupt(&mut self) {
+        self.host.checks.cancel(&self.id, None);
         if let Some((c, sid)) = self.agent()
             && self.turn.is_some()
         {
@@ -1919,6 +1970,14 @@ impl Actor {
         // Look for somewhere to send before taking a message: with no live session the message must stay queued, not be
         // popped and marked sent into nothing.
         let Some((connection, sid)) = self.agent() else { return };
+        if self.brief.is_none()
+            && let Some(message) = self.queue.front().filter(|message| message.handoff.is_some())
+        {
+            set_queue_stopped(&self.host, &self.id, false);
+            // It stays in the queue until the session it moves to takes it.
+            super::rpc::start_queued_handoff(&self.host, &self.id, message.clone());
+            return;
+        }
         let Some(mut message) = self.queue.pop_front() else {
             return;
         };
@@ -1930,11 +1989,16 @@ impl Actor {
             self.publish_state();
             return Box::pin(self.send_next()).await;
         }
-        self.host.db.set_queued(&message.id, "sent", None);
-        for id in super::subagents::gather_reports(&mut message, &mut self.queue) {
-            self.host.db.set_queued(&id, "sent", None);
-        }
         let entry_index = self.thread.entries.len();
+        let mut taken = vec![message.id.clone()];
+        taken.extend(super::subagents::gather_reports(&mut message, &mut self.queue));
+        // A worker's message has no one to answer once the host restarts.
+        if self.brief.is_none() && self.worker.is_none() {
+            self.host.db.update_thread_meta(&self.id, |meta| meta[OPENING] = json!({"at": entry_index, "messages": taken}));
+        }
+        for id in &taken {
+            self.host.db.set_queued(id, "sent", None);
+        }
         self.host.note_send(&message.id, entry_index);
         self.host.db.set_entry_attachments(&self.id, entry_index, &message.attachments);
         let slash = message.text.starts_with('/');
@@ -1990,6 +2054,7 @@ impl Actor {
             }
         }
         let prompted = !slash && self.brief.is_none();
+        forget_opening(&self.host.db, &self.id);
         let turn = self.begin_turn(entry_index);
         turn.prompted = prompted;
         turn.paused_idle = paused_idle;
@@ -2545,6 +2610,8 @@ impl Actor {
             self.end_compaction(Some("the turn ended before it finished."));
         }
         let compacted = self.compaction.is_some();
+        // The brief for a queued handoff leaves the queue to whoever moves the session.
+        let moving = self.brief.is_some() && self.moving();
         let native_compacted = self.thread.entries.iter().skip(turn.from).any(|entry| {
             matches!(entry, Entry::Notice { event: Some(event), .. } if event.kind == NoticeKind::Compaction)
         });
@@ -2592,7 +2659,7 @@ impl Actor {
         }
         if let Some((reply, text)) = brief {
             let summary = text.trim().strip_prefix("HANDOFF:").map(str::trim).filter(|s| {
-                completed && !s.is_empty() && text.len() < 24_000 && self.queue.is_empty()
+                completed && !s.is_empty() && text.len() < 24_000 && (self.queue.is_empty() || moving)
             });
             let _ = reply.send(summary.map(str::to_owned));
         }
@@ -2671,7 +2738,7 @@ impl Actor {
                 // message may be its answer.)
                 // Stop leaves unsent messages editable in the queue, including deferred steers; a steer-triggered
                 // interrupt-restart immediately dispatches the steered prompt.
-                if cancelled && !steer_restart && !self.queue.is_empty() {
+                if cancelled && !steer_restart && !moving && !self.queue.is_empty() {
                     set_queue_stopped(&self.host, &self.id, true);
                 }
                 if !cancelled || steer_restart {
@@ -2739,7 +2806,9 @@ impl Actor {
                     // notice, while still flushing any truncation from `take_limit_reply`.
                     self.changed(self.thread.entries.len());
                     self.set_status(ThreadStatus::Limited, Some(why.clone()));
-                    let resumes = matches!(self.host.settings().limit_policy, crate::protocol::LimitPolicy::AutoResume)
+                    // What is next in the queue is for another agent, which has no such limit.
+                    let moves = self.moves_next();
+                    let resumes = !moves && matches!(self.host.settings().limit_policy, crate::protocol::LimitPolicy::AutoResume)
                         && self.host.db.thread(&self.id).is_some_and(|row| !row.is_subagent());
                     let body = if resumes {
                         format!("{} The turn carries on by itself once the usage window resets.", why.trim())
@@ -2747,7 +2816,11 @@ impl Actor {
                         why.clone()
                     };
                     self.host.notify(Some(&self.id), &thread_title, &body, NotifyKind::Limited);
-                    super::workers::apply_limit_policy(&self.host, &self.id);
+                    if moves {
+                        Box::pin(self.send_next()).await;
+                    } else {
+                        super::workers::apply_limit_policy(&self.host, &self.id);
+                    }
                     super::usage::refresh_after_turn(self.host.clone(), self.harness);
                     return;
                 }
@@ -2759,6 +2832,9 @@ impl Actor {
                 self.set_status(ThreadStatus::Failed, Some(why.clone()));
                 self.host
                     .notify(Some(&self.id), &thread_title, &why, NotifyKind::Failed);
+                if self.moves_next() {
+                    Box::pin(self.send_next()).await;
+                }
             }
         }
     }
@@ -3593,7 +3669,6 @@ impl Actor {
                 if let Some(message) = message {
                     self.host.db.enqueue(&self.id, &message);
                     self.host.db.promote_queued(&self.id, &message.id);
-                    self.host.db.remove_pending_handoff(&message.id);
                     set_queue_stopped(&self.host, &self.id, false);
                     return true;
                 }
@@ -4408,6 +4483,7 @@ mod tests {
             text: "[m4code notice] stale".into(),
             attachments: vec![],
             created_at: 0,
+            handoff: None,
             origin: Some(EntryOrigin::Session { id: child.id.clone(), title: child.title.clone() }),
         };
         actor.queue.push_back(notice);
@@ -4677,6 +4753,108 @@ mod tests {
         assert_eq!(host.db.queued(&summary.id).len(), 1);
         actor.on_command(Command::Send(message("third"), false)).await;
         assert!(actor.turn.is_some() && !queue_stopped(&host, &summary.id));
+    }
+
+    fn for_codex(text: &str) -> QueuedMessage {
+        let target = crate::protocol::HandoffTarget { harness: Harness::Codex, model: None, effort: None };
+        QueuedMessage { handoff: Some(target), ..message(text) }
+    }
+
+    #[tokio::test]
+    async fn stop_holds_a_message_queued_for_another_agent() {
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Claude);
+        actor.on_command(Command::Send(message("first"), false)).await;
+        actor.on_command(Command::Send(for_codex("second"), false)).await;
+        actor.finish_turn(Ok(json!({"stopReason": "cancelled"}))).await;
+        assert!(queue_stopped(&host, &summary.id) && !host.queue_held(&summary.id), "the session started to move");
+        assert_eq!(host.db.queued(&summary.id)[0].handoff, for_codex("").handoff);
+    }
+
+    #[tokio::test]
+    async fn a_message_for_another_agent_waits_its_turn_and_never_goes_to_this_one() {
+        for result in [Ok(json!({"stopReason": "end_turn"})), Err("it broke".to_string())] {
+            let (_dir, host, summary, mut actor, _agent) = live(Harness::Claude);
+            actor.on_command(Command::Send(message("first"), false)).await;
+            actor.on_command(Command::Send(for_codex("second"), false)).await;
+            assert!(!host.queue_held(&summary.id), "it moved before its turn");
+            actor.finish_turn(result).await;
+            assert!(actor.turn.is_none() && host.queue_held(&summary.id));
+            assert_eq!(host.db.queued(&summary.id).len(), 1, "it stays queued until the new session takes it");
+        }
+    }
+
+    #[tokio::test]
+    async fn sending_a_message_for_another_agent_now_ends_the_turn_instead_of_joining_it() {
+        let (_dir, host, summary, mut actor, agent) = live(Harness::Claude);
+        actor.on_command(Command::Send(message("first"), false)).await;
+        let next = for_codex("second");
+        actor.on_command(Command::Send(next.clone(), false)).await;
+        actor.on_command(Command::SendQueued(next.id)).await;
+        let mut hear = hearing(agent);
+        while hear()["method"] != "session/cancel" {}
+        actor.finish_turn(Ok(json!({"stopReason": "cancelled"}))).await;
+        assert!(host.queue_held(&summary.id) && !queue_stopped(&host, &summary.id));
+        assert!(!actor.thread.entries.iter().any(|e| matches!(e, Entry::User(t) if t == "second")));
+    }
+
+    #[tokio::test]
+    async fn stopping_the_brief_for_a_queued_handoff_keeps_the_message_and_a_timeout_does_not() {
+        for (stop, held) in [(Command::Interrupt, true), (Command::StopBrief, false)] {
+            let (_dir, host, summary, mut actor, _agent) = live(Harness::Claude);
+            let next = for_codex("next");
+            host.db.enqueue(&summary.id, &next);
+            actor.queue.push_back(next);
+            host.hold_queue(&summary.id);
+            let (reply, _brief) = oneshot::channel();
+            actor.on_command(Command::Brief(reply)).await;
+            assert!(actor.brief.is_some(), "a queue about to move does not keep the brief from being written");
+            actor.on_command(stop).await;
+            actor.finish_turn(Ok(json!({"stopReason": "cancelled"}))).await;
+            assert_eq!(queue_stopped(&host, &summary.id), held);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_release_does_not_send_a_message_taken_back_meanwhile() {
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Claude);
+        let next = message("taken back");
+        host.db.enqueue(&summary.id, &next);
+        host.hold_queue(&summary.id);
+        actor.on_command(Command::RemoveQueued(next.id.clone())).await;
+        actor.on_command(Command::Release(Some(next))).await;
+        assert!(actor.turn.is_none() && !host.queue_held(&summary.id));
+    }
+
+    #[tokio::test]
+    async fn a_message_a_stopped_host_never_handed_over_goes_back_to_the_queue_once() {
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Claude);
+        let mut before = message("before");
+        before.id = "report:before".into();
+        actor.on_command(Command::Send(before, false)).await;
+        assert!(host.db.thread_meta(&summary.id)[OPENING].is_null(), "a turn on record is not re-sent");
+        actor.finish_turn(Ok(json!({"stopReason": "end_turn"}))).await;
+        actor.save();
+        let at = host.db.entries(&summary.id).len();
+        // What the store holds while the checkpoint is taken: the message sent and shown, and no turn yet.
+        let lost = message("lost");
+        host.db.enqueue(&summary.id, &lost);
+        host.db.set_queued(&lost.id, "sent", None);
+        host.db.save_entries(&summary.id, &[(at, &Entry::User("lost".into()))], at + 1);
+        host.db.update_thread_meta(&summary.id, |meta| meta[OPENING] = json!({"at": at, "messages": [lost.id]}));
+        requeue_unsent(&host.db, &summary.id);
+        requeue_unsent(&host.db, &summary.id);
+        assert_eq!(host.db.entries(&summary.id).len(), at, "it would show twice once sent");
+        assert_eq!(host.db.queued(&summary.id).iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["lost"]);
+    }
+
+    #[tokio::test]
+    async fn stopping_a_turn_stops_its_checks_and_no_other_sessions() {
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Claude);
+        let (mine, other) = (host.checks.begin(&summary.id, "a"), host.checks.begin("other", "b"));
+        actor.on_command(Command::Interrupt).await;
+        let soon = Duration::from_millis(50);
+        assert!(tokio::time::timeout(soon, mine.notified()).await.is_ok());
+        assert!(tokio::time::timeout(soon, other.notified()).await.is_err());
     }
 
     #[tokio::test]

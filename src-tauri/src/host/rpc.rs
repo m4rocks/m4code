@@ -580,17 +580,16 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             let steer = p.steer && !p.text.trim_start().starts_with('/');
             let origin = p.origin.filter(crate::protocol::EntryOrigin::from_client);
             if let Some(target) = p.handoff {
-                if target.harness != thread.harness {
-                    if let Some(reason) = capabilities::handoff(thread.harness, target.harness).refusal() {
+                // A message that waits to move the session elsewhere comes first, so this one has to name its harness too.
+                let moving = host.queue_held(&p.thread_id) || host.db.queued(&p.thread_id).iter().any(|waiting| waiting.handoff.is_some());
+                if target.harness != thread.harness || moving {
+                    if target.harness != thread.harness && let Some(reason) = capabilities::handoff(thread.harness, target.harness).refusal() {
                         return Err(RpcError::new(ErrorCode::Unsupported, reason));
                     }
                     let message = QueuedMessage { attachments: p.attachments, ..QueuedMessage::new(p.text, origin) };
-                    if busy && !steer {
-                        // Queued handoff: let the running turn finish before stopping the old harness and moving over.
-                        // It is stored first, so a host that stops before then still sends it.
-                        host.db.add_pending_handoff(&p.thread_id, &message, &target);
-                        host.hold_queue(&p.thread_id);
-                        tokio::spawn(run_pending_handoff(host.clone(), p.thread_id.clone(), message, target));
+                    if moving || (busy && !steer) {
+                        // The session moves over when the message's turn comes (`start_queued_handoff`).
+                        host.deliver(&p.thread_id, QueuedMessage { handoff: Some(target), ..message }, false);
                         return Ok(json!({"queued": true, "outcome": "queued"}));
                     }
                     handoff(host, &p.thread_id, target.harness, target.model, target.effort).await?;
@@ -968,24 +967,39 @@ pub(super) fn set_options(host: &Host, id: &str, model: Option<String>, effort: 
     }
 }
 
-/// Sends a stored queued handoff once its session's turn ends: the session moves to the target harness, then takes the
-/// message. If the move fails, the message still goes, to the harness the session has, rather than being lost.
-pub(super) async fn run_pending_handoff(host: Arc<Host>, thread_id: String, message: QueuedMessage, target: crate::protocol::HandoffTarget) {
-    // The caller holds the session's queue, so nothing queued behind this message starts on the old harness first.
-    let status = || host.db.thread(&thread_id).map(|thread| thread.status);
-    while !turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await {}
-    if host.db.thread(&thread_id).is_none() {
-        host.release_queue(&thread_id);
-        host.db.remove_pending_handoff(&message.id);
-        return;
-    }
-    if let Err(why) = handoff(&host, &thread_id, target.harness, target.model, target.effort).await {
-        tracing::warn!(thread = %thread_id, "deferred handoff failed, sending on the current harness: {}", why.message);
-    }
-    // The session lifts the hold, queues the message first and drops the handoff row, in that order, as it takes this.
-    if !host.session(&thread_id).send(Command::Release(Some(message))) {
-        host.release_queue(&thread_id);
-    }
+/// Moves a session to the harness `message`, first in its queue, was written for, and then sends it. The queue is held
+/// until the session takes the message. If the move fails, the message still goes, to the harness the session has,
+/// rather than being lost.
+pub(super) fn start_queued_handoff(host: &Arc<Host>, id: &str, mut message: QueuedMessage) {
+    let Some(target) = message.handoff.take() else { return };
+    host.hold_queue(id);
+    let (host, id) = (host.clone(), id.to_string());
+    tokio::spawn(async move {
+        // The turn before it may still be putting itself away.
+        turn_ends(Duration::from_secs(10), Duration::from_millis(50), || host.db.thread(&id).map(|thread| thread.status)).await;
+        let moved = match move_target(&host, &id, target.harness) {
+            Ok(Some(thread)) => {
+                let brief = super::fresh::live_brief(&host, &id).await;
+                if super::session::queue_stopped(&host, &id) {
+                    return host.release_queue(&id);
+                }
+                move_over(&host, &thread, target.harness, target.model, target.effort, brief).await
+            }
+            Ok(None) => {
+                apply_same_harness_options(&host, &id, target.model, target.effort);
+                Ok(())
+            }
+            Err(why) => Err(why),
+        };
+        if let Err(why) = moved {
+            tracing::warn!(thread = %id, "queued handoff failed, sending on the current harness: {}", why.message);
+        }
+        // The session lifts the hold and sends the message as it takes this.
+        host.tell(&id, Command::Release(Some(message)));
+        if host.db.thread(&id).is_none() {
+            host.release_queue(&id);
+        }
+    });
 }
 
 /// Whether the session stopped answering within `patience`, looking every `poll`: a deferred handoff waits here
@@ -1011,14 +1025,10 @@ pub async fn handoff(
     model: Option<String>,
     effort: Option<String>,
 ) -> Result<(), RpcError> {
-    let thread = thread(host, id)?;
-    if thread.harness == harness {
+    let Some(thread) = move_target(host, id, harness)? else {
         apply_same_harness_options(host, id, model, effort);
         return Ok(());
-    }
-    if let Some(reason) = capabilities::handoff(thread.harness, harness).refusal() {
-        return Err(RpcError::new(ErrorCode::Unsupported, reason));
-    }
+    };
     // With a warm cache, the outgoing session writes the brief itself. It must then stop before anything queued can
     // start, so the brief still describes where the session is.
     let brief = super::fresh::live_brief(host, id).await;
@@ -1029,6 +1039,31 @@ pub async fn handoff(
             return Err(RpcError::new(ErrorCode::Conflict, "The session changed during handoff. Finish the current work first."));
         }
     }
+    move_over(host, &thread, harness, model, effort, brief).await
+}
+
+/// The session as it stands before a move to `harness`, or `None` when it already runs there.
+fn move_target(host: &Host, id: &str, harness: crate::harness::Harness) -> Result<Option<ThreadSummary>, RpcError> {
+    let thread = thread(host, id)?;
+    if thread.harness == harness {
+        return Ok(None);
+    }
+    match capabilities::handoff(thread.harness, harness).refusal() {
+        Some(reason) => Err(RpcError::new(ErrorCode::Unsupported, reason)),
+        None => Ok(Some(thread)),
+    }
+}
+
+/// Stop `thread`'s agent and start `harness` in its place, with `brief` or else the transcript to go on.
+async fn move_over(
+    host: &Arc<Host>,
+    thread: &ThreadSummary,
+    harness: crate::harness::Harness,
+    model: Option<String>,
+    effort: Option<String>,
+    brief: Option<String>,
+) -> Result<(), RpcError> {
+    let id = thread.id.as_str();
     // The old actor must be gone before the row changes: while it lives it keeps saving its own status and turns, and
     // `host.session` would hand back its handle instead of a new one. An actor that will not stop is an error, not a
     // handoff that silently did nothing.

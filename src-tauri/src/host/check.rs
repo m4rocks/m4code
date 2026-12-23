@@ -7,13 +7,14 @@
 //! Security invariant: `run_check` is explicitly excluded from `mcp::is_own_tool` and `mcp::allowed_tools` auto-approval
 //! and strictly enforces the session's `Permission` (`ReadOnly` refused, `Ask` prompts the user, `FullAccess` runs).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use super::Host;
 use super::bridge::{opt_str, seconds_left};
@@ -28,7 +29,35 @@ const MAX_DISTILLED_CHARS: usize = 6_000;
 const MAX_RAW_BYTES: usize = 2 * 1024 * 1024;
 const MAX_LOG_FILES: usize = 80;
 
-pub async fn run_check(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Result<String, String> {
+const CANCELLED: &str = "The check was cancelled, and its command stopped.";
+
+/// The checks running now, each with the session it runs for and what stops it.
+#[derive(Default)]
+pub struct Checks(std::sync::Mutex<HashMap<String, (String, Arc<Notify>)>>);
+
+impl Checks {
+    pub(super) fn begin(&self, session: &str, id: &str) -> Arc<Notify> {
+        let stop = Arc::new(Notify::new());
+        self.0.lock().unwrap().insert(id.to_string(), (session.to_string(), stop.clone()));
+        stop
+    }
+
+    pub(super) fn end(&self, id: &str) {
+        self.0.lock().unwrap().remove(id);
+    }
+
+    /// Stop `session`'s check `id`, or every check it runs. One nobody waits on yet stops as soon as it looks.
+    pub(super) fn cancel(&self, session: &str, id: Option<&str>) {
+        for (check, (from, stop)) in self.0.lock().unwrap().iter() {
+            if from == session && id.is_none_or(|id| id == check) {
+                stop.notify_one();
+            }
+        }
+    }
+}
+
+/// `stop` ends the check wherever it is: waiting for approval, or with its command running.
+pub async fn run_check(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64, stop: &Notify) -> Result<String, String> {
     let command = opt_str(args, "command").ok_or("Pass a non-empty `command` to run.")?;
     let thread = host.db.thread(asking).ok_or("m4code doesn't know this session.")?;
     let settings = host.settings();
@@ -42,7 +71,7 @@ pub async fn run_check(host: &Arc<Host>, asking: &str, args: &Value, deadline: i
     let cwd = folder()?;
     // Asked once the folder is known: the user allows the command in the folder it runs in, and in no other.
     if permission == Permission::Auto {
-        approve_command(host, asking, command, &cwd.to_string_lossy(), deadline).await?;
+        approve_command(host, asking, command, &cwd.to_string_lossy(), deadline, stop).await?;
         if folder()? != cwd {
             return Err("The folder changed while the command waited for approval. Run it again.".into());
         }
@@ -56,7 +85,7 @@ pub async fn run_check(host: &Arc<Host>, asking: &str, args: &Value, deadline: i
     let timeout = Duration::from_secs(requested_secs.min(remaining_secs));
 
     let started = Instant::now();
-    let (exit_code, raw, timed_out) = execute_shell(command, &cwd, timeout).await?;
+    let (exit_code, raw, timed_out) = execute_shell(command, &cwd, timeout, stop).await?;
     let elapsed_ms = started.elapsed().as_millis();
 
     let log_path = write_log(&host.data, command, &cwd, &raw);
@@ -110,7 +139,7 @@ fn resolve_folder(host: &Host, session: &str, sub: Option<&str>) -> Result<PathB
     Ok(canonical)
 }
 
-async fn approve_command(host: &Arc<Host>, asking: &str, command: &str, cwd: &str, deadline: i64) -> Result<(), String> {
+async fn approve_command(host: &Arc<Host>, asking: &str, command: &str, cwd: &str, deadline: i64, stop: &Notify) -> Result<(), String> {
     let session = host
         .running_session(asking)
         .ok_or("This session is not running, so command approval cannot be requested.")?;
@@ -139,7 +168,15 @@ async fn approve_command(host: &Arc<Host>, asking: &str, command: &str, cwd: &st
     if wait_secs == 0 {
         return Err("Timed out before command approval could be answered.".into());
     }
-    match tokio::time::timeout(Duration::from_secs(wait_secs), answer).await {
+    let answered = tokio::select! {
+        answered = tokio::time::timeout(Duration::from_secs(wait_secs), answer) => answered,
+        _ = stop.notified() => {
+            // Nobody is left to run it, so the question goes too.
+            session.send(Command::Answer { request_id: id, answers: None });
+            return Err(CANCELLED.into());
+        }
+    };
+    match answered {
         Ok(Ok(answers)) if answers.get("answer").and_then(Value::as_str) == Some("allow") => Ok(()),
         Ok(Ok(_)) => Err("The user declined run_check for this command.".into()),
         Ok(Err(_)) => Err("The approval prompt closed before an answer arrived.".into()),
@@ -192,7 +229,7 @@ fn kill_tree_by_pid(pid: Option<u32>) {
     }
 }
 
-async fn execute_shell(command: &str, cwd: &Path, timeout: Duration) -> Result<(i32, String, bool), String> {
+async fn execute_shell(command: &str, cwd: &Path, timeout: Duration, stop: &Notify) -> Result<(i32, String, bool), String> {
     let (shell, flags): (_, &[&str]) =
         if cfg!(windows) { ("powershell", &["-NoProfile", "-NonInteractive", "-Command"]) } else { ("sh", &["-c"]) };
     let mut cmd = std::process::Command::new(shell);
@@ -208,13 +245,21 @@ async fn execute_shell(command: &str, cwd: &Path, timeout: Duration) -> Result<(
     let out_task = child.stdout.take().map(capture);
     let err_task = child.stderr.take().map(capture);
 
-    let (exit_code, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(Ok(status)) => (status.code().unwrap_or(-1), false),
-        Ok(Err(e)) => return Err(format!("Command failed to run: {e}")),
-        Err(_) => {
+    // `None` when it was cancelled.
+    let ended = tokio::select! {
+        ended = tokio::time::timeout(timeout, child.wait()) => Some(ended),
+        _ = stop.notified() => None,
+    };
+    let (exit_code, timed_out) = match ended {
+        Some(Ok(Ok(status))) => (status.code().unwrap_or(-1), false),
+        Some(Ok(Err(e))) => return Err(format!("Command failed to run: {e}")),
+        Some(Err(_)) | None => {
             kill_tree_by_pid(pid);
             let _ = child.kill().await;
             let _ = child.wait().await;
+            if ended.is_none() {
+                return Err(CANCELLED.into());
+            }
             (-1, true)
         }
     };
@@ -588,7 +633,7 @@ mod tests {
     async fn a_timed_out_command_takes_what_it_started_with_it() {
         let dir = tempfile::tempdir().unwrap();
         // The grandchild would write the file well after the command itself was ended.
-        let (_, _, timed_out) = execute_shell("(sleep 2; touch survived) & wait", dir.path(), Duration::from_millis(300)).await.unwrap();
+        let (_, _, timed_out) = execute_shell("(sleep 2; touch survived) & wait", dir.path(), Duration::from_millis(300), &Notify::new()).await.unwrap();
         assert!(timed_out);
         tokio::time::sleep(Duration::from_millis(2_500)).await;
         assert!(!dir.path().join("survived").exists());
@@ -633,7 +678,7 @@ test result: FAILED. 119 passed; 1 failed; 0 ignored
     #[cfg(unix)]
     #[tokio::test]
     async fn output_survives_a_helper_that_outlives_the_command() {
-        let (code, raw, timed_out) = execute_shell("echo said; (sleep 20) &", Path::new("/"), Duration::from_secs(10)).await.unwrap();
+        let (code, raw, timed_out) = execute_shell("echo said; (sleep 20) &", Path::new("/"), Duration::from_secs(10), &Notify::new()).await.unwrap();
         assert_eq!((code, raw.trim(), timed_out), (0, "said", false));
     }
 
@@ -678,16 +723,39 @@ test result: FAILED. 119 passed; 1 failed; 0 ignored
     #[tokio::test]
     async fn read_only_session_cannot_run_check() {
         let (_dir, host, thread) = session(Permission::ReadOnly);
-        let err = run_check(&host, &thread.id, &json!({"command": "echo hi"}), crate::store::now() + 60).await.unwrap_err();
+        let err = run_check(&host, &thread.id, &json!({"command": "echo hi"}), crate::store::now() + 60, &Notify::new()).await.unwrap_err();
         assert!(err.contains("ReadOnly"), "{err}");
     }
 
     #[tokio::test]
     async fn full_access_session_runs_check_and_saves_log() {
         let (_dir, host, thread) = session(Permission::FullAccess);
-        let out = run_check(&host, &thread.id, &json!({"command": "echo ok"}), crate::store::now() + 60).await.unwrap();
+        let out = run_check(&host, &thread.id, &json!({"command": "echo ok"}), crate::store::now() + 60, &Notify::new()).await.unwrap();
         assert!(out.contains("PASSED (exit 0"), "{out}");
         assert!(out.contains("Full log:"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_check_takes_what_its_command_started_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = if cfg!(windows) {
+            "'x' > started; powershell -NoProfile -Command \"Start-Sleep 3; 'x' > survived\""
+        } else {
+            "touch started; (sleep 3; touch survived) & wait"
+        };
+        let checks = Checks::default();
+        let stop = checks.begin("t", "id");
+        let run = execute_shell(command, dir.path(), Duration::from_secs(60), &stop);
+        let cancel = async {
+            while !dir.path().join("started").exists() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            checks.cancel("t", Some("id"));
+        };
+        let (ended, ()) = tokio::join!(run, cancel);
+        assert_eq!(ended.unwrap_err(), CANCELLED);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(!dir.path().join("survived").exists());
     }
 
     #[tokio::test]
@@ -696,16 +764,16 @@ test result: FAILED. 119 passed; 1 failed; 0 ignored
         *host.harnesses.lock().unwrap() = vec![crate::host::listed_harness("claude", "Claude Code", &[("claude-opus-4-6", "Opus")])];
 
         let fail_cmd = if cfg!(windows) { "exit 1" } else { "false" };
-        let f1 = run_check(&host, &thread.id, &json!({"command": fail_cmd}), crate::store::now() + 60).await.unwrap();
+        let f1 = run_check(&host, &thread.id, &json!({"command": fail_cmd}), crate::store::now() + 60, &Notify::new()).await.unwrap();
         assert!(!f1.contains("ask_advisor"), "{f1}");
-        let f2 = run_check(&host, &thread.id, &json!({"command": fail_cmd}), crate::store::now() + 60).await.unwrap();
+        let f2 = run_check(&host, &thread.id, &json!({"command": fail_cmd}), crate::store::now() + 60, &Notify::new()).await.unwrap();
         assert!(!f2.contains("consecutive check failures"), "{f2}");
-        let f3 = run_check(&host, &thread.id, &json!({"command": fail_cmd}), crate::store::now() + 60).await.unwrap();
+        let f3 = run_check(&host, &thread.id, &json!({"command": fail_cmd}), crate::store::now() + 60, &Notify::new()).await.unwrap();
         assert!(f3.contains("Three consecutive check failures") && f3.contains("ask_advisor"), "{f3}");
-        let f4 = run_check(&host, &thread.id, &json!({"command": fail_cmd}), crate::store::now() + 60).await.unwrap();
+        let f4 = run_check(&host, &thread.id, &json!({"command": fail_cmd}), crate::store::now() + 60, &Notify::new()).await.unwrap();
         assert!(f4.contains("Four consecutive check failures") && f4.contains("Pause and call `ask_advisor`"), "{f4}");
 
-        let ok = run_check(&host, &thread.id, &json!({"command": "echo ok"}), crate::store::now() + 60).await.unwrap();
+        let ok = run_check(&host, &thread.id, &json!({"command": "echo ok"}), crate::store::now() + 60, &Notify::new()).await.unwrap();
         assert!(ok.contains("PASSED"), "{ok}");
         assert_eq!(host.db.thread_meta(&thread.id)["consecutiveCheckFailures"], json!(0));
     }

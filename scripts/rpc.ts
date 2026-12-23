@@ -325,6 +325,24 @@ async function main() {
     step("300 keystrokes reached the terminal in order");
   }
 
+  // A message for another agent waits in the queue like any other: Stop holds it, and each reaches the agent it names.
+  const relay = await client.call("threads.create", { cwd: work, harness: "claude", prompt: "slow relay", attachments: [], side: false, worktree: false });
+  await client.call("threads.get", { id: relay.id });
+  await client.until("the turn before the handoffs", () => client.text(relay.id).includes("tick 2"));
+  for (const [text, harness] of [["for codex", "codex"], ["for opencode", "opencode"]]) {
+    await client.call("message.send", { threadId: relay.id, text, attachments: [], steer: false, handoff: { harness, model: null, effort: null } });
+  }
+  await client.call("threads.interrupt", { id: relay.id });
+  await client.until("idle after Stop", () => client.threads[relay.id]?.status === "idle");
+  await new Promise((resolve) => setTimeout(resolve, 2_000));
+  if (client.threads[relay.id].harness !== "claude" || client.states[relay.id].queued.length !== 2) throw new Error("Stop did not hold the queued handoffs");
+  await client.call("message.send", { threadId: relay.id, text: "last one", attachments: [], steer: false });
+  await client.until("both handoffs", () => client.text(relay.id).includes("ok: last one") && client.threads[relay.id]?.status === "idle");
+  const { entries: relayed } = await client.call("threads.get", { id: relay.id });
+  const route = relayed.flatMap((e: Json) => e.User ?? (e.Notice?.text.startsWith("Handed off") ? e.Notice.text.replace(/.* to /, "> ") : []));
+  if (route.join() !== "slow relay,> Codex.,for codex,> OpenCode.,for opencode,last one") throw new Error("handoffs went astray: " + route.join());
+  step("Stop held two queued handoffs, and each then reached its own agent");
+
   const missing = await client.call("message.send", { threadId: thread.id, text: "look at this", attachments: ["not-here"], steer: false }).then(() => null, (why: Error) => why.message);
   if (!missing?.includes("attach it again")) throw new Error("a message lost its attachment without a word: " + missing);
   step("a message whose attachment is missing is refused");
