@@ -681,7 +681,7 @@ async function start(): Promise<Runtime> {
       detachRelay();
       detachFollow();
       detachMemory();
-      for (const entry of [...mounted.values()]) {
+      for (const entry of mounted.values()) {
         unmountHost(entry);
       }
       peerBackoff.clear();

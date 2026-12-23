@@ -511,7 +511,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
                 ticked={tab.kind === "checkpoint" || file.binary || git.status === null || !changed.has(file.path) ? null : ticked(file.path)}
                 committed={git.status !== null && !changed.has(file.path)}
                 onTick={tick}
-                onRevert={cwd === null ? null : revert}
+                onRevert={cwd === null ? null : (...args) => void revert(...args)}
                 onToggle={() => setCollapsed((current) => toggleCollapsed(current, file.path))}
                 onMountSection={(node) => {
                   if (node === null) sections.current.delete(file.path);

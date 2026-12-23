@@ -12,9 +12,9 @@ export interface ConnectionInfo {
 }
 
 export interface PlatformWindow {
-  minimize(): Promise<void>;
-  toggleMaximize(): Promise<void>;
-  close(): Promise<void>;
+  minimize: () => Promise<void>;
+  toggleMaximize: () => Promise<void>;
+  close: () => Promise<void>;
 }
 
 export type PlatformKind = "desktop" | "browser" | "mobile";

@@ -56,9 +56,8 @@ rust:
 rust-gui:
     cargo clippy --locked --all-targets -- -D warnings
 
-# Web client checks.
+# Web client checks. Linting checks the types too; the layout tests need `vp exec playwright install chromium-headless-shell`.
 web-check:
-    vp run typecheck
     vp run lint
     vp run test
 

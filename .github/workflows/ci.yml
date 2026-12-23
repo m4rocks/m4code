@@ -30,6 +30,8 @@ jobs:
       - run: vp install --frozen-lockfile
       - name: Rust lints and tests (no window)
         run: just rust
+      - name: Browser for the layout tests
+        run: vp exec playwright install --with-deps chromium-headless-shell
       - name: Web client
         run: just web-check
       - name: Protocol types match the Rust ones

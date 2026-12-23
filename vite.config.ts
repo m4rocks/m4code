@@ -1,4 +1,5 @@
 import { defineConfig, lazyPlugins } from "vite-plus";
+import { playwright } from "vite-plus/test/browser-playwright";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
@@ -20,7 +21,7 @@ export default defineConfig({
   lint: {
     plugins: ["oxc", "typescript", "unicorn"],
     categories: {
-      correctness: "warn",
+      correctness: "error",
     },
     env: {
       builtin: true,
@@ -31,6 +32,12 @@ export default defineConfig({
       "no-unused-expressions": "error",
       "no-unused-vars": "error",
       "typescript/ban-ts-comment": "error",
+      // A promise nobody waits for loses its error.
+      "typescript/no-floating-promises": "error",
+      "typescript/no-misused-promises": "error",
+      "typescript/only-throw-error": "error",
+      "typescript/prefer-promise-reject-errors": "error",
+      "typescript/return-await": ["error", "error-handling-correctness-only"],
       "typescript/no-duplicate-enum-values": "error",
       "typescript/no-empty-object-type": "error",
       "typescript/no-explicit-any": "error",
@@ -109,6 +116,14 @@ export default defineConfig({
         plugins: ["react"],
       },
       {
+        // Tests patch prototypes and run the service worker as text.
+        files: ["**/*.test.{ts,tsx}"],
+        rules: {
+          "typescript/unbound-method": "off",
+          "typescript/no-implied-eval": "off",
+        },
+      },
+      {
         files: ["src/platform/tauri/**/*.ts"],
         rules: {
           "no-restricted-imports": "off",
@@ -127,11 +142,7 @@ export default defineConfig({
     ],
   },
   plugins: lazyPlugins(() => [
-    react({
-      babel: {
-        plugins: [["babel-plugin-react-compiler", {}]],
-      },
-    }),
+    react({ compiler: true }),
     tailwindcss(),
   ]),
   resolve: {
@@ -156,11 +167,42 @@ export default defineConfig({
   },
   build: {
     outDir: "dist",
+    // Chunk addresses live in the page's import map, so an edit renames only the file it is in: a returning browser
+    // downloads that one again instead of every file that imports it.
+    chunkImportMap: true,
   },
   // The highlighter's worker loads each grammar when it is first needed, which only a module worker can.
   worker: { format: "es" },
   test: {
-    environment: "happy-dom",
-    include: ["src/**/*.test.ts", "src/**/*.test.tsx", "src-tauri/src/harness/claude/sdk/**/*.test.ts"],
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "unit",
+          environment: "happy-dom",
+          // One DOM per worker with a fresh module graph per file: a quarter of the time `forks` takes.
+          pool: "vmThreads",
+          include: ["src/**/*.test.ts", "src/**/*.test.tsx", "src-tauri/src/harness/claude/sdk/**/*.test.ts"],
+          exclude: ["src/**/*.browser.test.tsx"],
+        },
+      },
+      {
+        // What only a real browser can show: layout, scrolling and focus.
+        extends: true,
+        test: {
+          name: "browser",
+          include: ["src/**/*.browser.test.tsx"],
+          browser: {
+            enabled: true,
+            provider: playwright(),
+            headless: true,
+            screenshotFailures: false,
+            // Wide enough for the desktop layout; Vitest starts at phone size.
+            viewport: { width: 1280, height: 860 },
+            instances: [{ browser: "chromium" }],
+          },
+        },
+      },
+    ],
   },
 });
