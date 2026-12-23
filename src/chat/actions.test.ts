@@ -35,6 +35,7 @@ beforeEach(() => {
   for (const mock of Object.values(mocks)) mock.mockReset().mockResolvedValue(null);
   mocks.entryAttachments.mockResolvedValue([]);
   usePendingSends.setState({ byThread: {} });
+  useComposerDraft.setState({ pending: {}, handoff: {} });
   open(null);
 });
 
