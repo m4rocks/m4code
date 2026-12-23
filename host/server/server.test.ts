@@ -26,7 +26,7 @@ import { ALL_SCOPES, Auth, hashToken, MAX_OPEN_CODES, type NewDevice } from "./a
 import type { Client, Dispatch } from "./client.ts";
 import { identify, isSafeBind, type Paired, serve, type ServerNeeds } from "./http.ts";
 import { Outbox, OUTBOX_LIMIT, SentText } from "./outbox.ts";
-import { laneOf } from "./socket.ts";
+import { ClientSocket, laneOf, type SocketNeeds } from "./socket.ts";
 import { locateIn, readStatus } from "./tailscale.ts";
 
 let folder: string;
@@ -615,6 +615,122 @@ describe("a socket", () => {
     await expect.poll(() => talk.code).not.toBeNull();
     expect(calls).toEqual([`connected ${deviceId}`, "git.status"]);
     await expect.poll(() => closed.length).toBe(1);
+  });
+});
+
+describe("a socket with no room", () => {
+  /** A socket that takes one message and then waits: the test gives it room by releasing that message's callback,
+   * which is when the socket above is allowed to send the next thing waiting for it. */
+  class FakeSocket {
+    bufferedAmount = 0;
+    readonly taken: string[] = [];
+    readonly #callbacks: ((error?: Error) => void)[] = [];
+    readonly #handlers = new Map<string, ((...args: never[]) => void)[]>();
+    on(event: string, handler: (...args: never[]) => void): void {
+      this.#handlers.set(event, [...(this.#handlers.get(event) ?? []), handler]);
+    }
+    send(words: string, callback: (error?: Error) => void): void {
+      this.taken.push(words);
+      this.#callbacks.push(callback);
+    }
+    close(): void {
+      for (const handler of this.#handlers.get("close") ?? []) handler();
+    }
+    say(id: number, method: string, params: object = {}): void {
+      const raw = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+      for (const handler of this.#handlers.get("message") ?? []) handler(raw as never, false as never);
+    }
+    release(): void {
+      this.#callbacks.shift()?.();
+    }
+    get waiting(): boolean {
+      return this.#callbacks.length > 0;
+    }
+  }
+
+  const held = (results: string[]) => {
+    const fake = new FakeSocket();
+    const bus = new EventBus();
+    const closed: string[] = [];
+    const calls: string[] = [];
+    const resultsLeft = [...results];
+    const needs: SocketNeeds = {
+      events: bus,
+      dispatch: (client, method) =>
+        Effect.sync(() => {
+          calls.push(method);
+          if (method === "threads.get") client.subscriptions.add("t");
+          return resultsLeft.shift() ?? "x";
+        }),
+      codeNumber: () => -32000,
+      fork: (effect) => void Effect.runFork(effect),
+      stillPaired: () => true,
+      revocations: () => 0,
+      closed: (connection) => Effect.sync(() => void closed.push(connection)),
+    };
+    new ClientSocket(fake as unknown as WebSocket, { device: null, scopes: [] }, needs);
+    const heard = () => fake.taken.map((words) => JSON.parse(words) as Record<string, unknown>);
+    return { fake, bus, closed, calls, heard };
+  };
+
+  it("an owed resync goes out once the client makes room, covering what came meanwhile", async () => {
+    const { fake, bus, calls, heard } = held(["1", "2"]);
+    try {
+      fake.say(1, "threads.get", { id: "t" });
+      await expect.poll(() => fake.taken).toHaveLength(1);
+      fake.say(2, "threads.get", { id: "t" });
+      await expect.poll(() => calls).toEqual(["threads.get", "threads.get"]);
+      // The second answer waits behind the first. More than the outbox holds arrives, and then an event the
+      // resync that is now owed covers without ever being sent.
+      for (let n = 0; n < OUTBOX_LIMIT + 5; n++) bus.publishThread(entry("t", n, `w${n}`), "t");
+      bus.publishThread(entry("t", OUTBOX_LIMIT + 100, "covered"), "t");
+      while (fake.waiting) fake.release();
+      const sent = heard();
+      expect(sent).toHaveLength(OUTBOX_LIMIT + 2);
+      expect(sent[0]).toMatchObject({ id: 1, result: "1" });
+      expect(sent[1]).toMatchObject({ id: 2, result: "2" });
+      expect(sent[2]).toMatchObject({ params: { entry: { Agent: "w0" } } });
+      expect(sent.at(-2)).toMatchObject({ params: { entry: { Agent: `w${OUTBOX_LIMIT - 2}` } } });
+      expect(sent.at(-1)).toMatchObject({ method: "resync" });
+      expect(fake.taken.some((words) => words.includes("covered"))).toBe(false);
+      bus.publishThread(entry("t", OUTBOX_LIMIT + 101, "after"), "t");
+      expect(heard().at(-1)).toMatchObject({ params: { entry: { Agent: "after" } } });
+    } finally {
+      fake.close();
+    }
+  });
+
+  it("an answer goes out while no events come", async () => {
+    const { fake, bus, heard } = held(["snapshot", "1"]);
+    try {
+      fake.say(1, "threads.get", { id: "t" });
+      await expect.poll(() => fake.taken).toHaveLength(1);
+      fake.release();
+      bus.publishThread(entry("t", 0, "one"), "t");
+      await expect.poll(() => fake.taken).toHaveLength(2);
+      fake.release();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      fake.say(2, "threads.get", { id: "t" });
+      await expect.poll(() => fake.taken).toHaveLength(3);
+      expect(heard().at(-1)).toMatchObject({ id: 2, result: "1" });
+    } finally {
+      fake.close();
+    }
+  });
+
+  it("a closed socket ends the wait for room", async () => {
+    const { fake, closed, calls } = held(["1", "2"]);
+    fake.say(1, "threads.get", { id: "t" });
+    await expect.poll(() => fake.taken).toHaveLength(1);
+    fake.say(2, "threads.get", { id: "t" });
+    await expect.poll(() => calls).toEqual(["threads.get", "threads.get"]);
+    fake.close();
+    await expect.poll(() => closed).toHaveLength(1);
+    // The room that never comes: releasing the message in flight sends nothing more, and nothing is answered.
+    fake.release();
+    expect(fake.taken).toHaveLength(1);
+    fake.say(3, "threads.get", { id: "t" });
+    expect(calls).toEqual(["threads.get", "threads.get"]);
   });
 });
 
