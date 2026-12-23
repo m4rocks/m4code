@@ -346,19 +346,20 @@ describe("thread details", () => {
       await loading;
       expect(useAppStore.getState().details.t1?.entries).toEqual([user, agent]);
       expect(useAppStore.getState().details.t1?.state).not.toBeNull();
+      expect(useAppStore.getState().details.t1?.seeded).toBeUndefined();
     });
 
     it.each([
       ["its conversation moved on since", 13, {}],
       ["the host reports later activity", 12, { lastActivity: Number.MAX_SAFE_INTEGER }],
       ["a turn is running", 12, { status: "working" as const }],
-    ])("waits for the host when %s", (_why, contentVersion, change) => {
+    ])("shows it while the host answers even when %s", (_why, contentVersion, change) => {
       connect(change);
       replicas.set(replicaKey("source", "t1"), held(contentVersion));
       mocks.getThread.mockReturnValue(new Promise(() => {}));
       void loadThread("t1");
       expect(mocks.getThread).toHaveBeenCalled();
-      expect(useAppStore.getState().details.t1).toBeUndefined();
+      expect(useAppStore.getState().details.t1).toMatchObject({ entries: [user], seeded: true });
       // Lets go of the fetch that never answers, or the next case would join it.
       releaseThread("t1");
     });

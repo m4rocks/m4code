@@ -142,7 +142,7 @@ function Tools({ cwd, hostId }: { cwd: string | null; hostId: string | null }) {
   const available = (editors.data ?? []).filter((e) => e.available);
   const toggle = useShellLayout.getState().toggleSplit;
   return (
-    <Panel className="py-1.5">
+    <Panel className="p-1.5">
       <div role="toolbar" aria-label="Tools" className="grid auto-cols-fr grid-flow-col gap-0.5">
         {!narrow && (
           <>
@@ -210,7 +210,7 @@ function Changes({ cwd, hostId, threadStatus }: TargetFolder & { cwd: string }) 
   const unpublished = git.status?.branch != null && git.status.upstream === null;
   const nothing = isRepo && !dirty && !unpublished && ahead === 0;
   if (git.error !== null) return null;
-  if (git.loading) return <LoadingRows label="Reading changes…" />;
+  if (git.loading) return <Panel><LoadingRows label="Reading changes…" /></Panel>;
 
   const run = async (op: GitOp, work: () => Promise<string>, failure: string) => {
     setBusy(op);
@@ -256,7 +256,7 @@ function Changes({ cwd, hostId, threadStatus }: TargetFolder & { cwd: string }) 
   return (
     <Panel>
       <PanelLabel>
-        <span>{own.length > 0 ? "Changed in this session" : "Changes"}</span>
+        <span className="shrink-0">{own.length > 0 ? "Changed in this session" : "Changes"}</span>
         {branch !== null && (
           <span className="flex min-w-0 items-center gap-1">
             <GitBranch aria-hidden className="size-[11px] shrink-0" />
@@ -293,7 +293,7 @@ function Changes({ cwd, hostId, threadStatus }: TargetFolder & { cwd: string }) 
             Review
           </Button>
         )}
-        <Button type="button" size="xs" variant={isRepo && !nothing ? "default" : "secondary"} className="h-7 flex-1" disabled={!isRepo || busy !== null || nothing}
+        <Button type="button" size="xs" variant="secondary" className="h-7 flex-1" disabled={!isRepo || busy !== null || nothing}
           title={shared ? `Commits the ${own.length === 1 ? "file" : `${own.length} files`} this session changed` : undefined}
           onClick={() => void run("commit", async () => !dirty ? api.push(cwd, hostId) : api.commit(cwd, await api.generateCommitMessage(cwd, hostId, paths), true, hostId, paths), dirty ? "Could not commit and push" : "Could not push")}>
           {busy === "commit" ? <Spinner /> : null}
@@ -615,16 +615,13 @@ function Status() {
   const mark = autoCompact && context && context.size >= threshold * 1000 ? (threshold * 1000 / context.size) * 100 : null;
 
   return (
-    <>
     <Panel>
-      <div className="flex flex-col gap-1.5 px-2.5 py-1.5">
-        <div className="flex items-baseline justify-between gap-2">
-          <span className="text-[14px] font-medium text-foreground">Context</span>
-          {mark !== null && (
-            <span className="shrink-0 text-[12.5px] text-subtle-foreground tabular-nums">compacts at {threshold}k</span>
-          )}
-        </div>
-        {context === null ? <p className="text-[12.5px] text-muted-foreground">{caption}</p> : <MeterBar
+      <PanelLabel>
+        <span>Context</span>
+        {mark !== null && <span className="tabular-nums">compacts at {threshold}k</span>}
+      </PanelLabel>
+      <div className="px-2.5 pb-1">
+        {context === null ? <p className="text-[12.5px] text-subtle-foreground">{caption}</p> : <MeterBar
           fraction={contextFraction(context)}
           detail={caption}
           tone="bg-muted-foreground"
@@ -633,16 +630,13 @@ function Status() {
           className="w-full flex-none"
         />}
       </div>
-    </Panel>
-    {advisor !== null && (
-      <Panel className="py-1">
-        <div className="flex items-center justify-between gap-2 px-2.5" title="The model this session's agent asks when it wants a second opinion">
-          <span className="shrink-0 text-[13px] text-muted-foreground">Second opinion from</span>
-          <ModelPicker picker={advisor} side="bottom" align="end" ariaLabel="Advisor model" className="min-w-0" />
+      {advisor !== null && (
+        <div className="flex items-center justify-between gap-2 pl-2.5" title="The model this session's agent asks when it wants a second opinion">
+          <span className="shrink-0 text-[13px] text-muted-foreground">Second opinion</span>
+          <ModelPicker picker={advisor} side="bottom" align="end" ariaLabel="Advisor model" className="min-w-0 border-0 bg-transparent px-2 text-[13px] dark:bg-transparent" />
         </div>
-      </Panel>
-    )}
-    </>
+      )}
+    </Panel>
   );
 }
 

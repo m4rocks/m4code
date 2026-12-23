@@ -157,6 +157,7 @@ export function MessageEditor({
   placeholder,
   enterKeyHint,
   initial,
+  empty,
   autoFocus,
   onChange,
   onTrigger,
@@ -170,6 +171,8 @@ export function MessageEditor({
   placeholder: string;
   enterKeyHint: "send" | "enter";
   initial: JSONContent | undefined;
+  /** Nothing is written, so the placeholder shows. */
+  empty: boolean;
   /** Take the caret when the box appears; a phone never does, or its keyboard would cover the page. */
   autoFocus: boolean;
   /** After every edit: whether the editor is empty, and whether any attachment nodes exist. */
@@ -190,8 +193,8 @@ export function MessageEditor({
   const editor = useEditor({
     extensions: [
       StarterKit.configure({ link: false, underline: false, horizontalRule: false }),
-      // Off the caret's paragraph too, for the line under a quote; the stylesheet picks which of them show it.
-      Placeholder.configure({ showOnlyCurrent: false, placeholder: ({ pos }) => (pos === 0 ? placeholder : "Add a comment…") }),
+      // For the line under a quote, the caret on it or not; the stylesheet picks which of them show it.
+      Placeholder.configure({ showOnlyCurrent: false, placeholder: "Add a comment…" }),
       Markdown,
       ...REFERENCE_NODES,
     ],
@@ -298,7 +301,9 @@ export function MessageEditor({
   return (
     <EditorContent
       editor={editor}
-      // The placeholder option is read once, with the editor; the stylesheet prefers this one, which follows the session.
+      // The box's own placeholder: the extension reads its text once, with the editor, and marks the box empty by the
+      // document from before the edit, so a box just cleared by a send stayed blank until it was clicked.
+      data-empty={empty || undefined}
       style={{ "--placeholder": JSON.stringify(placeholder) } as CSSProperties}
       className="scroll-thin max-h-52 overflow-y-auto px-3.5 pt-3 pb-2 md:px-4 md:pt-3.5 md:pb-2.5"
     />

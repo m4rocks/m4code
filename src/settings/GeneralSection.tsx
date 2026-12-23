@@ -1,6 +1,6 @@
 import { useAppStore } from "@/runtime/store";
 
-import { DeviceScopeSelect, FlagRow, ScopeBadge, SelectRow, SettingsSection, SwitchRow, TextRow, type DeviceScope } from "./rows";
+import { FlagRow, LocalScope, ScopeBadge, SelectRow, SettingsSection, SwitchRow, TextRow, type DeviceScope } from "./rows";
 import { settingChoice, settingFlag, settingText, themeSetting, THEMES, type Theme } from "./settings.logic";
 import { chooseTheme, writeSetting } from "./writer";
 
@@ -12,13 +12,6 @@ export function GeneralSection(scope: DeviceScope) {
   const sharedSettings = useAppStore((state) => state.settings);
   const hostSettings = useAppStore((state) =>
     hostId && state.environments[hostId] ? state.environments[hostId].settings : state.settings,
-  );
-
-  const localAction = (ariaLabel: string) => (
-    <>
-      <ScopeBadge />
-      <DeviceScopeSelect {...scope} ariaLabel={ariaLabel} />
-    </>
   );
 
   return (
@@ -55,7 +48,7 @@ export function GeneralSection(scope: DeviceScope) {
         />
       </SettingsSection>
 
-      <SettingsSection title="System" action={localAction("Device for system settings")}>
+      <SettingsSection title="System" action={<LocalScope {...scope} ariaLabel="Device for system settings" />}>
         <FlagRow
           label="Prevent sleep"
           description="Keep this computer awake while m4code runs. The display can still sleep."
@@ -82,7 +75,7 @@ export function GeneralSection(scope: DeviceScope) {
 
       <SettingsSection
         title="Terminal"
-        action={localAction("Device for terminal settings")}
+        action={<LocalScope {...scope} ariaLabel="Device for terminal settings" />}
         footnote="Leave it empty to use this computer's own shell."
       >
         <TextRow

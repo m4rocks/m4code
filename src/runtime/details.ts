@@ -7,7 +7,7 @@ import type { Event } from "@/protocol/Event";
 import { replicaFor } from "./sessionCache";
 import { api } from "./api";
 import { appendTo } from "./eventBatch";
-import { STALE_BUSY, useAppStore, type ThreadDetails } from "./store";
+import { useAppStore, type ThreadDetails } from "./store";
 
 /**
  * The conversations this client holds: one fetch per thread, then the thread's own events keep it live, and the
@@ -19,7 +19,8 @@ import { STALE_BUSY, useAppStore, type ThreadDetails } from "./store";
  *
  * Released threads keep a bounded LRU snapshot cache so switching back to a recent conversation renders
  * immediately while `threads.get` re-subscribes and refreshes in the background. A conversation not opened yet since
- * launch is drawn from its checkpoint on this device in the same way, when that is still what the host has.
+ * launch is drawn from its checkpoint on this device in the same way, even one the session has since moved on from:
+ * the older ending shows at once and what is new joins it below.
  */
 
 /** Thread id for the events that belong to one conversation; `null` for workspace-wide ones. */
@@ -119,10 +120,11 @@ export function loadThread(id: string, options: { refresh?: boolean } = {}): Pro
   if (showCheckpoint(id)) return Promise.resolve();
   // Seed synchronously, so a session this device already holds renders at once instead of waiting on the network.
   if (store.details[id] === undefined) {
-    const cached = takeCachedSnapshot(id) ?? currentCheckpoint(id);
+    const owner = store.threadHosts[id];
+    const cached = takeCachedSnapshot(id) ?? (owner === undefined ? undefined : checkpointDetails(owner, id));
     if (cached !== undefined) {
       useAppStore.setState((state) => ({
-        details: { ...state.details, [id]: cached },
+        details: { ...state.details, [id]: { ...cached, seeded: true } },
       }));
     }
   }
@@ -159,21 +161,6 @@ export async function loadToolImage(threadId: string, toolId: string, part: numb
   const content = calls?.at(-1)?.content[part];
   if (content !== undefined && "Image" in content && content.Image.data !== "") return content.Image.data;
   throw new Error("This picture is on a device that is offline.");
-}
-
-/**
- * The checkpoint of a session whose host is connected, only when nothing has happened since it was taken: an older one
- * would show an old ending and then jump, and a running turn is never in one.
- */
-function currentCheckpoint(id: string): ThreadDetails | undefined {
-  const { threads, threadHosts } = useAppStore.getState();
-  const owner = threadHosts[id];
-  const thread = threads[id];
-  if (!owner || !thread || STALE_BUSY.has(thread.status)) return undefined;
-  const replica = replicaFor(owner, id);
-  if (!replica?.summary || !replica.checkpoint) return undefined;
-  if (replica.checkpoint.version < replica.contentVersion || thread.lastActivity > replica.summary.lastActivity) return undefined;
-  return checkpointDetails(owner, id);
 }
 
 export function showCheckpoint(id: string): boolean {
