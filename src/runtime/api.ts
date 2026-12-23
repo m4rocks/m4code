@@ -393,8 +393,8 @@ export const api = {
   /** Puts one file of a checkout from the state a diff showed to another; `null` is no file there. */
   putFile: (cwd: string, path: string, expected: string | null, text: string | null, hostId?: string | null) =>
     callForSession<null>("git.putFile", { cwd, path, expected, text }, hostId),
-  createPr: (cwd: string, title: string, body: string, threadId?: string, hostId?: string | null) =>
-    callForSession<string>("git.createPr", { cwd, title, body, threadId }, hostId),
+  createPr: (cwd: string, title: string, body: string, draft: boolean, threadId?: string, hostId?: string | null) =>
+    callForSession<string>("git.createPr", { cwd, title, body, draft, threadId }, hostId),
   push: (cwd: string, hostId?: string | null) => callForSession<string>("git.push", { cwd }, hostId),
   pull: (cwd: string, hostId?: string | null) => callForSession<string>("git.pull", { cwd }, hostId),
   branches: (cwd: string, hostId?: string | null) => callForSession<Branches>("git.branches", { cwd }, hostId),

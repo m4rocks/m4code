@@ -16,7 +16,11 @@ assoc: string, edited: boolean, locked: boolean,
 /**
  * The viewer wrote it.
  */
-mine: boolean, canUpdate: boolean, reactions: Array<GithubReaction>, timeline: Array<GithubEntry>, next: string | null, pr: GithubPr | null, 
+mine: boolean, canUpdate: boolean, canClose: boolean, 
+/**
+ * False for a merged pull request, and for a closed one whose branch is gone.
+ */
+canReopen: boolean, reactions: Array<GithubReaction>, timeline: Array<GithubEntry>, next: string | null, pr: GithubPr | null, 
 /**
  * Empty for an issue, and for a pull request whose files GitHub would not hand over.
  */

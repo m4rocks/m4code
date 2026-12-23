@@ -180,16 +180,18 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
                 cwd: String,
                 title: String,
                 body: String,
+                #[serde(default)]
+                draft: bool,
                 thread_id: Option<String>,
             }
-            let P { cwd, title, body, thread_id } = parse(params)?;
+            let P { cwd, title, body, draft, thread_id } = parse(params)?;
             let title = title.trim().to_string();
             if title.is_empty() {
                 return Err(RpcError::new(ErrorCode::BadRequest, "A pull request needs a title."));
             }
             let cwd = folder(host, &cwd)?;
             let body = if host.settings().disable_agent_attribution { without_agent_credits(&body) } else { body };
-            let url = blocking(move || create_pr(&cwd, &title, &body)).await?;
+            let url = blocking(move || create_pr(&cwd, &title, &body, draft)).await?;
             // The thread shows the pull request it opened.
             if let Some(id) = thread_id.filter(|id| host.db.thread(id).is_some()) {
                 host.db.update_thread_meta(&id, |meta| meta["pullRequestUrl"] = json!(url));
@@ -859,7 +861,7 @@ fn pull_branch(root: &Path) -> Result<String, String> {
     Ok(if before == after { format!("{branch} is up to date") } else { format!("Pulled {branch}") })
 }
 
-fn create_pr(cwd: &Path, title: &str, body: &str) -> Result<String, String> {
+fn create_pr(cwd: &Path, title: &str, body: &str, draft: bool) -> Result<String, String> {
     let exe = cli::locate().ok_or("The GitHub CLI (gh) is not installed.")?;
     let gh = cli::Gh::new(exe, cwd.to_path_buf());
     let repo = gh.repo().map_err(|e| e.msg)?;
@@ -872,7 +874,7 @@ fn create_pr(cwd: &Path, title: &str, body: &str) -> Result<String, String> {
     let base = base_branch(&gh, &repo)?;
     let found = gh.graphql(REPOSITORY_ID, json!({ "owner": repo.owner, "name": repo.name })).map_err(|e| e.msg)?;
     let id = found["repository"]["id"].as_str().ok_or("GitHub did not say which repository this is.")?.to_string();
-    let vars = json!({ "repo": id, "base": base, "head": head, "title": title, "body": body, "draft": false });
+    let vars = json!({ "repo": id, "base": base, "head": head, "title": title, "body": body, "draft": draft });
     let answer = gh.graphql(cli::M_CREATE_PR, vars).map_err(|e| e.msg)?;
     let number = answer["createPullRequest"]["pullRequest"]["number"]
         .as_u64()

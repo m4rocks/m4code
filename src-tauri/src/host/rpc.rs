@@ -95,6 +95,7 @@ const READS: &[&str] = &[
     "worktrees.inspect",
     "worktrees.stored",
     "github.items",
+    "github.choices",
     "github.detail",
     "github.repo",
     "harness.config",
@@ -1108,7 +1109,7 @@ mod tests {
         for method in ["harness.config", "harness.models", "platform.editors", "github.items", "git.status", "skills.list"] {
             assert_eq!(scope(method), "read", "{method} only reads");
         }
-        for method in ["git.pull", "git.commit", "git.putFile", "skills.toggle"] {
+        for method in ["github.change", "github.createIssue", "git.pull", "git.commit", "git.putFile", "skills.toggle"] {
             assert_ne!(scope(method), "read", "{method} changes something");
         }
         // A write-scope device may write files; it must not be able to make the host run one of them.

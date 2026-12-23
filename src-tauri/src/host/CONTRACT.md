@@ -79,7 +79,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `git.putFile` | `{ cwd, path, expected: string \| null, text: string \| null }`; `null` is no file. Refused with `conflict` when the file is not as `expected` | `null` |
 | `git.pull` | `{ cwd }` | `string` (summary); fast-forward only |
 | `git.push` | `{ cwd }` | `string` |
-| `git.createPr` | `{ cwd, title, body, threadId? }` | `string` (URL) |
+| `git.createPr` | `{ cwd, title, body, draft?, threadId? }` | `string` (URL) |
 | `git.branches` | `{ cwd }` | `{ current: string \| null, local: string[] }` |
 | `git.switch` | `{ cwd, branch, create: boolean }` | `string` |
 | `worktrees.list` | `{ cwd }` | `WorktreeList`: the repository's working trees, the main checkout first, with the sessions in each |
@@ -134,8 +134,9 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `github.repo` | `{ cwd, repo? }` | `GithubRepo`: the folder's `repo` and `info`, plus the `branch` it has out. Every failure says which screen to draw: `Unsupported` = `gh` not installed, `Unauthorized` = not signed in, `NotFound` = not a GitHub repository |
 | `github.items` | `{ cwd, repo?, kind: "issues" \| "pulls", state: "open" \| "closed" \| "merged", search?, author?, label?, assignee?, milestone?, after? }` (a qualifier is a plain value; `search` is any further GitHub search text) | `GithubPage`: `{ items: GithubItem[], total, open, closed, next }`, `open`/`closed` counted with the same search |
 | `github.detail` | `{ cwd, repo?, number, after? }` (`after` is the `next` cursor of a previous page, for conversations past the first 100 timeline items; later pages carry no `files`) | `GithubDetail`: the `item`, its `body`, `reactions`, `timeline: GithubEntry[]`, `next` (the cursor for the following page, when there is one), and for a pull request `pr` (branches, `+`/`−`, checks, reviewers, merge state) and `files` (patches split into lines) |
-| `github.comment` | `{ cwd, repo?, number, body }` | `null` |
-| `github.setState` | `{ cwd, number, pull, open }` (close or reopen an issue or pull request) | `null` |
+| `github.choices` | `{ cwd, repo? }` | `GithubChoices`: the repository's `labels`, `people` (who can be assigned or asked for a review) and open `milestones` |
+| `github.change` | `{ cwd, repo?, number, change: GithubChange }` (one thing done to an issue or pull request: comment, close, reopen, label, review, merge, delete or restore its branch, ...). `Merge`, `Review`, `LineComment` and `UpdateBranch` carry the `head` commit the user was looking at, so GitHub refuses them once the branch moved on | `null` |
+| `github.createIssue` | `{ cwd, repo?, title, body }` | `number`: the issue it opened |
 | `github.checkout` | `{ cwd, number }` (`gh pr checkout` in the folder) | `string`: the branch it left checked out |
 
 Opening a folder needs the `orchestrate` scope unless the host already works in it: `threads.create` and

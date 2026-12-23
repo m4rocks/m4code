@@ -16,8 +16,9 @@ const client = vi.hoisted(() => ({
   githubRepo: vi.fn(),
   githubItems: vi.fn(),
   githubDetail: vi.fn(),
-  githubComment: vi.fn(() => Promise.resolve(null)),
-  githubSetState: vi.fn(() => Promise.resolve(null)),
+  githubChoices: vi.fn(() => Promise.resolve({ labels: [], people: [], milestones: [] })),
+  githubChange: vi.fn((..._args: unknown[]) => Promise.resolve(null)),
+  githubCreateIssue: vi.fn(() => Promise.resolve(8)),
   githubCheckout: vi.fn(() => Promise.resolve("feature")),
 }));
 
@@ -87,6 +88,8 @@ function detail(overrides: Partial<GithubDetail> = {}): GithubDetail {
     locked: false,
     mine: false,
     canUpdate: true,
+    canClose: true,
+    canReopen: true,
     reactions: [],
     timeline: [comment("C_1", "first page comment")],
     next: null,
@@ -110,6 +113,7 @@ beforeAll(() => {
 beforeEach(() => {
   client.githubRepo.mockReset().mockResolvedValue(repo);
   client.githubItems.mockReset().mockResolvedValue(page());
+  client.githubChange.mockClear();
   client.githubDetail.mockReset().mockImplementation((_cwd: string, _n: number, _h: unknown, _r: unknown, after?: string) =>
     Promise.resolve(
       after === "cursor-1"
@@ -174,5 +178,41 @@ describe("GithubView", () => {
     fireEvent.keyDown(screen.getByRole("button", { name: "Refresh" }), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "Add a comment" })).toBeNull());
     expect(screen.getByRole("button", { name: /Crash on open/ })).toBeTruthy();
+  });
+
+  it("closes with the comment that was written, and only once it was posted", async () => {
+    draw();
+    fireEvent.click(await screen.findByRole("button", { name: /Crash on open/ }));
+    const editor = await screen.findByRole("textbox", { name: "Add a comment" });
+    fireEvent.change(editor, { target: { value: "Fixed in 1.0" } });
+    const close = async () => {
+      fireEvent.pointerDown(screen.getByRole("button", { name: "Close" }), { button: 0, pointerType: "mouse" });
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Comment and close as not planned" }));
+    };
+
+    client.githubChange.mockRejectedValueOnce(new Error("offline"));
+    await close();
+    await waitFor(() => expect(client.githubChange).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect((screen.getByRole("button", { name: "Close" }) as HTMLButtonElement).disabled).toBe(false));
+    expect((editor as HTMLTextAreaElement).value).toBe("Fixed in 1.0");
+    expect(client.githubChange).toHaveBeenCalledTimes(1);
+
+    await close();
+    await waitFor(() => expect(client.githubChange).toHaveBeenCalledTimes(3));
+    expect(client.githubChange.mock.calls.slice(1).map((call) => call[2])).toEqual([
+      { type: "comment", body: "Fixed in 1.0" },
+      { type: "close", notPlanned: true },
+    ]);
+    expect((editor as HTMLTextAreaElement).value).toBe("");
+  });
+
+  it("opens the issue it created", async () => {
+    draw();
+    await screen.findByRole("button", { name: /Crash on open/ });
+    fireEvent.click(screen.getByRole("button", { name: "New issue" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "Title" }), { target: { value: " Badge stays " } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(client.githubCreateIssue).toHaveBeenCalledWith("/work/app", "Badge stays", "", null, null));
+    await waitFor(() => expect(client.githubDetail).toHaveBeenCalledWith("/work/app", 8, null, null, undefined));
   });
 });

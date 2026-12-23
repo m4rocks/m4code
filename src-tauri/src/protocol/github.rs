@@ -11,6 +11,10 @@ pub fn export_all() -> Result<(), ts_rs::ExportError> {
     GithubLabel::export_all()?;
     GithubUser::export_all()?;
     GithubMilestone::export_all()?;
+    GithubChoices::export_all()?;
+    GithubMergeMethod::export_all()?;
+    GithubVerdict::export_all()?;
+    GithubChange::export_all()?;
     GithubItem::export_all()?;
     GithubPage::export_all()?;
     GithubRepoRef::export_all()?;
@@ -18,6 +22,7 @@ pub fn export_all() -> Result<(), ts_rs::ExportError> {
     GithubRepo::export_all()?;
     GithubReaction::export_all()?;
     GithubComment::export_all()?;
+    GithubThread::export_all()?;
     GithubReviewComment::export_all()?;
     GithubReview::export_all()?;
     GithubEvent::export_all()?;
@@ -102,6 +107,7 @@ pub struct GithubUser {
 #[serde(rename_all = "camelCase")]
 pub struct GithubMilestone {
     pub id: String,
+    pub number: u32,
     pub title: String,
 }
 
@@ -212,10 +218,27 @@ pub struct GithubComment {
     pub reactions: Vec<GithubReaction>,
 }
 
+/// A conversation on a line of the diff.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubThread {
+    pub id: String,
+    pub resolved: bool,
+    /// The viewer may resolve it, or open it again.
+    pub can_resolve: bool,
+    pub can_reply: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct GithubReviewComment {
+    pub id: String,
+    /// The comment this one answers; `None` starts a thread.
+    pub reply_to: Option<String>,
+    /// The thread a comment started, when GitHub named it (the first 100 of a pull request).
+    pub thread: Option<GithubThread>,
     pub author: String,
+    pub created: i64,
     pub body: String,
     pub path: String,
     pub line: Option<u32>,
@@ -301,6 +324,10 @@ pub struct GithubPr {
     pub head_oid: String,
     pub head_repo: String,
     pub cross_repo: bool,
+    /// The head branch is still there. Deleted after a merge, it can be restored.
+    pub head_exists: bool,
+    pub can_delete_branch: bool,
+    pub can_update_branch: bool,
     pub additions: u32,
     pub deletions: u32,
     pub files: u32,
@@ -359,10 +386,77 @@ pub struct GithubDetail {
     /// The viewer wrote it.
     pub mine: bool,
     pub can_update: bool,
+    pub can_close: bool,
+    /// False for a merged pull request, and for a closed one whose branch is gone.
+    pub can_reopen: bool,
     pub reactions: Vec<GithubReaction>,
     pub timeline: Vec<GithubEntry>,
     pub next: Option<String>,
     pub pr: Option<GithubPr>,
     /// Empty for an issue, and for a pull request whose files GitHub would not hand over.
     pub files: Vec<GithubFile>,
+}
+
+/// `github.choices`: what the labels, people and milestone pickers offer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubChoices {
+    pub labels: Vec<GithubLabel>,
+    /// Who can be assigned, or asked for a review.
+    pub people: Vec<GithubUser>,
+    pub milestones: Vec<GithubMilestone>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum GithubMergeMethod {
+    Merge,
+    Squash,
+    Rebase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum GithubVerdict {
+    Approve,
+    RequestChanges,
+}
+
+/// `github.change`: one thing done to an issue or pull request. `head` is the commit the user was looking at, so a
+/// push that lands in between is never merged or approved unseen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum GithubChange {
+    Comment { body: String },
+    EditComment { id: String, body: String },
+    DeleteComment { id: String },
+    /// `subject` is the node id of the item or of a comment on it.
+    React { subject: String, content: String, on: bool },
+    Rename { title: String },
+    Describe { body: String },
+    Close { not_planned: bool },
+    Reopen,
+    Lock { on: bool },
+    /// The whole new set, by name.
+    Labels { names: Vec<String> },
+    /// The whole new set, by login.
+    Assignees { logins: Vec<String> },
+    /// By number; `None` takes the item out of its milestone.
+    Milestone { number: Option<u32> },
+    Reviewers { add: Vec<String>, remove: Vec<String> },
+    Draft { id: String, on: bool },
+    Review { verdict: GithubVerdict, body: String, head: String },
+    /// A comment on a line of the diff; `old` is the side before the change.
+    LineComment { path: String, line: u32, old: bool, body: String, head: String },
+    Reply { thread: String, body: String },
+    Resolve { thread: String, on: bool },
+    Merge { method: GithubMergeMethod, head: String },
+    /// Merge once GitHub's requirements are met; `None` takes that back.
+    AutoMerge { id: String, method: Option<GithubMergeMethod> },
+    /// Merge the base branch into the pull request's.
+    UpdateBranch { head: String },
+    DeleteBranch,
+    RestoreBranch,
+    /// Run the failed GitHub Actions jobs of this commit again.
+    RerunChecks { head: String },
 }

@@ -54,7 +54,9 @@ alone, for a browser or a paired device. The repository is `m4rocks/m4code`, and
   - `context/`: the right sidebar (`ContextPanel.tsx`).
   - `editor/`: the Monaco pane, with its file and diff tabs in `tabs/`.
   - `settings/`: the dialog, the one-file sections at its root, and `harness/`, `skills/` and `devices/`.
-  - `home/`, `terminal/`, `github/`, `pairing/`.
+  - `github/`: the GitHub pane (`GithubView.tsx`) and its list. `detail/` holds an open item: its conversation, tabs,
+    properties, and the dock with what can be done to it.
+  - `home/`, `terminal/`, `pairing/`.
 - `ui/`: shadcn/ui components on `radix-ui` and the AI Elements chat pieces (`message`, `bubble`, `trace`). It also
   holds `theme.css`, with every color token, and `backdrop.tsx`, the one backdrop every overlay uses.
 - `components/`: components that several features share. `hooks/`: hooks that several features share. `lib/`: plain
