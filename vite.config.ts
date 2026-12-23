@@ -15,6 +15,27 @@ function hostPort(): string {
 
 const host = `http://127.0.0.1:${hostPort()}`;
 
+/**
+ * What the desktop build writes into its bundles. Each is written even when unset, so a running app cannot be switched
+ * to another build's identity or update feed by its environment.
+ */
+function buildConstants(): Record<string, string> {
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
+  const names = ["M4CODE_RELEASE", "M4CODE_FLAVOR", "M4CODE_UPDATE_ENDPOINT", "M4CODE_UPDATE_KEY"];
+  return Object.fromEntries(names.map((name) => [`process.env.${name}`, JSON.stringify(env[name] ?? "")]));
+}
+
+/** Electron and a plain Node start these without `node_modules`, apart from the terminal module, which is native. */
+const desktop = {
+  outDir: "out",
+  platform: "node" as const,
+  target: "node24",
+  clean: false,
+  dts: false,
+  define: buildConstants(),
+  deps: { neverBundle: ["node-pty", "electron"], alwaysBundle: [/^(?!node-pty|electron)/] },
+};
+
 export default defineConfig({
   // The ESLint setup, carried over to Oxlint: the recommended TypeScript rules, the React compiler's rules, and Tauri
   // kept behind src/platform. `scripts/` is host-side Node and `src/protocol` is generated, so neither is linted.
@@ -173,11 +194,17 @@ export default defineConfig({
   },
   // The highlighter's worker loads each grammar when it is first needed, which only a module worker can.
   worker: { format: "es" },
-  // The host and the desktop shell, each one file: Electron and a plain Node both start them without node_modules,
-  // apart from the terminal module, which is native.
+  // The host, the desktop shell and the window's preload, which a sandboxed window only takes as CommonJS.
   pack: [
-    { entry: { host: "host/main.ts" }, outDir: "out", format: "esm", platform: "node", target: "node24", clean: false, dts: false, deps: { neverBundle: ["node-pty"] } },
-    { entry: { main: "electron/main.ts" }, outDir: "out", format: "esm", platform: "node", target: "node24", clean: false, dts: false, deps: { neverBundle: ["electron"] } },
+    {
+      ...desktop,
+      entry: { host: "host/main.ts" },
+      format: "esm",
+      // Run as files beside the host: by the user's Node, and by the editor's language server.
+      copy: ["host/harness/claude/helper.mjs", "host/lsp/typescript-language-server.mjs"],
+    },
+    { ...desktop, entry: { main: "electron/main.ts" }, format: "esm" },
+    { ...desktop, entry: { preload: "electron/preload.ts" }, format: "cjs" },
   ],
   test: {
     projects: [
@@ -195,7 +222,7 @@ export default defineConfig({
       {
         // The host and the desktop shell: plain Node, real files and processes.
         extends: true,
-        test: { name: "host", environment: "node", include: ["host/**/*.test.ts", "electron/**/*.test.ts"] },
+        test: { name: "host", environment: "node", include: ["host/**/*.test.ts", "electron/**/*.test.ts", "scripts/**/*.test.ts"] },
       },
       {
         // What only a real browser can show: layout, scrolling and focus.

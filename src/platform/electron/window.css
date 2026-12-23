@@ -1,0 +1,20 @@
+/*
+ * The Tauri app drags the window by an element marked `data-tauri-drag-region`, and only by the element itself, never by
+ * what is inside it. Electron takes a whole box, so the children are taken back out.
+ */
+[data-tauri-drag-region] {
+  -webkit-app-region: drag;
+}
+
+[data-tauri-drag-region] > :not([data-tauri-drag-region]) {
+  -webkit-app-region: no-drag;
+}
+
+/* A dialog or menu over the top bar must take the clicks: a drag region ignores what is stacked over it. */
+[role="dialog"],
+[role="alertdialog"],
+[role="menu"],
+[role="listbox"],
+[data-radix-popper-content-wrapper] {
+  -webkit-app-region: no-drag;
+}

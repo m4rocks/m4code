@@ -59,14 +59,16 @@ export interface Platform {
 
 let cached: Promise<Platform> | null = null;
 
-function isDesktop(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+function loadPlatform(): Promise<{ platform: Platform }> {
+  if (typeof window !== "undefined") {
+    if ("m4code" in window) return import("./electron");
+    if ("__TAURI_INTERNALS__" in window) return import("./tauri");
+  }
+  return import("./web");
 }
 
 /** Resolves the platform once per page. */
 export function getPlatform(): Promise<Platform> {
-  cached ??= isDesktop()
-    ? import("./tauri").then((module) => module.platform)
-    : import("./web").then((module) => module.platform);
+  cached ??= loadPlatform().then((module) => module.platform);
   return cached;
 }
