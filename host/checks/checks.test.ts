@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, readdirSync, watch, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Clock, Deferred, Effect, Fiber } from "effect";
@@ -94,6 +95,16 @@ test("consecutive failures tip advisor and reset on pass", async () => {
   expect(await check("echo ok")).toContain("PASSED");
   expect(h.host.db.threadMeta(t.id)["consecutiveCheckFailures"]).toBe(0);
 });
+
+test("output survives a helper that outlives the command", async () => {
+  const command =
+    process.platform === "win32"
+      ? "Write-Output said; Start-Process -NoNewWindow -FilePath powershell -ArgumentList '-NoProfile','-Command','Start-Sleep 20'"
+      : "echo said; (sleep 20) &";
+  const stop = Deferred.makeUnsafe<void>();
+  const result = await Effect.runPromise(executeShell(command, tmpdir(), 10_000, stop));
+  expect([result.code, result.raw.trim(), result.timedOut]).toEqual([0, "said", false]);
+}, 20_000);
 
 test("timeout ends the process tree and keeps preceding output; raw captures are bounded", async () => {
   const dir = tempDir();

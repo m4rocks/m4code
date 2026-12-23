@@ -170,6 +170,26 @@ describe("a Claude Code launch", () => {
     expect(readFileSync(found.args[0]!, "utf8")).toBe(readFileSync(new URL("./helper.mjs", import.meta.url), "utf8"));
   });
 
+  it("never compacts idle sessions on its own", () => {
+    expect(session().meta.claudeCode.options["settings"]).toHaveProperty("idleCompaction", false);
+  });
+
+  it("turns both attribution defaults off when agent credits are disabled", () => {
+    const settings = { ...defaultSettings(), disable_agent_attribution: true };
+    expect(session({ settings }).meta.claudeCode.options["settings"]).toHaveProperty("attribution", { commit: "", pr: "" });
+    expect(session().meta.claudeCode.options["settings"]).not.toHaveProperty("attribution");
+  });
+
+  it("reads a sign-in status in its own words, and says nothing it cannot read", () => {
+    const read = claude.signIn.status!.read;
+    expect(read(true, '{"loggedIn":true,"email":"dev@example.com","authMethod":"claudeai"}', "")).toEqual({
+      authenticated: true,
+      account: "dev@example.com",
+    });
+    expect(read(true, '{"loggedIn":false,"authMethod":"none"}', "")).toEqual({ authenticated: false, account: null });
+    expect(read(true, "not json", "")).toEqual({ authenticated: null, account: null });
+  });
+
   it("leaves out only its own notices", () => {
     const chunk = (text: string) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
     expect(claude.protocol.ignoreUpdate(chunk("\n> **Could not start Remote Control:** off"))).toBe(true);
@@ -270,6 +290,28 @@ describe("what a session goes without", () => {
     expect(settings.env).not.toHaveProperty("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS");
     expect(settings.skillOverrides).toEqual({ dataviz: "off", "claude-api": "off" });
     expect(sessionSettings({ skills_off: [] })).not.toHaveProperty("skillOverrides");
+  });
+
+  it("turning trims and skills off takes out only what m4code added", () => {
+    const withSkills = sessionSettings({ skills_off: ["dataviz", "m4:do"] });
+    expect(withSkills).toMatchObject({
+      env: { CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1", CLAUDE_CODE_DISABLE_CLAUDE_API_SKILL: "1" },
+      skillOverrides: { dataviz: "off", "m4:do": "off" },
+    });
+    // With every skill back on, m4code's session settings keep only its own trims and nothing from the user.
+    const off = sessionSettings({ skills_off: [] });
+    expect(off).not.toHaveProperty("skillOverrides");
+    expect(off).toEqual({
+      enableArtifact: false,
+      disableArtifact: true,
+      disableBundledSkills: true,
+      env: { CLAUDE_CODE_DISABLE_CLAUDE_API_SKILL: "1", CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1" },
+      disableWorkflows: true,
+      disableRemoteControl: true,
+      disableClaudeAiConnectors: true,
+      permissions: { deny: ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger", "SendMessage", "PushNotification", "DesignSync", "ReportFindings"] },
+    });
+    expect(sessionSettings({ skills_off: [] })).toEqual(off);
   });
 
   it("validates and deduplicates the skills field", async () => {
