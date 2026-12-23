@@ -1,6 +1,7 @@
 import { Laptop, RefreshCw, RotateCcw } from "lucide-react";
 import { useState, type ComponentProps, type ReactNode } from "react";
 
+import { isImeKey } from "@/lib/ime";
 import { DeviceIcon } from "@/components/DeviceIcon";
 import { cn } from "@/lib/utils";
 import type { JsonValue } from "@/protocol/serde_json/JsonValue";
@@ -229,7 +230,7 @@ function DraftInput({ value, onCommit, ...props }: Omit<ComponentProps<typeof In
         setDraft(text === null ? null : { base: value, text });
       }}
       onKeyDown={(event) => {
-        if (event.key === "Enter") event.currentTarget.blur();
+        if (event.key === "Enter" && !isImeKey(event.nativeEvent)) event.currentTarget.blur();
       }}
     />
   );

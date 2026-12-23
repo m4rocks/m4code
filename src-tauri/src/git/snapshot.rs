@@ -178,7 +178,7 @@ fn parse_file_patches(patch: &str) -> Result<Vec<FilePatch>, String> {
                 }
             } else {
                 // Without renames both halves name the same path, which may itself hold " b/".
-                let same = (rest.len().saturating_sub(5) / 2).checked_add(2).and_then(|end| Some((rest.get(2..end)?, rest.get(end..)?.strip_prefix(" b/")?)))
+                let same = rest.starts_with("a/").then(|| rest.len().saturating_sub(5) / 2 + 2).and_then(|end| Some((rest.get(2..end)?, rest.get(end..)?.strip_prefix(" b/")?)))
                     .filter(|(old, new)| old == new);
                 match same.or_else(|| rest.strip_prefix("a/")?.rsplit_once(" b/")) {
                     Some((old, new)) => (Some(old.to_string()), Some(new.to_string())),

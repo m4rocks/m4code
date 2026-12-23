@@ -380,12 +380,15 @@ fn free_name(folder: &Path, name: &str) -> PathBuf {
         .expect("some name is free")
 }
 
-fn copy_link(from: &Path, to: &Path) -> std::io::Result<()> {
+fn copy_link(from: &Path, to: &Path, kind: std::fs::FileType) -> std::io::Result<()> {
     let target = std::fs::read_link(from)?;
     #[cfg(unix)]
-    return std::os::unix::fs::symlink(target, to);
+    {
+        let _ = kind;
+        std::os::unix::fs::symlink(target, to)
+    }
     #[cfg(windows)]
-    return if from.is_dir() { std::os::windows::fs::symlink_dir(target, to) } else { std::os::windows::fs::symlink_file(target, to) };
+    if std::os::windows::fs::FileTypeExt::is_symlink_dir(&kind) { std::os::windows::fs::symlink_dir(target, to) } else { std::os::windows::fs::symlink_file(target, to) }
 }
 
 fn copy_entry(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -399,7 +402,7 @@ fn copy_entry(from: &Path, to: &Path) -> std::io::Result<()> {
         Ok(())
     } else if meta.is_symlink() {
         // A link is copied as a link: following it would bring a file from outside the project into it.
-        copy_link(from, to)
+        copy_link(from, to, meta.file_type())
     } else {
         std::fs::copy(from, to).map(drop)
     }

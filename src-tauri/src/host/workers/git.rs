@@ -508,10 +508,10 @@ fn diffs(root: &Path, range: Range<'_>, only: Option<&str>) -> Result<Vec<FileDi
         // A checkpoint holds the untracked files of its time, which git lists as deleted since its index never had them.
         // Those are in `files` already, and read the same on both sides when nothing touched them.
         let mut known = std::collections::HashSet::new();
-        let new_files = untracked_files(root, only)?;
+        let new_files: std::collections::BTreeSet<String> = untracked_files(root, only)?.into_iter().collect();
         files.retain(|file| {
             known.insert(file.path.clone());
-            file.binary || file.old != file.new || !new_files.contains(&file.path)
+            !new_files.contains(&file.path) || if file.binary { !same_blob(root, from, &file.path) } else { file.old != file.new }
         });
         for path in new_files.into_iter().filter(|path| !known.contains(path)) {
             let new = side(root, From::Worktree, &path);
@@ -677,6 +677,14 @@ fn side(root: &Path, from: From<'_>, path: &str) -> Side {
         From::Commit(rev) => blob(root, &format!("{rev}:{path}")),
         From::Index => blob(root, &format!(":{path}")),
     }
+}
+
+/// Whether the working tree still holds what `from` has at `path`, for a file whose text is not read.
+fn same_blob(root: &Path, from: From<'_>, path: &str) -> bool {
+    let From::Commit(rev) = from else { return false };
+    let was = git(root, &["rev-parse", "--verify", "-q", &format!("{rev}:{path}")]);
+    let is = git(root, &["hash-object", "--", path]);
+    matches!((was, is), (Ok(was), Ok(is)) if was.trim() == is.trim())
 }
 
 /// A file as git would store it: a link is the path it points to, never what that path holds.
@@ -1015,6 +1023,7 @@ mod tests {
         for name in ["untouched.txt", "edited.txt"] {
             std::fs::write(dir.path().join(name), "one").unwrap();
         }
+        std::fs::write(dir.path().join("untouched.bin"), [0, 1]).unwrap();
         let before = crate::git::snapshot::take(dir.path(), "s1").unwrap();
         std::fs::write(dir.path().join("edited.txt"), "two").unwrap();
         std::fs::write(dir.path().join("made.txt"), "new").unwrap();

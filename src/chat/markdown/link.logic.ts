@@ -18,7 +18,7 @@ const EXTERNAL_SCHEME = /^(?:https?:\/\/|mailto:)/i;
 const ANY_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
 /** A file name with a line or a range of lines after it, whose name `ANY_SCHEME` would take for a scheme. */
-const FILE_LINE = /^[^:?#]*\.[^:/?#]+:\d+(?:-\d+|:\d+)?$/;
+const FILE_LINE = /^[^:?#]*\.(?!\d+:|localhost:)[^.:/?#]+:\d+(?:-\d+|:\d+)?$/;
 
 /**
  * The path a relative link names, or null when it names no file: an anchor, another scheme, or nothing at all.

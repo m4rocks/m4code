@@ -1465,7 +1465,6 @@ impl Actor {
                 self.interrupt();
                 // The agent's own subagents end with its session, and the next session does not know them.
                 self.settle_running_tools(true);
-                self.native_subagents.clear();
                 // The prompt in flight is cancelled with the session that asked for it; end its run here, and forget
                 // the turn, so the result it eventually answers cannot mark the reopened thread failed.
                 if let Some(turn) = self.turn.take() {
@@ -1485,6 +1484,7 @@ impl Actor {
                 self.cut_entries(len);
                 self.owed.unsaved_from(len);
                 self.save();
+                self.native_subagents.clear();
                 self.host.publish_thread(
                     Event::Truncate {
                         thread_id: self.id.clone(),
@@ -3096,8 +3096,6 @@ impl Actor {
         }
     }
 
-    /// `agy acp` forwards concurrent child tool calls onto the root session with
-    /// `toolCallId = "<childConversationId>:<toolCallId>"`. Matches the prefix to a tracked child's `external_id`.
     /// The parent's call whose native subagent sent this update, if one did.
     fn child_call(&self, update: &Value) -> Option<String> {
         if let Some(call_id) = update.pointer("/_meta/m4code/subagentCallId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
@@ -3110,6 +3108,8 @@ impl Actor {
         .flatten()
     }
 
+    /// `agy acp` forwards concurrent child tool calls onto the root session with
+    /// `toolCallId = "<childConversationId>:<toolCallId>"`. Matches the prefix to a tracked child's `external_id`.
     fn antigravity_forwarded_subagent_call(&self, update: &Value) -> Option<String> {
         let (prefix, rest) = update["toolCallId"].as_str()?.split_once(':')?;
         if prefix.is_empty() || rest.is_empty() {
@@ -4220,6 +4220,8 @@ mod tests {
             actor.send_next().await;
             actor.on_event(running_child("call_1")).await;
             let child = actor.native_subagents["call_1"].thread_id.clone();
+            actor.on_event(update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Last words."},
+                "_meta":{"m4code":{"subagentCallId":"call_1"}}}))).await;
             assert_eq!(host.db.thread(&child).unwrap().status, ThreadStatus::Working);
             if rewind {
                 actor.on_command(Command::Truncate(0)).await;
@@ -4228,6 +4230,7 @@ mod tests {
                 actor.shutdown(None);
             }
             assert_eq!(host.db.thread(&child).unwrap().status, ThreadStatus::Stopped, "rewind: {rewind}");
+            assert!(json!(host.db.entries(&child)).to_string().contains("Last words."), "rewind: {rewind}");
         }
     }
 

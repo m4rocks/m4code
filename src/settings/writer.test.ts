@@ -16,9 +16,9 @@ it("takes back only the setting the host refused", async () => {
   });
   let refuse: (why: Error) => void = () => undefined;
   setSettings.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject))).mockResolvedValueOnce(null);
-  writeSetting("auto_compact", false);
+  writeSetting("new_session.model", "opus");
   writeSetting("idle_compact", false);
   refuse(new Error("no"));
-  await vi.waitFor(() => expect(useAppStore.getState().settings).toEqual({ ...settings, idle_compact: false }));
-  expect(useAppStore.getState().environments.h1?.settings).toEqual({ ...settings, idle_compact: false });
+  await vi.waitFor(() => expect(useAppStore.getState().settings).toStrictEqual({ ...settings, idle_compact: false }));
+  expect(useAppStore.getState().environments.h1?.settings).toStrictEqual({ ...settings, idle_compact: false });
 });

@@ -26,7 +26,7 @@ pub fn parse_subscription(endpoint: &str, p256dh: &str, auth: &str, vapid_privat
     // Push services are public names (fcm.googleapis.com, web.push.apple.com, …): an address or a local name would make
     // this host post to something on its own network every time a session needs someone.
     let name = url.domain().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
-    if !url.username().is_empty() || url.password().is_some() || !name.contains('.') || name.ends_with(".local") || name.ends_with(".ts.net") {
+    if !url.username().is_empty() || url.password().is_some() || !name.contains('.') || name.ends_with(".local") || name.ends_with(".localhost") || name.ends_with(".ts.net") {
         return Err("endpoint is not a push service".into());
     }
     let decode = |name: &str, value: &str, len: usize| -> Result<Vec<u8>, String> {
@@ -205,7 +205,7 @@ mod tests {
     #[test]
     fn an_endpoint_cannot_hide_a_local_host() {
         let check = |endpoint: &str| parse_subscription(endpoint, "", "", "", "").unwrap_err();
-        for endpoint in ["https://desk.tail1.ts.net.:8734/x", "https://127.0.0.1?a=.x", "https://a.b@127.0.0.1:8443/x", "https://[::1]/x", "https://a:b@push.example.com/x"] {
+        for endpoint in ["https://desk.tail1.ts.net.:8734/x", "https://127.0.0.1?a=.x", "https://a.b@127.0.0.1:8443/x", "https://[::1]/x", "https://a.localhost:8734/x", "https://a:b@push.example.com/x"] {
             assert_eq!(check(endpoint), "endpoint is not a push service", "{endpoint}");
         }
         assert_ne!(check("https://fcm.googleapis.com/fcm/send/x"), "endpoint is not a push service");

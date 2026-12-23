@@ -44,7 +44,8 @@ it("opens a file named with a line or a range of lines", () => {
     expect(linkTarget(href, "/r")).toMatchObject({ path });
   }
   expect(isLocalFileHref("README.md:12")).toBe(true);
-  for (const href of ["tel:123", "localhost:3000", "javascript:1"]) {
+  expect(isLocalFileHref("127.0.0.1:3000")).toBe(false);
+  for (const href of ["tel:123", "localhost:3000", "api.localhost:3000", "javascript:1"]) {
     expect(isLocalFileHref(href)).toBe(false);
     expect(linkTarget(href, "/r")).toEqual({ kind: "none" });
   }

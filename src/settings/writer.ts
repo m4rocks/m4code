@@ -76,14 +76,26 @@ function readPath(root: JsonValue | null, segments: string[]): JsonValue | undef
   return at;
 }
 
+/** `root` without the setting at `segments`, nor the groups that writing it made and left empty. */
+function withoutPath(root: JsonValue | null, before: JsonValue | null, segments: string[]): JsonValue | null {
+  const [head, ...tail] = segments;
+  if (head === undefined || root === null || typeof root !== "object" || Array.isArray(root)) return root;
+  const { [head]: child, ...rest } = root as Record<string, JsonValue>;
+  if (tail.length === 0 || child === undefined) return rest;
+  const held = readPath(before, [head]);
+  const left = withoutPath(child, held ?? null, tail);
+  const emptied = held === undefined && left !== null && typeof left === "object" && Object.keys(left).length === 0;
+  return emptied ? rest : { ...rest, [head]: left };
+}
+
 /** Puts back what `entries` replaced in `before`, except where a later write or the host has already changed it. */
 function revertEntries(root: JsonValue | null, before: JsonValue | null, entries: ReadonlyArray<readonly [string, JsonValue]>): JsonValue | null {
   let next = root;
   for (const [path, value] of entries) {
     const segments = segmentsOf(path);
     if (JSON.stringify(readPath(next, segments)) !== JSON.stringify(value)) continue;
-    // A setting that was missing goes back to missing: an undefined field reads as one that is not there.
-    next = setJsonPath(next, segments, readPath(before, segments) as JsonValue);
+    const held = readPath(before, segments);
+    next = held === undefined ? withoutPath(next, before, segments) : setJsonPath(next, segments, held);
   }
   return next;
 }

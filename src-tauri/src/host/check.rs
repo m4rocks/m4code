@@ -188,9 +188,9 @@ async fn execute_shell(command: &str, cwd: &Path, timeout: Duration) -> Result<(
     let mut cmd = std::process::Command::new(shell);
     cmd.args(flags).arg(command).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     crate::platform::no_window(&mut cmd);
-    let mut cmd = crate::platform::on_login_path(cmd).await?;
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let cmd = crate::platform::on_login_path(cmd).await?;
     let mut cmd = tokio::process::Command::from(cmd);
     cmd.kill_on_drop(true);
     let mut child = cmd.spawn().map_err(|e| format!("Could not start command: {e}"))?;
