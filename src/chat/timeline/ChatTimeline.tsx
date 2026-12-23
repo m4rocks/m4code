@@ -4,10 +4,9 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, use
 import { shallow } from "zustand/shallow";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
-import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
-import { pendingFor, settledSends, usePendingSends } from "@/runtime/pendingSends";
+import { deliverSends, NOTHING_DELIVERED, pendingFor, usePendingSends, type Delivered } from "@/runtime/pendingSends";
 import { loadThread, useLoadFailures } from "@/runtime/details";
 import { useAppStore } from "@/runtime/store";
 import { registerCommands } from "@/shell/commands/registry";
@@ -122,43 +121,31 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   const queued = state?.queued ?? EMPTY;
   // A steer the host holds until the agent reads it shows here rather than in the queue dock. A notice m4code steers in
   // for the model (a usage warning) shows as its compact notice row, not as the user's words.
-  const { settled, waiting: held, inline, arrived } = useMemo(() => {
-    const isInline = (message: QueuedMessage) => busy && message.origin?.kind === "steer" && !isHiddenPrompt(message.text);
-    const sends = settledSends(pending, entries, queued, isInline);
-    const drawn = new Set(sends.waiting.values());
-    const inline: QueuedMessage[] = [];
-    // A message joins the conversation a moment before it leaves the queue, and must not show twice meanwhile.
-    const arrived: [string, number][] = [];
-    for (const message of queued) {
-      if (!isInline(message) || drawn.has(message.id)) continue;
-      const at = entries
-        .map((entry, index) => "User" in entry && entry.User.trim() === message.text.trim() && (entryTimestamps?.[index] ?? 0) >= message.createdAt)
-        .lastIndexOf(true);
-      if (at === -1) inline.push(message);
-      else arrived.push([message.id, at]);
-    }
-    return { ...sends, inline, arrived };
-  }, [pending, entries, entryTimestamps, queued, busy]);
+  // Which send each of the host's rows was, by its index. A row takes the key its pending bubble had: under a key of its
+  // own the bubble on screen would be thrown away and drawn again, in the middle of rising in.
+  const [delivered, setDelivered] = useState<Delivered>(NOTHING_DELIVERED);
+  // A steer the host holds until the agent reads it shows here rather than in the queue dock. A notice m4code steers in
+  // for the model (a usage warning) shows as its compact notice row, not as the user's words.
+  const { settled, waiting: held, inline, next } = useMemo(
+    () => deliverSends({
+      pending, entries, entryTimestamps, queued, delivered,
+      isInline: (message) => busy && message.origin?.kind === "steer" && !isHiddenPrompt(message.text),
+    }),
+    [pending, entries, entryTimestamps, queued, delivered, busy],
+  );
+  if (next !== delivered) setDelivered(next);
   useEffect(() => {
     if (settled.size > 0) usePendingSends.getState().remove(threadId, [...settled.keys()]);
     if (held.size > 0) usePendingSends.getState().wait(threadId, held);
   }, [settled, held, threadId]);
-  // The host's row for a message takes the key the pending one had. Under a key of its own the bubble on screen would be
-  // thrown away and drawn again, in the middle of rising in.
-  const [sentKeys, setSentKeys] = useState<ReadonlyMap<number, string>>(new Map());
-  const landed = [
-    ...arrived.filter(([, at]) => !sentKeys.has(at)),
-    ...[...settled].filter((sent): sent is [string, number] => sent[1] !== "queue" && sentKeys.get(sent[1]) !== `user-${sent[0]}`),
-  ];
-  if (landed.length > 0) setSentKeys(new Map([...sentKeys, ...landed.map(([id, at]) => [at, `user-${id}`] as const)]));
 
   const rows = useMemo(
     () =>
       buildTimeline(entries, entryTimestamps, entryOrigins).map((row) => {
-        const key = row.kind === "user" ? sentKeys.get(row.index) : undefined;
+        const key = row.kind === "user" ? next.keys.get(row.index)?.key : undefined;
         return key === undefined ? row : { ...row, key };
       }),
-    [entries, entryTimestamps, entryOrigins, sentKeys],
+    [entries, entryTimestamps, entryOrigins, next],
   );
   // Drawn after the fold, not folded with the turns: a message sent while a turn runs waits for the host, and must not
   // become the last turn and take the running one's header.

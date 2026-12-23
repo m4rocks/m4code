@@ -23,7 +23,10 @@ import { useNarrow } from "@/hooks/useMediaQuery";
 import { useThemeMode } from "@/hooks/useThemeMode";
 
 // The renderer and its components outweigh the rest of the conversation, and few replies draw UI; it loads once idle.
-const GenerativeUi = lazyWarm(() => import("./GenerativeUi").then((m) => m.GenerativeUi));
+// One that cannot be fetched leaves the reply readable, with its code in the UI's place.
+const GenerativeUi = lazyWarm(() =>
+  import("./GenerativeUi").then((m) => m.GenerativeUi, () => ({ fallback }: { code: string; fallback: ReactNode }) => fallback),
+);
 
 const REMARK_PLUGINS = [remarkGfm];
 const WEB_URL = /^https?:\/\//i;

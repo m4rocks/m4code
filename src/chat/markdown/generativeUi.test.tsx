@@ -253,3 +253,14 @@ describe("ChatMarkdown generative UI", () => {
     expect(screen.getByText("suggestions")).toBeTruthy();
   });
 });
+
+it("leaves the reply readable when the renderer cannot be fetched", async () => {
+  vi.resetModules();
+  vi.doMock("./GenerativeUi", () => { throw new Error("offline"); });
+  const { ChatMarkdown: Fresh } = await import("./ChatMarkdown");
+  render(<Fresh text={'Before.\n\n```json-render\n{"root":"a"}\n```\n\nAfter.'} />);
+  await waitFor(() => expect(document.body.textContent).toContain('{"root":"a"}'));
+  expect(screen.getByText("Before.")).toBeTruthy();
+  expect(screen.getByText("After.")).toBeTruthy();
+  vi.doUnmock("./GenerativeUi");
+});

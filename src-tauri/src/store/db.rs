@@ -647,12 +647,11 @@ impl Db {
     }
 
     pub fn set_project(&self, id: &str, name: Option<&str>, trusted: Option<bool>) {
-        if let Some(name) = name {
-            self.write("UPDATE projects SET name = ?2 WHERE id = ?1", params![id, name]);
-        }
-        if let Some(trusted) = trusted {
-            self.write("UPDATE projects SET trusted_at = ?2 WHERE id = ?1", params![id, trusted.then(now_ms)]);
-        }
+        // One statement, so two devices changing a project at once never leave the name of one with the trust of the other.
+        self.write(
+            "UPDATE projects SET name = COALESCE(?2, name), trusted_at = CASE WHEN ?3 THEN ?4 ELSE trusted_at END WHERE id = ?1",
+            params![id, name, trusted.is_some(), trusted.unwrap_or_default().then(now_ms)],
+        );
     }
 
     // ---- threads ------------------------------------------------------------------------------------------------
@@ -1121,8 +1120,10 @@ impl Db {
     // ---- conversation -------------------------------------------------------------------------------------------
 
     pub fn entries(&self, thread_id: &str) -> Vec<Entry> {
-        self.rows("SELECT item FROM thread_items WHERE thread_id = ?1 ORDER BY position", [thread_id], |r| r.get::<_, String>(0))
-            .iter().filter_map(|s| serde_json::from_str(s).ok()).collect()
+        // Read row by row: a long conversation's text is not held twice.
+        self.rows("SELECT item FROM thread_items WHERE thread_id = ?1 ORDER BY position", [thread_id], |r| {
+            Ok(serde_json::from_str(&r.get::<_, String>(0)?).ok())
+        }).into_iter().flatten().collect()
     }
 
     pub fn entry_timestamps(&self, thread_id: &str) -> Vec<Option<i64>> {

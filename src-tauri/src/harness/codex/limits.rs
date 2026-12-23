@@ -3,11 +3,12 @@
 //! reading. Read-only, no network, no tokens. The log format is Codex's own and undocumented, so anything that doesn't
 //! parse is skipped and the sidebar keeps its last reading.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::sync::{LazyLock, Mutex, mpsc};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 
@@ -24,6 +25,18 @@ const DAYS_TO_LOOK_AT: usize = 3;
 /// Logs tried, newest first, before giving up: a session that hasn't finished a turn yet has no reading. Kept small
 /// because a try reads up to 896 KiB, and a sign-in by API key never logs a reading.
 const LOGS_TO_TRY: usize = 3;
+
+/// Per Codex folder, the logs last looked at and what they gave. The sidebar asks often and the logs are large, so they
+/// are read again only when one of them was written since.
+static LAST: LazyLock<Mutex<HashMap<PathBuf, (Vec<Log>, Option<UsageLimits>)>>> = LazyLock::new(Default::default);
+
+/// A rollout log, with its write time and size: either changes when Codex writes to it.
+#[derive(PartialEq)]
+struct Log {
+    modified: SystemTime,
+    len: u64,
+    path: PathBuf,
+}
 
 fn codex_home() -> Option<PathBuf> {
     match std::env::var_os("CODEX_HOME") {
@@ -159,12 +172,28 @@ fn any_window(usage: UsageLimits) -> Option<UsageLimits> {
 
 /// The newest limits Codex logged, or `None` when there are none to read.
 fn read(codex_home: &Path) -> Option<UsageLimits> {
-    newest_logs(&codex_home.join("sessions")).iter().find_map(|log| read_log(log).ok().flatten())
+    let logs = newest_logs(&codex_home.join("sessions"));
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((seen, usage)) = last.get(codex_home)
+        && *seen == logs
+    {
+        return usage.clone();
+    }
+    // A log that couldn't be opened (Windows lets a writer lock it) is tried again next time rather than remembered.
+    let mut failed = false;
+    let usage = logs.iter().find_map(|log| read_log(&log.path).unwrap_or_else(|_| {
+        failed = true;
+        None
+    }));
+    if !failed {
+        last.insert(codex_home.to_path_buf(), (logs, usage.clone()));
+    }
+    usage
 }
 
-/// Rollout logs in the last few `YYYY/MM/DD` folders, most recently written first.
-fn newest_logs(sessions: &Path) -> Vec<PathBuf> {
-    let mut logs: Vec<_> = subdirs_newest_first(sessions)
+/// Rollout logs in the last few `YYYY/MM/DD` folders, with when each was written, most recently written first.
+fn newest_logs(sessions: &Path) -> Vec<Log> {
+    let mut logs: Vec<Log> = subdirs_newest_first(sessions)
         .into_iter()
         .flat_map(|year| subdirs_newest_first(&year))
         .flat_map(|month| subdirs_newest_first(&month))
@@ -173,12 +202,16 @@ fn newest_logs(sessions: &Path) -> Vec<PathBuf> {
         .flat_map(|entries| entries.flatten())
         .map(|e| e.path())
         .filter(|path| path.extension().and_then(|x| x.to_str()) == Some("jsonl"))
-        // Asked of the file, not of the folder listing: on Windows the listing can show an old write time while Codex
-        // still has the log open.
-        .filter_map(|path| Some((std::fs::metadata(&path).ok()?.modified().ok()?, path)))
+        // Asked of the file, not of the folder listing: on Windows the listing can show an old write time and size
+        // while Codex still has the log open.
+        .filter_map(|path| {
+            let meta = std::fs::metadata(&path).ok()?;
+            Some(Log { modified: meta.modified().ok()?, len: meta.len(), path })
+        })
         .collect();
-    logs.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
-    logs.into_iter().take(LOGS_TO_TRY).map(|(_, path)| path).collect()
+    logs.sort_by_key(|log| std::cmp::Reverse(log.modified));
+    logs.truncate(LOGS_TO_TRY);
+    logs
 }
 
 /// Folder names are zero-padded numbers, so sorting by name sorts by date. Walking stays lazy: only the newest years
