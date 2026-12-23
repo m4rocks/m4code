@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 
 import type { Effort } from "@/protocol/Effort";
 import type { Event } from "@/protocol/Event";
@@ -26,6 +26,8 @@ const EFFORTS: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"];
  * boot does not leave an agent without models until the user checks again. */
 const RETRIES = 4;
 const FIRST_RETRY_MS = 15_000;
+/** Page views and sign-in changes refresh an agent's models at most this often. */
+const TRIGGER_COOLDOWN_MS = 60_000;
 
 export interface HarnessesNeeds {
   readonly adapters: readonly Adapter[];
@@ -48,6 +50,8 @@ export class Harnesses {
   readonly #lookupErrors = new Map<Harness, string>();
   /** Agents with a retry already waiting. */
   readonly #retrying = new Set<Harness>();
+  /** When a page view or sign-in change last started a lookup for an agent. */
+  readonly #triggered = new Map<Harness, number>();
 
   constructor(needs: HarnessesNeeds) {
     this.#needs = needs;
@@ -130,6 +134,22 @@ export class Harnesses {
    * runs, and the model picker needs them before that. */
   refreshModels(): void {
     for (const harness of enabledHarnessesList(this.#needs.settings.current)) this.refreshModelsOf(harness);
+  }
+
+  /**
+   * Ask for an agent's models when its page is opened or its sign-in changes, without holding up the caller and at most
+   * once a minute. A lookup already running is never joined by another.
+   */
+  refreshModelsIfStale(harness: Harness): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const adapter = this.#needs.adapters.find((known) => known.harness === harness);
+      if (adapter === undefined || this.#probing.has(harness)) return;
+      const last = this.#triggered.get(harness);
+      if (last !== undefined && now - last < TRIGGER_COOLDOWN_MS) return;
+      this.#triggered.set(harness, now);
+      this.refreshModelsOf(harness);
+    });
   }
 
   refreshModelsOf(harness: Harness, attempt = 0): void {

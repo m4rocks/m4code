@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { Effect, Fiber } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
@@ -9,9 +9,10 @@ import type { Harness } from "@/protocol/Harness";
 import type { HarnessConfig } from "@/protocol/HarnessConfig";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
 
-import { failure, refuse } from "../base/errors.ts";
+import { failure, type Failure, refuse } from "../base/errors.ts";
 import { tempDir } from "../git/test-repo.ts";
-import type { Adapter, Installer } from "../harness/adapter.ts";
+import type { Adapter, HarnessCatalog, Installer } from "../harness/adapter.ts";
+import { createMaintenance } from "../harness/maintenance.ts";
 import { adapterOf } from "../harness/registry.ts";
 import { testProgram } from "../platform/test-program.ts";
 import type { Client } from "../server/client.ts";
@@ -60,7 +61,14 @@ interface Opened extends Opening {
 }
 
 /** A host whose `claude` is the fake CLI, installed by the fake npm beside it. */
-async function setup(options: { installed?: boolean; installer?: Installer; needs?: Partial<HarnessNeeds> } = {}) {
+async function setup(
+  options: {
+    installed?: boolean;
+    installer?: Installer;
+    needs?: Partial<HarnessNeeds>;
+    probe?: (adapter: Adapter) => Effect.Effect<HarnessCatalog, Failure>;
+  } = {},
+) {
   const folder = tempDir();
   const exe = testProgram(folder, "claude", CLI);
   const say = (name: string, content: string) => writeFileSync(join(folder, name), content);
@@ -78,7 +86,13 @@ async function setup(options: { installed?: boolean; installer?: Installer; need
     server: Effect.sync(() => (state.looks++, { program: "claude", args: [] })),
     signIn: { ...real.signIn, locate },
   };
-  const h = await testHost({ adapters: { claude }, outside: { fakeAgent: false } });
+  const h = await testHost({
+    adapters: { claude },
+    outside: {
+      fakeAgent: false,
+      probe: options.probe ?? (() => Effect.succeed({ models: [], modes: [] })),
+    },
+  });
   const opened: Opened[] = [];
   let failing = false;
   const needs: HarnessNeeds = {
@@ -385,6 +399,92 @@ test("an update check reads the installed version and asks the registry for the 
   s.state.installed = false;
   expect(s.h.host.settings.set([["claude_path", null]], false)).toBe(null);
   expect(await check()).toBe(null);
+}, 60_000);
+
+test("a sign-in status read asks for models again only when the reading changed", async () => {
+  const folder = tempDir();
+  const exe = testProgram(folder, "claude", CLI);
+  const say = (name: string, content: string) => writeFileSync(join(folder, name), content);
+  const real = adapterOf("claude");
+  const adapter: Adapter = {
+    ...real,
+    installer: { npm: "fake-cli" },
+    discover: () => Effect.succeed(exe),
+    signIn: { ...real.signIn, locate: () => Effect.succeed(exe) },
+  };
+  let changes = 0;
+  const maintenance = createMaintenance({
+    fakeAgent: false,
+    onAuthChanged: () => Effect.sync(() => {
+      changes++;
+    }),
+  });
+  const read = () => maintenance.setup(adapter, null);
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      say("status.json", '{"loggedIn":false}');
+      expect((yield* read()).authenticated).toBe(false);
+      expect(changes).toBe(0);
+      maintenance.invalidate("claude");
+      expect((yield* read()).authenticated).toBe(false);
+      expect(changes).toBe(0);
+      say("status.json", '{"loggedIn":true}');
+      maintenance.invalidate("claude");
+      expect((yield* read()).authenticated).toBe(true);
+      expect(changes).toBe(1);
+      maintenance.invalidate("claude");
+      expect((yield* read()).authenticated).toBe(true);
+      expect(changes).toBe(1);
+    }),
+  );
+}, 60_000);
+
+test("opening a harness page refreshes its models in the background, at most once a minute", async () => {
+  const gate = Deferred.makeUnsafe<HarnessCatalog>();
+  let probes = 0;
+  let running = 0;
+  let most = 0;
+  const s = await setup({
+    probe: () =>
+      Effect.suspend(() => {
+        probes++;
+        running++;
+        most = Math.max(most, running);
+        return Deferred.await(gate);
+      }).pipe(Effect.ensuring(Effect.sync(() => running--))),
+  });
+  s.say("status.json", '{"loggedIn":false}');
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const page = () => s.area(s.client, "harness.config", { harness: "claude" });
+      expect(yield* page()).toMatchObject({ models: [] });
+      yield* Effect.promise(() => vi.waitFor(() => expect(probes).toBe(1), { timeout: 20_000 }));
+      yield* page();
+      yield* Effect.promise(() => new Promise((done) => setImmediate(done)));
+      expect(probes).toBe(1);
+      // Still hanging after a minute: a page view cannot start a second lookup alongside it.
+      yield* TestClock.adjust(60_000);
+      yield* page();
+      yield* Effect.promise(() => new Promise((done) => setImmediate(done)));
+      expect([probes, most]).toEqual([1, 1]);
+      yield* Deferred.succeed(gate, { models: [{ efforts: null, id: "fresh", name: "Fresh" }], modes: [] });
+      yield* Effect.promise(() =>
+        vi.waitFor(() => expect(s.h.host.settings.current.claude_models.map((model) => model.id)).toEqual(["fresh"]), {
+          timeout: 20_000,
+        }),
+      );
+      expect(
+        s.h.events.some(
+          (event) =>
+            event.type === "harnesses" &&
+            event.harnesses.some((info) => info.harness === "claude" && info.models.some((model) => model.id === "fresh")),
+        ),
+      ).toBe(true);
+      yield* TestClock.adjust(60_000);
+      yield* page();
+      yield* Effect.promise(() => vi.waitFor(() => expect(probes).toBe(2), { timeout: 20_000 }));
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
 }, 60_000);
 
 test("rechecking answers what was found just now", async () => {

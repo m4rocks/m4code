@@ -24,7 +24,10 @@ const asBad = (error: Failure): RpcError => refuse("bad_request", error.message)
 
 /** `harness.*`: the settings page of each agent, and installing, updating and signing in to its CLI. */
 export const harnessMethods = (host: Host, needs: HarnessNeeds): Area => {
-  const maintenance = createMaintenance(needs);
+  const maintenance = createMaintenance({
+    ...needs,
+    onAuthChanged: (harness) => host.harnesses.refreshModelsIfStale(harness),
+  });
 
   const problemOf = (harness: Harness) =>
     Effect.map(host.harnesses.list, (known) => known.find((info) => info.harness === harness)?.problem ?? null);
@@ -126,6 +129,7 @@ export const harnessMethods = (host: Host, needs: HarnessNeeds): Area => {
           const problem = yield* problemOf(harness);
           const found = harness === "claude" ? yield* adapter.discover(configured(harness)) : null;
           const setup = yield* maintenance.setup(adapter, configured(harness));
+          yield* host.harnesses.refreshModelsIfStale(harness);
           return configOf(host.settings.current, adapter, problem, found, setup);
         }
         case "harness.checkUpdate":

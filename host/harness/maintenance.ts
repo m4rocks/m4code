@@ -33,6 +33,8 @@ export interface MaintenanceNeeds {
   readonly find?: (program: string) => Effect.Effect<string | null>;
   readonly reloadPath?: Effect.Effect<void>;
   readonly fetch?: typeof fetch;
+  /** A fresh sign-in read differs from the one before it for this agent. */
+  readonly onAuthChanged?: (harness: Harness) => Effect.Effect<void>;
 }
 
 export interface UpdateCheck {
@@ -106,6 +108,8 @@ export function createMaintenance(needs: MaintenanceNeeds) {
   const reload = needs.reloadPath ?? reloadPath;
   const busy = new Set<Harness>();
   const readings = new Map<Harness, { readonly executable: string; readonly at: number; readonly reading: AuthReading }>();
+  /** The last status actually read from each CLI, kept across cache invalidations so a change is noticed. */
+  const lastReads = new Map<Harness, AuthReading>();
   /** Raised by every invalidation, so a probe that was already running does not put back what was thrown away. */
   let generation = 0;
 
@@ -114,6 +118,9 @@ export function createMaintenance(needs: MaintenanceNeeds) {
     if (harness === null) readings.clear();
     else readings.delete(harness);
   };
+
+  const sameReading = (a: AuthReading, b: AuthReading): boolean =>
+    a.authenticated === b.authenticated && a.account === b.account;
 
   /** One setup action per harness at a time. Answers what ends it; calling that twice does nothing. */
   const claim = (adapter: Adapter): Effect.Effect<() => void, RpcError> =>
@@ -151,7 +158,12 @@ export function createMaintenance(needs: MaintenanceNeeds) {
           const out = status === null ? null : yield* runQuiet(executable, status.args);
           const reading = status === null || out === null ? AUTH_UNKNOWN : status.read(out.ok, out.stdout, out.stderr);
           if (started === generation) {
+            const previous = lastReads.get(harness);
+            lastReads.set(harness, reading);
             readings.set(harness, { executable, at: yield* Clock.currentTimeMillis, reading });
+            if (previous !== undefined && !sameReading(previous, reading) && needs.onAuthChanged !== undefined) {
+              yield* needs.onAuthChanged(harness);
+            }
           }
           return reading;
         }),
