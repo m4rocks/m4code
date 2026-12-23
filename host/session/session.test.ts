@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import type { Entry } from "@/protocol/Entry";
@@ -19,6 +20,22 @@ afterEach(async () => {
 
 /** What the conversation says, without the line that a harness started. */
 const said = (entries: Entry[]) => entries.filter((entry) => !("Tool" in entry && entry.Tool.title.startsWith("Starting ")));
+
+const MODEL_SESSION = {
+  sessionId: "s1",
+  configOptions: [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      currentValue: "old",
+      options: [
+        { value: "old", name: "Old" },
+        { value: "new", name: "New" },
+      ],
+    },
+  ],
+};
 
 describe("a turn", () => {
   it("opens the agent, sends the message, streams the answer and ends", async () => {
@@ -228,6 +245,64 @@ describe("the user", () => {
     b.session(thread.id).send({ type: "interrupt" });
     await b.settle();
     expect(b.agent.cancels).toBe(1);
+  });
+
+  it("rolls back a model change the agent refuses and says why in the conversation", async () => {
+    const b = bench(testAdapter("opencode"));
+    b.onConnect = (agent) => {
+      agent.replies["session/new"] = MODEL_SESSION;
+      agent.replies["session/set_config_option"] = new Error("model not found: new");
+    };
+    const thread = b.add({ harness: "opencode" });
+    b.session(thread.id);
+    await b.settle();
+    b.db.setOptions(thread.id, "new", null, null);
+    b.session(thread.id).send({ type: "setOption", category: "model", value: "new" });
+    await b.settle();
+    await b.pass(250);
+    expect(b.db.thread(thread.id)?.model).toBe("old");
+    expect(said(b.entries(thread.id)).at(-1)).toMatchObject({
+      Notice: { text: "Model could not be set to new: model not found: new", error: true },
+    });
+  });
+
+  it("does not hold the next message behind an unanswered model change for long", async () => {
+    const b = bench(testAdapter("opencode"));
+    b.onConnect = (agent) => {
+      agent.replies["session/new"] = MODEL_SESSION;
+      agent.replies["session/set_config_option"] = HANGS;
+    };
+    const thread = b.add({ harness: "opencode" });
+    b.session(thread.id);
+    await b.settle();
+    b.db.setOptions(thread.id, "new", null, null);
+    b.session(thread.id).send({ type: "setOption", category: "model", value: "new" });
+    await b.settle();
+    b.send(thread.id, "next");
+    await b.settle();
+    expect(b.agent.prompts).toHaveLength(0);
+    await b.pass("10 seconds");
+    expect(b.db.thread(thread.id)?.model).toBe("old");
+    expect(said(b.entries(thread.id))).toContainEqual({
+      Notice: { text: "Model could not be set to new: Timed out while applying session options.", error: true },
+    });
+    expect(b.agent.promptText(0)).toMatch(/^next/);
+  });
+
+  it("stops while a model change is unanswered", async () => {
+    const b = bench(testAdapter("opencode"));
+    b.onConnect = (agent) => {
+      agent.replies["session/new"] = MODEL_SESSION;
+      agent.replies["session/set_config_option"] = HANGS;
+    };
+    const thread = b.add({ harness: "opencode" });
+    b.session(thread.id);
+    await b.settle();
+    b.session(thread.id).send({ type: "setOption", category: "model", value: "new" });
+    await b.settle();
+    await Effect.runPromise(b.session(thread.id).stop());
+    expect(b.status(thread.id)).toBe("stopped");
+    expect(b.agent.terminated).toBe(true);
   });
 
   it("answers a permission request, which the agent then gets", async () => {

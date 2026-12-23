@@ -1,4 +1,4 @@
-import { Effect, Exit, Option, Scope } from "effect";
+import { type Duration, Effect, Exit, Option, Scope } from "effect";
 
 import type { Permission } from "@/protocol/Permission";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
@@ -23,6 +23,8 @@ export type AgentNews =
 
 /** How long an agent gets to answer a request that is not a prompt. */
 const REQUEST_LIMIT = "90 seconds";
+/** A model or effort change has to answer promptly: the next message waits behind it. */
+const OPTION_LIMIT = "10 seconds";
 
 /**
  * Whether a session that could not apply its requested options fails its start: bounded workers and delegated children
@@ -60,6 +62,8 @@ export class Agent {
   guidance: string | null = null;
   /** The agent lost its memory of the conversation, so the next prompt has to carry it. */
   seedHistory: boolean;
+  /** Options the agent takes through a one-off request rather than a session config option. */
+  readonly #applied = new Map<string, string>();
   /**
    * The permission the user last picked. An agent's mode alone can't say Full Access where the mode it maps to is the
    * adapter's ordinary prompting one, so prompts are approved only on this.
@@ -85,10 +89,10 @@ export class Agent {
     if (scope !== null) this.#owner.host.fork(Scope.close(scope, Exit.void));
   }
 
-  #request(step: string, method: string, params: unknown): Effect.Effect<unknown, RequestError> {
+  #request(step: string, method: string, params: unknown, patience: Duration.Input = REQUEST_LIMIT): Effect.Effect<unknown, RequestError> {
     const { connection } = this;
     if (connection === null) return Effect.fail(new RequestError({ message: "the agent stopped" }));
-    return Effect.timeoutOption(connection.request(method, params), REQUEST_LIMIT).pipe(
+    return Effect.timeoutOption(connection.request(method, params), patience).pipe(
       Effect.flatMap(
         Option.match({
           onNone: () => Effect.fail(new RequestError({ message: `Timed out while ${step}.` })),
@@ -267,38 +271,53 @@ export class Agent {
     if (why !== null) this.#owner.host.fork(Effect.logWarning(`the ${what} ${this.#owner.adapter.name} reported were not saved`, why.message));
   }
 
-  readonly applyOption = (category: string, value: string): Effect.Effect<void> =>
+  /** Apply one session option. Answers the failure sentence when the agent refused or did not answer. */
+  readonly applyOption = (category: string, value: string): Effect.Effect<string | null> =>
     Effect.gen({ self: this }, function* () {
       const { thread, adapter, publishState } = this.#owner;
       const { live } = this;
       const option = thread.option(category);
       if (option === null) {
-        if (live === null || value === "") return;
-        const { connection, sessionId } = live;
+        if (live === null || value === "") return null;
+        const { sessionId } = live;
         // Older adapters take the model, and agents that report only ACP modes the mode, through requests of their own.
         if (category === "model") {
-          const set = yield* Effect.result(connection.request("session/set_model", { sessionId, modelId: value }));
-          if (set._tag === "Failure") this.configErrors.push(`${adapter.name} kept its own model instead of ${value}.`);
+          const set = yield* Effect.result(
+            this.#request("applying session options", "session/set_model", { sessionId, modelId: value }, OPTION_LIMIT),
+          );
+          if (set._tag === "Failure") {
+            const why = `${adapter.name} kept its own model instead of ${value}: ${set.failure.message}`;
+            this.configErrors.push(why);
+            return why;
+          }
+          this.#applied.set(category, value);
+          return null;
         } else if (category === "mode") {
-          const set = yield* Effect.result(connection.request("session/set_mode", { sessionId, modeId: value }));
-          if (set._tag === "Failure") return;
+          const set = yield* Effect.result(
+            this.#request("applying session options", "session/set_mode", { sessionId, modeId: value }, OPTION_LIMIT),
+          );
+          if (set._tag === "Failure") return null;
           thread.mode = value;
           publishState();
         }
-        return;
+        return null;
       }
-      if (option.current === value || live === null) return;
+      if (option.current === value || live === null) return null;
       const params = { sessionId: live.sessionId, configId: option.id, value };
-      const set = yield* Effect.result(this.#request("applying session options", "session/set_config_option", params));
+      const set = yield* Effect.result(
+        this.#request("applying session options", "session/set_config_option", params, OPTION_LIMIT),
+      );
       if (set._tag === "Failure") {
-        this.configErrors.push(`${option.name} could not be set to ${value}: ${set.failure.message}`);
-        return;
+        const why = `${option.name} could not be set to ${value}: ${set.failure.message}`;
+        this.configErrors.push(why);
+        return why;
       }
       thread.applySession(set.success);
       if (at(set.success, "configOptions") === undefined) {
         thread.config = thread.config.map((other) => (other.id === option.id ? { ...other, current: value } : other));
       }
       this.configErrors = this.configErrors.filter((error) => !error.startsWith(option.name));
+      return null;
     });
 
   readonly applyPermission = (permission: Permission): Effect.Effect<void> =>
@@ -342,7 +361,8 @@ export class Agent {
 
   /** What the agent's `category` option is set to. */
   choice(category: string): string | null {
-    return this.#owner.thread.option(category)?.current ?? null;
+    const option = this.#owner.thread.option(category);
+    return option === null ? (this.#applied.get(category) ?? null) : option.current;
   }
 
   /** Mirror the live model, effort and permission onto the thread's row. */

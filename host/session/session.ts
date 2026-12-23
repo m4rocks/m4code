@@ -687,9 +687,17 @@ export class Session {
       // A harness can reset the thinking level to the new model's own default; the user's level stays wherever the new
       // model offers it, as it does when a session starts.
       const effort = category === "model" ? agent.choice("thought_level") : null;
-      yield* agent.applyOption(category, value);
+      const failure = yield* agent.applyOption(category, value);
+      if (failure !== null) {
+        this.#notice(failure, true);
+        agent.syncRow();
+        return;
+      }
       const offered = this.#thread.option("thought_level")?.choices ?? [];
-      if (effort !== null && offered.some(([choice]) => choice === effort)) yield* agent.applyOption("thought_level", effort);
+      if (effort !== null && offered.some(([choice]) => choice === effort)) {
+        const effortFailure = yield* agent.applyOption("thought_level", effort);
+        if (effortFailure !== null) this.#notice(effortFailure, true);
+      }
       agent.syncRow();
     });
 
@@ -1718,8 +1726,8 @@ export class Session {
   // ---- publishing ----------------------------------------------------------------------------------------------------
 
   /** Add a line to the conversation. */
-  #notice(words: string): void {
-    this.#changed(this.#thread.notice(words, false));
+  #notice(words: string, error = false): void {
+    this.#changed(this.#thread.notice(words, error));
   }
 
   #settleRunningTools(all: boolean): void {

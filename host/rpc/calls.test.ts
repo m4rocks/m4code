@@ -257,6 +257,36 @@ describe("sending", () => {
     expect(strict.agents).toEqual([]);
   });
 
+  it("reverts a refused model change on the row and says why in the conversation", async () => {
+    const h = await testHost();
+    h.onConnect = (agent) => {
+      agent.replies["session/new"] = {
+        sessionId: "s1",
+        configOptions: [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            currentValue: "old",
+            options: [
+              { value: "old", name: "Old" },
+              { value: "new", name: "New" },
+            ],
+          },
+        ],
+      };
+      agent.replies["session/set_config_option"] = new Error("no such model");
+    };
+    const { id } = h.add();
+    await h.call(h.client(), "message.send", says(id, "hello"));
+    await expect.poll(() => h.agents[0]?.prompts.length).toBe(1);
+    expect(await h.call(h.client(), "threads.setOption", { id, category: "model", value: "new" })).toBeNull();
+    await expect.poll(() => h.host.db.thread(id)?.model).toBe("old");
+    await expect.poll(() =>
+      h.host.db.entries(id).some((entry) => "Notice" in entry && entry.Notice.error && entry.Notice.text.includes("could not be set")),
+    ).toBe(true);
+  });
+
   it("takes queued messages back and sends a chosen one first", async () => {
     const h = await testHost();
     const { id } = h.add();
