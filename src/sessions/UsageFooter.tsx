@@ -212,59 +212,62 @@ const HOVER_OPEN_MS = 150;
 const HOVER_CLOSE_MS = 200;
 
 /**
- * Details that show while the pointer is over the line or over them, and stay once either is pressed, so what they hold
- * (the device, refresh) can be used. A finger only presses.
+ * Which agent's details show: one at a time, for the line the pointer is over or was last pressed. They go when the
+ * pointer leaves the line and them, unless something in them was used (the device, refresh) or a key opened them. A
+ * finger only presses: once to open them, again to close them.
  */
-function useHoverPopover() {
-  const [open, setOpen] = useState(false);
-  const pinned = useRef(false);
+function useUsageDetails() {
+  const [open, setOpen] = useState<Harness | null>(null);
+  const held = useRef(false);
+  const pointing = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
-  const show = (next: boolean) => {
-    window.clearTimeout(timer.current);
-    if (!next) pinned.current = false;
+  const show = (next: Harness | null) => {
+    held.current = false;
     setOpen(next);
   };
-  const soon = (next: boolean) => (event: { pointerType: string }) => {
+  const soon = (next: Harness | null) => (event: { pointerType: string }) => {
     if (event.pointerType !== "mouse") return;
+    pointing.current = next !== null;
     window.clearTimeout(timer.current);
-    if (pinned.current) return;
-    timer.current = window.setTimeout(() => show(next), next ? HOVER_OPEN_MS : HOVER_CLOSE_MS);
+    if (held.current && next === null) return;
+    timer.current = window.setTimeout(() => show(next), next === null ? HOVER_CLOSE_MS : HOVER_OPEN_MS);
   };
   // Merely pointing at a line must not take the keyboard from the message being typed.
   const keepFocus = (event: Event) => {
-    if (!pinned.current) event.preventDefault();
+    if (!held.current) event.preventDefault();
   };
-  return {
-    open,
-    onOpenChange: show,
+  return (harness: Harness) => ({
+    open: open === harness,
+    // Another line's details closing must not take these with them.
+    onOpenChange: (next: boolean) => setOpen((current) => (next ? harness : current === harness ? null : current)),
     trigger: {
-      onPointerEnter: soon(true),
-      onPointerLeave: soon(false),
-      onClick: (event: { preventDefault: () => void }) => {
-        // Pressing a line whose details already show keeps them, rather than closing what was just pointed at.
-        if (open && !pinned.current) event.preventDefault();
+      onPointerEnter: soon(harness),
+      onPointerLeave: soon(null),
+      onClick: (event: { preventDefault: () => void; detail: number }) => {
         window.clearTimeout(timer.current);
-        pinned.current = true;
+        // Pressing a line whose details already show keeps them, rather than closing what was just pointed at.
+        if (open === harness && !held.current) event.preventDefault();
+        held.current = event.detail === 0 || !pointing.current;
       },
     },
     content: {
-      onPointerEnter: soon(true),
-      onPointerLeave: soon(false),
+      // Over the details, the way to them from their line no longer counts as leaving.
+      onPointerEnter: () => window.clearTimeout(timer.current),
+      onPointerLeave: soon(null),
       onPointerDownCapture: () => {
-        pinned.current = true;
+        held.current = true;
       },
       onOpenAutoFocus: keepFocus,
       onCloseAutoFocus: keepFocus,
     },
-  };
+  });
 }
 
 /** One agent: the window that will stop it first, and when that one is back once it is spent. */
-function AgentLine({ harness, dashboard, usage, left, now }: { harness: Harness; dashboard: string | null; usage: UsageSource; left: boolean; now: number }) {
+function AgentLine({ harness, dashboard, usage, popover, left, now }: { harness: Harness; dashboard: string | null; usage: UsageSource; popover: ReturnType<ReturnType<typeof useUsageDetails>>; left: boolean; now: number }) {
   const { devices, source, windows } = usage;
-  const popover = useHoverPopover();
   const platform = usePlatform();
   const own = windows.filter((window) => window.harness === harness);
   const room = agentRoom(own, harness, now);
@@ -387,6 +390,7 @@ export function UsageFooter({ className }: { className?: string }) {
   const settings = useAppStore((state) => state.settings);
   const left = settingChoice(settings, "usage_display", ["used", "left"] as const, "used") === "left";
   const now = useNow();
+  const details = useUsageDetails();
   if (usage.empty) return null;
 
   return (
@@ -396,7 +400,7 @@ export function UsageFooter({ className }: { className?: string }) {
       {usage.rows.length === 0 ? <p className="px-2.5 py-1 text-xs text-muted-foreground">No usage available on this device.</p> : null}
       {usage.rows.map(({ harness, bars, dashboard }) =>
         bars ? (
-          <AgentLine key={harness} harness={harness} dashboard={dashboard} usage={usage} left={left} now={now} />
+          <AgentLine key={harness} harness={harness} dashboard={dashboard} usage={usage} popover={details(harness)} left={left} now={now} />
         ) : dashboard === null ? null : (
           <DashboardLine key={harness} harness={harness} url={dashboard} />
         ),

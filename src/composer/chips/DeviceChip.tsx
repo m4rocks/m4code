@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Plus, WifiOff } from "lucide-react";
+import { ChevronDown, Plus, WifiOff } from "lucide-react";
 import { useState } from "react";
 
 import { notifyFailure } from "@/chat/actions";
@@ -7,19 +7,12 @@ import { cn } from "@/lib/utils";
 import { continueOnDevice, hasDestinationCheckpoint, SESSION_REPLICATION_CAPABILITY, useCheckpoint } from "@/runtime/relay";
 import type { EnvironmentState } from "@/runtime/store";
 import { runCommand } from "@/shell/commands/registry";
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-  CommandSeparator,
-} from "@/ui/command";
-import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
+import { Command, CommandEmpty, CommandList } from "@/ui/command";
+import { Popover, PopoverTrigger } from "@/ui/popover";
 import { Spinner } from "@/ui/spinner";
 
 import { ComposerChip } from "@/components/ComposerChip";
+import { PickerAction, PickerContent, PickerFooter, PickerGroup, PickerRow, PickerSearch } from "@/components/picker";
 
 const cannotReplicate = (env: EnvironmentState | undefined) =>
   env?.welcome != null && !env.welcome.host.capabilities.includes(SESSION_REPLICATION_CAPABILITY);
@@ -81,94 +74,74 @@ export function DeviceChip({
     return null;
   };
 
+  // Two desktops can share a name, and then only the address tells them apart.
+  const sharesName = (env: EnvironmentState) => environments.some((other) => other.id !== env.id && other.name === env.name);
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild disabled={continuing !== null}>
         {missing ? (
           <ComposerChip tone="strip" aria-label="Device unavailable" title="The picked device is not connected">
-            <WifiOff aria-hidden className="size-[13px] shrink-0" />
-            <span className="max-w-36 truncate">Device unavailable</span>
-            <ChevronDown aria-hidden className="size-[11px] opacity-70" />
+            <WifiOff aria-hidden className="size-[13px] shrink-0 tight:size-[15px]" />
+            <span className="max-w-36 truncate tight:sr-only">Device unavailable</span>
+            <ChevronDown aria-hidden className="size-[11px] opacity-70 tight:hidden" />
           </ComposerChip>
         ) : (
           <ComposerChip tone="strip" aria-label={`Device: ${name!}`} title={locked ? "Continue on another device" : `Run session on ${name!}`}>
-            {continuing ? <Spinner className="size-[13px] shrink-0" /> :
-              <DeviceIcon name={name!} isLocal={chosen?.isLocal ?? false} className="size-[13px] shrink-0" />}
-            <span className="max-w-36 truncate">{name!}</span>
-            <ChevronDown aria-hidden className="size-[11px] opacity-70" />
+            {continuing ? <Spinner className="size-[13px] shrink-0 tight:size-[15px]" /> :
+              <DeviceIcon name={name!} isLocal={chosen?.isLocal ?? false} className="size-[13px] shrink-0 tight:size-[15px]" />}
+            <span className="max-w-36 truncate tight:sr-only">{name!}</span>
+            <ChevronDown aria-hidden className="size-[11px] opacity-70 tight:hidden" />
           </ComposerChip>
         )}
       </PopoverTrigger>
-      <PopoverContent align="start" side="top" collisionPadding={8} className="w-[280px] p-0">
-        <Command defaultValue={chosen?.id ?? ""}>
-          {environments.length > 4 ? <CommandInput placeholder="Search devices" aria-label="Search devices" /> : null}
-          <CommandList className="max-h-[260px]">
-            <CommandEmpty className="py-3 text-center text-xs text-subtle-foreground">
-              No devices connected.
-            </CommandEmpty>
-            <CommandGroup heading={locked ? "Continue on device" : "Run on device"}>
+      <PickerContent className="w-[300px]">
+        <Command defaultValue={chosen?.id ?? ""} className="min-h-0 flex-1">
+          {environments.length > 4 ? <PickerSearch placeholder="Search devices" /> : null}
+          <CommandList className="min-h-0 flex-1">
+            <CommandEmpty className="py-4 text-center text-[13px] text-subtle-foreground">No devices connected.</CommandEmpty>
+            <PickerGroup heading={locked ? "Continue on device" : "Run on device"}>
               {locked && !owner && name && (
-                <CommandItem disabled value={value ?? "offline"}>
-                  <DeviceIcon name={name} isLocal={false} className="size-[15px]" />
-                  <div className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate">{name}</span>
-                    <span className="text-xs text-subtle-foreground">Current device · offline</span>
-                  </div>
-                  <Check aria-hidden className="size-[15px]" />
-                </CommandItem>
+                <PickerRow disabled value={value ?? "offline"} icon={<DeviceIcon name={name} isLocal={false} />} title={name}
+                  detail="Current device · offline" selected />
               )}
               {environments.map((env) => {
                 const unavailable = reason(env);
-                const statusTone =
-                  env.status === "open"
-                    ? "bg-state-open"
-                    : env.status === "connecting" || env.status === "reconnecting"
-                      ? "bg-warning"
-                      : "bg-destructive";
                 return (
-                  <CommandItem
+                  <PickerRow
                     key={env.id}
                     value={env.id}
                     keywords={[env.name, env.address ?? ""]}
                     disabled={unavailable !== null || (locked && env.id === value)}
                     onSelect={() => void pick(env.id)}
-                  >
-                    <DeviceIcon name={env.name} isLocal={env.isLocal} className="size-[15px] shrink-0 text-muted-foreground" />
-                    <div className="flex min-w-0 flex-1 flex-col">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate">{env.name}</span>
-                        <span className={cn("size-1.5 shrink-0 rounded-full", statusTone)} aria-hidden />
-                      </div>
-                      <span className="truncate font-mono text-[12px] text-subtle-foreground">
-                        {unavailable ?? (env.isLocal ? "This computer" : (env.address ?? "Remote"))}
-                      </span>
-                    </div>
-                    {env.id === chosen?.id ? <Check aria-hidden className="size-[15px] shrink-0" /> : null}
-                  </CommandItem>
+                    icon={<DeviceIcon name={env.name} isLocal={env.isLocal} />}
+                    title={env.name}
+                    badge={<span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", env.status === "open" ? "bg-state-open" : env.status === "offline" ? "bg-destructive" : "bg-warning")} />}
+                    detail={unavailable ?? (env.isLocal ? "This computer" : sharesName(env) && env.address ? env.address : "Connected")}
+                    selected={env.id === chosen?.id}
+                  />
                 );
               })}
-            </CommandGroup>
+            </PickerGroup>
             {offline && checkpoint !== null && (
-              <div className="px-3 py-2 text-xs text-subtle-foreground">
+              <p className="px-4.5 pb-2 text-[12.5px] text-subtle-foreground">
                 Checkpoint from {new Date(checkpoint).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}
-              </div>
+              </p>
             )}
-            <CommandSeparator />
-            <CommandGroup>
-              <CommandItem
-                value="action:connect-device"
-                onSelect={() => {
-                  setOpen(false);
-                  runCommand("settings.devices");
-                }}
-              >
-                <Plus aria-hidden className="size-[15px] text-muted-foreground" />
-                <span>Connect another device…</span>
-              </CommandItem>
-            </CommandGroup>
           </CommandList>
         </Command>
-      </PopoverContent>
+        <PickerFooter>
+          <PickerAction
+            onClick={() => {
+              setOpen(false);
+              runCommand("settings.devices");
+            }}
+          >
+            <Plus aria-hidden />
+            Connect another device…
+          </PickerAction>
+        </PickerFooter>
+      </PickerContent>
     </Popover>
   );
 }

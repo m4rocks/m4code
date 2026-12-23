@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Lock, LockOpen, ShieldCheck } from "lucide-react";
+import { ChevronDown, Lock, LockOpen, ShieldCheck } from "lucide-react";
 
 import type { Permission } from "@/protocol/Permission";
 import {
@@ -10,6 +10,7 @@ import {
 import { PERMISSIONS, permissionLabel } from "@/settings/settings.logic";
 
 import { ComposerChip } from "@/components/ComposerChip";
+import { PICKER_ROW, PickerCheck, PickerText } from "@/components/picker";
 import { cn } from "@/lib/utils";
 
 /**
@@ -30,6 +31,12 @@ const TONES: Record<Permission, string> = {
   "full-access": "text-warning",
 };
 
+const MEANING: Record<Permission, string> = {
+  "read-only": "Looks and plans, changes nothing",
+  auto: "Edits files, asks before risky steps",
+  "full-access": "Does everything without asking",
+};
+
 export function PermissionChip({
   value,
   allowed,
@@ -45,19 +52,19 @@ export function PermissionChip({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <ComposerChip tone="ghost" aria-label="Permission mode" title={mode} className="max-md:px-0">
+        <ComposerChip tone="ghost" aria-label="Permission mode" title={mode} className="tight:px-0">
           <Icon
             aria-hidden
             className={cn(
-              "size-[15px] max-md:size-[18px]",
+              "size-[15px] shrink-0 tight:size-[18px]",
               value === null ? "text-muted-foreground" : TONES[value],
             )}
           />
-          <span className="truncate max-md:sr-only">{mode}</span>
-          <ChevronDown aria-hidden className="size-[13px] text-subtle-foreground max-md:hidden" />
+          <span className="truncate tight:sr-only">{mode}</span>
+          <ChevronDown aria-hidden className="size-[13px] text-subtle-foreground tight:hidden" />
         </ComposerChip>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-48">
+      <DropdownMenuContent align="start" side="top" sideOffset={6} className="w-[300px] rounded-[14px] p-2">
         {PERMISSIONS.map((permission) => {
           const ModeIcon = ICONS[permission];
           const refused = allowed !== undefined && !allowed.includes(permission);
@@ -65,12 +72,16 @@ export function PermissionChip({
             <DropdownMenuItem
               key={permission}
               disabled={refused}
-              title={refused ? "Unavailable for this agent" : undefined}
               onSelect={() => onPick(permission)}
+              className={cn(PICKER_ROW, "focus:bg-foreground/6", permission === value && "bg-foreground/4")}
             >
-              <ModeIcon aria-hidden className={cn("size-[15px]", refused ? "text-muted-foreground" : TONES[permission])} />
-              <span className="flex-1">{permissionLabel(permission)}</span>
-              {permission === value ? <Check aria-hidden className="size-[15px]" /> : null}
+              <ModeIcon aria-hidden className={cn("size-4", refused ? "text-muted-foreground" : TONES[permission])} />
+              <PickerText
+                title={permissionLabel(permission)}
+                detail={refused ? "Unavailable for this agent" : MEANING[permission]}
+                selected={permission === value}
+              />
+              {permission === value ? <PickerCheck /> : null}
             </DropdownMenuItem>
           );
         })}

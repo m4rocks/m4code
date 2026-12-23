@@ -1,4 +1,4 @@
-import { Check, Plus } from "lucide-react";
+import { Folder, Plus } from "lucide-react";
 import type { ReactElement } from "react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -8,10 +8,11 @@ import { usePlatform } from "@/platform/usePlatform";
 import type { Project } from "@/protocol/Project";
 import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
-import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/ui/command";
-import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
+import { Command, CommandEmpty, CommandList } from "@/ui/command";
+import { Popover, PopoverTrigger } from "@/ui/popover";
 
 import { AddProjectDialog } from "./AddProjectDialog";
+import { PickerAction, PickerContent, PickerFooter, PickerGroup, PickerRow, PickerSearch } from "./picker";
 
 /**
  * Shared searchable project picker popover used in the composer. Includes an
@@ -71,43 +72,39 @@ export function ProjectMenu({
         <PopoverTrigger asChild disabled={disabled}>
           {children}
         </PopoverTrigger>
-        <PopoverContent align="start" side={side} collisionPadding={8} className="w-[300px] p-0">
-          <Command defaultValue={value ?? undefined}>
-            <CommandInput placeholder="Search projects" aria-label="Search projects" />
-            <CommandList className="max-h-[260px]">
-              <CommandEmpty className="py-3 text-center text-xs text-subtle-foreground">
+        <PickerContent side={side}>
+          <Command defaultValue={value ?? undefined} className="min-h-0 flex-1">
+            <PickerSearch placeholder="Search projects" />
+            <CommandList className="min-h-0 flex-1">
+              <CommandEmpty className="py-4 text-center text-[13px] text-subtle-foreground">
                 {projects.length === 0 ? "No projects yet." : "No projects match."}
               </CommandEmpty>
-              {projects.map((project) => (
-                <CommandItem
-                  key={project.id}
-                  value={project.id}
-                  keywords={[project.name, project.path]}
-                  onSelect={() => {
-                    onPick(project.id);
-                    setOpen(false);
-                  }}
-                >
-                  <div className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate">{project.name}</span>
-                    <span className="truncate text-[12.5px] text-subtle-foreground">{project.path}</span>
-                  </div>
-                  {project.id === value ? <Check aria-hidden className="size-[15px] shrink-0" /> : null}
-                </CommandItem>
-              ))}
+              <PickerGroup>
+                {projects.map((project) => (
+                  <PickerRow
+                    key={project.id}
+                    value={project.id}
+                    keywords={[project.name, project.path]}
+                    icon={<Folder aria-hidden />}
+                    title={project.name}
+                    detail={project.path}
+                    selected={project.id === value}
+                    onSelect={() => {
+                      onPick(project.id);
+                      setOpen(false);
+                    }}
+                  />
+                ))}
+              </PickerGroup>
             </CommandList>
           </Command>
-          <div className="border-t border-border p-1">
-            <button
-              type="button"
-              onClick={handleAdd}
-              className="flex w-full cursor-pointer items-center gap-1.5 rounded-sm px-2 py-1.5 text-left text-xs text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-1 focus-visible:ring-ring"
-            >
-              <Plus aria-hidden className="size-[15px] shrink-0" />
-              <span>Add project…</span>
-            </button>
-          </div>
-        </PopoverContent>
+          <PickerFooter>
+            <PickerAction onClick={handleAdd}>
+              <Plus aria-hidden />
+              Add project…
+            </PickerAction>
+          </PickerFooter>
+        </PickerContent>
       </Popover>
 
       <AddProjectDialog

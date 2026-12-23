@@ -31,6 +31,8 @@ export interface ThreadDetails {
   /** Per entry, how a user message arrived when not straight from the composer. */
   entryOrigins?: Array<EntryOrigin | null>;
   state: ThreadState | null;
+  /** Kept from before, and on screen only until the host answers with the conversation as it is now. */
+  seeded?: true;
 }
 
 export interface EnvironmentState {

@@ -604,6 +604,46 @@ describe("ChatTimeline", () => {
     }
   });
 
+  it("stops the turn on Escape while only a kept copy is on screen", () => {
+    const interrupt = vi.spyOn(api, "interruptThread").mockResolvedValue(null);
+    useAppStore.setState({ details: { t1: { entries: [{ User: "First" }, { Agent: "Reply" }], state: null, seeded: true } } });
+    renderChat();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(interrupt).toHaveBeenCalledWith("t1");
+  });
+
+  it("opens at the bottom though it was clicked while loading", () => {
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", { configurable: true, get: () => 1800 });
+    useAppStore.setState({ details: {} });
+    renderChat();
+    const box = screen.getByLabelText("Conversation");
+    fireEvent.pointerDown(box, { pointerType: "mouse" });
+    act(() => useAppStore.getState().setDetails("t1", detail));
+    expect(box.scrollTop).toBe(1800);
+  });
+
+  it("draws no loading shape over the first message of a session just started", () => {
+    useAppStore.setState({ details: {} });
+    renderChat();
+    expect(screen.getByText("Loading the conversation…")).toBeTruthy();
+    act(() => { usePendingSends.getState().add({ threadId: "t1", text: "Hello there", after: 0 }); });
+    expect(screen.getByText("Hello there")).toBeTruthy();
+    expect(screen.queryByText("Loading the conversation…")).toBeNull();
+    act(() => usePendingSends.setState({ byThread: {} }));
+  });
+
+  it("lets what a kept copy lacked settle at the bottom, not slide in as if just sent", () => {
+    const { entries: _, ...rest } = detail;
+    useAppStore.setState((state) => ({
+      details: { ...state.details, t1: { entries: [{ User: "First" }, { Agent: "Reply" }], state: null, seeded: true } },
+    }));
+    renderChat();
+    expect(screen.getByText("Reply")).toBeTruthy();
+    act(() => useAppStore.getState().setDetails("t1", { ...rest, entries: [{ User: "First" }, { Agent: "Reply" }, { User: "Second" }, { Agent: "Newer" }] }));
+    expect(screen.getByText("Newer")).toBeTruthy();
+    expect(screen.getByLabelText("Conversation").querySelector("[data-sent]")).toBeNull();
+  });
+
   function mountClampedScroller(scroller: HTMLElement, clientHeight: number, getContentHeight: () => number) {
     const content = scroller.firstElementChild as HTMLElement;
     const effectiveScrollHeight = () => {

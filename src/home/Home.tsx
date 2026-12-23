@@ -1,11 +1,8 @@
 import { Composer } from "@/composer/Composer";
 
-import { Overview } from "./Overview";
-
 /**
- * The main pane when no session is selected: the question, the box that starts a session, and under it every open
- * session that has something to say. With nothing open the box sits in the middle; on a phone it is anchored at the
- * bottom, full-width and thumb-reachable above the soft keyboard.
+ * The main pane when no session is selected: the question and the box that starts a session, in the middle. On a phone
+ * the box is anchored at the bottom, full-width and thumb-reachable above the soft keyboard.
  */
 export function Home() {
   return (
@@ -19,9 +16,6 @@ export function Home() {
         </div>
         <div className="w-full shrink-0 md:max-w-[680px]">
           <Composer threadId={null} />
-        </div>
-        <div className="hidden w-full max-w-[860px] shrink-0 md:block">
-          <Overview />
         </div>
       </div>
     </div>

@@ -24,14 +24,12 @@ export function ProjectChip({
   if (locked) {
     if (!chosen) return null;
     return (
-      <span
-        aria-label={`Project: ${chosen.name}`}
-        title={`Project: ${chosen.name}`}
-        className="inline-flex h-6 max-w-44 items-center gap-1 rounded-md px-1.5 text-[13px] text-subtle-foreground"
-      >
-        <FolderOpen aria-hidden className="size-[13px] shrink-0" />
-        <span className="truncate">{chosen.name}</span>
-      </span>
+      <ComposerChip tone="strip" asChild className="pointer-events-none">
+        <span aria-label={`Project: ${chosen.name}`}>
+          <FolderOpen aria-hidden className="size-[13px] shrink-0" />
+          <span className="max-w-40 truncate">{chosen.name}</span>
+        </span>
+      </ComposerChip>
     );
   }
 
@@ -49,7 +47,7 @@ export function ProjectChip({
       <ComposerChip tone="strip" aria-label={`Project: ${chosen?.name ?? "none"}`}>
         <FolderOpen aria-hidden className="size-[13px] shrink-0" />
         <span className="max-w-40 truncate">{chosen?.name ?? "Pick a project"}</span>
-        <ChevronDown aria-hidden className="size-[11px] opacity-70" />
+        <ChevronDown aria-hidden className="size-[11px] opacity-70 tight:hidden" />
       </ComposerChip>
     </ProjectMenu>
   );

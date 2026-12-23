@@ -33,6 +33,14 @@
   }
 }
 
+/* The message box has little width, whatever the window has: beside a split pane as much as on a phone. Its chips and
+   notices all fold at this one point (`Composer` is the container). */
+@custom-variant tight {
+  @container composer (max-width: 480px) {
+    @slot;
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   [data-sent] [data-slot="message-content"] {
     animation: sent-message 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -43,8 +51,10 @@
   }
 }
 
+/* Only a fade: the timeline slides the bubble up, and WebKit draws an element that moves by itself inside a moving
+   scroller a frame out of place. */
 @keyframes sent-message {
-  from { opacity: 0; transform: translateY(10px); }
+  from { opacity: 0; }
 }
 
 @keyframes reply-word {
@@ -710,6 +720,14 @@
   }
 }
 
+/* Installed, the window scrolls inside but never zooms (`main.tsx`). An element that takes its own gestures, as the image
+   viewer does its pinch, still gets them. */
+@media (display-mode: standalone) {
+  html {
+    touch-action: pan-x pan-y;
+  }
+}
+
 /* The shell keeps clear of the home indicator, except while the soft keyboard is up: the indicator is under the
    keyboard then, and the room left for it floated the composer above the keys. `data-keyboard` is the measured
    keyboard (`useVisualViewport`); a focused field is the same fact where that measure misses it, as in a Home Screen
@@ -747,8 +765,8 @@
   .composer-editor p {
     @apply my-0;
   }
-  .composer-editor p.is-editor-empty:first-child::before {
-    content: var(--placeholder, attr(data-placeholder));
+  [data-empty] > .composer-editor p:first-child::before {
+    content: var(--placeholder);
     @apply pointer-events-none float-left h-0 text-muted-foreground;
   }
   .composer-editor .node-citation + p.is-empty:last-child::before {

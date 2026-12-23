@@ -111,7 +111,26 @@ describe("UsageFooter", () => {
     expect(document.activeElement).toBe(screen.getByLabelText("message"));
   });
 
-  it("keeps details that were pressed, and ignores a finger passing over", () => {
+  it("shows one agent's details at a time, and lets a pressed line's go with the pointer", () => {
+    useAppStore.setState({
+      usage: [usageWindow(), usageWindow({ harness: "codex", usedPct: 30 })],
+      harnesses: [claudeHarness(), { ...claudeHarness(), harness: "codex", name: "Codex" }],
+    });
+    render(<UsageFooter />);
+    const claude = line("Claude Code usage: 45% used");
+    point(claude, "pointerEnter");
+    fireEvent.click(claude, { detail: 1 });
+    expect(screen.getByText("5-hour: 45% used")).toBeTruthy();
+    point(line("Codex usage: 30% used"), "pointerEnter");
+    expect(screen.getByText("5-hour: 30% used")).toBeTruthy();
+    expect(screen.queryByText("5-hour: 45% used")).toBeNull();
+    fireEvent.click(line("Codex usage: 30% used"), { detail: 1 });
+    expect(screen.getByText("5-hour: 30% used")).toBeTruthy();
+    point(line("Codex usage: 30% used"), "pointerLeave");
+    expect(screen.queryByText("5-hour: 30% used")).toBeNull();
+  });
+
+  it("keeps details a key opened, and ignores a finger passing over", () => {
     useAppStore.setState({ usage: [usageWindow()] });
     render(<UsageFooter />);
     const claude = line("Claude Code usage: 45% used");
@@ -122,6 +141,16 @@ describe("UsageFooter", () => {
     point(claude, "pointerLeave");
     expect(screen.getByText("5-hour: 45% used")).toBeTruthy();
     fireEvent.click(claude);
+    expect(screen.queryByText("5-hour: 45% used")).toBeNull();
+  });
+
+  it("opens under a finger and closes under the next one", () => {
+    useAppStore.setState({ usage: [usageWindow()] });
+    render(<UsageFooter />);
+    const claude = line("Claude Code usage: 45% used");
+    fireEvent.click(claude, { detail: 1 });
+    expect(screen.getByText("5-hour: 45% used")).toBeTruthy();
+    fireEvent.click(claude, { detail: 1 });
     expect(screen.queryByText("5-hour: 45% used")).toBeNull();
   });
 

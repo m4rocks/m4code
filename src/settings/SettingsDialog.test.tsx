@@ -167,7 +167,7 @@ describe("SettingsDialog", () => {
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Sessions" })).toBeNull());
   });
 
-  it("pairs local-only badges with device switching on per-device sections while keeping About local only", async () => {
+  it("names the device on per-device sections and pages while keeping About local only", async () => {
     const setSpy = vi.spyOn(api, "setSettings").mockResolvedValue(null);
     useAppStore.setState({
       primaryHostId: "env-laptop",
@@ -182,10 +182,11 @@ describe("SettingsDialog", () => {
     runCommand("settings.open");
     await screen.findByRole("heading", { name: "General" });
 
-    // General header has no device selector; Appearance shows Synced, System & Terminal show Local only + device picker.
+    // General header has no device selector; Appearance shows Synced, System & Terminal pick the device.
     expect(screen.queryByRole("combobox", { name: "Settings device scope" })).toBeNull();
     expect(screen.getByText("Synced to 2 devices")).toBeDefined();
-    expect(screen.getAllByText("Local only").length).toBe(2);
+    expect(screen.queryByText("Local only")).toBeNull();
+    expect(screen.getAllByRole("combobox", { name: /^Device for/ })).toHaveLength(2);
     expect(screen.getByRole("switch", { name: "Prevent sleep" }).getAttribute("aria-checked")).toBe("true");
 
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Device for system settings" }), { key: "ArrowDown" });
@@ -195,9 +196,9 @@ describe("SettingsDialog", () => {
     fireEvent.click(screen.getByRole("switch", { name: "Prevent sleep" }));
     expect(setSpy).toHaveBeenCalledWith("wake_lock", true, "env-desktop");
 
-    // Projects shows both Local only badge and the preserved device selector; About is strictly Local only.
+    // Projects keeps the device picked in General; About is strictly Local only.
     fireEvent.click(screen.getAllByRole("button", { name: "Projects" })[0] as HTMLElement);
-    expect(screen.getByText("Local only")).toBeDefined();
+    expect(screen.queryByText("Local only")).toBeNull();
     expect(screen.getByRole("combobox", { name: "Settings device scope" }).textContent).toContain("Desktop");
 
     fireEvent.click(screen.getAllByRole("button", { name: "About" })[0] as HTMLElement);

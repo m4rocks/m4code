@@ -16,6 +16,14 @@ document.addEventListener("contextmenu", (event) => {
   event.preventDefault();
 });
 
+// On the Home Screen the app is an app, not a page: a pinch or a double tap must not zoom its window. `touch-action` in
+// theme.css says the same; iOS lets a pinch that starts on two elements through that, and Safari's own tab keeps its zoom.
+if (matchMedia("(display-mode: standalone)").matches) {
+  const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+  if (viewport !== null) viewport.content += ", maximum-scale=1, user-scalable=no";
+  document.addEventListener("gesturestart", (event) => event.preventDefault());
+}
+
 // A part of the app loaded on demand (a diff, the palette) can be gone after a release while an installed app stays open.
 // One reload brings the new release; a second failure within the minute is left to the error screen rather than looped.
 window.addEventListener("vite:preloadError", () => {

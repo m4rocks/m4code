@@ -351,6 +351,53 @@ describe("a paired host", () => {
 });
 
 describe("createAwayClock", () => {
+  it.each([
+    { answer: "env-2", follows: true, what: "follows a desktop that moved once its old address stops answering, keeping its session open" },
+    { answer: "env-9", follows: false, what: "never takes a saved token to an address another machine answers at" },
+  ])("$what", async ({ answer, follows }) => {
+    const opened: string[] = [];
+    vi.stubGlobal("WebSocket", function (url: string) {
+      const socket = new FakeSocket();
+      opened.push(new URL(url).host);
+      // Only this window's own host and the moved desktop's new address answer.
+      setTimeout(() => (url.includes("100.64.0.7:50000") ? socket.close() : socket.open()), 0);
+      return socket;
+    });
+    const asked = vi.fn((url: string) =>
+      url === "https://buzzard.tail.ts.net:8734/.well-known/m4code/host"
+        ? Promise.resolve(new Response(JSON.stringify({ environmentId: answer })))
+        : Promise.reject(new Error("offline")));
+    vi.stubGlobal("fetch", asked);
+    mocks.getPlatform.mockResolvedValue(fakePlatform("desktop"));
+    useHosts.setState({ hosts: [{ id: "env-2", name: "buzzard", url: "ws://100.64.0.7:50000/ws", token: "t" }] });
+    const moved = welcome();
+    mocks.hello.mockResolvedValue({ ...moved, host: { ...moved.host, environmentId: "env-2", hostName: "buzzard" } });
+    mocks.hello.mockResolvedValueOnce({
+      ...welcome(),
+      peers: [{ hostId: "env-2", hostName: "buzzard", address: "https://buzzard.tail.ts.net:8734", linked: true, reachable: true, lastReachedAt: 1, lastError: null, viaHostId: null, clients: [], threads: [] }],
+    });
+    const runtime = await startRuntime();
+    try {
+      const store = useAppStore.getState();
+      store.applyEnvironmentEvent("env-2", { type: "thread", seq: 0, thread: detail("t2", []).summary });
+      useSelection.setState({ threadId: "t2" });
+      if (!follows) {
+        await vi.waitFor(() => expect(asked).toHaveBeenCalledWith(expect.stringContaining("buzzard.tail"), expect.anything()), { timeout: 4000 });
+        await settle();
+        expect(opened).not.toContain("buzzard.tail.ts.net:8734");
+        expect(useHosts.getState().hosts[0]!.url).toBe("ws://100.64.0.7:50000/ws");
+        return;
+      }
+      await vi.waitFor(() => expect(opened).toContain("buzzard.tail.ts.net:8734"), { timeout: 4000 });
+      expect(useSelection.getState().threadId).toBe("t2");
+      expect(useHosts.getState().hosts[0]).toMatchObject({ id: "env-2", url: "wss://buzzard.tail.ts.net:8734/ws", token: "t" });
+    } finally {
+      runtime.stop();
+      useHosts.setState({ hosts: [] });
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("asks for a reload only when the app comes back after being out of sight long enough", () => {
     let now = 0;
     const away = createAwayClock(() => now);

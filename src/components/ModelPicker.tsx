@@ -1,8 +1,9 @@
-import { Bot, Check, ChevronDown, Star } from "lucide-react";
+import { Bot, ChevronDown, Star } from "lucide-react";
 import { useState } from "react";
 
 import { ComposerChip } from "@/components/ComposerChip";
 import { HarnessLogo } from "@/components/HarnessLogo";
+import { PICKER_ROW, PickerCheck, PickerContent, PickerFooter, PickerGroup, PickerSearch } from "@/components/picker";
 import { agentRoom, roomLabel } from "@/context/usage.logic";
 import { useNow } from "@/hooks/useNow";
 import { cn } from "@/lib/utils";
@@ -19,8 +20,8 @@ import {
   toggledFavoriteModel,
 } from "@/settings/settings.logic";
 import { writeSetting } from "@/settings/writer";
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/ui/command";
-import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
+import { Command, CommandEmpty, CommandItem, CommandList } from "@/ui/command";
+import { Popover, PopoverTrigger } from "@/ui/popover";
 import { Slider } from "@/ui/slider";
 
 export interface ModelChoice {
@@ -127,10 +128,10 @@ function ThinkingSlider({ row }: { row: ChoiceRow }) {
   const last = count - 1;
   const disabled = count < 2;
   return (
-    <div className="flex flex-col gap-2 px-1">
+    <div className="flex flex-col gap-2.5">
       <div className="flex items-center justify-between">
         <SectionLabel>{row.label}</SectionLabel>
-        <span className="text-[12.5px] text-subtle-foreground">{count === 0 ? "Not supported" : "←/→ or drag"}</span>
+        <span className={cn("text-[12.5px] text-subtle-foreground", count > 0 && "pointer-coarse:hidden")}>{count === 0 ? "Not supported" : "←/→ or drag"}</span>
       </div>
       <Slider
         aria-label={row.label}
@@ -219,13 +220,13 @@ function ModelRow({
       value={value}
       keywords={[model.name, model.id, model.harnessName]}
       onSelect={onSelect}
-      className="group/item py-1"
+      className={cn("group/item data-[selected=true]:bg-foreground/6", PICKER_ROW, "gap-2 py-1 max-md:py-1", selected && "bg-foreground/4")}
     >
       {showHarnessLogo ? (
         <HarnessLogo harness={model.harness} className={MARK_CLASS} />
       ) : null}
-      <span className="min-w-0 flex-1 truncate">{model.name}</span>
-      {selected ? <Check className="size-[15px] shrink-0" aria-hidden="true" /> : null}
+      <span className={cn("min-w-0 flex-1 truncate", selected && "font-medium")}>{model.name}</span>
+      {selected ? <PickerCheck /> : null}
       <button
         type="button"
         data-touch="off"
@@ -242,7 +243,7 @@ function ModelRow({
           onToggleFavorite();
         }}
         className={cn(
-          "-mr-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm transition-opacity hover:bg-muted focus-visible:opacity-100 focus-visible:outline-none",
+          "-mr-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm transition-opacity hover:bg-foreground/8 focus-visible:opacity-100 focus-visible:outline-none",
           favorite
             ? "opacity-100"
             : "opacity-25 group-hover/item:opacity-60 group-data-[selected=true]/item:opacity-60 hover:!opacity-100 max-md:opacity-50",
@@ -278,7 +279,7 @@ export function ModelPicker({
   align?: "start" | "end";
   /** Pass true when rendered inside a modal Dialog so wheel scrolling inside the list isn't blocked by the dialog. */
   modal?: boolean;
-  /** `composer` renders a borderless ghost button that drops the chevron on mobile; `field` keeps the outline. */
+  /** `composer` renders a borderless ghost button that shows only its mark in a tight message box; `field` keeps the outline. */
   appearance?: "field" | "composer";
   ariaLabel?: string;
   className?: string;
@@ -315,7 +316,6 @@ export function ModelPicker({
       : selectedKey;
   // A spent agent reads dim: picking it only waits for its reset.
   const spent = (harness: Harness) => picker.usage !== undefined && (agentRoom(picker.usage, harness, openedAt)?.used ?? 0) >= 100;
-  const hasFooter = picker.thinking !== null;
   const isComposer = appearance === "composer";
   const isDisabled = disabled || (picker.models.length === 0 && topOptions.length === 0 && picker.thinking === null);
 
@@ -327,36 +327,27 @@ export function ModelPicker({
           aria-label={
             ariaLabel ?? `Model: ${picker.modelName}${picker.effortName ? `, ${picker.effortName} thinking` : ""}`
           }
-          className={cn(isComposer && "max-md:px-0", className)}
+          className={cn(isComposer && "tight:px-0", className)}
         >
           {picker.selected.harness ? (
             <HarnessLogo
               harness={picker.selected.harness}
-              className={cn(MARK_CLASS, isComposer && "max-md:size-[18px]")}
+              className={cn(MARK_CLASS, isComposer && "tight:size-[18px]")}
             />
           ) : isComposer ? (
-            <Bot className={cn(MARK_CLASS, "max-md:size-[18px]")} aria-hidden="true" />
+            <Bot className={cn(MARK_CLASS, "tight:size-[18px]")} aria-hidden="true" />
           ) : null}
-          <span className={cn("max-w-44 truncate", isComposer && "max-md:hidden")}>{picker.modelName}</span>
+          <span className={cn("max-w-44 truncate", isComposer && "tight:hidden")}>{picker.modelName}</span>
           {picker.effortName ? (
-            <span className={cn("shrink-0 rounded-sm bg-muted px-1 text-[12px] text-muted-foreground", isComposer && "max-md:hidden")}>{picker.effortName}</span>
+            <span className={cn("shrink-0 rounded-sm bg-muted px-1 text-[12px] text-muted-foreground", isComposer && "tight:hidden")}>{picker.effortName}</span>
           ) : null}
           <ChevronDown
-            className={cn("ms-auto size-[13px] shrink-0 text-subtle-foreground", isComposer && "max-md:hidden")}
+            className={cn("ms-auto size-[13px] shrink-0 text-subtle-foreground", isComposer && "tight:hidden")}
             aria-hidden="true"
           />
         </ComposerChip>
       </PopoverTrigger>
-      <PopoverContent
-        align={align}
-        side={side}
-        collisionPadding={8}
-        // Never taller than the room the popover has, so the slider under the list stays on screen; the list gives way.
-        className={cn(
-          "shadow-xl ring-1 ring-border flex max-h-[min(78vh,520px,var(--radix-popover-content-available-height))] w-[340px] max-w-[calc(100vw-1rem)] flex-col gap-3 p-0",
-          hasFooter && "pb-3",
-        )}
-      >
+      <PickerContent align={align} side={side} className="w-[340px]">
         <Command
           // The list is filtered on the model's name, id and harness, so "codex gpt" finds GPT under Codex.
           filter={(value, search, keywords = []) => {
@@ -365,7 +356,7 @@ export function ModelPicker({
             return words.every((word) => hay.includes(word)) ? 1 : 0;
           }}
           defaultValue={defaultCommandValue}
-          className={cn("min-h-0 flex-1 bg-transparent", hasFooter && "rounded-b-none")}
+          className="min-h-0 flex-1"
           // Up and down move through the models; left and right step the thinking level, as the old picker did.
           onKeyDown={(event) => {
             const thinking = picker.thinking;
@@ -377,11 +368,11 @@ export function ModelPicker({
             if (next !== null) thinking.onPick(next);
           }}
         >
-          <CommandInput placeholder="Search models" aria-label="Search models" />
+          <PickerSearch placeholder="Search models" />
           <CommandList className="max-h-[344px] min-h-0 flex-1">
-            <CommandEmpty className="py-3 text-center text-xs text-subtle-foreground">No models match.</CommandEmpty>
+            <CommandEmpty className="py-4 text-center text-[13px] text-subtle-foreground">No models match.</CommandEmpty>
             {topOptions.length > 0 ? (
-              <CommandGroup>
+              <PickerGroup>
                 {topOptions.map((option, index) => {
                   const value = topOptionValue(index);
                   return (
@@ -390,6 +381,7 @@ export function ModelPicker({
                       value={value}
                       keywords={option.model ? [option.label, option.model.name] : [option.label]}
                       onSelect={() => option.onPick()}
+                      className={cn(PICKER_ROW, "gap-2 data-[selected=true]:bg-foreground/6", option.selected && "bg-foreground/4")}
                     >
                       {option.model ? (
                         <HarnessLogo harness={option.model.harness} className={MARK_CLASS} />
@@ -398,15 +390,15 @@ export function ModelPicker({
                       {option.model ? (
                         <span className="shrink-0 text-[12.5px] text-subtle-foreground">{option.model.name}</span>
                       ) : null}
-                      {option.selected ? <Check className="size-[15px]" aria-hidden="true" /> : null}
+                      {option.selected ? <PickerCheck /> : null}
                     </CommandItem>
                   );
                 })}
-              </CommandGroup>
+              </PickerGroup>
             ) : null}
             {favoriteModels.length > 0 ? (
               <>
-                <CommandGroup heading="Favorites">
+                <PickerGroup heading="Favorites">
                   {favoriteModels.map((model) => {
                     const key = encodeModel(model.harness, model.id);
                     return (
@@ -422,12 +414,11 @@ export function ModelPicker({
                       />
                     );
                   })}
-                </CommandGroup>
-                <CommandSeparator />
+                </PickerGroup>
               </>
             ) : null}
             {byHarness(picker.models).map((group) => (
-              <CommandGroup key={group[0].harness} className={cn(spent(group[0].harness) && "[&_[cmdk-group-items]]:opacity-55")} heading={
+              <PickerGroup key={group[0].harness} className={cn(spent(group[0].harness) && "[&_[cmdk-group-items]]:opacity-55")} heading={
                 <span className="flex w-full items-center gap-1.5">
                   <HarnessLogo harness={group[0].harness} className="size-3.5 shrink-0" />
                   {group[0].harnessName}
@@ -448,18 +439,18 @@ export function ModelPicker({
                     />
                   );
                 })}
-              </CommandGroup>
+              </PickerGroup>
             ))}
           </CommandList>
         </Command>
 
         {picker.thinking ? (
           // A rule ends the scrolling list above, so its last heading never runs into the slider.
-          <div className="flex flex-col gap-3 border-t border-border px-3 pt-3">
+          <PickerFooter className="px-4 pt-3 pb-3.5">
             <ThinkingSlider row={{ ...picker.thinking, label: picker.selected.model === null ? picker.thinking.label : `${picker.thinking.label} for ${picker.modelName}` }} />
-          </div>
+          </PickerFooter>
         ) : null}
-      </PopoverContent>
+      </PickerContent>
     </Popover>
   );
 }

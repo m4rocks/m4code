@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * A section of the right sidebar. It has no surface of its own: it sits on the window's ground beside the sheet, and its
- * heading and the space around it set it apart.
+ * A card in the right sidebar: a small sheet beside the conversation's, in the same colour on the window's ground, with
+ * no line or shadow of its own.
  */
 export function Panel({
   children,
@@ -16,7 +16,7 @@ export function Panel({
   return (
     <section
       className={cn(
-        "flex min-h-0 min-w-0 shrink-0 flex-col gap-1.5 overflow-hidden p-2",
+        "flex min-h-0 min-w-0 shrink-0 flex-col gap-1.5 overflow-hidden rounded-[var(--sheet-radius)] bg-background p-2",
         className,
       )}
     >
@@ -25,12 +25,12 @@ export function Panel({
   );
 }
 
-/** A section's heading, in line with the rows under it, and what it counts or names at the far end. */
+/** A card's heading, quiet beside what the card holds, in line with the rows under it, and what it counts or names at the far end. */
 export function PanelLabel({ children, className }: { children: ReactNode; className?: string }) {
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center justify-between gap-2 px-2.5 pt-1 pb-0.5 text-[14px] font-medium text-foreground [&>:last-child:not(:first-child)]:text-[13px] [&>:last-child:not(:first-child)]:font-normal [&>:last-child:not(:first-child)]:text-subtle-foreground",
+        "flex shrink-0 items-center justify-between gap-2 px-2.5 pt-1 pb-0.5 text-[13px] font-medium text-muted-foreground [&>:last-child:not(:first-child)]:text-[12.5px] [&>:last-child:not(:first-child)]:font-normal [&>:last-child:not(:first-child)]:text-subtle-foreground",
         className,
       )}
     >
@@ -39,12 +39,12 @@ export function PanelLabel({ children, className }: { children: ReactNode; class
   );
 }
 
-/** The rows inside a section, a hair apart. */
+/** The rows inside a card, a hair apart. */
 export function PanelRows({ children, className }: { children: ReactNode; className?: string }) {
   return <div className={cn("flex flex-col gap-0.5", className)}>{children}</div>;
 }
 
-/** A row inside a section: as tall as a small button (`h-7`), with its lead and label. */
+/** A row inside a card: as tall as a small button (`h-7`), with its lead and label. */
 export function PanelRow({
   children,
   onClick,

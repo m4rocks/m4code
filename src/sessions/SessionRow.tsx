@@ -4,6 +4,7 @@ import {
   MessageSquareReply,
   CircleAlert,
   CircleDashed,
+  CircleDotDashed,
   CircleQuestionMark,
   Clock,
   GitBranch,
@@ -77,18 +78,24 @@ const STATE_PHRASE: Partial<Record<SessionStatus, { text: string; className: str
   limited: { text: "At limit", className: "text-warning" },
 };
 
-/** The narrow rail has no room for the words, so it says the same states with a mark; a session at rest gets none. */
-const STATE_MARK: Partial<Record<SessionStatus, { icon: LucideIcon; className: string }>> = {
+/**
+ * The mark every session starts with, so a glance down the list finds the ones at work: a slowly turning dotted circle
+ * while it works, a question that pulses while it waits on you, an alert or a clock for trouble, and a faint dashed
+ * circle at rest.
+ */
+const STATE_MARK: Record<SessionStatus, { icon: LucideIcon; className: string }> = {
   // A full turn in three seconds: the default second-long spin reads as busy rather than at work.
-  working: { icon: CircleDashed, className: "animate-[spin_3s_linear_infinite] text-foreground" },
-  needsYou: { icon: CircleQuestionMark, className: "fill-info text-sidebar" },
+  working: { icon: CircleDotDashed, className: "animate-[spin_3s_linear_infinite] text-foreground" },
+  needsYou: { icon: CircleQuestionMark, className: "animate-pulse text-info" },
   failed: { icon: CircleAlert, className: "text-destructive" },
   limited: { icon: Clock, className: "text-warning" },
+  idle: { icon: CircleDashed, className: "text-subtle-foreground/50" },
+  stopped: { icon: CircleDashed, className: "text-subtle-foreground/50" },
 };
 
 export function StatusIndicator({ thread }: { thread: SessionThread }) {
   const mark = STATE_MARK[sessionStatus(thread)];
-  return mark === undefined ? null : <mark.icon aria-hidden className={cn("size-[14px] shrink-0", mark.className)} />;
+  return <mark.icon aria-hidden className={cn("size-[14px] shrink-0", mark.className)} />;
 }
 
 /** One of a row's hover actions: a ghost icon button, small enough for the row's second line. */
@@ -292,8 +299,9 @@ export const SessionRow = memo(function SessionRow({
         showSelected ? "-mr-2 rounded-r-none bg-background pr-[calc(var(--spacing)*4.5)]" : "[@media(hover:hover)]:hover:bg-row-hover",
       )}
     >
-      {/* Where it works and how it is doing, small, over the title. */}
+      {/* How it is doing and where it works, small, over the title, which starts under the project past the mark. */}
       <div className="flex h-[18px] min-w-0 items-center gap-1.5 text-[12.5px] text-subtle-foreground">
+        <StatusIndicator thread={thread} />
         <HarnessLogo harness={thread.harness} className="size-3" />
         <span className="min-w-0 truncate">{project}</span>
         {worktree !== null && (
@@ -332,7 +340,7 @@ export const SessionRow = memo(function SessionRow({
         )}
       </div>
 
-      <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex min-w-0 items-center gap-1.5 ps-5">
         {renaming ? (
           <TitleEditor
             title={thread.title}
@@ -358,7 +366,7 @@ export const SessionRow = memo(function SessionRow({
       </div>
 
       {hostName !== null && (
-        <div title={hostName} className="flex min-w-0 items-center gap-1 text-[12.5px] leading-[18px] text-subtle-foreground">
+        <div title={hostName} className="flex min-w-0 items-center gap-1 ps-5 text-[12.5px] leading-[18px] text-subtle-foreground">
           <DeviceIcon name={hostName} isLocal={isLocalHost} className="size-[11px] shrink-0" />
           <span className="truncate">{hostName}</span>
           {hostAway !== null && (

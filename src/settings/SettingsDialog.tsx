@@ -43,7 +43,7 @@ import { SessionsSection } from "./SessionsSection";
 import { WorktreesSection } from "./WorktreesSection";
 import { useUpdateChecks } from "./updates";
 import { HarnessSection } from "./harness/HarnessSection";
-import { DeviceScopeSelect, ScopeBadge, SettingRow, SettingsSection, type DeviceScope } from "./rows";
+import { LocalScope, ScopeBadge, SettingRow, SettingsSection, type DeviceScope } from "./rows";
 import { applyTheme, themeSetting } from "./settings.logic";
 import { searchSettings, type SettingMatch } from "./settingsIndex";
 import { SkillsSection } from "./skills/SkillsSection";
@@ -194,15 +194,14 @@ function PageContent({ page, ...scope }: DeviceScope & { page: PageId }) {
 }
 
 /**
- * Quiet page-level scope badge: `Local only` for device-local pages (paired with a device picker when multiple
+ * Quiet page-level scope badge: `Local only` for device-local pages (a device picker in its place when multiple
  * devices are connected), `Synced to N devices` for shared pages. Mixed pages put the same badges on each section.
  */
 function Scope({ scope, className, ...devices }: DeviceScope & { scope: PageScope; className?: string }) {
   if (scope === "local" || scope === "perDevice") {
     return (
       <div className={cn("flex items-center gap-1.5", className)}>
-        <ScopeBadge />
-        {scope === "perDevice" ? <DeviceScopeSelect {...devices} className="w-[160px] shrink-0" /> : null}
+        {scope === "perDevice" ? <LocalScope {...devices} className="w-[160px] shrink-0" /> : <ScopeBadge />}
       </div>
     );
   }

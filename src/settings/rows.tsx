@@ -64,7 +64,7 @@ export function SettingRow({
   label: ReactNode;
   description?: ReactNode;
   control?: ReactNode;
-  /** Shown as a revert-to-default icon button beside the control when the setting differs from its default. */
+  /** Shown as a revert-to-default icon button after the label when the setting differs from its default. */
   onReset?: () => void;
   resetLabel?: string;
   children?: ReactNode;
@@ -79,29 +79,41 @@ export function SettingRow({
         className,
       )}
     >
-      {/* On phones, fields take the full next line. A reset stays beside the label so it cannot shift the field. */}
-      <div className={cn("min-w-0 flex-[1_1_14rem]", !onReset && "max-sm:col-span-full")}>
-        <div className="text-[14px] leading-5 wrap-anywhere text-foreground">{label}</div>
-        {description === undefined ? null : (
-          <div className="mt-0.5 text-[13px] leading-relaxed wrap-anywhere text-muted-foreground">{description}</div>
-        )}
-        {children}
-      </div>
-      {control === undefined && onReset === undefined ? null : (
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 max-sm:has-[[aria-haspopup],input:not([type=checkbox])]:contents">
+      <div className="min-w-0 flex-[1_1_14rem] max-sm:basis-40 max-sm:col-span-full">
+        <div className="flex min-w-0 items-center gap-1 text-[14px] leading-5 text-foreground">
+          {/* A label that is a field of its own (a project being renamed) takes the line. */}
+          <div className={cn("min-w-0 wrap-anywhere", typeof label !== "string" && "flex-1")}>{label}</div>
+          {/* With the label, so that it comes and goes without moving the control, and a switch keeps its place at the end
+              of the row. Drawn small, pressed anywhere in a finger's reach of it. */}
           {onReset === undefined ? null : (
             <Button
               type="button"
               variant="ghost"
               size="icon-xs"
+              data-touch="off"
               aria-label={resetLabel ?? (typeof label === "string" ? `Revert ${label} to default` : "Revert to default")}
               title="Revert to default"
               onClick={onReset}
-              className="text-subtle-foreground hover:text-foreground"
+              className="relative -my-1 text-subtle-foreground after:absolute hover:text-foreground pointer-coarse:after:-inset-2"
             >
               <RotateCcw aria-hidden />
             </Button>
           )}
+        </div>
+        {description === undefined ? null : (
+          <div className="mt-0.5 text-[13px] leading-relaxed wrap-anywhere text-muted-foreground">{description}</div>
+        )}
+        {children}
+      </div>
+      {control === undefined ? null : (
+        <div
+          className={cn(
+            "flex min-w-0 max-w-full flex-wrap items-center gap-2 max-sm:has-[[aria-haspopup],input:not([type=checkbox])]:contents",
+            // Buttons and a switch are too much to share the label's line on a phone: they take the next one, and the
+            // switch stays at the end of the row, under every other row's.
+            "max-sm:has-[[data-slot=button]~[data-slot=switch]]:w-full max-sm:[&>[data-slot=button]~[data-slot=switch]]:ms-auto",
+          )}
+        >
           {control}
         </div>
       )}
@@ -344,6 +356,11 @@ export function DeviceScopeSelect({
   );
 }
 
+/** Which device a page's or section's settings stay on: a picker once there are several, else that they stay on this one. */
+export function LocalScope(props: ComponentProps<typeof DeviceScopeSelect>) {
+  return props.envs.length > 1 && props.hostId !== null ? <DeviceScopeSelect {...props} /> : <ScopeBadge />;
+}
+
 /** Quiet indicator that a page, section or row syncs across `synced` devices, or stays on this one. */
 export function ScopeBadge({ synced, title, className }: { synced?: number; title?: string; className?: string }) {
   const local = synced === undefined;
@@ -351,7 +368,7 @@ export function ScopeBadge({ synced, title, className }: { synced?: number; titl
   return (
     <span
       title={title ?? (local ? "These settings stay on this device and do not sync" : "These settings are the same on every connected device")}
-      className={cn("inline-flex h-6 items-center gap-1.5 self-start rounded-md bg-muted px-2 text-[12px] text-muted-foreground", className)}
+      className={cn("inline-flex h-6 w-fit items-center gap-1.5 rounded-md bg-muted px-2 text-[12px] text-muted-foreground", className)}
     >
       <Icon aria-hidden className="size-3 shrink-0 text-subtle-foreground" />
       <span className="truncate">{local ? "Local only" : `Synced to ${synced} devices`}</span>

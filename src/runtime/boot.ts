@@ -1,7 +1,7 @@
 import { toast } from "sonner";
 
 import { messageOf } from "@/lib/errors";
-import { deviceNameFromUserAgent, isUnpaired, pair } from "@/pairing/pairing";
+import { answersAs, deviceNameFromUserAgent, isUnpaired, pair } from "@/pairing/pairing";
 import { getPlatform, type Platform } from "@/platform";
 import type { Event } from "@/protocol/Event";
 import type { NotifyKind } from "@/protocol/NotifyKind";
@@ -293,10 +293,7 @@ async function autoConnectPeers(viaHostId: string, peers: readonly PeerSummary[]
       !addrIsLoopback &&
       (entry === undefined || entry.connection.getStatus() === "offline")
     ) {
-      if (entry !== undefined) unmountHost(entry);
-      const moved = { ...saved, url: address };
-      useHosts.getState().addHost(moved);
-      connectSavedHost(moved);
+      void followMove(saved, address);
       continue;
     }
     if (entry !== undefined) continue;
@@ -305,6 +302,28 @@ async function autoConnectPeers(viaHostId: string, peers: readonly PeerSummary[]
       continue;
     }
     void connectDiscoveredPeer(peer.hostId, viaHostId, true);
+  }
+}
+
+/**
+ * Moves a saved desktop to the address a linked one gave, once that address answers as the same desktop. The word of a
+ * peer can be out of date, and the address may be another machine's by now or lead nowhere. What is on screen stays:
+ * it is the same desktop, and its welcome loads the open conversation again.
+ */
+async function followMove(saved: SavedHost, address: string): Promise<void> {
+  connectingPeers.add(saved.id);
+  try {
+    if (!(await answersAs(address, saved.id))) return;
+    // Removed, moved or back at its old address while the new one was asked.
+    if (useHosts.getState().hosts.find((host) => host.id === saved.id)?.url !== saved.url) return;
+    const entry = findMounted(saved.id);
+    if (entry !== undefined && entry.connection.getStatus() !== "offline") return;
+    if (entry !== undefined) dropConnection(entry);
+    const moved = { ...saved, url: address };
+    useHosts.getState().addHost(moved);
+    connectSavedHost(moved);
+  } finally {
+    connectingPeers.delete(saved.id);
   }
 }
 
@@ -403,6 +422,13 @@ function mountHost(
         .catch((error: unknown) => helloFailed(entry, error, "host.hello"));
       return;
     }
+    // It may have moved. The desktops linked to it said so in a peer list that came while this socket was still trying,
+    // and send no other until something changes, so what they last said is read again now that it gave up.
+    if (!entry.isLocal && status === "offline") {
+      for (const env of Object.values(useAppStore.getState().environments)) {
+        if (env.id !== entry.realId && env.status === "open") void autoConnectPeers(env.id, env.peers);
+      }
+    }
     // Check if a remote host revoked our pairing token so we don't spin forever on a 401.
     if (!entry.isLocal && (status === "reconnecting" || status === "offline") && !entry.probingAuth) {
       entry.probingAuth = true;
@@ -461,7 +487,8 @@ export function connectSavedHost(host: SavedHost): void {
   mountHost(platform, { ...host, isLocal: false });
 }
 
-function unmountHost(entry: MountedHost): void {
+/** Lets go of a host's socket, leaving its sessions listed. */
+function dropConnection(entry: MountedHost): void {
   hostEvents.flush();
   entry.detach();
   entry.connection.close();
@@ -469,7 +496,10 @@ function unmountHost(entry: MountedHost): void {
   mounted.delete(entry.slotId);
   unregisterConnection(entry.realId);
   unregisterConnection(entry.slotId);
+}
 
+function unmountHost(entry: MountedHost): void {
+  dropConnection(entry);
   const selected = useSelection.getState().threadId;
   if (selected !== null && useAppStore.getState().threadHosts[selected] === entry.realId) {
     useSelection.getState().select(null);
