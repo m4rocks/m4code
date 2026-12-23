@@ -25,7 +25,7 @@ import {
 
 import { linkBase, openFile } from "../actions";
 import { formatDuration } from "./status.logic";
-import { CodeBlock, outputBlock } from "../markdown/CodeBlock";
+import { CodeBlock } from "../markdown/CodeBlock";
 import {
   hasToolDetails,
   isHarnessStartCall,
@@ -41,7 +41,7 @@ import {
  * session's own folder cut off, shimmering while the call runs and red once it failed, then how long it took and its
  * exit code, and the chevron. Up to two location chips that open the file at that line sit beside the line, outside
  * its toggle. What the call carries (the command, stdout, stderr, a request and response, a screenshot, a diff) opens
- * under the trace's rail, folded to six lines until Ctrl+O.
+ * in full under the trace's rail.
  */
 
 const KIND_ICONS = new Map<string, LucideIcon>([
@@ -124,7 +124,6 @@ function ToolImage({
 export function ToolCard({
   call,
   open,
-  full,
   cwd,
   threadId,
   readOnly = false,
@@ -133,8 +132,6 @@ export function ToolCard({
 }: {
   call: ToolCall;
   open: boolean;
-  /** Ctrl+O: every line of every output. */
-  full: boolean;
   cwd: string | null;
   threadId: string;
   /** Shown in a subagent pane, which opens no pane of its own. */
@@ -231,9 +228,9 @@ export function ToolCard({
       {expandable ? (
         <TraceCollapsibleContent>
           <div className="flex flex-col gap-2 py-1">
-            {details?.command ? <CodeBlock lines={outputBlock(null, details.command, full).lines} /> : null}
-            {labeledOutput(call).map(([label, text]) => <CodeBlock key={label} {...outputBlock(label, text, full)} />)}
-            {toolTextContent(call).map((text, index) => <CodeBlock key={index} {...outputBlock(null, text, full)} />)}
+            {details?.command ? <CodeBlock text={details.command} /> : null}
+            {labeledOutput(call).map(([label, text]) => <CodeBlock key={label} label={label} text={text} />)}
+            {toolTextContent(call).map((text, index) => <CodeBlock key={index} text={text} />)}
             {call.content.map((part, index) =>
               "Diff" in part ? (
                 <Suspense key={index} fallback={null}>

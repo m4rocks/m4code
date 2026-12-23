@@ -1,6 +1,6 @@
 import { elementScroll, useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownToLine } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { shallow } from "zustand/shallow";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
@@ -21,7 +21,6 @@ import { withHarnessOptions } from "../message/retry.logic";
 import { SelectionQuote } from "../message/SelectionQuote";
 import { DockChip, overlayOpen } from "../parts";
 import { ActivityBlock, StartingRow } from "./ActivityBlock";
-import { INITIAL_EXPAND, expandReducer, isExpanded } from "./expand.logic";
 import { foldTurns, type FoldedItem, type LooseRow } from "./fold.logic";
 import { isHiddenPrompt } from "./report.logic";
 import { turnIsRunning } from "./status.logic";
@@ -101,7 +100,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   const cwd = thread?.cwd ?? null;
   const waiting = state?.pending[0]?.kind ?? null;
 
-  const [expand, dispatch] = useReducer(expandReducer, INITIAL_EXPAND);
+  /** The steps and blocks the reader opened. */
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   const spans = state?.turns ?? EMPTY;
   const turnStartedAt = state?.turnStartedAt ?? null;
   const checkpoints = state?.checkpoints ?? EMPTY;
@@ -184,7 +184,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
       running: busy,
       ended,
       turnStartedAt,
-      isOpen: (key) => isExpanded(expand, key),
+      isOpen: (key) => opened.has(key),
       unfoldAll: finding,
     });
     // Only a turn that used a tool able to write is worth asking the host about.
@@ -200,7 +200,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     const lastPending = pendingRows[pendingRows.length - 1];
     if (lastPending !== undefined && !lastPending.origin && turnStartedAt === null) folded.push({ kind: "starting", key: `turn-${lastPending.index}` });
     return folded;
-  }, [rows, pendingRows, spans, entryTimestamps, busy, ended, turnStartedAt, expand, finding, checkpoints, readOnly]);
+  }, [rows, pendingRows, spans, entryTimestamps, busy, ended, turnStartedAt, opened, finding, checkpoints, readOnly]);
 
   // Matches are counted across both rows and activity blocks so Find in Session highlights and scrolls to either.
   const matchedRows = useMemo(
@@ -372,19 +372,22 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     if (follow.current === "latest" || follow.current === "opening") pinToEnd();
   }, [height, loaded, pinToEnd]);
 
-  const onToggle = useCallback((key: string) => dispatch({ type: "toggle", key }), []);
-  const isStepOpen = useCallback((key: string) => isExpanded(expand, key), [expand]);
+  const onToggle = useCallback(
+    (key: string) =>
+      setOpened((keys) => {
+        const next = new Set(keys);
+        if (!next.delete(key)) next.add(key);
+        return next;
+      }),
+    [],
+  );
+  const isStepOpen = useCallback((key: string) => opened.has(key), [opened]);
 
-  // Ctrl+O opens every step (and every folded output); Esc stops the turn, as the old app's chat scope did.
+  // Esc closes the find bar, or stops the turn.
   useEffect(() => {
     if (readOnly) return;
     const onKey = (event: KeyboardEvent) => {
       const typing = takesTyping(event.target);
-      if (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === "o" && !event.defaultPrevented && !overlayOpen()) {
-        event.preventDefault();
-        dispatch({ type: "detail" });
-        return;
-      }
       if (event.key === "Escape" && !event.defaultPrevented && useFind.getState().open) {
         event.preventDefault();
         useFind.getState().close();
@@ -494,7 +497,6 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                         threadId={threadId}
                         readOnly={readOnly}
                         harness={thread?.harness}
-                        full={expand.detail}
                         stepOpen={isStepOpen}
                         onToggle={onToggle}
                         waiting={item.block.live ? waiting : null}

@@ -157,8 +157,6 @@ interface ActivityBlockProps {
   /** Shown in a subagent pane, which opens no pane of its own. */
   readOnly: boolean;
   harness?: Harness;
-  /** Ctrl+O: every line of every output. */
-  full: boolean;
   stepOpen: (key: string) => boolean;
   /** Opens or closes the block or one of its steps, by its key. */
   onToggle: (key: string) => void;
@@ -172,7 +170,6 @@ export const ActivityBlock = memo(function ActivityBlock({
   threadId,
   readOnly,
   harness,
-  full,
   stepOpen,
   onToggle,
   waiting,
@@ -210,7 +207,6 @@ export const ActivityBlock = memo(function ActivityBlock({
         key={step.key}
         call={step.call}
         open={stepOpen(key)}
-        full={full}
         cwd={cwd}
         threadId={threadId}
         readOnly={readOnly}
