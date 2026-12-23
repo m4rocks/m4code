@@ -77,8 +77,8 @@ function dataFolder(): string {
 async function desktop(): Promise<void> {
   const data = dataFolder();
   const userData = app.getPath("userData");
-  // Only an unpackaged dev build loads its pages from a dev server.
-  const devUrl = identity.flavor === "dev" && !app.isPackaged ? process.env["M4CODE_DEV_URL"] : undefined;
+  // Only an unpackaged build that is not a release loads its pages from a dev server.
+  const devUrl = identity.flavor !== "release" && !app.isPackaged ? process.env["M4CODE_DEV_URL"] : undefined;
   const origin = devUrl === undefined ? `${SCHEME}://app` : originOf(devUrl)!;
   const icons = join(import.meta.dirname, "..", "build", "icons");
   const stateFile = join(userData, "window-state.json");
@@ -105,11 +105,17 @@ async function desktop(): Promise<void> {
 
   const show = () => window?.show();
   const tray = createTray({ name: identity.name, icons, show });
-  const follow = (connection: Connection) => {
+  /** Follows the host's sessions and settings; resolves once it has heard them. */
+  const follow = (connection: Connection): Promise<void> => {
     unfollow?.();
-    unfollow = followHost(connection, (next) => {
-      state = next;
-      tray(next.closeToTray, next.working.length);
+    return new Promise((heard) => {
+      unfollow = followHost(connection, (next) => {
+        state = next;
+        // Another process's sessions are not this app's to count, and its window keeps the icon whatever they are set to.
+        if (connection.attached) tray(true, 0);
+        else tray(next.closeToTray, next.working.length);
+        heard();
+      });
     });
   };
 
@@ -126,6 +132,16 @@ async function desktop(): Promise<void> {
     shown.show();
   };
 
+  const giveUp = (why: string) => {
+    // Nothing runs any more, so quitting has nothing to ask about.
+    state = { ...state, working: [] };
+    void dialog
+      .showMessageBox({ type: "error", title: identity.name, message: "m4code keeps stopping.", detail: why, buttons: ["Restart m4code", "Quit"] })
+      .then(({ response }) => {
+        if (response === 0) app.relaunch();
+        app.quit();
+      });
+  };
   const port = argv.indexOf("--port");
   const supervisor = new HostSupervisor({
     command: {
@@ -137,18 +153,11 @@ async function desktop(): Promise<void> {
     log: (level, message) => logging.log(level, message),
     notify,
     restarted: (connection) => {
-      follow(connection);
+      void follow(connection);
       // The new host has a new token, which the page only asks for as it loads.
       window?.window.webContents.reload();
     },
-    gaveUp: (why) => {
-      void dialog
-        .showMessageBox({ type: "error", title: identity.name, message: "m4code keeps stopping.", detail: why, buttons: ["Restart m4code", "Quit"] })
-        .then(({ response }) => {
-          if (response === 0) app.relaunch();
-          app.quit();
-        });
-    },
+    gaveUp: giveUp,
   });
   const connection = await supervisor.start();
   const attached = () => supervisor.connection?.attached === true;
@@ -271,8 +280,13 @@ async function desktop(): Promise<void> {
     unfollow?.();
     await supervisor.stop();
     return async () => {
-      follow(await supervisor.start());
-      main.webContents.reload();
+      try {
+        void follow(await supervisor.start());
+        main.webContents.reload();
+      } catch (error) {
+        // Said on its own, so that why the update failed still reaches the page.
+        giveUp(error instanceof Error ? error.message : String(error));
+      }
     };
   };
 
@@ -333,8 +347,8 @@ async function desktop(): Promise<void> {
   });
   app.on("activate", show);
 
-  tray(state.closeToTray, 0);
-  follow(connection);
+  tray(true, 0);
+  const heard = follow(connection);
 
   if (devUrl === undefined && !moved.has("storage")) {
     try {
@@ -351,7 +365,8 @@ async function desktop(): Promise<void> {
     }
   }
   // Without a tray icon to open it from, a hidden window could only be reached by launching m4code again.
-  if (!hidden || !trayVisible()) main.once("ready-to-show", show);
+  if (hidden) await Promise.race([heard, new Promise((done) => setTimeout(done, 5_000))]);
+  if (!hidden || !trayVisible() || (!attached() && !state.closeToTray)) main.once("ready-to-show", show);
   await main.loadURL(devUrl ?? `${origin}/`);
 }
 

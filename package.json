@@ -9,10 +9,12 @@
   "type": "module",
   "scripts": {
     "dev": "vp dev",
+    "desktop": "node build/dev.mjs",
+    "package": "node build/package.mjs",
     "build": "vp build",
     "lint": "vp lint .",
     "test": "vp test run",
-    "build:claude-sdk": "node src-tauri/src/harness/claude/sdk/build.mjs",
+    "build:claude-sdk": "node host/harness/claude/sdk/build.mjs",
     "tauri": "tauri"
   },
   "dependencies": {
