@@ -3,10 +3,20 @@ import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Lower layers must not depend on the machinery that assembles or serves them.
-const rules = [
+type Rule = { folder: string; forbidden: string[]; why: string };
+const SERVING = ["rpc", "server", "bridge", "peers"];
+const RUNNING = ["session", "threads", "agents", "core", "harness", ...SERVING];
+const rules: Rule[] = [
   { folder: "base", forbidden: ["*"], why: "base is independent of other host modules" },
-  { folder: "harness", forbidden: ["rpc", "server"], why: "harness adapters do not serve clients" },
-] as const;
+  { folder: "store", forbidden: ["platform", "git", "files", "mcp", ...RUNNING], why: "the store knows only its data" },
+  { folder: "platform", forbidden: ["git", "files", "mcp", ...RUNNING], why: "platform code knows nothing of sessions" },
+  { folder: "git", forbidden: RUNNING, why: "git works on folders, not sessions" },
+  { folder: "files", forbidden: RUNNING, why: "files work on folders, not sessions" },
+  { folder: "harness", forbidden: RUNNING.filter((name) => name !== "harness"), why: "adapters are driven by a session and never reach back" },
+  { folder: "session", forbidden: ["threads", "agents", ...SERVING], why: "a session reaches the rest of the host through its ports" },
+  { folder: "core", forbidden: ["threads", "agents", ...SERVING], why: "the core is used by the calls, not the other way round" },
+  { folder: "server", forbidden: ["session", "threads", "agents", "rpc", "bridge", "peers"], why: "the server carries messages without knowing them" },
+];
 
 export type Import = { specifier: string; line: number; typeOnly: boolean };
 
@@ -35,9 +45,11 @@ export function violations(file: string, source: string, root: string): string[]
       const fromRoot = relative(root, target).split(sep);
       if (fromRoot[0] === "src") rule = "host may import only protocol types from src via @/protocol";
       const parts = relative(host, target).split(sep);
-      const targetFolder = parts[0];
+      const targetFolder = parts[0] ?? "";
+      const assembles = ["main.ts", "start.ts", "compose.ts", "test-host.ts"];
+      if (parts.length === 1 && assembles.includes(targetFolder) && !assembles.includes(origin ?? "")) rule = "only the entry points assemble the host";
       for (const entry of rules) {
-        if (origin === entry.folder && targetFolder !== origin && !targetFolder.startsWith("..") && (entry.forbidden.includes("*" as never) || (entry.forbidden as readonly string[]).includes(targetFolder))) rule = entry.why;
+        if (origin === entry.folder && targetFolder !== origin && !targetFolder.startsWith("..") && (entry.forbidden.includes("*") || entry.forbidden.includes(targetFolder))) rule = entry.why;
       }
     }
     if (rule) result.push(`${file}:${item.line}: ${rule} (${spec})`);
