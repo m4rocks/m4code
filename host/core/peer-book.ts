@@ -1,0 +1,96 @@
+import { isDeepStrictEqual } from "node:util";
+
+import type { Device } from "@/protocol/Device";
+import type { MachineKind } from "@/protocol/MachineKind";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
+
+/** A host heard of through one this host is linked to. */
+export interface DiscoveredPeer {
+  readonly hostId: string;
+  readonly hostName: string;
+  readonly address: string;
+  readonly viaHostId: string;
+  readonly reachable: boolean;
+}
+
+/**
+ * What linked hosts said about themselves and each other, kept while this host runs: a client that cannot reach a host
+ * still sees its sessions and devices. Every `record` answers whether it changed anything.
+ */
+export class PeerBook {
+  readonly #isLinked: (hostId: string) => boolean;
+  readonly #discovered = new Map<string, DiscoveredPeer>();
+  readonly #clients = new Map<string, readonly Device[]>();
+  readonly #threads = new Map<string, readonly ThreadSummary[]>();
+  readonly #machines = new Map<string, MachineKind>();
+
+  constructor(isLinked: (hostId: string) => boolean) {
+    this.#isLinked = isLinked;
+  }
+
+  get discovered(): readonly DiscoveredPeer[] {
+    return [...this.#discovered.values()];
+  }
+
+  /** A host two linked ones both name keeps what the first said while that one is still linked, so it does not flip
+   * between them, and announce a change, every sync. */
+  recordDiscovered(peer: DiscoveredPeer): boolean {
+    const known = this.#discovered.get(peer.hostId);
+    if (known !== undefined && known.viaHostId !== peer.viaHostId && this.#isLinked(known.viaHostId)) return false;
+    return replace(this.#discovered, peer.hostId, peer);
+  }
+
+  removeDiscovered(hostId: string): void {
+    this.#discovered.delete(hostId);
+  }
+
+  /** Drop the hosts heard of through `via` that it no longer names. Whether any went. */
+  pruneVia(via: string, stillNamed: ReadonlySet<string>): boolean {
+    const gone = this.discovered.filter((peer) => peer.viaHostId === via && !stillNamed.has(peer.hostId));
+    for (const { hostId } of gone) this.#drop(hostId);
+    return gone.length > 0;
+  }
+
+  /** Forget an unlinked host: itself, its clients, and every host heard of only through it. */
+  forget(hostId: string): void {
+    this.pruneVia(hostId, new Set());
+    this.#drop(hostId);
+  }
+
+  #drop(hostId: string): void {
+    this.#discovered.delete(hostId);
+    this.#clients.delete(hostId);
+    this.#threads.delete(hostId);
+  }
+
+  recordClients(hostId: string, clients: readonly Device[]): boolean {
+    return replace(this.#clients, hostId, clients.map((client) => ({ ...client, current: false })));
+  }
+
+  clientsOf(hostId: string): readonly Device[] {
+    return this.#clients.get(hostId) ?? [];
+  }
+
+  recordThreads(hostId: string, threads: readonly ThreadSummary[]): boolean {
+    return replace(this.#threads, hostId, threads);
+  }
+
+  threadsOf(hostId: string): readonly ThreadSummary[] {
+    return this.#threads.get(hostId) ?? [];
+  }
+
+  /** What a host says it runs on. One that does not say leaves what is known. */
+  recordMachine(hostId: string, machine: MachineKind | null): boolean {
+    return machine !== null && replace(this.#machines, hostId, machine);
+  }
+
+  machineOf(hostId: string): MachineKind | null {
+    return this.#machines.get(hostId) ?? null;
+  }
+}
+
+function replace<T>(map: Map<string, T>, key: string, value: T): boolean {
+  if (map.has(key) && isDeepStrictEqual(map.get(key), value)) return false;
+  map.set(key, value);
+  return true;
+}
