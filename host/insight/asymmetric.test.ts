@@ -187,6 +187,63 @@ test("the advisor the user chose is used, and a choice that cannot run is passed
   expect(await again).toBe("ok");
 });
 
+test("an explicit harness or model overrides the chosen advisor, and a spent one falls back", async () => {
+  const { h, set, call, used } = await setup();
+  set("advisor_model", { harness: "claude", id: "claude-opus-4-6" });
+  const parent = parentOf(h);
+  const byHarness = call(parent, "ask_advisor", { question: "q", harness: "codex" });
+  const chosenHarness = await worker(h, parent);
+  expect(chosenHarness.child).toMatchObject({ harness: "codex" });
+  chosenHarness.agent.says("ok");
+  chosenHarness.agent.prompts[0]!.answer({ stopReason: "end_turn" });
+  await byHarness;
+
+  const other = parentOf(h);
+  const byModel = call(other, "ask_advisor", { question: "q", model: "codex:gpt-5.4" });
+  const chosenModel = await worker(h, other);
+  expect(chosenModel.child).toMatchObject({ harness: "codex", model: "gpt-5.4" });
+  chosenModel.agent.says("ok");
+  chosenModel.agent.prompts[0]!.answer({ stopReason: "end_turn" });
+  await byModel;
+
+  used("claude", 100);
+  const third = parentOf(h);
+  const fallback = call(third, "ask_advisor", { question: "q" });
+  const chosenFallback = await worker(h, third);
+  expect(chosenFallback.child).toMatchObject({ harness: "codex", model: "gpt-5.4" });
+  chosenFallback.agent.says("ok");
+  chosenFallback.agent.prompts[0]!.answer({ stopReason: "end_turn" });
+  expect(await fallback).toBe("ok");
+});
+
+test("the scout model setting steers the scout to that model", async () => {
+  const { h, set, call } = await setup();
+  set("claude_models", [
+    { id: "claude-opus-4-6", name: "Opus" },
+    { id: "claude-haiku-4-5", name: "Haiku" },
+  ]);
+  set("custom_subagents.codex_catalog", [
+    { id: "gpt-5.4", name: "GPT" },
+    { id: "gpt-5.4-mini", name: "Mini" },
+  ]);
+  const auto = parentOf(h);
+  const autoCall = call(auto, "scout_context", { question: "Where is routing?" });
+  const automatic = await worker(h, auto);
+  expect(automatic.child).toMatchObject({ harness: "claude", model: "claude-haiku-4-5" });
+  automatic.agent.says("pack");
+  automatic.agent.prompts[0]!.answer({ stopReason: "end_turn" });
+  expect(await autoCall).toBe("[Context Scout pack]\npack");
+
+  set("scout_model", { harness: "codex", id: "gpt-5.4-mini" });
+  const steered = parentOf(h);
+  const steeredCall = call(steered, "scout_context", { question: "Where is routing?" });
+  const chosen = await worker(h, steered);
+  expect(chosen.child).toMatchObject({ harness: "codex", model: "gpt-5.4-mini" });
+  chosen.agent.says("pack");
+  chosen.agent.prompts[0]!.answer({ stopReason: "end_turn" });
+  await steeredCall;
+});
+
 test("a scout says so on the parent's timeline and answers with its pack", async () => {
   const { h, call } = await setup();
   const parent = parentOf(h);

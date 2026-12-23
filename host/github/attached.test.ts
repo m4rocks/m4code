@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { Effect } from "effect";
@@ -9,6 +9,7 @@ import type { GithubState } from "@/protocol/GithubState";
 
 import { repo, sh, tempDir } from "../git/test-repo.ts";
 import { newCall } from "../harness/thread/entry.ts";
+import { writeAttachment } from "../mcp/files.ts";
 import { testProgram } from "../platform/test-program.ts";
 import { closeTestHosts, type TestHost, testHost } from "../test-host.ts";
 import { setClosed } from "../threads/end.ts";
@@ -341,3 +342,31 @@ test("drains MCP link and unlink files symmetrically", async () => {
   expect(h.host.db.linkedSessions("t-1")).toEqual([]);
   expect(h.host.db.linkedSessions("t-2")).toEqual([]);
 });
+
+test("a partial attachment write is not read early, and concurrent writes are not lost", async () => {
+  const h = await testHost();
+  h.add({ id: "t-1" });
+  h.add({ id: "t-2" });
+  const g = createAttachedGithub(h.host, { sendCleanup: () => undefined, lookup: () => Effect.succeed(null) });
+  const dir = join(h.host.data, "attach");
+  mkdirSync(dir);
+  // A writer that has not finished yet leaves a .tmp file, which the drain does not read.
+  writeFileSync(join(dir, "t-1.abc.tmp"), '{"link":"t-2"}\n');
+  await Effect.runPromise(g.drain);
+  expect(h.host.db.linkedSessions("t-2")).toEqual([]);
+  renameSync(join(dir, "t-1.abc.tmp"), join(dir, "t-1.abc.jsonl"));
+  await Effect.runPromise(g.drain);
+  expect(h.host.db.linkedSessions("t-2")).toEqual(["t-1"]);
+  // Every concurrent writer gets its own file, and draining while they write sees each one.
+  const total = 100;
+  let seen = 0;
+  for (let n = 0; n < total; n++) {
+    const from = `s${n}`;
+    h.add({ id: from });
+    writeAttachment(h.host.data, from, { link: "t-2" });
+    await Effect.runPromise(g.drain);
+    seen = h.host.db.linkedSessions("t-2").length - 1;
+  }
+  expect(seen).toBe(total);
+  expect(readdirSync(dir)).toEqual([]);
+}, 30_000);

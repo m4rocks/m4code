@@ -16,6 +16,7 @@ import { allTools } from "../mcp/tools.ts";
 import { PeerRefusal, type PeerTransport } from "../peers/peers.ts";
 import { closeTestHosts, type TestHost, testHost } from "../test-host.ts";
 import { createWorktrees } from "../threads/worktrees.ts";
+import { turnEnds } from "../threads/end.ts";
 import { HARNESSES } from "../store/wire.ts";
 import { type Bridge, createBridge } from "./bridge.ts";
 
@@ -261,7 +262,7 @@ test("closing this session waits for its turn, and keeps one with a message wait
 });
 
 test("a session is found on a computer that shares this one's name", async () => {
-  const { h, tool, sent } = await side({ request: () => Effect.succeed({ ok: true, text: "from the twin" }) });
+  const { h, tool, refusal, sent } = await side({ request: () => Effect.succeed({ ok: true, text: "from the twin" }) });
   const here = h.add();
   h.host.db.upsertPeer({
     hostId: "twin",
@@ -277,7 +278,20 @@ test("a session is found on a computer that shares this one's name", async () =>
     expect(await tool(here, "read_code_session", { id: "there", device })).toBe("from the twin");
     expect(await tool(here, "read_code_session", { id: here.id, device })).toContain("No conversation yet.");
   }
+  expect(await refusal(here, "read_code_session", { id: "there", device: "nobody" })).toContain("No device “nobody”");
   expect(sent).toHaveLength(2);
+});
+
+test("a handoff waits until the turn that asked for it ends", async () => {
+  const { h } = await side();
+  const thread = h.add({ status: "working" });
+  const waiting = Effect.runPromise(turnEnds(h.host, thread.id, 10_000, 5));
+  setTimeout(() => h.host.db.setStatus(thread.id, "idle", null, false), 20);
+  expect(await waiting).toBe(true);
+  // A session that is gone counts as finished, and one still working past its patience does not.
+  expect(await Effect.runPromise(turnEnds(h.host, "gone", 50, 5))).toBe(true);
+  h.host.db.setStatus(thread.id, "working", null, false);
+  expect(await Effect.runPromise(turnEnds(h.host, thread.id, 20, 5))).toBe(false);
 });
 
 test("reads, messages, closes and moves go across linked devices, and never a second hop", async () => {
