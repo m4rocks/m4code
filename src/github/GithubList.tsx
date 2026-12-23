@@ -1,26 +1,13 @@
-import {
-  Check,
-  ChevronDown,
-  CircleCheck,
-  CircleDot,
-  GitMerge,
-  GitPullRequest,
-  MessageSquare,
-  Search,
-  SlidersHorizontal,
-  X,
-  type LucideIcon,
-} from "lucide-react";
+import { ChevronDown, ListFilter, MessageSquare, Search } from "lucide-react";
 import { useState } from "react";
 
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
+import type { GithubChoices } from "@/protocol/GithubChoices";
 import type { GithubItem } from "@/protocol/GithubItem";
 import type { GithubPage } from "@/protocol/GithubPage";
-import { Button } from "@/ui/button";
+import { Button, IconButton } from "@/ui/button";
 import { Input } from "@/ui/input";
-import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/ui/command";
-import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 
 import {
   CHECKS_CHOICES,
@@ -39,20 +26,14 @@ import {
   type ListQuery,
   type QueryAction,
 } from "./pane.logic";
-import { EmptyState, LabelPill, StateGlyph, Tag } from "./parts";
+import { EmptyState, LabelDot, PaneTab, StateGlyph, TONE_TEXT, Tag, CheckGlyph } from "./parts";
+import { Picker, type PickerOption } from "./Picker";
 
 /**
  * The pane's list column: the search box and the filters over it, then one row per issue or pull request. It shows
  * the state GitHub is in (loading, empty, turned off, failed) rather than an empty box, because a pane that reads
  * as "nothing here" when `gh` is missing sends people looking for the wrong problem.
  */
-
-interface Option {
-  value: string;
-  label: string;
-  /** A label's colour, drawn as a swatch. */
-  color?: string;
-}
 
 export const LIST_WIDTH = 340;
 
@@ -65,6 +46,7 @@ export function GithubList({
   error,
   selected,
   issuesEnabled,
+  choices,
   now,
   onAction,
   onOpen,
@@ -78,6 +60,8 @@ export function GithubList({
   /** The number the detail column is showing, so its row stays lit. */
   selected: number | null;
   issuesEnabled: boolean | null;
+  /** What the repository has to filter by; until it is known the filters offer what the rows show. */
+  choices?: GithubChoices;
   now: number;
   onAction: (action: QueryAction) => void;
   onOpen: (item: GithubItem) => void;
@@ -88,68 +72,58 @@ export function GithubList({
   const filters = chips.filter((chip) => chip.id !== "sort" && (expanded || chip.active));
   const items = page?.items ?? [];
 
+  const filtered = hasFilters(query);
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="flex items-center gap-2 px-2.5 pt-2.5 pb-1">
+    <div className="scroll-thumb h-full min-h-0 overflow-y-auto">
+      <div className="flex flex-col gap-1 px-2 pt-2 pb-1">
+        <div className="flex items-center gap-1">
           <div className="min-w-0 flex-1">
             <SearchBox key={formatQuery(query)} query={query} onAction={onAction} />
           </div>
-          <Button variant="outline" size="sm" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
-            className="h-8 gap-1.5 rounded-md text-[13px] aria-expanded:bg-accent">
-            <SlidersHorizontal aria-hidden size={14} />
-            Filters
-          </Button>
+          <IconButton label="Filters" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="size-8 aria-expanded:bg-row-active aria-expanded:text-foreground">
+            <ListFilter aria-hidden className="size-4" />
+          </IconButton>
         </div>
-        {(expanded || hasFilters(query)) && (
-          <div className="flex flex-wrap items-center gap-1.5 px-3 py-1.5">
+        {(expanded || filtered) && (
+          <div className="flex flex-wrap items-center gap-1">
             {filters.map((chip) => (
-              <ChipButton key={chip.id} chip={chip} query={query} page={page} onAction={onAction} />
+              <ChipButton key={chip.id} chip={chip} query={query} page={page} choices={choices} onAction={onAction} />
             ))}
-            {hasFilters(query) && (
-              <button type="button" onClick={() => onAction({ type: "clear" })}
-                className="inline-flex items-center gap-1 px-1 text-[13px] text-muted-foreground hover:text-foreground">
-                <X aria-hidden size={13} />
+            {filtered && (
+              <Button variant="ghost" size="xs" onClick={() => onAction({ type: "clear" })} className="h-7 text-[13px] font-normal text-muted-foreground">
                 Clear
-              </button>
+              </Button>
             )}
           </div>
         )}
-        <div className="flex items-center justify-between gap-1 px-2 py-1">
+        <div className="flex items-center justify-between gap-1">
           <StateTabs query={query} page={page} onAction={onAction} />
-          {sort && <ChipButton chip={sort} query={query} page={page} onAction={onAction} />}
+          {sort && <ChipButton chip={sort} query={query} page={page} choices={choices} onAction={onAction} />}
         </div>
-
-        {items.length === 0 ? (
-          error ? (
-            <ListError error={error} />
-          ) : loading ? (
-            <ListSkeleton />
-          ) : (
-            <EmptyList query={query} issuesEnabled={issuesEnabled} />
-          )
-        ) : (
-          <div className="space-y-0.5 p-1">
-            {/* A failed refresh keeps the rows it already had, with the reason above them. */}
-            {error ? <ListError error={error} /> : null}
-            {loading ? <ListSkeleton /> : null}
-            {items.map((item) => (
-              <ItemRow key={`${item.kind}-${item.number}`} item={item} now={now} selected={item.number === selected} onOpen={() => onOpen(item)} />
-            ))}
-          </div>
-        )}
       </div>
 
-      {items.length > 0 && page ? (
-        <div className="flex shrink-0 items-center justify-between bg-card-header/60 px-3 py-1.5 text-[12.5px] text-subtle-foreground">
-          {page.next === null ? plural(page.total, "result") : `Showing ${items.length} of ${page.total}`}
-          {page.next && onLoadMore ? (
-            <Button size="sm" variant="outline" className="h-7" disabled={loadingMore} onClick={onLoadMore}>
-              {loadingMore ? "Loading..." : error ? "Retry loading more" : "Load more"}
-            </Button>
+      {error ? <ListError error={error} /> : null}
+      {loading ? <ListSkeleton /> : null}
+      {items.length === 0 ? (
+        error || loading ? null : <EmptyList query={query} issuesEnabled={issuesEnabled} />
+      ) : (
+        // A failed refresh keeps the rows it already had, with the reason above them.
+        <div className="px-1 pb-2">
+          {items.map((item) => (
+            <ItemRow key={`${item.kind}-${item.number}`} item={item} now={now} selected={item.number === selected} onOpen={() => onOpen(item)} />
+          ))}
+          {page ? (
+            <div className="flex items-center justify-between gap-2 px-2 pt-2 text-xs text-subtle-foreground">
+              {page.next === null ? plural(page.total, "result") : `Showing ${items.length} of ${page.total}`}
+              {page.next && onLoadMore ? (
+                <Button size="sm" variant="ghost" className="h-7 text-[13px]" disabled={loadingMore} onClick={onLoadMore}>
+                  {loadingMore ? "Loading…" : error ? "Retry loading more" : "Load more"}
+                </Button>
+              ) : null}
+            </div>
           ) : null}
         </div>
-      ) : null}
+      )}
     </div>
   );
 }
@@ -179,36 +153,24 @@ function SearchBox({ query, onAction }: { query: ListQuery; onAction: (action: Q
             event.currentTarget.blur();
           }
         }}
-        className="h-8 rounded-md border-transparent bg-inset pl-7 text-[13px] shadow-none placeholder:text-subtle-foreground focus-visible:ring-2"
+        className="h-8 pl-8 text-[13px] shadow-none placeholder:text-subtle-foreground focus-visible:ring-2 md:text-[13px]"
       />
     </div>
   );
 }
 
 function StateTabs({ query, page, onAction }: { query: ListQuery; page: GithubPage | undefined; onAction: (action: QueryAction) => void }) {
-  const pull = query.kind === "pulls";
-  const tabs: { state: "open" | "closed"; label: string; icon: LucideIcon; count: number | undefined }[] = [
-    { state: "open", label: "Open", icon: pull ? GitPullRequest : CircleDot, count: page?.open },
-    { state: "closed", label: "Closed", icon: pull ? GitMerge : CircleCheck, count: page?.closed },
-  ];
+  const tabs = [
+    { state: "open", label: "Open", count: page?.open },
+    { state: "closed", label: "Closed", count: page?.closed },
+  ] as const;
   return (
-    <div role="group" aria-label="Open or closed" className="flex items-center">
-      {tabs.map((tab) => {
-        const Icon = tab.icon;
-        return (
-          <Button key={tab.state} variant="ghost" size="sm" aria-pressed={query.state === tab.state}
-            onClick={() => onAction({ type: "state", state: tab.state })}
-            className="gap-1 px-1.5 text-[13px] text-muted-foreground aria-pressed:font-semibold aria-pressed:text-foreground">
-            <Icon aria-hidden size={12.5} />
-            {tab.label}
-            {tab.count === undefined ? null : (
-              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[12px] text-muted-foreground">
-                {tab.count}
-              </span>
-            )}
-          </Button>
-        );
-      })}
+    <div role="group" aria-label="Open or closed" className="flex items-center gap-0.5">
+      {tabs.map((tab) => (
+        <PaneTab key={tab.state} active={query.state === tab.state} count={tab.count} onClick={() => onAction({ type: "state", state: tab.state })}>
+          {tab.label}
+        </PaneTab>
+      ))}
     </div>
   );
 }
@@ -221,82 +183,57 @@ const ANY_LABELS: Partial<Record<ChipId, string>> = {
   milestone: "Any milestone",
 };
 
-/** The choices a filter offers: what the loaded page already shows, plus `@me` where GitHub understands it. */
-function optionsFor(chip: Chip, page: GithubPage | undefined): Option[] {
+/** The choices a filter offers: what the repository has, what the loaded rows show, and `@me` where GitHub takes it. */
+function optionsFor(chip: Chip, page: GithubPage | undefined, choices: GithubChoices | undefined): PickerOption[] {
   if (chip.id === "review") return REVIEW_CHOICES;
   if (chip.id === "checks") return CHECKS_CHOICES;
   if (chip.id === "sort") return SORT_CHOICES;
 
-  const found = new Map<string, Option>();
+  const found = new Map<string, PickerOption>();
   const add = (value: string, color?: string) => {
     if (value !== "" && !found.has(value)) found.set(value, { value, label: value, color });
   };
-  if (chip.id === "author" || chip.id === "assignee") add("@me");
-  for (const item of page?.items ?? []) {
-    if (chip.id === "author") add(item.author);
-    if (chip.id === "assignee") for (const user of item.assignees) add(user.login);
-    if (chip.id === "label") for (const label of item.labels) add(label.name, label.color);
-    if (chip.id === "milestone" && item.milestone) add(item.milestone.title);
+  const items = page?.items ?? [];
+  if (chip.id === "label") {
+    for (const label of [...(choices?.labels ?? []), ...items.flatMap((item) => item.labels)]) add(label.name, label.color);
+  } else if (chip.id === "milestone") {
+    for (const milestone of choices?.milestones ?? []) add(milestone.title);
+    for (const item of items) if (item.milestone) add(item.milestone.title);
+  } else {
+    add("@me");
+    for (const item of items) for (const login of chip.id === "author" ? [item.author] : item.assignees.map((user) => user.login)) add(login);
+    for (const user of choices?.people ?? []) add(user.login);
   }
   return [...found.values()];
 }
 
-function ChipButton({ chip, query, page, onAction }: { chip: Chip; query: ListQuery; page: GithubPage | undefined; onAction: (action: QueryAction) => void }) {
-  const [open, setOpen] = useState(false);
-  const current = query[chip.id];
-  const anyLabel = ANY_LABELS[chip.id];
-  const pick = (value: string) => {
-    onAction({ type: "filter", field: chip.id, value });
-    setOpen(false);
-  };
-
+function ChipButton({ chip, query, page, choices, onAction }: {
+  chip: Chip;
+  query: ListQuery;
+  page: GithubPage | undefined;
+  choices: GithubChoices | undefined;
+  onAction: (action: QueryAction) => void;
+}) {
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          className={cn(
-            "inline-flex h-7 max-w-full items-center gap-1 rounded-[5px] px-2 text-[13px] font-medium transition-colors",
-            chip.id === "sort" ? "min-w-0 px-1 text-muted-foreground hover:text-foreground" : chip.active
-              ? "bg-row-active text-foreground"
-              : "bg-secondary text-muted-foreground hover:bg-secondary-hover hover:text-foreground",
-          )}
-        >
-          <span className="truncate">{chip.label}</span>
-          <ChevronDown aria-hidden size={12} />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent align="start" sideOffset={6} className="w-[260px] p-0">
-        <Command>
-          <CommandInput aria-label={`Filter ${chip.id}`} placeholder="Filter" className="text-xs" />
-          <CommandList className="max-h-[280px]">
-            <CommandEmpty className="py-3 text-center text-[13px] text-subtle-foreground">Nothing matches</CommandEmpty>
-            {anyLabel === undefined ? null : (
-              <MenuRow label={anyLabel} checked={current === ""} onSelect={() => pick("")} />
-            )}
-            {optionsFor(chip, page).map((option) => (
-              <MenuRow
-                key={option.value}
-                label={option.label}
-                checked={current === option.value}
-                color={option.color}
-                onSelect={() => pick(option.value)}
-              />
-            ))}
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
-  );
-}
-
-function MenuRow({ label, checked, color, onSelect }: { label: string; checked: boolean; color?: string; onSelect: () => void }) {
-  return (
-    <CommandItem value={label} onSelect={onSelect} className="text-[13.5px]">
-      {color === undefined ? null : <span aria-hidden className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />}
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      {checked ? <Check aria-hidden className="size-[15px]" /> : null}
-    </CommandItem>
+    <Picker
+      label={chip.id === "sort" ? "Sort by" : `Filter by ${chip.id}`}
+      options={optionsFor(chip, page, choices)}
+      selected={query[chip.id]}
+      none={ANY_LABELS[chip.id]}
+      onPick={(value) => onAction({ type: "filter", field: chip.id, value })}
+    >
+      <Button
+        variant="ghost"
+        size="xs"
+        className={cn(
+          "h-7 max-w-full min-w-0 shrink gap-1 px-2 text-[13px] font-normal text-muted-foreground",
+          chip.id !== "sort" && (chip.active ? "bg-row-active text-foreground" : "bg-row-hover"),
+        )}
+      >
+        <span className="truncate">{chip.label}</span>
+        <ChevronDown aria-hidden className="text-subtle-foreground" />
+      </Button>
+    </Picker>
   );
 }
 
@@ -310,44 +247,37 @@ function ItemRow({ item, now, selected, onOpen }: { item: GithubItem; now: numbe
       onClick={onOpen}
       aria-current={selected}
       className={cn(
-        "relative flex w-full items-start gap-2 px-2.5 py-2 rounded-md text-left transition-colors",
+        "flex w-full items-start gap-2.5 rounded-md px-2 py-2 text-left transition-colors",
         selected ? "bg-row-active" : "hover:bg-row-hover",
       )}
     >
-      <span className="flex w-3.5 shrink-0 justify-center pt-0.5">
-        <StateGlyph icon={style.icon} tone={style.tone} />
+      <span className="pt-[3px]">
+        <StateGlyph icon={style.icon} tone={style.tone} size={15} />
       </span>
-      <span className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="flex min-w-0 items-center gap-1.5">
-          <span className="min-w-0 flex-1 text-[13.5px] font-medium wrap-anywhere text-foreground">{item.title}</span>
-          {item.draft ? <Tag>Draft</Tag> : null}
-        </span>
-        <span className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[13px] text-subtle-foreground">{rowMeta(item, now)}</span>
-          {tag ? (
-            <span
-              className={cn("rounded-[4px] px-1.5 py-px text-xs font-medium", tag.tone === "open" ? "text-state-open" : "text-state-closed")}
-              style={{ backgroundColor: "color-mix(in srgb, currentColor 12%, transparent)" }}
-            >
-              {tag.label}
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="flex min-w-0 items-start gap-2">
+          <span className="line-clamp-2 min-w-0 flex-1 text-sm leading-snug wrap-anywhere text-foreground">{item.title}</span>
+          {item.comments > 0 || checks !== null ? (
+            <span className="flex shrink-0 items-center gap-2 pt-px text-xs text-subtle-foreground">
+              {item.comments > 0 ? (
+                <span className="inline-flex items-center gap-1 tabular-nums">
+                  <MessageSquare aria-hidden size={12} />
+                  {item.comments}
+                </span>
+              ) : null}
+              {checks === null ? null : <CheckGlyph tone={checks} />}
             </span>
           ) : null}
-          {item.labels.slice(0, 3).map((label) => (
-            <LabelPill key={label.id || label.name} label={label} />
-          ))}
-          {item.labels.length > 3 ? <span className="text-[13px] text-subtle-foreground">+{item.labels.length - 3}</span> : null}
         </span>
-      </span>
-      <span className="flex shrink-0 items-center gap-2 text-[13px]">
-        {checks === null ? null : (
-          <StateGlyph icon={checks === "open" ? "circle-check" : checks === "closed" ? "circle-slash" : "circle-dot"} tone={checks} />
-        )}
-        {item.comments > 0 ? (
-          <span className="inline-flex items-center gap-[3px] text-subtle-foreground">
-            <MessageSquare aria-hidden size={13} />
-            {item.comments}
-          </span>
-        ) : null}
+        <span className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-subtle-foreground">
+          <span>{rowMeta(item, now)}</span>
+          {item.draft ? <Tag>Draft</Tag> : null}
+          {tag ? <span className={TONE_TEXT[tag.tone]}>{tag.label}</span> : null}
+          {item.labels.slice(0, 3).map((label) => (
+            <LabelDot key={label.id || label.name} label={label} />
+          ))}
+          {item.labels.length > 3 ? <span>+{item.labels.length - 3}</span> : null}
+        </span>
       </span>
     </button>
   );
@@ -358,7 +288,7 @@ function ListSkeleton() {
   return (
     <div aria-hidden className="animate-pulse">
       {Array.from({ length: 7 }, (_, index) => (
-        <div key={index} className="flex items-start gap-2.5 px-3.5 py-[11px]">
+        <div key={index} className="flex items-start gap-2.5 px-3 py-[11px]">
           <div className="size-3.5 shrink-0 rounded-full bg-muted" />
           <div className="flex min-w-0 flex-1 flex-col gap-[7px]">
             <div className="h-2.5 rounded-[4px] bg-muted" style={{ width: `${55 + (index % 3) * 12}%` }} />
@@ -373,19 +303,21 @@ function ListSkeleton() {
 function EmptyList({ query, issuesEnabled }: { query: ListQuery; issuesEnabled: boolean | null }) {
   const off = query.kind === "issues" && issuesEnabled === false;
   return (
+    <div className="py-10">
     <EmptyState
       lead={<Search size={17} />}
       title={off ? "Issues are turned off for this repository." : query.kind === "issues" ? "No issues match this search." : "No pull requests match this search."}
       text="Search with GitHub syntax, e.g. is:open label:bug author:@me"
     />
+    </div>
   );
 }
 
 /** The destructive notice the pane shows instead of a list it could not read. */
 export function ListError({ error }: { error: unknown }) {
   return (
-    <div className="p-3">
-      <div className="flex flex-wrap items-center gap-2 rounded-[6px] bg-destructive-subtle px-2.5 py-1.5 text-xs text-destructive">
+    <div className="px-3 py-2">
+      <div className="flex flex-wrap items-center gap-x-2 rounded-md bg-destructive-subtle px-2.5 py-1.5 text-[13px] text-destructive">
         <span className="font-semibold">Could not load</span>
         <span className="min-w-0 break-words">{messageOf(error)}</span>
       </div>

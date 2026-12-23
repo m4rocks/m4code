@@ -1,4 +1,4 @@
-import { ChevronDown, ImageIcon, ListOrdered, Paperclip, Pencil, Send, X } from "lucide-react";
+import { ArrowLeftRight, ChevronDown, ImageIcon, ListOrdered, Paperclip, Pencil, Send, X } from "lucide-react";
 import { useState } from "react";
 
 import { ImageViewer } from "@/components/ImageViewer";
@@ -97,6 +97,11 @@ function QueueRow({
     setBusy(false);
   };
 
+  const target = message.handoff?.harness;
+  const targetName = useAppStore((state) => state.harnesses.find((info) => info.harness === target)?.name ?? target);
+  // One for another agent does not join the running turn: it ends it, and the session moves.
+  const canSend = canSteer || target !== undefined;
+
   const { text, images } = queueContent(message);
   const attachmentCount = message.attachments.length - images.length;
 
@@ -127,14 +132,23 @@ function QueueRow({
             {plural(attachmentCount, "attachment")}
           </Badge>
         ) : null}
+        {targetName !== undefined ? (
+          <Badge
+            variant="secondary"
+            className="h-5 w-fit gap-1 rounded-md bg-secondary px-1.5 text-[12px] font-normal text-muted-foreground"
+          >
+            <ArrowLeftRight className="size-2.5" aria-hidden />
+            Hands off to {targetName}
+          </Badge>
+        ) : null}
       </div>
 
       <span className="flex shrink-0 items-center gap-1">
         <button
           type="button"
           aria-label="Send the queued message now"
-          title={canSteer ? "Send now" : (steeringReason ?? "Steering is unavailable for this agent")}
-          disabled={busy || !canSteer}
+          title={canSend ? "Send now" : (steeringReason ?? "Steering is unavailable for this agent")}
+          disabled={busy || !canSend}
           onClick={() => void sendQueuedNow(threadId, message)}
           className={cn(iconAction, "w-auto gap-1 bg-secondary px-2 text-[12.5px] text-muted-foreground")}
         >

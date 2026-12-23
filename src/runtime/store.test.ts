@@ -9,7 +9,7 @@ import type { Welcome } from "@/protocol/Welcome";
 import { setClosed } from "@/sessions/sessionActions";
 
 import { forgetHost, pendingCloses, queueClose, rememberHost, syncCloses } from "./sessionCache";
-import { createAppStore, placeEntry, useAppStore } from "./store";
+import { createAppStore, placeEntry, removeThreadOptimistic, useAppStore } from "./store";
 
 function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
   return {
@@ -105,6 +105,17 @@ const user: Entry = { User: "hello" };
 const agent: Entry = { Agent: "hi" };
 
 describe("workspace store", () => {
+  it("puts a session back with its host when the delete fails after the lists were rebuilt", () => {
+    useAppStore.getState().applyEnvironmentWelcome("env-1", welcome());
+    expect(useAppStore.getState().threadHosts.t1).toBe("env-1");
+    const rollback = removeThreadOptimistic("t1");
+    useAppStore.getState().applyEnvironmentEvent("env-1", { type: "peers", peers: [] });
+    expect(useAppStore.getState().threadHosts.t1).toBeUndefined();
+    rollback?.();
+    expect(useAppStore.getState().threadHosts.t1).toBe("env-1");
+    expect(useAppStore.getState().environments["env-1"]?.threads.t1?.title).toBe("Thread one");
+  });
+
   it("applies host.hello in one go", () => {
     const store = createAppStore();
     store.getState().applyEnvironmentWelcome("env-1", welcome());

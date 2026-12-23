@@ -180,16 +180,18 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
                 cwd: String,
                 title: String,
                 body: String,
+                #[serde(default)]
+                draft: bool,
                 thread_id: Option<String>,
             }
-            let P { cwd, title, body, thread_id } = parse(params)?;
+            let P { cwd, title, body, draft, thread_id } = parse(params)?;
             let title = title.trim().to_string();
             if title.is_empty() {
                 return Err(RpcError::new(ErrorCode::BadRequest, "A pull request needs a title."));
             }
             let cwd = folder(host, &cwd)?;
             let body = if host.settings().disable_agent_attribution { without_agent_credits(&body) } else { body };
-            let url = blocking(move || create_pr(&cwd, &title, &body)).await?;
+            let url = blocking(move || create_pr(&cwd, &title, &body, draft)).await?;
             // The thread shows the pull request it opened.
             if let Some(id) = thread_id.filter(|id| host.db.thread(id).is_some()) {
                 host.db.update_thread_meta(&id, |meta| meta["pullRequestUrl"] = json!(url));
@@ -288,6 +290,11 @@ fn limited(args: &[&str], paths: Option<&[String]>) -> Vec<String> {
     args
 }
 
+/// `git`, limited to `paths` as `limited` does it.
+fn git_limited(cwd: &Path, args: &[&str], paths: Option<&[String]>) -> Result<String, String> {
+    git(cwd, &limited(args, paths).iter().map(String::as_str).collect::<Vec<_>>())
+}
+
 fn git_failed(reason: String) -> RpcError {
     RpcError::new(ErrorCode::Failed, reason)
 }
@@ -377,20 +384,27 @@ fn status(cwd: &Path) -> Result<GitStatus, String> {
 /// `git status --porcelain=v1 -z --branch -uall`, as the status a client shows.
 fn parse_status(porcelain: &str) -> GitStatus {
     let mut status = GitStatus::default();
-    let mut entries = porcelain.split('\0').filter(|entry| !entry.is_empty());
-    while let Some(entry) = entries.next() {
-        if let Some(header) = entry.strip_prefix("## ") {
-            (status.branch, status.upstream, status.ahead, status.behind) = parse_branch(header);
-            continue;
-        }
-        let (Some(code), Some(path)) = (entry.get(..2), entry.get(3..)) else { continue };
-        // A rename or a copy names the file it came from next; the new name is the one to show.
-        if matches!(code.chars().next(), Some('R' | 'C')) {
-            entries.next();
-        }
-        status.files.push(GitFile { path: path.to_string(), status: code.to_string(), added: 0, removed: 0 });
+    if let Some(header) = porcelain.split('\0').next().and_then(|entry| entry.strip_prefix("## ")) {
+        (status.branch, status.upstream, status.ahead, status.behind) = parse_branch(header);
     }
+    status.files = changed_files(porcelain)
+        .into_iter()
+        .map(|(code, path, _)| GitFile { path: path.to_string(), status: code.to_string(), added: 0, removed: 0 })
+        .collect();
     status
+}
+
+/// Each file `git status --porcelain=v1 -z` lists: its two letters, its path, and the file a rename or copy came from.
+fn changed_files(porcelain: &str) -> Vec<(&str, &str, Option<&str>)> {
+    let mut files = Vec::new();
+    let mut entries = porcelain.split('\0').filter(|entry| !entry.is_empty() && !entry.starts_with("## "));
+    while let Some(entry) = entries.next() {
+        let (Some(code), Some(path)) = (entry.get(..2), entry.get(3..)) else { continue };
+        // Either letter can say it: the second one does for a file added with `--intent-to-add`.
+        let from = code.contains(['R', 'C']).then(|| entries.next()).flatten();
+        files.push((code, path, from));
+    }
+    files
 }
 
 /// The branch header: `main...origin/main [ahead 1, behind 2]`, or `No commits yet on main`, or `HEAD (no branch)`.
@@ -479,23 +493,22 @@ fn diffs(root: &Path, range: Range<'_>, only: Option<&str>) -> Result<Vec<FileDi
     let (from, to, untracked) = match range {
         Range::Staged => {
             args.push("--cached".into());
-            (From::Commit("HEAD"), From::Index, None)
+            (From::Commit("HEAD"), From::Index, false)
         }
-        Range::Unstaged => (From::Index, From::Worktree, Some(only)),
+        Range::Unstaged => (From::Index, From::Worktree, true),
         Range::Since(rev) => {
             args.push(rev.to_string());
-            (From::Commit(rev), From::Worktree, Some(only))
+            (From::Commit(rev), From::Worktree, true)
         }
         Range::Between(before, after) => {
             args.extend([before.to_string(), after.to_string()]);
-            (From::Commit(before), From::Commit(after), None)
+            (From::Commit(before), From::Commit(after), false)
         }
     };
-    if let Some(only) = only {
-        args.extend(["--".to_string(), only.to_string()]);
-    }
+    let only = only.map(|only| [only.to_string()]);
+    let only = only.as_ref().map(|only| only.as_slice());
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let listing = git(root, &args)?;
+    let listing = git_limited(root, &args, only)?;
     let mut files: Vec<FileDiff> = parse_name_status(&listing)
         .into_iter()
         .map(|(old_path, path)| {
@@ -504,8 +517,16 @@ fn diffs(root: &Path, range: Range<'_>, only: Option<&str>) -> Result<Vec<FileDi
             file_diff(path, old_path, old, new)
         })
         .collect();
-    if let Some(only) = untracked {
-        for path in untracked_files(root, only)? {
+    if untracked {
+        // A checkpoint holds the untracked files of its time, which git lists as deleted since its index never had them.
+        // Those are in `files` already, and read the same on both sides when nothing touched them.
+        let mut known = std::collections::HashSet::new();
+        let new_files: std::collections::BTreeSet<String> = untracked_files(root, only)?.into_iter().collect();
+        files.retain(|file| {
+            known.insert(file.path.clone());
+            !new_files.contains(&file.path) || if file.binary { !same_blob(root, from, &file.path) } else { file.old != file.new }
+        });
+        for path in new_files.into_iter().filter(|path| !known.contains(path)) {
             let new = side(root, From::Worktree, &path);
             files.push(file_diff(path, None, Side::Missing, new));
         }
@@ -653,21 +674,37 @@ fn parse_name_status(listing: &str) -> Vec<(Option<String>, String)> {
 }
 
 /// Files git has never seen, which a diff against the working tree shows as new.
-fn untracked_files(root: &Path, only: Option<&str>) -> Result<Vec<String>, String> {
-    let mut args = vec!["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard", "-z"];
-    if let Some(only) = only {
-        args.extend(["--", only]);
-    }
-    let listing = git(root, &args)?;
+fn untracked_files(root: &Path, only: Option<&[String]>) -> Result<Vec<String>, String> {
+    let listing = git_limited(root, &["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard", "-z"], only)?;
     Ok(listing.split('\0').filter(|path| !path.is_empty()).map(str::to_string).collect())
 }
 
 /// The text one side of `path` holds.
 fn side(root: &Path, from: From<'_>, path: &str) -> Side {
     match from {
-        From::Worktree => std::fs::read(root.join(path)).map_or(Side::Missing, read_text),
+        From::Worktree => worktree_side(&root.join(path)),
         From::Commit(rev) => blob(root, &format!("{rev}:{path}")),
         From::Index => blob(root, &format!(":{path}")),
+    }
+}
+
+/// Whether the working tree still holds what `from` has at `path`, for a file whose text is not read.
+fn same_blob(root: &Path, from: From<'_>, path: &str) -> bool {
+    let From::Commit(rev) = from else { return false };
+    let was = git(root, &["rev-parse", "--verify", "-q", &format!("{rev}:{path}")]);
+    let is = git(root, &["hash-object", "--", path]);
+    matches!((was, is), (Ok(was), Ok(is)) if was.trim() == is.trim())
+}
+
+/// A file as git would store it: a link is the path it points to, never what that path holds.
+fn worktree_side(path: &Path) -> Side {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_symlink() => {
+            std::fs::read_link(path).map_or(Side::Missing, |target| Side::Text(target.to_string_lossy().into_owned()))
+        }
+        Ok(meta) if meta.is_file() && meta.len() > MAX_TEXT as u64 => Side::Binary,
+        Ok(meta) if meta.is_file() => std::fs::read(path).map_or(Side::Missing, read_text),
+        _ => Side::Missing,
     }
 }
 
@@ -758,24 +795,44 @@ fn agent_credit(line: &str) -> bool {
         | "opencode" | "grok" | "antigravity" | "google antigravity" | "vibe" | "mistral vibe")
 }
 
+/// `paths`, and the file each one that is a rename came from.
+fn with_rename_sources(root: &Path, paths: &[String]) -> Result<Vec<String>, String> {
+    let porcelain = git(root, &["-c", "core.quotePath=false", "--no-optional-locks", "status", "--porcelain=v1", "-z", "-uno"])?;
+    let mut all = paths.to_vec();
+    for (code, path, from) in changed_files(&porcelain) {
+        if let Some(from) = from.filter(|from| code.contains('R') && !all.iter().any(|known| known == from))
+            && paths.iter().any(|chosen| chosen == path)
+        {
+            all.push(from.to_string());
+        }
+    }
+    Ok(all)
+}
+
 /// Commit everything that changed, or only `paths`, leaving whatever else was staged as it was. Blocking.
 fn commit_changes(root: &Path, message: &str, push: bool, paths: Option<&[String]>, reviewed: bool) -> Result<String, String> {
     // Staging now would commit the conflict markers.
     if !git(root, &["diff", "--name-only", "--diff-filter=U"])?.trim().is_empty() {
         return Err("Resolve the merge conflicts first.".into());
     }
+    // A status shows a rename under its new name alone, and committing only that would leave the old file's deletion.
+    // A review names both, and commits exactly what it showed.
+    let whole = paths.filter(|_| !reviewed).map(|paths| with_rename_sources(root, paths)).transpose()?;
+    let paths = whole.as_deref().or(paths);
     let run = |args: &[&str], input: Option<&str>| {
         git_input(root, &limited(args, paths).iter().map(String::as_str).collect::<Vec<_>>(), input)
     };
     let staged = if paths.is_some_and(|paths| paths.is_empty()) {
         false
     } else {
-        if let Some(paths) = paths.filter(|_| reviewed) {
+        if let Some(paths) = paths {
             // Staged deletions (including the old name of a staged rename) no longer
             // match git add. They still belong in the pathspec passed to git commit.
             let stageable = run(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"], None)?;
             let stageable: HashSet<_> = stageable.split_terminator('\0').collect();
-            let to_add: Vec<_> = paths.iter().filter(|path| stageable.contains(path.as_str())).cloned().collect();
+            // A folder, or a repository inside this one, is listed by what it holds or with a slash at its end.
+            let under = |path: &str| stageable.iter().any(|known| known.strip_prefix(path).is_some_and(|rest| rest.starts_with('/')));
+            let to_add: Vec<_> = paths.iter().filter(|path| stageable.contains(path.as_str()) || under(path)).cloned().collect();
             if !to_add.is_empty() {
                 let args = limited(&["add", "-A"], Some(&to_add));
                 git_input(root, &args.iter().map(String::as_str).collect::<Vec<_>>(), None)?;
@@ -859,7 +916,7 @@ fn pull_branch(root: &Path) -> Result<String, String> {
     Ok(if before == after { format!("{branch} is up to date") } else { format!("Pulled {branch}") })
 }
 
-fn create_pr(cwd: &Path, title: &str, body: &str) -> Result<String, String> {
+fn create_pr(cwd: &Path, title: &str, body: &str, draft: bool) -> Result<String, String> {
     let exe = cli::locate().ok_or("The GitHub CLI (gh) is not installed.")?;
     let gh = cli::Gh::new(exe, cwd.to_path_buf());
     let repo = gh.repo().map_err(|e| e.msg)?;
@@ -872,7 +929,7 @@ fn create_pr(cwd: &Path, title: &str, body: &str) -> Result<String, String> {
     let base = base_branch(&gh, &repo)?;
     let found = gh.graphql(REPOSITORY_ID, json!({ "owner": repo.owner, "name": repo.name })).map_err(|e| e.msg)?;
     let id = found["repository"]["id"].as_str().ok_or("GitHub did not say which repository this is.")?.to_string();
-    let vars = json!({ "repo": id, "base": base, "head": head, "title": title, "body": body, "draft": false });
+    let vars = json!({ "repo": id, "base": base, "head": head, "title": title, "body": body, "draft": draft });
     let answer = gh.graphql(cli::M_CREATE_PR, vars).map_err(|e| e.msg)?;
     let number = answer["createPullRequest"]["pullRequest"]["number"]
         .as_u64()
@@ -918,7 +975,7 @@ async fn generate_message(host: &Arc<Host>, cwd: PathBuf, paths: Option<Vec<Stri
 /// What the model needs for the message: what changed, and how this repository's messages read.
 fn message_prompt(cwd: &Path, paths: Option<&[String]>) -> Result<String, String> {
     let root = root(cwd)?;
-    let run = |args: &[&str]| git(&root, &limited(args, paths).iter().map(String::as_str).collect::<Vec<_>>());
+    let run = |args: &[&str]| git_limited(&root, args, paths);
     let status = run(&["-c", "core.quotePath=false", "status", "--porcelain", "-uall"])?;
     let recent = git(&root, &["log", "-8", "--format=%s"]).unwrap_or_default();
     let patch = run(&["-c", "core.quotePath=false", "diff", "--no-color", "HEAD"]).unwrap_or_default();
@@ -969,6 +1026,42 @@ fn short_id(thread_id: &str) -> String {
 mod tests {
     use super::*;
 
+    fn plain_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for args in [&["init", "-q", "-b", "main"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]] {
+            git(dir.path(), args).unwrap();
+        }
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_diff_shows_where_a_link_points_and_never_reads_through_it() {
+        let dir = plain_repo();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.txt");
+        std::fs::write(&secret, "secret").unwrap();
+        std::os::unix::fs::symlink(&secret, dir.path().join("leak")).unwrap();
+        let found = diffs(dir.path(), Range::Unstaged, None).unwrap();
+        assert_eq!(found[0].new.as_deref(), secret.to_str());
+    }
+
+    #[test]
+    fn a_checkpoint_lists_each_changed_untracked_file_once_and_untouched_ones_never() {
+        let dir = plain_repo();
+        for name in ["untouched.txt", "edited.txt"] {
+            std::fs::write(dir.path().join(name), "one").unwrap();
+        }
+        std::fs::write(dir.path().join("untouched.bin"), [0, 1]).unwrap();
+        let before = crate::git::snapshot::take(dir.path(), "s1").unwrap();
+        std::fs::write(dir.path().join("edited.txt"), "two").unwrap();
+        std::fs::write(dir.path().join("made.txt"), "new").unwrap();
+        let found = diffs(dir.path(), Range::Since(&before), None).unwrap();
+        let seen: Vec<_> = found.iter().map(|f| (f.path.as_str(), f.old.as_deref(), f.new.as_deref())).collect();
+        assert_eq!(seen, [("edited.txt", Some("one"), Some("two")), ("made.txt", None, Some("new"))]);
+    }
+
+
     #[test]
     fn worktree_names_differ_for_sessions_made_together() {
         let a = short_id("01a29953-7f58-74c9-b6b0-d301232fbc60");
@@ -1012,6 +1105,48 @@ mod tests {
         assert_eq!((status.branch.as_deref(), status.upstream.as_deref(), status.ahead, status.behind), (Some("main"), Some("origin/main"), 2, 1));
         let listed: Vec<(&str, &str)> = status.files.iter().map(|f| (f.path.as_str(), f.status.as_str())).collect();
         assert_eq!(listed, [("a.txt", " M"), ("b.txt", "R "), ("d/x.txt", "??")]);
+    }
+
+    #[test]
+    fn a_rename_git_only_expects_to_add_is_one_file() {
+        let status = parse_status("## main\0 R moved.txt\0orig.txt\0 M z.txt\0");
+        let listed: Vec<(&str, &str)> = status.files.iter().map(|f| (f.path.as_str(), f.status.as_str())).collect();
+        assert_eq!(listed, [("moved.txt", " R"), ("z.txt", " M")]);
+    }
+
+    #[test]
+    fn a_commit_by_shown_name_takes_staged_deletions_and_whole_renames() {
+        let dir = repo();
+        let root = dir.path();
+        for name in ["gone.txt", "old.txt", "other.txt"] {
+            std::fs::write(root.join(name), format!("{name}\n")).unwrap();
+        }
+        commit_everything(root, "one");
+        git(root, &["rm", "-q", "gone.txt"]).unwrap();
+        git(root, &["mv", "old.txt", "new.txt"]).unwrap();
+        git(root, &["mv", "other.txt", "kept.txt"]).unwrap();
+        commit_changes(root, "Chosen", false, Some(&["gone.txt", "new.txt"].map(String::from)), false).unwrap();
+        assert_eq!(git(root, &["show", "--format=", "--name-status", "HEAD"]).unwrap(), "D\tgone.txt\nR100\told.txt\tnew.txt\n");
+        assert_eq!(git(root, &["status", "--porcelain"]).unwrap(), "R  other.txt -> kept.txt\n");
+    }
+
+    #[test]
+    fn a_diff_of_one_file_does_not_read_its_name_as_a_pattern() {
+        let dir = repo();
+        let root = dir.path();
+        for folder in ["[id]", "i"] {
+            std::fs::create_dir(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join("tracked.txt"), "one\n").unwrap();
+        }
+        commit_everything(root, "one");
+        for folder in ["[id]", "i"] {
+            std::fs::write(root.join(folder).join("tracked.txt"), "two\n").unwrap();
+            std::fs::write(root.join(folder).join("new.txt"), "new\n").unwrap();
+        }
+        for name in ["[id]/tracked.txt", "[id]/new.txt"] {
+            let files = diffs(root, Range::Unstaged, Some(name)).unwrap();
+            assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), [name]);
+        }
     }
 
     #[test]

@@ -347,13 +347,24 @@ pub fn probe(harness: Harness, cwd: &Path, env: &[(String, String)]) -> Result<H
     runner::probe_server(harness, program, args, cwd, env)
 }
 
-/// The ACP server a one-off connection to `harness` runs: a dev or test host's agent (`M4CODE_ACP_SERVER`) when one
-/// is set, as sessions use, otherwise the adapter's own.
-pub fn server_command(harness: Harness) -> Result<Server, String> {
-    match std::env::var("M4CODE_ACP_SERVER").ok().filter(|s| !s.is_empty()) {
-        Some(server) => Ok((PathBuf::from(server), Vec::new())),
-        None => (harness.adapter().server)(),
+/// The agent a dev or test host runs in place of every harness's own (`M4CODE_ACP_SERVER`): a path, which may hold
+/// spaces, or a command with arguments.
+pub fn override_server() -> Option<Server> {
+    std::env::var("M4CODE_ACP_SERVER").ok().and_then(|server| parse_override(&server))
+}
+
+fn parse_override(server: &str) -> Option<Server> {
+    if std::path::Path::new(server).is_file() {
+        return Some((PathBuf::from(server), Vec::new()));
     }
+    let mut parts = server.split_whitespace().map(String::from);
+    Some((PathBuf::from(parts.next()?), parts.collect()))
+}
+
+/// The ACP server a one-off connection to `harness` runs: the override when one is set, as sessions use, otherwise the
+/// adapter's own.
+pub fn server_command(harness: Harness) -> Result<Server, String> {
+    override_server().map_or_else(|| (harness.adapter().server)(), Ok)
 }
 
 /// ACP has two ways to open a stored session: `session/load` replays the conversation into the client, and
@@ -403,6 +414,16 @@ pub fn stdio_server(name: &str, command: &Path, args: &[&str], env: &[(&str, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_override_keeps_a_path_with_spaces_and_still_takes_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = dir.path().join("fake agent");
+        std::fs::write(&agent, "").unwrap();
+        assert_eq!(parse_override(agent.to_str().unwrap()), Some((agent, vec![])));
+        assert_eq!(parse_override("agent --slow"), Some(("agent".into(), vec!["--slow".into()])));
+        assert_eq!(parse_override(" "), None);
+    }
 
     #[test]
     fn absent_subagent_permissions_default_on_and_explicit_choices_survive() {

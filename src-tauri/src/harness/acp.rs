@@ -212,9 +212,10 @@ impl Connection {
             let (pending, outgoing) = (pending.clone(), outgoing.clone());
             let closed = closed.clone();
             std::thread::spawn(move || {
-                for line in BufReader::new(reader).lines().map_while(Result::ok) {
+                // Split as bytes: a banner in another encoding is one more line to skip, not the end of the output.
+                for line in BufReader::new(reader).split(b'\n').map_while(Result::ok) {
                     // Some servers print a banner or a log line on stdout; only JSON is the protocol.
-                    if let Ok(message) = serde_json::from_str::<Value>(&line) {
+                    if let Ok(message) = serde_json::from_slice::<Value>(&line) {
                         handle(message, &pending, &outgoing, &events);
                     }
                 }
@@ -598,6 +599,17 @@ fn handle(message: Value, pending: &Pending, outgoing: &mpsc::Sender<Option<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_that_is_not_text_does_not_end_the_connection() {
+        let (reader, mut agent) = std::io::pipe().unwrap();
+        let (events, _incoming) = async_mpsc::unbounded();
+        let connection = Connection::connect(reader, std::io::sink(), None::<std::io::Empty>, events);
+        let answer = connection.request("initialize", json!({}));
+        agent.write_all(b"log \xff\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n").unwrap();
+        assert_eq!(futures::executor::block_on(answer).unwrap()["ok"], true);
+    }
+
     use futures::StreamExt;
 
     #[test]

@@ -543,11 +543,16 @@ export function patchThreadOptimistic(
 
 /** Takes a session out of both lists at once, returning what puts it back if the host does not delete it. */
 export function removeThreadOptimistic(id: string): (() => void) | null {
-  const prev = useAppStore.getState().threads[id];
+  const { threads, threadHosts } = useAppStore.getState();
+  const prev = threads[id];
+  const owner = threadHosts[id];
   if (prev === undefined) return null;
   writeThread(id, undefined);
   return () => {
-    if (useAppStore.getState().threads[id] === undefined) writeThread(id, prev, true);
+    if (useAppStore.getState().threads[id] !== undefined) return;
+    // The lists may have been rebuilt without the session meanwhile, which forgets whose it is.
+    if (owner !== undefined) useAppStore.setState((state) => ({ threadHosts: { ...state.threadHosts, [id]: owner } }));
+    writeThread(id, prev, true);
   };
 }
 

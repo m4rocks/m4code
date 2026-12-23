@@ -5,6 +5,7 @@ import { toast } from "sonner";
 
 import { api } from "@/runtime/api";
 import { RpcError } from "@/runtime/rpc";
+import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
 
 import { tabKey, fileProblem, fileProblemMessage, languageForPath, type FileProblem } from "../editor.logic";
@@ -54,10 +55,12 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
   /** The file was deleted under an unsaved edit, which stays on screen to be saved again or dropped. */
   const [gone, setGone] = useState(false);
   const language = languageForPath(path);
+  // A language server ends with the connection it was started on, so a file still open asks again once it is back.
+  const online = useAppStore((app) => hostId == null || app.environments[hostId]?.status === "open");
 
   useEffect(() => {
-    if (root !== null) ensureLanguageServer(root, language, hostId);
-  }, [root, language, hostId]);
+    if (root !== null && online) ensureLanguageServer(root, language, hostId);
+  }, [root, language, hostId, online]);
   const [view, setView] = useState<View>({ kind: "loading" });
   const previous = useRef<string | null>(null);
   const [generation, setGeneration] = useState(0);

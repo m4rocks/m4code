@@ -38,7 +38,7 @@ function taggedLines(markdown: string): { line: string; part: "mark" | "body" | 
       suggesting = fence !== null && SUGGESTIONS_LANGUAGES.has(fence.info.split(/\s+/)[0]!.toLowerCase());
       return { line, part: suggesting ? "mark" : "reply" };
     }
-    const closes = closesFence(fence, open) && fence!.info === "";
+    const closes = closesFence(fence, open);
     if (closes) open = null;
     return { line, part: !suggesting ? "reply" : closes ? "mark" : "body" };
   });

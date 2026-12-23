@@ -341,10 +341,11 @@ async fn rename(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     let (from, to) = (guarded_entry(host, &params.from)?, guarded_entry(host, &params.to)?);
     run(move || {
         existing(&from)?;
-        if std::fs::symlink_metadata(&to).is_ok() {
+        let recased = only_case_differs(&from, &to);
+        if !recased && std::fs::symlink_metadata(&to).is_ok() {
             return Err(taken(&to));
         }
-        if crate::platform::is_same_or_under(&to, &from) {
+        if !recased && crate::platform::is_same_or_under(&to, &from) {
             return Err(RpcError::new(ErrorCode::BadRequest, "A folder cannot move into itself."));
         }
         std::fs::rename(&from, &to).map_err(|e| io_failed("move it", e))
@@ -353,20 +354,46 @@ async fn rename(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     Ok(Value::Null)
 }
 
-/// The first of `name`, `name copy`, `name copy 2`… that is free in `folder`, the extension kept at the end.
-fn free_name(folder: &Path, name: &str) -> PathBuf {
+/// Whether `to` is `from` with other capitals, on a disk that takes both for one file. The folder's own listing tells
+/// that from a second file under the new name, which a rename would replace.
+fn only_case_differs(from: &Path, to: &Path) -> bool {
+    let (Some(folder), Some(old), Some(new)) = (from.parent(), from.file_name(), to.file_name()) else { return false };
+    to.parent() == Some(folder)
+        && old != new
+        && old.to_string_lossy().to_lowercase() == new.to_string_lossy().to_lowercase()
+        && std::fs::read_dir(folder).is_ok_and(|entries| entries.flatten().all(|entry| entry.file_name() != new))
+}
+
+/// The first of `name`, `name copy`, `name copy 2`… that is free in `folder`, a file's extension kept at the end.
+fn free_name(folder: &Path, name: &str, dir: bool) -> PathBuf {
     let candidate = folder.join(name);
     if std::fs::symlink_metadata(&candidate).is_err() {
         return candidate;
     }
     let (stem, extension) = match name.rfind('.') {
-        Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
+        Some(dot) if dot > 0 && !dir => (&name[..dot], &name[dot..]),
         _ => (name, ""),
     };
     (1..)
         .map(|n| folder.join(if n == 1 { format!("{stem} copy{extension}") } else { format!("{stem} copy {n}{extension}") }))
         .find(|path| std::fs::symlink_metadata(path).is_err())
         .expect("some name is free")
+}
+
+fn copy_link(from: &Path, to: &Path, kind: std::fs::FileType) -> std::io::Result<()> {
+    let target = std::fs::read_link(from)?;
+    #[cfg(unix)]
+    {
+        let _ = kind;
+        std::os::unix::fs::symlink(target, to)
+    }
+    // A folder's link is made as a junction, which unlike a symlink takes no admin rights or Developer Mode.
+    #[cfg(windows)]
+    if std::os::windows::fs::FileTypeExt::is_symlink_dir(&kind) {
+        crate::platform::link_dir(&dunce::canonicalize(from)?, to)
+    } else {
+        std::os::windows::fs::symlink_file(target, to)
+    }
 }
 
 fn copy_entry(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -378,8 +405,23 @@ fn copy_entry(from: &Path, to: &Path) -> std::io::Result<()> {
             copy_entry(&entry.path(), &to.join(entry.file_name()))?;
         }
         Ok(())
+    } else if meta.is_symlink() {
+        // A link is copied as a link: following it would bring a file from outside the project into it.
+        copy_link(from, to, meta.file_type())
     } else {
         std::fs::copy(from, to).map(drop)
+    }
+}
+
+/// Remove a file, a folder and what is in it, or a link and never what it points at.
+fn remove_entry(path: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.is_symlink() {
+        crate::platform::remove_dir_link(path)
+    } else if meta.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
     }
 }
 
@@ -394,13 +436,19 @@ async fn copy(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     let from = guarded_entry(host, &params.from)?;
     let into = guarded(host, &params.into)?;
     let made = run(move || {
-        existing(&from)?;
+        let dir = existing(&from)?.is_dir();
         if crate::platform::is_same_or_under(&into, &from) {
             return Err(RpcError::new(ErrorCode::BadRequest, "A folder cannot be copied into itself."));
         }
         let name = from.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let to = free_name(&into, &name);
-        copy_entry(&from, &to).map_err(|e| io_failed("copy it", e))?;
+        let to = free_name(&into, &name, dir);
+        copy_entry(&from, &to).map_err(|e| {
+            // Half a copy looks like a whole one in the tree. One that something else made first is not ours to remove.
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                let _ = remove_entry(&to);
+            }
+            io_failed("copy it", e)
+        })?;
         Ok(to)
     })
     .await?;
@@ -425,8 +473,8 @@ async fn delete(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
         return Err(RpcError::new(ErrorCode::Forbidden, "That folder holds a project or m4code's own data, so it is not deleted."));
     }
     run(move || {
-        let meta = existing(&path)?;
-        if meta.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) }.map_err(|e| io_failed("delete it", e))
+        existing(&path)?;
+        remove_entry(&path).map_err(|e| io_failed("delete it", e))
     })
     .await?;
     Ok(Value::Null)
@@ -580,6 +628,39 @@ fn relative(path: &Path, root: &Path) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn copying_a_link_copies_the_link_and_not_what_it_points_to() {
+        let (host, dir) = host();
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret.txt"), work.join("leak")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), work.join("folder")).unwrap();
+        for name in ["leak", "folder"] {
+            ask(&host, "files.copy", json!({ "from": work.join(name), "into": work })).await.unwrap();
+            let copy = work.join(format!("{name} copy"));
+            assert_eq!(std::fs::read_link(&copy).unwrap(), std::fs::read_link(work.join(name)).unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rename_may_change_only_the_case_but_never_replace_another_file() {
+        let (host, dir) = host();
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        std::fs::write(work.join("readme.md"), "hi").unwrap();
+        std::fs::write(work.join("other.md"), "other").unwrap();
+        ask(&host, "files.rename", json!({ "from": work.join("readme.md"), "to": work.join("README.md") })).await.unwrap();
+        let names: Vec<_> = std::fs::read_dir(&work).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(names.contains(&"README.md".into()) && !names.contains(&"readme.md".into()), "{names:?}");
+        for to in ["other.md", "README.md"] {
+            assert!(ask(&host, "files.rename", json!({ "from": work.join("README.md"), "to": work.join(to) })).await.is_err());
+        }
+    }
+
+
     fn host() -> (Arc<Host>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::open(dir.path().to_path_buf()).unwrap();
@@ -622,6 +703,34 @@ mod tests {
 
         ask(&host, "files.delete", json!({ "path": at("dir") })).await.unwrap();
         assert!(!work.join("dir").exists());
+    }
+
+    #[tokio::test]
+    async fn a_name_changes_case_and_a_linked_folder_is_copied_and_deleted_as_a_link() {
+        let (host, data) = host();
+        std::fs::create_dir_all(data.path().join("work/src.v1/real")).unwrap();
+        let work = dunce::canonicalize(data.path().join("work")).unwrap();
+        let at = |name: &str| work.join(name).to_string_lossy().into_owned();
+        let names = || std::fs::read_dir(&work).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+
+        std::fs::write(work.join("readme.md"), "kept").unwrap();
+        ask(&host, "files.rename", json!({ "from": at("readme.md"), "to": at("README.md") })).await.unwrap();
+        assert!(names().contains(&"README.md".to_string()) && !names().contains(&"readme.md".to_string()));
+        assert_eq!(std::fs::read_to_string(work.join("README.md")).unwrap(), "kept");
+        let same = ask(&host, "files.rename", json!({ "from": at("README.md"), "to": at("README.md") })).await;
+        assert_eq!(same.unwrap_err().code, ErrorCode::Conflict);
+
+        std::fs::write(work.join("src.v1/real/f"), "x").unwrap();
+        crate::platform::link_dir(&work.join("src.v1/real"), &work.join("src.v1/link")).unwrap();
+        let copied = ask(&host, "files.copy", json!({ "from": at("src.v1"), "into": at("") })).await.unwrap();
+        assert_eq!(copied, json!(at("src.v1 copy")));
+        assert!(std::fs::symlink_metadata(work.join("src.v1 copy/link")).unwrap().is_symlink());
+        assert!(work.join("src.v1 copy/link/f").is_file());
+
+        ask(&host, "files.delete", json!({ "path": at("src.v1/link") })).await.unwrap();
+        assert!(std::fs::symlink_metadata(work.join("src.v1/link")).is_err());
+        ask(&host, "files.delete", json!({ "path": at("src.v1 copy") })).await.unwrap();
+        assert!(work.join("src.v1/real/f").is_file(), "what a link points at stays");
     }
 
     #[tokio::test]

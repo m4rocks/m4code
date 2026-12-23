@@ -626,7 +626,7 @@ mod tests {
         }
         // The child failed at once; the watcher queued its report to the busy parent.
         with_turns(|turns| turns.insert("child-stop".into(), Turn::new(0)));
-        let report = QueuedMessage { id: "report".into(), text: "[m4code notice] failed".into(), attachments: vec![], created_at: 1, origin: None };
+        let report = QueuedMessage { id: "report".into(), text: "[m4code notice] failed".into(), attachments: vec![], created_at: 1, origin: None, handoff: None };
         host.db.enqueue("parent", &report);
         assert!(hand_off("child-stop", 0, "report".into(), || {}));
         stop(&host, "parent", &serde_json::json!({"id": "child-stop"})).unwrap();
@@ -648,7 +648,7 @@ mod tests {
         // One the agent would not take mid-turn is queued, and can be taken back from there.
         assert!(begin_live("refused"));
         assert!(not_live("refused"));
-        let queued = QueuedMessage { id: "refused".into(), text: "r".into(), attachments: vec![], created_at: 1, origin: None };
+        let queued = QueuedMessage { id: "refused".into(), text: "r".into(), attachments: vec![], created_at: 1, origin: None, handoff: None };
         host.db.enqueue("parent", &queued);
         assert!(!retract(&host, "parent", "refused".into()));
         assert!(host.db.queued("parent").is_empty());

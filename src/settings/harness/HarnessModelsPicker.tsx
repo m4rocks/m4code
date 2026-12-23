@@ -44,6 +44,8 @@ export function HarnessModelsPicker({
   // A draft remembers the host value it was ticked against: the host's answer replaces it, not an effect.
   const base = picked === null ? "" : JSON.stringify(picked);
   const [draft, setDraft] = useState<{ base: string; list: string[] } | null>(null);
+  // Dropped for good, so a list that later returns to `base` does not bring the old ticks back.
+  if (draft !== null && draft.base !== base) setDraft(null);
   const ticked = draft !== null && draft.base === base ? draft.list : (picked ?? []);
 
   const catalog = useMemo(() => catalogIds(data ?? []), [data]);

@@ -217,18 +217,21 @@ pub struct StoredSettings {
 
 impl StoredSettings {
     pub fn read(stored: Option<serde_json::Value>) -> Self {
-        let Some(serde_json::Value::Object(saved)) = stored else { return Self::default() };
+        let Some(serde_json::Value::Object(mut saved)) = stored else { return Self::default() };
         if let Ok(settings) = serde_json::from_value(serde_json::Value::Object(saved.clone())) {
             return Self { settings, unreadable: Default::default() };
         }
-        // Every field has a default, so the keys that decode one by one decode together.
+        // Each key joins the ones that decode so far. Two names of one setting decode apart but not together, and that
+        // must not cost the rest.
         let mut readable = serde_json::Map::new();
         let mut unreadable = serde_json::Map::new();
-        for (key, value) in saved {
-            let alone = serde_json::Value::Object([(key.clone(), value.clone())].into_iter().collect());
-            if serde_json::from_value::<Settings>(alone).is_ok() {
-                readable.insert(key, value);
-            } else {
+        // The old name of a setting goes last, so it never stands in for the one it became.
+        let old_name = saved.remove_entry("claudiu_tools_off");
+        for (key, value) in saved.into_iter().chain(old_name) {
+            readable.insert(key.clone(), value);
+            if serde_json::from_value::<Settings>(serde_json::Value::Object(readable.clone())).is_err()
+                && let Some(value) = readable.remove(&key)
+            {
                 unreadable.insert(key, value);
             }
         }
@@ -390,6 +393,15 @@ mod tests {
         assert!(older.idle_compact && older.remove_merged_worktrees);
         let queue: super::Settings = serde_json::from_str(r#"{"follow_up":"queue"}"#).unwrap();
         assert_eq!(queue.follow_up, FollowUp::Queue);
+    }
+
+    #[test]
+    fn two_names_of_one_setting_do_not_reset_the_others() {
+        let mut saved = serde_json::to_value(super::Settings { auto_compact_k: 123, ..Default::default() }).unwrap();
+        saved["claudiu_tools_off"] = serde_json::json!([]);
+        saved["m4code_tools_off"] = serde_json::json!(["sessions"]);
+        let settings = super::StoredSettings::read(Some(saved)).settings;
+        assert_eq!((settings.auto_compact_k, settings.m4code_tools_off.len()), (123, 1));
     }
 
     #[test]

@@ -137,6 +137,16 @@ pub fn with_login_path(command: &mut Command) {
     let _ = command;
 }
 
+/// [`with_login_path`] for an async caller: the first read of that PATH blocks.
+pub async fn on_login_path(mut command: Command) -> Result<Command, String> {
+    tokio::task::spawn_blocking(move || {
+        with_login_path(&mut command);
+        command
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// Look for the PATH again, for a tool installed since m4code started or one that only the shell's startup files
 /// put on the PATH. Windows reads the system and user PATH from the registry and uses it for this process and the
 /// programs it starts. macOS and Linux ask the login shell (blocking, up to a few seconds). Call it off the UI thread.
@@ -330,7 +340,10 @@ pub fn spawn_detached(program: &Path, args: &[&OsStr]) -> std::io::Result<()> {
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
     }
-    cmd.spawn().map(|_| ())
+    let mut child = cmd.spawn()?;
+    // Someone has to wait for it, or it stays a zombie until m4code ends.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// Keep a helper process from flashing a console window (Windows only).

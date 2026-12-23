@@ -201,6 +201,7 @@ async fn run_bounded_worker(
             attachments: vec![],
             created_at: now_ms(),
             origin: None,
+            handoff: None,
         },
         started: started_tx,
         reply,

@@ -122,6 +122,10 @@ pub struct Host {
     /// Queued messages someone waits on a reply to (`send_session_message` with `wait`), with the entry their turn
     /// began at once the session sends them.
     watched_sends: Mutex<HashMap<String, Option<usize>>>,
+    /// Held while a session changes its harness or its folder, which each stop its agent and start it again.
+    places: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The `run_check` commands running now.
+    pub(super) checks: check::Checks,
 }
 
 /// One-time migration for the old `client.intelligence.scout` boolean toggle into `settings.scout_model`.
@@ -152,7 +156,7 @@ impl ThreadStatus {
 impl QueuedMessage {
     /// A message made now, with no attachments.
     pub(crate) fn new(text: impl Into<String>, origin: Option<EntryOrigin>) -> Self {
-        Self { id: uuid::Uuid::now_v7().to_string(), text: text.into(), attachments: vec![], created_at: now_ms(), origin }
+        Self { id: uuid::Uuid::now_v7().to_string(), text: text.into(), attachments: vec![], created_at: now_ms(), origin, handoff: None }
     }
 }
 
@@ -234,14 +238,20 @@ impl Host {
             queue_holds: Default::default(),
             blobs: Default::default(),
             watched_sends: Default::default(),
+            places: Default::default(),
+            checks: Default::default(),
         });
         host.recover();
         Ok(host)
     }
 
     /// Threads that were working when the last host stopped: their runs end as interrupted, and those that had a turn
-    /// in flight reopen so the user sees them again (lifetime rule 6). Nothing is re-sent: the prompt was delivered.
+    /// in flight reopen so the user sees them again (lifetime rule 6). Nothing is re-sent: the prompt was delivered. One
+    /// still being got ready for its agent was not, and goes back to the queue.
     fn recover(self: &Arc<Self>) {
+        for thread in self.db.threads() {
+            session::requeue_unsent(&self.db, &thread.id);
+        }
         for (run, thread_id) in self.db.interrupted_runs() {
             self.db.end_run(run, "interrupted", None, Some(("host_stopped", "The host stopped during this turn.")));
             self.db.set_status(&thread_id, ThreadStatus::Stopped, Some("The host stopped during the last turn. Send a message to continue."), false);
@@ -286,6 +296,10 @@ impl Host {
 
     pub fn queue_held(&self, id: &str) -> bool {
         self.queue_holds.lock().unwrap().contains_key(id)
+    }
+
+    pub(super) fn place_lock(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.places.lock().unwrap().entry(id.to_string()).or_default().clone()
     }
 
     pub fn watch_send(&self, message_id: &str) {
@@ -564,7 +578,7 @@ impl Host {
             let stored = crate::store::StoredSettings::read(Some(current));
             if let Some(key) = changed_keys.iter().find(|key| stored.unreadable.contains_key(**key)) {
                 let alone = json!({ *key: stored.unreadable[*key] });
-                let why = serde_json::from_value::<crate::store::Settings>(alone).err().map(|e| e.to_string()).unwrap_or_default();
+                let why = serde_json::from_value::<crate::store::Settings>(alone).err().map_or_else(|| "it is an older name of a setting that has a value.".into(), |e| e.to_string());
                 return Err(format!("That setting is not valid: {why}"));
             }
             let wake_lock = stored.settings.wake_lock;
@@ -1462,10 +1476,6 @@ pub async fn start(options: Options) -> Result<Launch, String> {
         tracing::warn!(%why, "could not advertise this host");
     }
     workers::start(host.clone());
-    for (thread_id, message, target) in host.db.pending_handoffs() {
-        host.hold_queue(&thread_id);
-        tokio::spawn(rpc::run_pending_handoff(host.clone(), thread_id, message, target));
-    }
     bridge::start(host.clone());
     attached::start(host.clone());
     watch::start(host.clone());

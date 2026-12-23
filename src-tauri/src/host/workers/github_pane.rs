@@ -1,4 +1,4 @@
-//! `github.*`: the GitHub pane's repository, lists, detail, comments and checkout. Everything here goes through the
+//! `github.*`: the GitHub pane's repository, lists, detail, changes and checkout. Everything here goes through the
 //! user's own `gh` (see `crate::github::cli`), so m4code stores no GitHub credentials; the parsing lives in
 //! `crate::github::model` and this module only turns those answers into the wire types of `protocol::github`.
 //!
@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{blocking, folder, parse};
+use crate::github::change;
 use crate::github::cli::{self, Gh, RepoRef};
 use crate::github::model;
 use crate::host::Host;
@@ -65,44 +66,54 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             let detail = blocking(move || detail_in(&cwd, repo.as_deref(), number, after.as_deref())).await?;
             Ok(serde_json::to_value(detail)?)
         }
-        "github.comment" => {
+        "github.choices" => {
+            #[derive(Deserialize)]
+            struct P {
+                cwd: String,
+                repo: Option<String>,
+            }
+            let P { cwd, repo } = parse(params)?;
+            let cwd = folder(host, &cwd)?;
+            let choices = blocking(move || choices_in(&cwd, repo.as_deref())).await?;
+            Ok(serde_json::to_value(choices)?)
+        }
+        "github.change" => {
             #[derive(Deserialize)]
             struct P {
                 cwd: String,
                 repo: Option<String>,
                 number: u32,
-                body: String,
+                change: GithubChange,
             }
-            let P { cwd, repo, number, body } = parse(params)?;
-            if body.trim().is_empty() {
-                return Err(RpcError::new(ErrorCode::BadRequest, "A comment needs some text."));
-            }
+            let P { cwd, repo, number, change } = parse(params)?;
+            wanted(&change)?;
             let cwd = folder(host, &cwd)?;
-            blocking(move || comment_in(&cwd, repo.as_deref(), number, &body)).await?;
+            blocking(move || {
+                let (gh, repo) = connect_requested(&cwd, repo.as_deref())?;
+                change::apply(&gh, &repo, number, &change).map_err(failure)
+            })
+            .await?;
             Ok(Value::Null)
         }
-        "github.setState" => {
+        "github.createIssue" => {
             #[derive(Deserialize)]
             struct P {
                 cwd: String,
-                number: u32,
-                pull: bool,
-                open: bool,
+                repo: Option<String>,
+                title: String,
+                body: String,
             }
-            let P { cwd, number, pull, open } = parse(params)?;
+            let P { cwd, repo, title, body } = parse(params)?;
+            needs_text(&title, "An issue needs a title.")?;
             let cwd = folder(host, &cwd)?;
-            blocking(move || {
-                let (gh, repo) = connect(&cwd)?;
-                let collection = if pull { "pulls" } else { "issues" };
-                let state = if open { "open" } else { "closed" };
-                let path = format!("repos/{}/{collection}/{number}", repo.full());
-                let updated = gh.rest("PATCH", &path, Some(json!({ "state": state }))).map_err(failure)?;
-                if updated["state"] != state {
-                    return Err(RpcError::new(ErrorCode::BadRequest, "GitHub did not confirm the requested state."));
-                }
-                Ok(())
-            }).await?;
-            Ok(Value::Null)
+            let number = blocking(move || {
+                let (gh, repo) = connect_requested(&cwd, repo.as_deref())?;
+                let path = format!("repos/{}/issues", repo.full());
+                let made = gh.rest("POST", &path, Some(json!({ "title": title.trim(), "body": body }))).map_err(failure)?;
+                made["number"].as_u64().ok_or_else(|| RpcError::new(ErrorCode::Failed, "GitHub did not say which issue it opened."))
+            })
+            .await?;
+            Ok(json!(number))
         }
         "github.checkout" => {
             #[derive(Deserialize)]
@@ -119,7 +130,7 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
     }
 }
 
-// ------------------------------------------------------------------------------------------------------- the four calls
+// ------------------------------------------------------------------------------------------------------------- the calls
 
 /// `github.repo`: which repository this folder is, what the viewer may do in it, and the branch checked out.
 fn repo_in(cwd: &Path, requested: Option<&str>) -> Result<GithubRepo, RpcError> {
@@ -174,13 +185,28 @@ fn detail_in(cwd: &Path, requested: Option<&str>, number: u32, after: Option<&st
     Ok(detail)
 }
 
-/// `github.comment`: say something on the conversation. REST takes an issue number and answers for pull requests
-/// too, so the item's node id never has to be looked up first.
-fn comment_in(cwd: &Path, requested: Option<&str>, number: u32, body: &str) -> Result<(), RpcError> {
+/// `github.choices`: the labels, people and open milestones the repository has.
+fn choices_in(cwd: &Path, requested: Option<&str>) -> Result<GithubChoices, RpcError> {
     let (gh, repo) = connect_requested(cwd, requested)?;
-    let path = format!("repos/{}/issues/{number}/comments", repo.full());
-    gh.rest("POST", &path, Some(json!({ "body": body }))).map_err(failure)?;
-    Ok(())
+    let data = gh.graphql(cli::CHOICES_QUERY, json!({ "owner": repo.owner, "name": repo.name })).map_err(failure)?;
+    Ok(model::parse_choices(&data))
+}
+
+/// Refuse a change with nothing in it before GitHub has to.
+fn wanted(change: &GithubChange) -> Result<(), RpcError> {
+    match change {
+        GithubChange::Comment { body }
+        | GithubChange::EditComment { body, .. }
+        | GithubChange::LineComment { body, .. }
+        | GithubChange::Reply { body, .. } => needs_text(body, "A comment needs some text."),
+        GithubChange::Review { verdict: GithubVerdict::RequestChanges, body, .. } => needs_text(body, "Say what should change first."),
+        GithubChange::Rename { title } => needs_text(title, "A title needs some text."),
+        _ => Ok(()),
+    }
+}
+
+fn needs_text(text: &str, otherwise: &str) -> Result<(), RpcError> {
+    if text.trim().is_empty() { Err(RpcError::new(ErrorCode::BadRequest, otherwise)) } else { Ok(()) }
 }
 
 /// `github.checkout`: `gh pr checkout`, then the branch the folder was left on.
@@ -352,6 +378,16 @@ mod tests {
             model::scoped("m4rocks/demo", filters.kind, &search_text(&filters)),
             "repo:m4rocks/demo is:pr is:open author:@me label:\"good first issue\" crash in editor sort:created-desc"
         );
+    }
+
+    #[test]
+    fn a_change_with_nothing_in_it_is_refused() {
+        let review = |verdict, body: &str| GithubChange::Review { verdict, body: body.into(), head: "abc".into() };
+        assert_eq!(wanted(&GithubChange::Comment { body: " \n".into() }).unwrap_err().code, ErrorCode::BadRequest);
+        assert_eq!(wanted(&GithubChange::Rename { title: "".into() }).unwrap_err().code, ErrorCode::BadRequest);
+        assert_eq!(wanted(&review(GithubVerdict::RequestChanges, "")).unwrap_err().code, ErrorCode::BadRequest);
+        assert!(wanted(&review(GithubVerdict::Approve, "")).is_ok(), "an approval needs no words");
+        assert!(wanted(&review(GithubVerdict::RequestChanges, "no")).is_ok());
     }
 
     #[test]

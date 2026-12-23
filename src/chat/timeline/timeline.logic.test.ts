@@ -3,7 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ToolCall } from "@/protocol/ToolCall";
 
-import { checkpointForEntry, isM4codeToolCall, m4codeToolName, titleInCwd } from "./timeline.logic";
+import { checkpointForEntry, isM4codeToolCall, m4codeToolName, titleInCwd, userPrompt } from "./timeline.logic";
 
 function toolCall(overrides: Partial<ToolCall> = {}): ToolCall {
   return {
@@ -96,4 +96,9 @@ describe("checkpointForEntry", () => {
     expect(checkpointForEntry(checkpoints, 5)).toBeNull();
     expect(checkpointForEntry([], 0)).toBeNull();
   });
+});
+
+it("retries what the user typed, not the hand-off wrapped around it", () => {
+  const handed = "You are taking over work from a claude session.\n\nUser's next message:\nFix it";
+  expect(userPrompt([{ User: handed }], 0)).toEqual({ text: "Fix it", index: 0 });
 });

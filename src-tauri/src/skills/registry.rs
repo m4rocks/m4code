@@ -137,13 +137,16 @@ fn package_dir(path: &str) -> Option<&str> {
     if path == "SKILL.md" { Some("") } else { path.strip_suffix("/SKILL.md") }
 }
 
+fn repo_name(source: &str) -> &str {
+    source.split_once('/').map_or(source, |(_, repo)| repo)
+}
+
 /// Build catalog entries for every `SKILL.md` found in a repository's file list.
 pub fn entries_from_tree(source: &str, blob_paths: &[String]) -> Vec<CatalogEntry> {
-    let repo_name = source.split_once('/').map_or(source, |(_, r)| r);
     let mut entries: Vec<CatalogEntry> = blob_paths
         .iter()
         .filter_map(|p| {
-            let id = package_dir(p)?.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(repo_name);
+            let id = package_dir(p)?.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(repo_name(source));
             valid_skill_name(id).then(|| CatalogEntry {
                 source: source.to_string(),
                 skill_id: id.to_string(),
@@ -159,23 +162,29 @@ pub fn entries_from_tree(source: &str, blob_paths: &[String]) -> Vec<CatalogEntr
 }
 
 /// Given a repo's blob paths and a `skill_id`, find the directory containing the target `SKILL.md` and every safe
-/// relative file path inside that directory.
-pub fn locate_skill_files(blob_paths: &[String], skill_id: &str) -> Option<(String, Vec<String>)> {
+/// relative file path inside that directory. A `SKILL.md` at the root goes by the repository's name.
+pub fn locate_skill_files(source: &str, blob_paths: &[String], skill_id: &str) -> Option<(String, Vec<String>)> {
     let mut candidates: Vec<&str> = blob_paths.iter().filter_map(|p| package_dir(p)).collect();
+    let named = |dir: &str| {
+        let name = if dir.is_empty() { repo_name(source) } else { dir.rsplit('/').next().unwrap_or(dir) };
+        name.eq_ignore_ascii_case(skill_id)
+    };
     // Prefer exact folder name match, favoring standard `skills/<id>` / `.agents/skills/<id>` paths and shallower dirs.
     candidates.sort_by_key(|dir| {
-        let leaf = dir.rsplit('/').next().unwrap_or(dir);
-        let exact = leaf.eq_ignore_ascii_case(skill_id);
+        let exact = named(dir);
         let standard = dir.starts_with("skills/") || dir.starts_with(".agents/skills/") || dir.contains("/skills/");
         (!exact, !standard, dir.matches('/').count(), dir.len())
     });
     let chosen = *candidates.first()?;
-    let leaf = chosen.rsplit('/').next().unwrap_or(chosen);
-    if !leaf.eq_ignore_ascii_case(skill_id) && candidates.len() > 1 {
+    if !named(chosen) && candidates.len() > 1 {
         return None;
     }
+    // The root holds the repository's other packages too, which are not part of this one.
+    let elsewhere = |path: &str| chosen.is_empty()
+        && candidates.iter().any(|dir| !dir.is_empty() && path.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/')));
     let files: Vec<String> = blob_paths
         .iter()
+        .filter(|p| !elsewhere(p))
         .filter_map(|p| {
             let rel = if chosen.is_empty() {
                 p.as_str()
@@ -272,7 +281,7 @@ pub fn install_repo_from_github(store_root: &Path, source: &str, installed: &[In
     let mut last_err = None;
     for entry in entries {
         let Some(folder_name) = entry.folder_name() else { continue };
-        let Some((prefix, files)) = locate_skill_files(&blobs, &entry.skill_id) else { continue };
+        let Some((prefix, files)) = locate_skill_files(source, &blobs, &entry.skill_id) else { continue };
         let placed = Staging::new(store_root).and_then(|staging| {
             download_files(&staging.0, source, &prefix, &files)?;
             let Ok(skill_md) = fs::read_to_string(staging.0.join("SKILL.md")) else { return Ok(None) };
@@ -299,7 +308,7 @@ fn download_files(staging: &Path, source: &str, prefix: &str, files: &[String]) 
 
 fn download_into(staging: &Path, source: &str, skill_id: &str) -> Result<(), String> {
     if let Ok(blobs) = fetch_repo_blobs(source)
-        && let Some((prefix, files)) = locate_skill_files(&blobs, skill_id)
+        && let Some((prefix, files)) = locate_skill_files(source, &blobs, skill_id)
     {
         return download_files(staging, source, &prefix, &files);
     }
@@ -365,7 +374,7 @@ mod tests {
             "skills/agent-browser/references/guide.md".into(),
             "skills/other/SKILL.md".into(),
         ];
-        let (prefix, files) = locate_skill_files(&blobs, "agent-browser").unwrap();
+        let (prefix, files) = locate_skill_files("vercel-labs/agent-browser", &blobs, "agent-browser").unwrap();
         assert_eq!(prefix, "skills/agent-browser");
         assert_eq!(files, vec!["SKILL.md", "scripts/run.sh", "references/guide.md"]);
 
@@ -373,14 +382,20 @@ mod tests {
             "plugins/m4/skills/implement/SKILL.md".into(),
             "plugins/m4/skills/fix/SKILL.md".into(),
         ];
-        let (prefix, files) = locate_skill_files(&plugin_blobs, "implement").unwrap();
+        let (prefix, files) = locate_skill_files("o/plugins", &plugin_blobs, "implement").unwrap();
         assert_eq!(prefix, "plugins/m4/skills/implement");
         assert_eq!(files, vec!["SKILL.md"]);
 
         let single = vec!["SKILL.md".into(), "scripts/helper.py".into()];
-        let (prefix, files) = locate_skill_files(&single, "anything").unwrap();
+        let (prefix, files) = locate_skill_files("o/r", &single, "anything").unwrap();
         assert_eq!(prefix, "");
         assert_eq!(files, vec!["SKILL.md", "scripts/helper.py"]);
+
+        // The root package goes by the repository's name and leaves out the packages beside it.
+        let both: Vec<String> = ["SKILL.md", "guide.md", "skills/lint/SKILL.md", "skills/lint/rules.md"].map(String::from).into();
+        assert_eq!(locate_skill_files("o/toolkit", &both, "toolkit").unwrap(), (String::new(), vec!["SKILL.md".into(), "guide.md".into()]));
+        assert_eq!(locate_skill_files("o/toolkit", &both, "lint").unwrap().0, "skills/lint");
+        assert!(locate_skill_files("o/toolkit", &both, "missing").is_none());
     }
 
     #[test]

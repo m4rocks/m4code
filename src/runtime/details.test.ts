@@ -120,6 +120,17 @@ describe("thread details", () => {
     expect(useAppStore.getState().openThreads).toEqual(["t1"]);
   });
 
+  it("takes in nothing for a conversation that was left", async () => {
+    mocks.getThread.mockResolvedValue(detail([user]));
+    await loadThread("t1");
+    releaseThread("t1");
+    routeEvent({ type: "state", threadId: "t1", state: state() }, "env-1");
+    routeEvent({ type: "entry", threadId: "t1", index: 5, entry: agent }, "env-1");
+    expect(useAppStore.getState().details.t1).toBeUndefined();
+    expect(useAppStore.getState().openThreads).toEqual([]);
+    expect(mocks.getThread).toHaveBeenCalledTimes(1);
+  });
+
   it("fetches again when an event that arrived meanwhile skipped past the answer", async () => {
     const first = deferred<ThreadDetail>();
     mocks.getThread.mockReturnValueOnce(first.promise).mockResolvedValueOnce(detail([user, agent, user]));

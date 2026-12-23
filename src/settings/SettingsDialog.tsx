@@ -19,6 +19,7 @@ import {
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { isImeKey } from "@/lib/ime";
 import { AddProjectDialog } from "@/components/AddProjectDialog";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { messageOf } from "@/lib/errors";
@@ -105,7 +106,8 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
 
   const rename = () => {
     const name = renaming?.name.trim();
-    if (!renaming || !name) return;
+    if (!renaming) return;
+    if (!name || name === projects.find((project) => project.id === renaming.id)?.name) return setRenaming(null);
     void api
       .updateProject(renaming.id, { name })
       .then(() => setRenaming(null))
@@ -136,7 +138,7 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
                   value={renaming.name}
                   onChange={(e) => setRenaming({ id: project.id, name: e.target.value })}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") rename();
+                    if (e.key === "Enter" && !isImeKey(e.nativeEvent)) e.currentTarget.blur();
                     if (e.key === "Escape") setRenaming(null);
                   }}
                   onBlur={rename}

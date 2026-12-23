@@ -288,6 +288,8 @@ pub fn start_in(cwd: &Path, wanted: &str, base: Base) -> Result<PathBuf, String>
 /// Move session `id` into the worktree `wanted` names (see `plan`). Without `force`, a session that would leave
 /// uncommitted files behind answers `Uncommitted` and nothing moves.
 pub async fn switch(host: &Arc<Host>, id: &str, wanted: &str, base: WorktreeBase, force: bool) -> Result<WorktreeSwitch, RpcError> {
+    let place = host.place_lock(id);
+    let _place = place.lock().await;
     let thread = host.db.thread(id).ok_or_else(|| RpcError::new(ErrorCode::NotFound, "No such thread."))?;
     if thread.status.busy() {
         return Err(RpcError::new(ErrorCode::Conflict, BUSY));

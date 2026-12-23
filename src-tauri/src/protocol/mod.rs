@@ -269,6 +269,11 @@ pub struct QueuedMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub origin: Option<EntryOrigin>,
+    /// The agent that is to read it, when that is not the one the session had: the session moves there first, once the
+    /// message's turn comes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub handoff: Option<HandoffTarget>,
 }
 
 impl QueuedMessage {

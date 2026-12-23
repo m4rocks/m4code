@@ -1,13 +1,16 @@
 import type { ReactNode } from "react";
 
 import {
+  Check,
   CircleCheck,
+  CircleDashed,
   CircleDot,
   CircleSlash,
   GitMerge,
   GitPullRequest,
   GitPullRequestClosed,
   GitPullRequestDraft,
+  X,
   type LucideIcon,
 } from "lucide-react";
 
@@ -15,7 +18,7 @@ import { cn } from "@/lib/utils";
 import type { GithubLabel } from "@/protocol/GithubLabel";
 import { Button } from "@/ui/button";
 
-import { avatarColor, labelStyle, monogram, type StateIcon, type StateStyle, type Tone } from "./pane.logic";
+import { avatarColor, monogram, type StateIcon, type StateStyle, type Tone } from "./pane.logic";
 
 export function PaneTab({ active, count, children, onClick }: { active: boolean; count?: number; children: ReactNode; onClick: () => void }) {
   return (
@@ -23,7 +26,7 @@ export function PaneTab({ active, count, children, onClick }: { active: boolean;
       variant="ghost"
       aria-pressed={active}
       onClick={onClick}
-      className="h-9 gap-1.5 px-2.5 text-[13px] text-muted-foreground hover:bg-row-hover aria-pressed:bg-row-active aria-pressed:text-foreground"
+      className="h-7 gap-1.5 px-2 text-[13px] text-subtle-foreground hover:bg-row-hover hover:text-foreground aria-pressed:bg-row-active aria-pressed:text-foreground"
     >
       {children}
       {count !== undefined && <span className="text-xs tabular-nums text-subtle-foreground">{count}</span>}
@@ -31,27 +34,10 @@ export function PaneTab({ active, count, children, onClick }: { active: boolean;
   );
 }
 
-/** A small quiet button of the pane's own chrome. */
-export function IconButton({ label, onClick, className, children }: { label: string; onClick: () => void; className?: string; children: ReactNode }) {
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-xs"
-      aria-label={label}
-      title={label}
-      onClick={onClick}
-      className={cn("size-6 rounded-[5px] text-muted-foreground hover:text-foreground", className)}
-    >
-      {children}
-    </Button>
-  );
-}
-
 /** A quiet word about a row or a person: `Draft`, `Outdated`, `Member`. */
 export function Tag({ children }: { children: ReactNode }) {
   return (
-    <span className="shrink-0 rounded-full bg-secondary px-[7px] py-px text-[12.5px] font-medium text-muted-foreground">{children}</span>
+    <span className="shrink-0 rounded-full bg-secondary px-1.5 py-px text-[11.5px] font-medium text-muted-foreground">{children}</span>
   );
 }
 
@@ -80,6 +66,17 @@ export function StateGlyph({ icon, tone, size = 14 }: { icon: StateIcon; tone: T
   return <Icon aria-hidden size={size} className={cn(TONE_TEXT[tone], "shrink-0")} />;
 }
 
+const CHECK_GLYPHS: Partial<Record<Tone, { icon: LucideIcon; label: string }>> = {
+  open: { icon: Check, label: "Checks passed" },
+  closed: { icon: X, label: "Checks failed" },
+};
+
+/** How a check, or all of them together, came out. */
+export function CheckGlyph({ tone }: { tone: Tone }) {
+  const { icon: Icon, label } = CHECK_GLYPHS[tone] ?? { icon: CircleDashed, label: "Checks running" };
+  return <Icon aria-label={label} size={14} className={cn(TONE_TEXT[tone], "shrink-0")} />;
+}
+
 /** The detail's state badge: a pill in the state's colour, washed and edged from `currentColor`. */
 export function StatePill({ style }: { style: StateStyle }) {
   return (
@@ -99,21 +96,18 @@ export function StatePill({ style }: { style: StateStyle }) {
   );
 }
 
-/** A label as GitHub draws it: its own colour, lifted enough to read on the panel. */
-export function LabelPill({ label }: { label: GithubLabel }) {
-  const style = labelStyle(label.color);
+/** A label: its name beside a dot of its colour. */
+export function LabelDot({ label }: { label: Pick<GithubLabel, "name" | "color"> }) {
   return (
-    <span
-      className="inline-block max-w-full truncate rounded-full border px-[7px] text-xs font-medium"
-      style={{ borderColor: style.border, backgroundColor: style.background, color: style.text }}
-    >
-      {label.name}
+    <span className="inline-flex max-w-full min-w-0 items-center gap-1.5">
+      <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ backgroundColor: label.color }} />
+      <span className="truncate">{label.name}</span>
     </span>
   );
 }
 
 /**
- * A centred notice with an icon tile: what the list, the detail and the four "not ready" screens show instead of
+ * A centred notice under an icon: what the list, the detail and the four "not ready" screens show instead of
  * an empty box, always with the one thing that would help.
  */
 export function EmptyState({
@@ -128,11 +122,9 @@ export function EmptyState({
   actions?: ReactNode;
 }) {
   return (
-    <div className="flex h-full items-center justify-center px-8">
+    <div className="flex h-full items-center justify-center px-4">
       <div className="flex max-w-[480px] flex-col items-center justify-center gap-1.5 p-6 text-center">
-        <div className="mb-1 flex size-9 items-center justify-center rounded-[8px] bg-accent text-muted-foreground">
-          {lead}
-        </div>
+        <div className="mb-1 flex items-center justify-center text-subtle-foreground">{lead}</div>
         <h2 className="text-sm font-semibold text-foreground">{title}</h2>
         <p className="text-[13.5px] text-muted-foreground">{text}</p>
         {actions === undefined ? null : <div className="mt-3 flex flex-wrap items-center justify-center gap-2">{actions}</div>}

@@ -67,6 +67,57 @@ fn thread(host: &Host, id: &str) -> Result<ThreadSummary, RpcError> {
     host.db.thread(id).ok_or_else(|| not_found("thread"))
 }
 
+/// A conversation as it stands: a running session's own copy, which it saves a moment after it shows it, else the store's.
+async fn entries_now(host: &Host, id: &str) -> Vec<Entry> {
+    let live = match host.running_session(id) {
+        Some(session) => session.snapshot().await.map(|live| live.entries),
+        None => None,
+    };
+    live.unwrap_or_else(|| host.db.entries(id))
+}
+
+/// Keeps a session's queue from sending for as long as it lives.
+struct QueueHold<'a>(&'a Host, Option<String>);
+
+impl<'a> QueueHold<'a> {
+    fn new(host: &'a Host, id: &str) -> Self {
+        host.hold_queue(id);
+        Self(host, Some(id.to_string()))
+    }
+
+    /// The session lifts it itself, as it takes a `Command::Release`.
+    fn handed_over(mut self) {
+        self.1 = None;
+    }
+}
+
+impl Drop for QueueHold<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = &self.1 {
+            self.0.release_queue(id);
+        }
+    }
+}
+
+/// End the turn `id` is running, if any, and wait until it has: an agent still at work would write over files being
+/// put back.
+async fn stop_turn(host: &Host, id: &str) -> Result<(), RpcError> {
+    // Working before its run is on record: it is still taking the checkpoint the turn starts from.
+    let running = || host.db.turn_spans(id).last().is_some_and(|turn| turn.ended_at.is_none())
+        || host.db.thread(id).is_some_and(|thread| thread.status == ThreadStatus::Working);
+    if !running() || !host.tell_running(id, Command::Interrupt) {
+        return Ok(());
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while running() {
+        if Instant::now() >= deadline {
+            return Err(RpcError::new(ErrorCode::Conflict, "The agent did not stop, so its files were left alone. Try again in a moment."));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok(())
+}
+
 fn ok() -> Result<Value, RpcError> {
     Ok(Value::Null)
 }
@@ -95,6 +146,7 @@ const READS: &[&str] = &[
     "worktrees.inspect",
     "worktrees.stored",
     "github.items",
+    "github.choices",
     "github.detail",
     "github.repo",
     "harness.config",
@@ -250,11 +302,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         }
         "threads.toolImage" => {
             params!(params => id: String, tool_id: String, part: usize);
-            let live = match host.running_session(&id) {
-                Some(session) => session.snapshot().await.map(|live| live.entries),
-                None => None,
-            };
-            let entries = live.unwrap_or_else(|| host.db.entries(&id));
+            let entries = entries_now(host, &id).await;
             let call = entries.iter().rev().find_map(|entry| match entry {
                 Entry::Tool(call) if call.id == tool_id => Some(call),
                 _ => None,
@@ -402,6 +450,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         }
         "threads.compact" => {
             let id = id_param(params)?;
+            thread(host, &id)?;
             host.session(&id).send(Command::Compact);
             ok()
         }
@@ -444,7 +493,10 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 return Err(RpcError::new(ErrorCode::Failed, reason));
             }
             let checkpoint = host.db.checkpoints(&id).into_iter().find(|c| c.ordinal == ordinal).ok_or_else(|| not_found("checkpoint"))?;
+            // From here until the cut, no queued message may start a turn that writes over what is put back.
+            let hold = files.then(|| QueueHold::new(host, &id));
             if files {
+                stop_turn(host, &id).await?;
                 let cwd = std::path::PathBuf::from(&thread.cwd);
                 // A checkpoint's snapshot is of the checkout it was taken in. Restoring it into another one, after the
                 // session switched worktrees, would overwrite and delete that checkout's own work.
@@ -468,7 +520,13 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             host.db.drop_checkpoints_after(&id, ordinal.saturating_sub(1));
             let len = checkpoint.entry_index as usize;
             match host.running_session(&id) {
-                Some(session) => { session.send(Command::Truncate(len)); }
+                Some(session) => {
+                    session.send(Command::Truncate(len));
+                    // What was sent meanwhile goes out after the cut, unless the user stopped the queue.
+                    if let Some(hold) = hold && !super::session::queue_stopped(host, &id) && session.send(Command::Release(None)) {
+                        hold.handed_over();
+                    }
+                }
                 None => {
                     let entries = host.db.entries(&id);
                     host.db.save_entries(&id, &[], len.min(entries.len()));
@@ -485,7 +543,8 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             if let Some(reason) = source.harness.adapter().capabilities.get(Group::Fork).refusal() {
                 return Err(RpcError::new(ErrorCode::Failed, reason));
             }
-            let entries = host.db.entries(&id);
+            // Forked while it writes, a session has said more than it has saved.
+            let entries = entries_now(host, &id).await;
             let mut thread = new_thread(&source.cwd, source.project_id.clone(), source.harness);
             thread.title = format!("{} (fork)", source.title);
             thread.model = source.model.clone();
@@ -522,17 +581,19 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             let steer = p.steer && !p.text.trim_start().starts_with('/');
             let origin = p.origin.filter(crate::protocol::EntryOrigin::from_client);
             if let Some(target) = p.handoff {
-                if target.harness != thread.harness {
-                    if let Some(reason) = capabilities::handoff(thread.harness, target.harness).refusal() {
+                // A message that waits to move the session elsewhere comes first, so this one has to name its harness too.
+                let moving = host.queue_held(&p.thread_id) || host.db.queued(&p.thread_id).iter().any(|waiting| waiting.handoff.is_some());
+                if target.harness != thread.harness || moving {
+                    if target.harness != thread.harness && let Some(reason) = capabilities::handoff(thread.harness, target.harness).refusal() {
                         return Err(RpcError::new(ErrorCode::Unsupported, reason));
                     }
                     let message = QueuedMessage { attachments: p.attachments, ..QueuedMessage::new(p.text, origin) };
-                    if busy && !steer {
-                        // Queued handoff: let the running turn finish before stopping the old harness and moving over.
-                        // It is stored first, so a host that stops before then still sends it.
-                        host.db.add_pending_handoff(&p.thread_id, &message, &target);
-                        host.hold_queue(&p.thread_id);
-                        tokio::spawn(run_pending_handoff(host.clone(), p.thread_id.clone(), message, target));
+                    if moving || (busy && !steer) {
+                        // The session moves over when the message's turn comes (`start_queued_handoff`).
+                        // Stored first, so the next send sees it, and a host that stops now still has it.
+                        let message = QueuedMessage { handoff: Some(target), ..message };
+                        host.db.enqueue(&p.thread_id, &message);
+                        host.deliver(&p.thread_id, message, false);
                         return Ok(json!({"queued": true, "outcome": "queued"}));
                     }
                     handoff(host, &p.thread_id, target.harness, target.model, target.effort).await?;
@@ -712,7 +773,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         }
         "peers.invite" => {
             params!(params => host_id: String);
-            let invite = super::peers::invite_peer(host, &host_id, 0).await?;
+            let invite = super::peers::invite_peer(host, &host_id, 0, client.identity.device.is_none()).await?;
             Ok(serde_json::to_value(invite)?)
         }
         m if m.starts_with("files.") || m.starts_with("fs.") => super::workers::files(host, m, params).await,
@@ -803,19 +864,37 @@ pub(super) fn prepare_thread(
 }
 
 pub(super) async fn create_profiled_thread(
-    host: &Arc<Host>, p: CreateThread, anywhere: bool, worker: Option<(crate::mcp::McpProfile, &str, &str)>,
+    host: &Arc<Host>, mut p: CreateThread, anywhere: bool, worker: Option<(crate::mcp::McpProfile, &str, &str)>,
 ) -> Result<ThreadSummary, RpcError> {
     host.check_attachments(&p.attachments)?;
+    let (prompt, attachments, origin) = (p.prompt.take().unwrap_or_default(), std::mem::take(&mut p.attachments), p.origin.take());
+    let thread = store_thread(host, p, anywhere, worker).await?;
+    host.publish_new(&thread);
+    host.session(&thread.id);
+    if !prompt.trim().is_empty() || !attachments.is_empty() {
+        host.deliver(&thread.id, QueuedMessage { attachments, ..QueuedMessage::new(prompt, origin) }, false);
+    }
+    Ok(thread)
+}
+
+/// The row of a new thread, stored without telling anyone or starting its agent, so a caller can give it a history
+/// first: an agent's session reads the conversation once, when it starts.
+pub(super) async fn store_thread(
+    host: &Arc<Host>, p: CreateThread, anywhere: bool, worker: Option<(crate::mcp::McpProfile, &str, &str)>,
+) -> Result<ThreadSummary, RpcError> {
     let path = host.workspace(&p.cwd, anywhere).map_err(|(code, why)| RpcError::new(code, why))?;
     let settings = host.settings();
     let harness = p.harness.unwrap_or(settings.harness);
     let cwd = path.to_string_lossy().into_owned();
+    // The deepest one, as a project may sit inside another.
     let in_project = |folder: &std::path::Path| {
         host.db
             .projects()
             .into_iter()
-            .find(|project| host.resolve_path(std::path::Path::new(&project.path)).is_some_and(|root| crate::platform::is_same_or_under(folder, &root)))
-            .map(|project| project.id)
+            .filter_map(|project| Some((host.resolve_path(std::path::Path::new(&project.path))?, project.id)))
+            .filter(|(root, _)| crate::platform::is_same_or_under(folder, root))
+            .max_by_key(|(root, _)| root.components().count())
+            .map(|(_, id)| id)
     };
     // A linked worktree lives outside its repository (m4code keeps its own in the data folder): it belongs to the
     // project of its main checkout, and the session is in a worktree from the start.
@@ -869,12 +948,6 @@ pub(super) async fn create_profiled_thread(
         host.db.set_title(&thread.id, title);
         thread.title = title.to_owned();
     }
-    host.publish_new(&thread);
-    host.session(&thread.id);
-    if let Some(prompt) = p.prompt.filter(|t| !t.trim().is_empty()) {
-        let message = QueuedMessage { attachments: p.attachments, ..QueuedMessage::new(prompt, p.origin) };
-        host.deliver(&thread.id, message, false);
-    }
     Ok(thread)
 }
 
@@ -898,24 +971,44 @@ pub(super) fn set_options(host: &Host, id: &str, model: Option<String>, effort: 
     }
 }
 
-/// Sends a stored queued handoff once its session's turn ends: the session moves to the target harness, then takes the
-/// message. If the move fails, the message still goes, to the harness the session has, rather than being lost.
-pub(super) async fn run_pending_handoff(host: Arc<Host>, thread_id: String, message: QueuedMessage, target: crate::protocol::HandoffTarget) {
-    // The caller holds the session's queue, so nothing queued behind this message starts on the old harness first.
-    let status = || host.db.thread(&thread_id).map(|thread| thread.status);
-    while !turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await {}
-    if host.db.thread(&thread_id).is_none() {
-        host.release_queue(&thread_id);
-        host.db.remove_pending_handoff(&message.id);
-        return;
-    }
-    if let Err(why) = handoff(&host, &thread_id, target.harness, target.model, target.effort).await {
-        tracing::warn!(thread = %thread_id, "deferred handoff failed, sending on the current harness: {}", why.message);
-    }
-    // The session lifts the hold, queues the message first and drops the handoff row, in that order, as it takes this.
-    if !host.session(&thread_id).send(Command::Release(Some(message))) {
-        host.release_queue(&thread_id);
-    }
+/// Moves a session to the harness `message`, first in its queue, was written for, and then sends it. The queue is held
+/// until the session takes the message. If the move fails, the message still goes, to the harness the session has,
+/// rather than being lost.
+pub(super) fn start_queued_handoff(host: &Arc<Host>, id: &str, mut message: QueuedMessage) {
+    let Some(target) = message.handoff.take() else { return };
+    host.hold_queue(id);
+    let (host, id) = (host.clone(), id.to_string());
+    tokio::spawn(async move {
+        // The turn before it may still be putting itself away.
+        turn_ends(Duration::from_secs(10), Duration::from_millis(50), || host.db.thread(&id).map(|thread| thread.status)).await;
+        let moved = match move_target(&host, &id, target.harness) {
+            Ok(Some(thread)) => {
+                let brief = super::fresh::live_brief(&host, &id).await;
+                if super::session::queue_stopped(&host, &id) {
+                    return host.release_queue(&id);
+                }
+                // Taken back meanwhile: the session stays, and what is next in the queue goes.
+                if host.db.queued_state(&message.id).as_deref() != Some("queued") {
+                    host.tell(&id, Command::Release(None));
+                    return;
+                }
+                move_over(&host, &thread, target.harness, target.model, target.effort, brief).await
+            }
+            Ok(None) => {
+                apply_same_harness_options(&host, &id, target.model, target.effort);
+                Ok(())
+            }
+            Err(why) => Err(why),
+        };
+        if let Err(why) = moved {
+            tracing::warn!(thread = %id, "queued handoff failed, sending on the current harness: {}", why.message);
+        }
+        // The session lifts the hold and sends the message as it takes this.
+        host.tell(&id, Command::Release(Some(message)));
+        if host.db.thread(&id).is_none() {
+            host.release_queue(&id);
+        }
+    });
 }
 
 /// Whether the session stopped answering within `patience`, looking every `poll`: a deferred handoff waits here
@@ -941,14 +1034,10 @@ pub async fn handoff(
     model: Option<String>,
     effort: Option<String>,
 ) -> Result<(), RpcError> {
-    let thread = thread(host, id)?;
-    if thread.harness == harness {
+    let Some(thread) = move_target(host, id, harness)? else {
         apply_same_harness_options(host, id, model, effort);
         return Ok(());
-    }
-    if let Some(reason) = capabilities::handoff(thread.harness, harness).refusal() {
-        return Err(RpcError::new(ErrorCode::Unsupported, reason));
-    }
+    };
     // With a warm cache, the outgoing session writes the brief itself. It must then stop before anything queued can
     // start, so the brief still describes where the session is.
     let brief = super::fresh::live_brief(host, id).await;
@@ -959,6 +1048,33 @@ pub async fn handoff(
             return Err(RpcError::new(ErrorCode::Conflict, "The session changed during handoff. Finish the current work first."));
         }
     }
+    move_over(host, &thread, harness, model, effort, brief).await
+}
+
+/// The session as it stands before a move to `harness`, or `None` when it already runs there.
+fn move_target(host: &Host, id: &str, harness: crate::harness::Harness) -> Result<Option<ThreadSummary>, RpcError> {
+    let thread = thread(host, id)?;
+    if thread.harness == harness {
+        return Ok(None);
+    }
+    match capabilities::handoff(thread.harness, harness).refusal() {
+        Some(reason) => Err(RpcError::new(ErrorCode::Unsupported, reason)),
+        None => Ok(Some(thread)),
+    }
+}
+
+/// Stop `thread`'s agent and start `harness` in its place, with `brief` or else the transcript to go on.
+async fn move_over(
+    host: &Arc<Host>,
+    thread: &ThreadSummary,
+    harness: crate::harness::Harness,
+    model: Option<String>,
+    effort: Option<String>,
+    brief: Option<String>,
+) -> Result<(), RpcError> {
+    let id = thread.id.as_str();
+    let place = host.place_lock(id);
+    let _place = place.lock().await;
     // The old actor must be gone before the row changes: while it lives it keeps saving its own status and turns, and
     // `host.session` would hand back its handle instead of a new one. An actor that will not stop is an error, not a
     // handoff that silently did nothing.
@@ -967,6 +1083,10 @@ pub async fn handoff(
     }
     let from = thread.harness.name().to_string();
     host.db.set_harness(id, harness, model.as_deref(), effort.as_deref());
+    // One a message started in between still runs the old harness.
+    if host.running_session(id).is_some() {
+        host.stop_session(id, std::time::Duration::from_secs(5)).await;
+    }
     host.db.set_session_id(id, None);
     let seed = !host.db.entries(id).is_empty();
     host.db.update_thread_meta(id, |meta| {
@@ -1108,7 +1228,7 @@ mod tests {
         for method in ["harness.config", "harness.models", "platform.editors", "github.items", "git.status", "skills.list"] {
             assert_eq!(scope(method), "read", "{method} only reads");
         }
-        for method in ["git.pull", "git.commit", "git.putFile", "skills.toggle"] {
+        for method in ["github.change", "github.createIssue", "git.pull", "git.commit", "git.putFile", "skills.toggle"] {
             assert_ne!(scope(method), "read", "{method} changes something");
         }
         // A write-scope device may write files; it must not be able to make the host run one of them.

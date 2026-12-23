@@ -69,3 +69,13 @@ it("opens the session on Enter on the row itself", () => {
   fireEvent.keyDown(screen.getByRole("button", { name: /^Session one,/ }), { key: "Enter" });
   expect(useSelection.getState().threadId).toBe("t1");
 });
+
+it("shows the last-opened session unread on a phone, where the list covers it", () => {
+  useSelection.setState({ threadId: "t1" });
+  const unread = { ...thread, lastActivity: 5, lastVisitedAt: 2 };
+  const shared = { thread: unread, renaming: false, projectName: "app", hostName: null, isLocalHost: true, hostAway: null, onEndRename: vi.fn() };
+  const { container, unmount } = render(<SessionRow {...shared} onSelect={vi.fn()} />);
+  expect(container.innerHTML).toMatch(/unread/i);
+  unmount();
+  expect(render(<SessionRow {...shared} />).container.innerHTML).not.toMatch(/unread/i);
+});

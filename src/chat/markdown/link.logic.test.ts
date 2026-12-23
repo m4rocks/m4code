@@ -38,3 +38,15 @@ describe("githubItem", () => {
     expect(githubItem("https://github.com/a/b/issues/0")).toBeNull();
   });
 });
+
+it("opens a file named with a line or a range of lines", () => {
+  for (const [href, path] of [["README.md:12", "/r/README.md"], ["src/a.ts:10-20", "/r/src/a.ts"], ["src/a.ts:10:2", "/r/src/a.ts"]] as const) {
+    expect(linkTarget(href, "/r")).toMatchObject({ path });
+  }
+  expect(isLocalFileHref("README.md:12")).toBe(true);
+  expect(isLocalFileHref("127.0.0.1:3000")).toBe(false);
+  for (const href of ["tel:123", "localhost:3000", "api.localhost:3000", "javascript:1"]) {
+    expect(isLocalFileHref(href)).toBe(false);
+    expect(linkTarget(href, "/r")).toEqual({ kind: "none" });
+  }
+});

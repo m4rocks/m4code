@@ -33,6 +33,8 @@ struct PairingCode {
     expires_at: i64,
     attempts_left: u8,
     manual: bool,
+    /// The linked desktop that asked for it.
+    peer: Option<String>,
 }
 
 /// How many codes may be open at once; the oldest goes first.
@@ -81,16 +83,17 @@ impl Auth {
 
     /// Open pairing with a fresh user-initiated code, beside any still open.
     pub fn open_pairing(&self) -> (String, i64) {
-        self.open_code(true).expect("manual pairing always evicts to make room")
+        self.open_code(true, None).expect("manual pairing always evicts to make room")
     }
 
     /// Open a peer-brokered invite code. Never evicts a user-initiated code that is still on screen, and returns
     /// `None` when every slot is already held by user-initiated codes so the open-code cap is never exceeded.
-    pub fn open_invite(&self) -> Option<(String, i64)> {
-        self.open_code(false)
+    /// `peer` is the linked desktop that asked for it, if one did.
+    pub fn open_invite(&self, peer: Option<String>) -> Option<(String, i64)> {
+        self.open_code(false, peer)
     }
 
-    fn open_code(&self, manual: bool) -> Option<(String, i64)> {
+    fn open_code(&self, manual: bool, peer: Option<String>) -> Option<(String, i64)> {
         let code = format!("{:06}", rand::rng().random_range(0..1_000_000));
         let now = now_ms();
         let expires_at = now + 5 * 60 * 1000;
@@ -105,7 +108,7 @@ impl Auth {
                 return None;
             }
         }
-        open.push(PairingCode { code: code.clone(), expires_at, attempts_left: 5, manual });
+        open.push(PairingCode { code: code.clone(), expires_at, attempts_left: 5, manual, peer });
         Some((code, expires_at))
     }
 
@@ -120,8 +123,8 @@ impl Auth {
         }
         let code = code.trim();
         // Compare against every code, so the time taken says nothing about which one was close.
-        let hit = open.iter().fold(None, |hit, p| if constant_time_eq(code, &p.code) { Some(p.code.clone()) } else { hit });
-        let Some(hit) = hit else {
+        let hit = open.iter().fold(None, |hit, p| if constant_time_eq(code, &p.code) { Some((p.code.clone(), p.peer.clone())) } else { hit });
+        let Some((hit, peer)) = hit else {
             for p in open.iter_mut() {
                 p.attempts_left -= 1;
             }
@@ -134,16 +137,20 @@ impl Auth {
         if let Some(Identity { device: Some(old), .. }) = replaces.and_then(|token| self.check(db, token)) {
             db.revoke_device(&old);
         }
-        Ok(self.mint_device(db, name))
+        Ok(self.add_device(db, name, peer.as_deref()))
     }
 
     /// Issue a revocable device token directly (used when linking a remote peer host bi-directionally).
     pub fn mint_device(&self, db: &Db, name: &str) -> (String, String) {
+        self.add_device(db, name, None)
+    }
+
+    fn add_device(&self, db: &Db, name: &str, peer: Option<&str>) -> (String, String) {
         let token = random_token();
         let id = uuid::Uuid::now_v7().to_string();
         let name = if name.trim().is_empty() { "Unnamed device" } else { name.trim() };
         let scopes: Vec<String> = ["read", "write", "terminal", "orchestrate"].iter().map(|s| s.to_string()).collect();
-        db.add_device(&id, name, &hash(&token), &scopes);
+        db.add_device(&id, name, &hash(&token), &scopes, peer);
         (id, token)
     }
 }
@@ -217,7 +224,7 @@ mod tests {
         let db = Db::in_memory();
         let (manual, _) = auth.open_pairing();
         for _ in 0..8 {
-            let _ = auth.open_invite();
+            let _ = auth.open_invite(None);
         }
         assert!(auth.redeem(&db, &manual, "phone", None).is_ok(), "background invites must not evict the on-screen code");
     }
@@ -228,12 +235,12 @@ mod tests {
         for _ in 0..MAX_OPEN_CODES {
             auth.open_pairing();
         }
-        assert!(auth.open_invite().is_none(), "invites refuse rather than exceeding MAX_OPEN_CODES");
+        assert!(auth.open_invite(None).is_none(), "invites refuse rather than exceeding MAX_OPEN_CODES");
         assert_eq!(auth.pairing.lock().unwrap().len(), MAX_OPEN_CODES);
         // Alternating manual and invite opens must never ratchet the open-code count past MAX_OPEN_CODES.
         for _ in 0..6 {
             auth.open_pairing();
-            let _ = auth.open_invite();
+            let _ = auth.open_invite(None);
             assert!(auth.pairing.lock().unwrap().len() <= MAX_OPEN_CODES);
         }
     }

@@ -270,6 +270,8 @@ export function routeEvent(event: Event, hostId: string): void {
     held.push({ event, hostId });
     return;
   }
+  // Still on its way when the conversation was left: taking it in would open that one again, empty.
+  if (!useAppStore.getState().openThreads.includes(id)) return;
   const current = useAppStore.getState().details[id];
   if (current !== undefined && skipsAhead(event, current)) {
     // It builds on something we never received: the conversation is a re-fetch, not a patch.

@@ -6,7 +6,7 @@
 //! Antigravity splits its models into groups ("Gemini Models", "Claude and GPT models"), each with its own limits, so a
 //! reading is one `Pool` per group.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -18,8 +18,9 @@ use serde_json::Value;
 use crate::store::{RateLimit, UsageLimits};
 use crate::harness::limits::Pool;
 
-/// Cache `agy --version` per executable path so each `/usage` refresh doesn't spawn an extra process.
-static VERSION_OK: LazyLock<Mutex<HashMap<PathBuf, Result<(), String>>>> = LazyLock::new(Default::default);
+/// The executables whose version was new enough, so each `/usage` refresh doesn't spawn an extra process. One that was
+/// too old is asked again: agy updates itself in place.
+static VERSION_OK: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 
 /// `/usage` answers in well under a second; a CLI that hangs (an update, a sign-in prompt) is stopped before the
 /// host's 20s usage refresh timeout fires.
@@ -36,15 +37,10 @@ const FIRST_WITH_USAGE: (u32, u32, u32) = (1, 1, 11);
 /// Print mode that finds no sign-in does not fail: it starts Google's OAuth flow and opens the sign-in page in the
 /// browser. The poll asks every few minutes, so without the sign-in check it opened that page again and again.
 pub fn read(agy: &Path, cwd: &Path) -> Result<Vec<Pool>, String> {
-    let cached = VERSION_OK.lock().unwrap_or_else(|e| e.into_inner()).get(agy).cloned();
-    match cached {
-        Some(Ok(())) => {}
-        Some(Err(err)) => return Err(err),
-        None => {
-            let check = supports_usage(agy, cwd);
-            VERSION_OK.lock().unwrap_or_else(|e| e.into_inner()).insert(agy.to_path_buf(), check.clone());
-            check?;
-        }
+    let known = VERSION_OK.lock().unwrap_or_else(|e| e.into_inner()).contains(agy);
+    if !known {
+        supports_usage(agy, cwd)?;
+        VERSION_OK.lock().unwrap_or_else(|e| e.into_inner()).insert(agy.to_path_buf());
     }
     if !run(agy, &["login", "--status"], cwd, Stream::Stdout)?.0 {
         return Err("Antigravity isn't signed in".into());

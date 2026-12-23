@@ -414,6 +414,17 @@ const MIGRATIONS: &[(&str, &str)] = &[
             DELETE FROM session_blocks WHERE touched=0 AND hash NOT IN (SELECT hash FROM published_blocks);
         END;
     "#),
+    // A message for another harness waits in the queue like any other, and names the harness itself.
+    ("0020_queued_handoffs", r#"
+        ALTER TABLE queued_messages ADD COLUMN handoff TEXT;
+        INSERT OR IGNORE INTO queued_messages (id, thread_id, text, attachments, created_at, origin, handoff)
+            SELECT id, thread_id, json_extract(message, '$.text'), json_extract(message, '$.attachments'),
+                json_extract(message, '$.createdAt'), json_extract(message, '$.origin'), target
+            FROM pending_handoffs ORDER BY rowid;
+        DROP TABLE pending_handoffs;
+    "#),
+    // The linked desktop a device's pairing code was made for.
+    ("0021_device_peer", "ALTER TABLE devices ADD COLUMN peer_id TEXT;"),
 ];
 
 pub struct Db(Mutex<Connection>);
@@ -846,7 +857,6 @@ impl Db {
             "DELETE FROM attachments WHERE thread_id = ?1",
             "DELETE FROM entry_attachments WHERE thread_id = ?1",
             "DELETE FROM queued_messages WHERE thread_id = ?1",
-            "DELETE FROM pending_handoffs WHERE thread_id = ?1",
             "DELETE FROM runs WHERE thread_id = ?1",
             "DELETE FROM checkpoints WHERE thread_id = ?1",
             "DELETE FROM thread_github WHERE thread_id = ?1",
@@ -1231,39 +1241,20 @@ impl Db {
 
     // ---- queue --------------------------------------------------------------------------------------------------
 
-    /// A message queued to go to another harness once the running turn ends. Kept until it reaches the new session,
-    /// so a host that stops in between sends it after it starts again.
-    pub fn add_pending_handoff(&self, thread_id: &str, message: &QueuedMessage, target: &crate::protocol::HandoffTarget) {
-        self.write(
-            "INSERT OR REPLACE INTO pending_handoffs (id, thread_id, message, target) VALUES (?1, ?2, ?3, ?4)",
-            params![message.id, thread_id, serde_json::to_string(message).unwrap(), serde_json::to_string(target).unwrap()],
-        );
-    }
-
-    pub fn remove_pending_handoff(&self, id: &str) {
-        self.write("DELETE FROM pending_handoffs WHERE id = ?1", [id]);
-    }
-
-    pub fn pending_handoffs(&self) -> Vec<(String, QueuedMessage, crate::protocol::HandoffTarget)> {
-        self.rows("SELECT thread_id, message, target FROM pending_handoffs ORDER BY rowid", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
-            .into_iter()
-            .filter_map(|(thread, message, target)| Some((thread, serde_json::from_str(&message).ok()?, serde_json::from_str(&target).ok()?)))
-            .collect()
-    }
-
     /// Where a queued message stands: `queued`, `sent` or `cancelled`; `None` for one that was never stored.
     pub fn queued_state(&self, id: &str) -> Option<String> {
         self.row("SELECT state FROM queued_messages WHERE id = ?1", [id], |r| r.get(0))
     }
 
     pub fn queued(&self, thread_id: &str) -> Vec<QueuedMessage> {
-        let sql = "SELECT id, text, attachments, created_at, origin FROM queued_messages WHERE thread_id = ?1 AND state = 'queued' ORDER BY created_at, rowid";
+        let sql = "SELECT id, text, attachments, created_at, origin, handoff FROM queued_messages WHERE thread_id = ?1 AND state = 'queued' ORDER BY created_at, rowid";
         let mut queued = self.rows(sql, [thread_id], |r| Ok(QueuedMessage {
             id: r.get(0)?,
             text: r.get(1)?,
             attachments: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
             created_at: r.get(3)?,
             origin: r.get::<_, Option<String>>(4)?.and_then(|text| serde_json::from_str(&text).ok()),
+            handoff: r.get::<_, Option<String>>(5)?.and_then(|text| serde_json::from_str(&text).ok()),
         }));
         queued.sort_by_key(|message| !message.is_follow_up());
         queued
@@ -1271,10 +1262,11 @@ impl Db {
 
     pub fn enqueue(&self, thread_id: &str, message: &QueuedMessage) {
         self.write(
-            "INSERT INTO queued_messages (id, thread_id, text, attachments, created_at, origin) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(id) DO UPDATE SET origin = excluded.origin WHERE queued_messages.state = 'queued'",
+            "INSERT INTO queued_messages (id, thread_id, text, attachments, created_at, origin, handoff) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET origin = excluded.origin, handoff = excluded.handoff WHERE queued_messages.state = 'queued'",
             params![message.id, thread_id, message.text, serde_json::to_string(&message.attachments).unwrap(), message.created_at,
-                message.origin.as_ref().and_then(|origin| serde_json::to_string(origin).ok())],
+                message.origin.as_ref().and_then(|origin| serde_json::to_string(origin).ok()),
+                message.handoff.as_ref().and_then(|target| serde_json::to_string(target).ok())],
         );
     }
 
@@ -1358,8 +1350,7 @@ impl Db {
     pub fn sweep_attachments(&self) -> Vec<String> {
         self.write(
             "DELETE FROM attachments WHERE state = 'pending' AND expires_at < ?1
-             AND id NOT IN (SELECT value FROM queued_messages, json_each(queued_messages.attachments) WHERE queued_messages.state = 'queued')
-             AND id NOT IN (SELECT value FROM pending_handoffs, json_each(pending_handoffs.message, '$.attachments'))",
+             AND id NOT IN (SELECT value FROM queued_messages, json_each(queued_messages.attachments) WHERE queued_messages.state = 'queued')",
             [now_ms()],
         );
         self.rows("SELECT DISTINCT sha256 FROM attachments", [], |r| r.get(0))
@@ -1451,11 +1442,17 @@ impl Db {
 
     // ---- devices ------------------------------------------------------------------------------------------------
 
-    pub fn add_device(&self, id: &str, name: &str, token_hash: &str, scopes: &[String]) {
+    /// `peer` is the linked desktop whose request made its pairing code, when one did.
+    pub fn add_device(&self, id: &str, name: &str, token_hash: &str, scopes: &[String], peer: Option<&str>) {
         self.write(
-            "INSERT INTO devices (id, name, token_hash, scopes, paired_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, name, token_hash, scopes.join(","), now_ms()],
+            "INSERT INTO devices (id, name, token_hash, scopes, paired_at, peer_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, name, token_hash, scopes.join(","), now_ms(), peer],
         );
+    }
+
+    /// The devices called `name` that are `peer`'s, or that nothing says are another desktop's.
+    pub fn devices_of_peer(&self, name: &str, peer: &str) -> Vec<String> {
+        self.rows("SELECT id FROM devices WHERE name = ?1 AND (peer_id IS NULL OR peer_id = ?2)", [name, peer], |r| r.get(0))
     }
 
     /// `(device id, scopes)` for a token hash, marking the device seen.
@@ -1659,8 +1656,8 @@ mod tests {
             vapid_private: vec![2; 32],
             vapid_public: vec![4; 65],
         };
-        db.add_device("phone", "Phone", "hash-a", &[]);
-        db.add_device("tablet", "Tablet", "hash-b", &[]);
+        db.add_device("phone", "Phone", "hash-a", &[], None);
+        db.add_device("tablet", "Tablet", "hash-b", &[], None);
         db.save_push_subscription("phone", &subscription("https://push.example/phone"));
         db.save_push_subscription("tablet", &subscription("https://push.example/tablet"));
         // Another device cannot drop a subscription that is not its own, nor claim it.
@@ -1697,6 +1694,28 @@ mod tests {
         drop(Db::open(&path).unwrap());
         Connection::open(&path).unwrap().execute("INSERT INTO migrations VALUES (99, '0099_future', 0)", []).unwrap();
         assert!(Db::open(&path).err().unwrap().contains("newer m4code"));
+    }
+
+    #[test]
+    fn handoffs_waiting_when_m4code_updates_join_the_queue() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        for (_, sql) in MIGRATIONS.iter().take_while(|(name, _)| *name != "0020_queued_handoffs") {
+            connection.execute_batch(sql).unwrap();
+        }
+        connection.execute_batch(r#"
+            INSERT INTO queued_messages (id, thread_id, text, created_at) VALUES ('q', 't', 'plain', 1);
+            INSERT INTO pending_handoffs (id, thread_id, message, target) VALUES ('h', 't',
+                '{"id":"h","text":"over to you","attachments":["a"],"createdAt":5}', '{"harness":"codex","model":"m","effort":null}');
+        "#).unwrap();
+        let tx = connection.transaction().unwrap();
+        tx.execute_batch(MIGRATIONS.iter().find(|(name, _)| *name == "0020_queued_handoffs").unwrap().1).unwrap();
+        tx.commit().unwrap();
+        let queued = Db(Mutex::new(connection)).queued("t");
+        assert_eq!(queued.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["q", "h"]);
+        assert_eq!((queued[1].text.as_str(), &queued[1].attachments, queued[1].created_at), ("over to you", &vec!["a".to_string()], 5));
+        let target = queued[1].handoff.as_ref().unwrap();
+        assert_eq!((target.harness, target.model.as_deref()), (crate::harness::Harness::Codex, Some("m")));
+        assert!(queued[0].handoff.is_none() && queued[1].origin.is_none());
     }
 
     #[test]
@@ -1915,7 +1934,7 @@ mod tests {
         assert_eq!(db.entry_origins("t"), [Some(EntryOrigin::Steer), None]);
 
         let queued = QueuedMessage { id: "q".into(), text: "hi".into(), attachments: vec![], created_at: 1,
-            origin: Some(EntryOrigin::Session { id: "s".into(), title: "Other".into() }) };
+            origin: Some(EntryOrigin::Session { id: "s".into(), title: "Other".into() }), handoff: None };
         db.enqueue("t", &queued);
         assert_eq!(db.queued("t"), [queued]);
     }
@@ -1923,27 +1942,20 @@ mod tests {
     #[test]
     fn a_queued_message_keeps_its_attachments_past_their_expiry() {
         let db = Db::in_memory();
-        for id in ["queued", "handoff", "loose"] {
+        for id in ["queued", "loose"] {
             db.add_attachment(id, id, "a.png", "image/png", 1);
         }
         db.lock().execute("UPDATE attachments SET expires_at = 0", []).unwrap();
-        let message = |id: &str, attachment: &str| QueuedMessage { id: id.into(), text: "hi".into(), attachments: vec![attachment.into()], created_at: 1, origin: None };
+        let message = |id: &str, attachment: &str| QueuedMessage { id: id.into(), text: "hi".into(), attachments: vec![attachment.into()], created_at: 1, origin: None, handoff: None };
         db.enqueue("t", &message("q", "queued"));
-        let target = crate::protocol::HandoffTarget { harness: crate::harness::Harness::Codex, model: None, effort: None };
-        db.add_pending_handoff("t", &message("h", "handoff"), &target);
-        let mut kept = db.sweep_attachments();
-        kept.sort();
-        assert_eq!(kept, ["handoff", "queued"]);
-        assert_eq!(db.pending_handoffs().len(), 1);
-        db.remove_pending_handoff("h");
-        assert!(db.pending_handoffs().is_empty());
+        assert_eq!(db.sweep_attachments(), ["queued"]);
     }
 
     #[test]
     fn promoting_a_queued_message_puts_it_first() {
         let db = Db::in_memory();
         for (id, at) in [("a", 5), ("b", 6), ("c", 7)] {
-            db.enqueue("t", &QueuedMessage { id: id.into(), text: id.into(), attachments: vec![], created_at: at, origin: None });
+            db.enqueue("t", &QueuedMessage { id: id.into(), text: id.into(), attachments: vec![], created_at: at, origin: None, handoff: None });
         }
         db.promote_queued("t", "c");
         assert_eq!(db.queued("t").iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["c", "a", "b"]);
@@ -2013,7 +2025,7 @@ mod tests {
     #[test]
     fn a_device_keeps_what_its_client_said_it_is() {
         let db = Db::in_memory();
-        db.add_device("d", "Safari on iPhone", "hash", &[]);
+        db.add_device("d", "Safari on iPhone", "hash", &[], None);
         db.set_device_client("d", Some(ClientKind::Mobile), Some("client-1"));
         // A hello that names neither leaves both alone.
         db.set_device_client("d", None, None);

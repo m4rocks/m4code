@@ -69,8 +69,8 @@ pub fn start(host: Arc<Host>) {
         loop {
             tick.tick().await;
             let mut pending = tokio::task::spawn_blocking(crate::mcp::bridge::take_requests).await.unwrap_or_default();
-            // A cancellation can be collected in the same scan as its question. Queue Ask before Defer.
-            pending.sort_by_key(|r| r.tool == crate::mcp::bridge::DETACH_ASK);
+            // Word that a call was given up can be collected in the same scan as the call: the call goes first.
+            pending.sort_by_key(|r| matches!(r.tool.as_str(), crate::mcp::bridge::DETACH_ASK | crate::mcp::bridge::CANCEL));
             // Each request answers on its own task: a question or wait must not hold up the rest.
             for request in pending {
                 let host = host.clone();
@@ -78,6 +78,22 @@ pub fn start(host: Arc<Host>) {
                     if let Some(id) = opt_str(&request.args, "id") {
                         host.tell_running(requester(&request.from), Command::Defer(id.to_string()));
                     }
+                    continue;
+                }
+                if request.tool == crate::mcp::bridge::CANCEL {
+                    if let Some(id) = opt_str(&request.args, "id") {
+                        host.checks.cancel(requester(&request.from), Some(id));
+                    }
+                    continue;
+                }
+                if request.tool == "run_check" {
+                    // On record before its task runs, so nothing that stops it can come too early.
+                    let check = host.checks.begin(requester(&request.from), &request.id);
+                    tokio::spawn(async move {
+                        let result = super::check::run_check(&host, requester(&request.from), &request.args, request.deadline, &check).await;
+                        host.checks.end(&request.id);
+                        respond(&request, result);
+                    });
                     continue;
                 }
                 if request.tool == "ask_user" {
@@ -127,7 +143,6 @@ async fn handle(host: &Arc<Host>, request: &crate::mcp::bridge::Request) -> Resu
         "list_worktrees" => super::worktrees::describe(host, asking).await,
         "architecture_map" | "architecture_lookup" => super::workers::architecture::tool(host, asking, request.tool.as_str(), args).await,
         tool if crate::mcp::LSP_TOOLS.contains(&tool) => super::lsp::pool::tool(host, asking, tool, args).await,
-        "run_check" => super::check::run_check(host, asking, args, request.deadline).await,
         tool if crate::mcp::ASYMMETRIC_TOOLS.contains(&tool) => super::intelligence::asymmetric::tool(host, asking, tool, args, request.deadline).await,
         "switch_worktree" => {
             let wanted = args["worktree"].as_str().map(str::trim).filter(|w| !w.is_empty())
@@ -456,6 +471,9 @@ fn read_session_local(host: &Host, args: &Value) -> Result<String, String> {
         Some(one_based) => (one_based.saturating_sub(1) as usize).min(total),
         None => total.saturating_sub(count),
     };
+    if start == total {
+        return Ok(format!("{header}\n\nNothing from line {} on: the conversation has {total} lines.", start + 1));
+    }
     let end = (start + count).min(total);
     Ok(format!("{header}\nShowing lines {}–{end} of {total}:\n\n{}", start + 1, lines[start..end].join("\n")))
 }
@@ -1006,15 +1024,15 @@ async fn receive_moved_session(host: &Arc<Host>, args: &Value, from_host: Option
         return Err(format!("The follow-up prompt is too long ({MAX_PROMPT} characters at most)."));
     }
 
-    let created = super::rpc::create_thread(host, CreateThread {
+    // Its history goes in before its agent starts: one already running would save its empty conversation over it.
+    let created = super::rpc::store_thread(host, CreateThread {
         cwd: path.to_string_lossy().into_owned(),
         harness: Some(harness),
         model,
         effort,
         permission: transfer.permission,
-        prompt: None,
         ..Default::default()
-    }).await.map_err(|e| e.message)?;
+    }, true, None).await.map_err(|e| e.message)?;
 
     let from_label = from_host.unwrap_or("another device");
     let now = now_ms();
@@ -1037,7 +1055,8 @@ async fn receive_moved_session(host: &Arc<Host>, args: &Value, from_host: Option
         .map_err(|e| e.message)?;
         tx.commit().map_err(|e| e.to_string())?;
     }
-    host.publish_row(&created.id);
+    host.publish_new(&host.db.thread(&created.id).unwrap_or(created.clone()));
+    host.session(&created.id);
 
     if let Some(text) = prompt {
         host.deliver(&created.id, QueuedMessage::new(text, None), false);
@@ -1230,6 +1249,8 @@ mod tests {
         assert!(page.contains("Showing lines 1–1 of 2"), "{page}");
         assert!(page.contains("Safari"), "{page}");
         assert!(!page.contains("cookie"), "{page}");
+        let past = read_session(&host, &json!({"id": "t2", "start": 9})).await.unwrap();
+        assert!(past.contains("the conversation has 2 lines") && !past.contains("Showing"), "{past}");
     }
 
     #[tokio::test]

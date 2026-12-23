@@ -43,11 +43,11 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `threads.detachGithub` | `{ id, repo?, pull: boolean, number: number }` removes an attached GitHub issue or pull request | `null` |
 | `threads.linkSession` | `{ id, targetId }` symmetrically links two sessions so both list each other in the right sidebar | `null` |
 | `threads.unlinkSession` | `{ id, targetId }` removes the link between two sessions | `null` |
-| `threads.rewind` | `{ id, ordinal, files: boolean }` cuts the conversation back to before turn `ordinal`, and restores files when `files`. Restoring files fails, changing nothing, when the session now works in a different folder from the one the checkpoint was taken in | `null` |
+| `threads.rewind` | `{ id, ordinal, files: boolean }` cuts the conversation back to before turn `ordinal`, and restores files when `files`, once a turn still running has stopped (`conflict` when it does not within 10 s). Restoring files fails, changing nothing, when the session now works in a different folder from the one the checkpoint was taken in | `null` |
 | `threads.entryAttachments` | `{ id, entryIndex }` | `string[]`: the ids of the files that user message went out with |
 | `threads.toolImage` | `{ id, toolId, part }`, where `part` is the picture's place in the tool call's `content` | `string`: the picture's base64 |
 | `threads.fork` | `{ id, entryIndex }` | `ThreadSummary` |
-| `message.send` | `SendMessage` (with optional `handoff` to move to another harness on send, and optional `origin`, of which only `retry` is kept) | `{ queued: boolean }` |
+| `message.send` | `SendMessage` (with optional `handoff` to move to another harness on send; while a turn runs, or while others wait for another harness, it queues, and the session moves when its turn comes, and optional `origin`, of which only `retry` is kept). One socket's messages to a session are taken in the order they were sent | `{ queued: boolean }` |
 | `queue.remove` | `{ threadId, id }` | `null` |
 | `queue.sendNow` | `{ threadId, id }` | `null`. Promote the queued message if it is still waiting. |
 | `approval.respond` | `{ threadId, requestId, optionId: string \| null }` (null rejects) | `null` |
@@ -60,7 +60,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `files.read` | `{ path }` | `{ text: string \| null, binary: boolean, size: number }` |
 | `files.write` | `{ path, text, expected?, absent? }`; refused with `conflict` when the file no longer holds the `expected` text, or when `absent: true` and something is already there | `null` |
 | `files.create` | `{ path, dir?: boolean }` | `null`: an empty file, or a folder; `Conflict` when the name is taken |
-| `files.rename` | `{ from, to }` | `null`: moves a file or folder (also how a cut is pasted); `Conflict` when `to` exists |
+| `files.rename` | `{ from, to }` | `null`: moves a file or folder (also how a cut is pasted); `Conflict` when `to` exists, unless it is `from` with its case changed |
 | `files.copy` | `{ from, into }` | `string`: the copy's path, under the first free `name`, `name copy`, `name copy 2`… in `into` |
 | `files.delete` | `{ path }` | `null`: a file, or a folder and its contents; a link goes, not its target; `Forbidden` for home, the data folder or a project |
 | `files.search` | `{ root, query, limit? }` | `string[]` (paths relative to root) |
@@ -75,11 +75,11 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `git.checkpointFiles` | `{ threadId, ordinal }` | `string[]`: every file that differs from that checkpoint now, which a rewind restoring files would change |
 | `git.checkpointDiff` | `{ threadId, ordinal }` (changes made during turn `ordinal`) | `FileDiff[]` |
 | `git.generateMessage` | `{ cwd, paths?: string[] }` | `string` |
-| `git.commit` | `{ cwd, message, push: boolean, paths?: string[], reviewed?: FileDiff[] }` (only those files, else everything that changed) | `string` (summary) |
+| `git.commit` | `{ cwd, message, push: boolean, paths?: string[], reviewed?: FileDiff[] }` (only those files and what a rename among them came from, else everything that changed) | `string` (summary) |
 | `git.putFile` | `{ cwd, path, expected: string \| null, text: string \| null }`; `null` is no file. Refused with `conflict` when the file is not as `expected` | `null` |
 | `git.pull` | `{ cwd }` | `string` (summary); fast-forward only |
 | `git.push` | `{ cwd }` | `string` |
-| `git.createPr` | `{ cwd, title, body, threadId? }` | `string` (URL) |
+| `git.createPr` | `{ cwd, title, body, draft?, threadId? }` | `string` (URL) |
 | `git.branches` | `{ cwd }` | `{ current: string \| null, local: string[] }` |
 | `git.switch` | `{ cwd, branch, create: boolean }` | `string` |
 | `worktrees.list` | `{ cwd }` | `WorktreeList`: the repository's working trees, the main checkout first, with the sessions in each |
@@ -134,8 +134,9 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `github.repo` | `{ cwd, repo? }` | `GithubRepo`: the folder's `repo` and `info`, plus the `branch` it has out. Every failure says which screen to draw: `Unsupported` = `gh` not installed, `Unauthorized` = not signed in, `NotFound` = not a GitHub repository |
 | `github.items` | `{ cwd, repo?, kind: "issues" \| "pulls", state: "open" \| "closed" \| "merged", search?, author?, label?, assignee?, milestone?, after? }` (a qualifier is a plain value; `search` is any further GitHub search text) | `GithubPage`: `{ items: GithubItem[], total, open, closed, next }`, `open`/`closed` counted with the same search |
 | `github.detail` | `{ cwd, repo?, number, after? }` (`after` is the `next` cursor of a previous page, for conversations past the first 100 timeline items; later pages carry no `files`) | `GithubDetail`: the `item`, its `body`, `reactions`, `timeline: GithubEntry[]`, `next` (the cursor for the following page, when there is one), and for a pull request `pr` (branches, `+`/`−`, checks, reviewers, merge state) and `files` (patches split into lines) |
-| `github.comment` | `{ cwd, repo?, number, body }` | `null` |
-| `github.setState` | `{ cwd, number, pull, open }` (close or reopen an issue or pull request) | `null` |
+| `github.choices` | `{ cwd, repo? }` | `GithubChoices`: the repository's `labels`, `people` (who can be assigned or asked for a review) and open `milestones` |
+| `github.change` | `{ cwd, repo?, number, change: GithubChange }` (one thing done to an issue or pull request: comment, close, reopen, label, review, merge, delete or restore its branch, ...). `Merge`, `Review`, `LineComment` and `UpdateBranch` carry the `head` commit the user was looking at, so GitHub refuses them once the branch moved on | `null` |
+| `github.createIssue` | `{ cwd, repo?, title, body }` | `number`: the issue it opened |
 | `github.checkout` | `{ cwd, number }` (`gh pr checkout` in the folder) | `string`: the branch it left checked out |
 
 Opening a folder needs the `orchestrate` scope unless the host already works in it: `threads.create` and

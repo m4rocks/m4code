@@ -1,6 +1,7 @@
 import { Laptop, RefreshCw, RotateCcw } from "lucide-react";
 import { useState, type ComponentProps, type ReactNode } from "react";
 
+import { isImeKey } from "@/lib/ime";
 import { DeviceIcon } from "@/components/DeviceIcon";
 import { cn } from "@/lib/utils";
 import type { JsonValue } from "@/protocol/serde_json/JsonValue";
@@ -228,6 +229,8 @@ function DraftInput({ value, onCommit, ...props }: Omit<ComponentProps<typeof In
 }) {
   // A draft remembers the host value it was typed against: the host's answer replaces it, not an effect.
   const [draft, setDraft] = useState<{ base: string; text: string } | null>(null);
+  // Dropped for good, so a value that later returns to `base` does not bring the old text back.
+  if (draft !== null && draft.base !== value) setDraft(null);
   return (
     <Input
       {...props}
@@ -239,7 +242,7 @@ function DraftInput({ value, onCommit, ...props }: Omit<ComponentProps<typeof In
         setDraft(text === null ? null : { base: value, text });
       }}
       onKeyDown={(event) => {
-        if (event.key === "Enter") event.currentTarget.blur();
+        if (event.key === "Enter" && !isImeKey(event.nativeEvent)) event.currentTarget.blur();
       }}
     />
   );

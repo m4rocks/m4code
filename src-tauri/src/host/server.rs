@@ -498,10 +498,14 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
 
 /// The calls that must run in the order they arrived: what is typed into one terminal, and its sizes. A shell that
 /// stopped reading holds up its own typing alone, and never its resize or its close. And what the client follows:
-/// leaving a session and coming straight back must not end with the leaving.
+/// leaving a session and coming straight back must not end with the leaving. And the messages to one session: two sent
+/// in a row, or resent together after a reconnect, reach it as they were written.
 fn lane_of(method: &str, params: &Value) -> Option<String> {
     if matches!(method, "host.hello" | "threads.get" | "threads.unsubscribe") {
         return Some("following".into());
+    }
+    if method == "message.send" {
+        return Some(format!("{method} {}", params["threadId"].as_str().unwrap_or_default()));
     }
     matches!(method, "terminal.input" | "terminal.resize").then(|| format!("{method} {}", params["id"].as_str().unwrap_or_default()))
 }
@@ -837,9 +841,11 @@ async fn peer_sync(
     Ok(axum::Json(reply))
 }
 
-async fn peer_code(State(host): State<Arc<Host>>, headers: HeaderMap) -> Result<impl IntoResponse, PeerRefused> {
-    require_orchestrate(&host, &headers)?;
-    let invite = super::peers::invite_peer(&host, &host.environment_id, 0).await;
+async fn peer_code(State(host): State<Arc<Host>>, headers: HeaderMap, axum::Json(body): axum::Json<Value>) -> Result<impl IntoResponse, PeerRefused> {
+    let caller = require_orchestrate(&host, &headers)?;
+    // A desktop that asks for someone else's client does not become that client's owner.
+    let asker = super::peers::authenticated_sender(&host, caller.device.as_deref()).filter(|_| body["own"] == true);
+    let invite = super::peers::own_invite(&host, asker);
     invite.map(axum::Json).map_err(|err| PeerRefused(StatusCode::INTERNAL_SERVER_ERROR, err.message))
 }
 
@@ -857,7 +863,7 @@ async fn peer_invite(
     axum::Json(body): axum::Json<PeerInviteBody>,
 ) -> Result<impl IntoResponse, PeerRefused> {
     require_orchestrate(&host, &headers)?;
-    let invite = super::peers::invite_peer(&host, &body.host_id, body.hops).await;
+    let invite = super::peers::invite_peer(&host, &body.host_id, body.hops, false).await;
     invite.map(axum::Json).map_err(|err| PeerRefused(StatusCode::BAD_GATEWAY, err.message))
 }
 

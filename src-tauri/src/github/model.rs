@@ -1,6 +1,8 @@
 //! What the GitHub pane shows, parsed out of `gh` / GraphQL answers by hand: the unions in a timeline have dozens of
 //! event types, and anything unknown must simply be skipped rather than fail the whole page. No UI in here.
 
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 use crate::protocol::github::*;
@@ -26,6 +28,35 @@ fn login(v: &Value) -> String {
 fn parse_label(v: &Value) -> GithubLabel {
     let color = u32::from_str_radix(v["color"].as_str().unwrap_or("").trim_start_matches('#'), 16).unwrap_or(0x888888);
     GithubLabel { id: text(&v["id"]), name: text(&v["name"]), color: format!("#{color:06x}") }
+}
+
+fn parse_user(v: &Value) -> GithubUser {
+    GithubUser { id: text(&v["id"]), login: login(v) }
+}
+
+fn parse_milestone(v: &Value) -> GithubMilestone {
+    GithubMilestone { id: text(&v["id"]), number: count(&v["number"]), title: text(&v["title"]) }
+}
+
+pub fn parse_choices(data: &Value) -> GithubChoices {
+    let r = &data["repository"];
+    GithubChoices {
+        labels: nodes(&r["labels"]).map(parse_label).collect(),
+        people: nodes(&r["assignableUsers"]).map(parse_user).collect(),
+        milestones: nodes(&r["milestones"]).map(parse_milestone).collect(),
+    }
+}
+
+/// The threads of a pull request, by the comment that starts each.
+fn parse_threads(v: &Value) -> HashMap<String, GithubThread> {
+    nodes(v)
+        .filter_map(|t| {
+            let first = nodes(&t["comments"]).next()?;
+            let resolved = yes(&t["isResolved"]);
+            let can_resolve = yes(&t[if resolved { "viewerCanUnresolve" } else { "viewerCanResolve" }]);
+            Some((text(&first["id"]), GithubThread { id: text(&t["id"]), resolved, can_resolve, can_reply: yes(&t["viewerCanReply"]) }))
+        })
+        .collect()
 }
 
 fn count(v: &Value) -> u32 {
@@ -84,8 +115,8 @@ pub fn parse_item(v: &Value) -> Option<GithubItem> {
         updated: time_of(&v["updatedAt"]),
         comments: count(&v["comments"]["totalCount"]),
         labels: nodes(&v["labels"]).map(parse_label).collect(),
-        assignees: nodes(&v["assignees"]).map(|u| GithubUser { id: text(&u["id"]), login: login(u) }).collect(),
-        milestone: v["milestone"].is_object().then(|| GithubMilestone { id: text(&v["milestone"]["id"]), title: text(&v["milestone"]["title"]) }),
+        assignees: nodes(&v["assignees"]).map(parse_user).collect(),
+        milestone: v["milestone"].is_object().then(|| parse_milestone(&v["milestone"])),
         review: v["reviewDecision"].as_str().map(str::to_string),
         checks: nodes(&v["commits"]).next().and_then(|c| c["commit"]["statusCheckRollup"]["state"].as_str()).map(str::to_string),
         head: text(&v["headRefName"]),
@@ -148,7 +179,7 @@ fn event(v: &Value, what: String, label: Option<GithubLabel>) -> GithubEntry {
     GithubEntry::Event { event: GithubEvent { actor: login(&v["actor"]), what, label, created: time_of(&v["createdAt"]) } }
 }
 
-pub fn parse_timeline(nodes_v: &Value) -> Vec<GithubEntry> {
+fn parse_timeline(nodes_v: &Value, threads: &HashMap<String, GithubThread>) -> Vec<GithubEntry> {
     let mut out = vec![];
     for n in nodes(nodes_v) {
         // The query names no id for these, so the label carries an empty one.
@@ -207,7 +238,11 @@ pub fn parse_timeline(nodes_v: &Value) -> Vec<GithubEntry> {
                 created: time_of(&n["createdAt"]),
                 comments: nodes(&n["comments"])
                     .map(|c| GithubReviewComment {
+                        id: text(&c["id"]),
+                        reply_to: c["replyTo"]["id"].as_str().map(str::to_string),
+                        thread: c["id"].as_str().and_then(|id| threads.get(id)).cloned(),
                         author: login(&c["author"]),
+                        created: time_of(&c["createdAt"]),
                         body: text(&c["body"]),
                         path: text(&c["path"]),
                         line: c["line"].as_u64().or_else(|| c["originalLine"].as_u64()).map(|l| l as u32),
@@ -253,6 +288,9 @@ pub fn parse_detail(data: &Value) -> Option<GithubDetail> {
             head_oid: text(&v["headRefOid"]),
             head_repo: text(&v["headRepository"]["nameWithOwner"]),
             cross_repo: yes(&v["isCrossRepository"]),
+            head_exists: v["headRef"].is_object(),
+            can_delete_branch: yes(&v["viewerCanDeleteHeadRef"]),
+            can_update_branch: yes(&v["viewerCanUpdateBranch"]),
             additions: count(&v["additions"]),
             deletions: count(&v["deletions"]),
             files: count(&v["changedFiles"]),
@@ -276,8 +314,10 @@ pub fn parse_detail(data: &Value) -> Option<GithubDetail> {
         locked: yes(&v["locked"]),
         mine: yes(&v["viewerDidAuthor"]),
         can_update: yes(&v["viewerCanUpdate"]),
+        can_close: yes(&v["viewerCanClose"]),
+        can_reopen: yes(&v["viewerCanReopen"]),
         reactions: parse_reactions(&v["reactionGroups"]),
-        timeline: parse_timeline(t),
+        timeline: parse_timeline(t, &parse_threads(&v["reviewThreads"])),
         next: next_page(t),
         pr,
         item,
@@ -464,9 +504,28 @@ mod tests {
              "reactionGroups": [{"content": "HEART", "viewerHasReacted": true, "reactors": {"totalCount": 2}}]},
             null
         ]});
-        let entries = parse_timeline(&t);
+        let entries = parse_timeline(&t, &HashMap::new());
         assert_eq!(entries.len(), 2);
         assert!(matches!(&entries[0], GithubEntry::Event { event: e } if e.what == "added" && e.label.as_ref().is_some_and(|l| l.name == "bug")));
         assert!(matches!(&entries[1], GithubEntry::Comment { comment: c } if c.reactions[0].count == 2));
+    }
+
+    #[test]
+    fn a_thread_hangs_on_the_comment_that_started_it() {
+        let data = json!({"repository": {"issueOrPullRequest": {
+            "__typename": "PullRequest", "number": 8, "state": "OPEN", "headRef": null, "viewerCanClose": true,
+            "reviewThreads": {"nodes": [{"id": "T", "isResolved": true, "viewerCanResolve": false, "viewerCanUnresolve": true,
+                "viewerCanReply": true, "comments": {"nodes": [{"id": "C1"}]}}]},
+            "timelineItems": {"nodes": [{"__typename": "PullRequestReview", "state": "COMMENTED", "comments": {"nodes": [
+                {"id": "C1", "body": "why", "path": "a.rs", "replyTo": null},
+                {"id": "C2", "body": "because", "path": "a.rs", "replyTo": {"id": "C1"}}
+            ]}}]}
+        }}});
+        let detail = parse_detail(&data).unwrap();
+        assert!(detail.can_close && !detail.can_reopen && !detail.pr.unwrap().head_exists);
+        let GithubEntry::Review { review } = &detail.timeline[0] else { panic!("not a review") };
+        let (root, reply) = (&review.comments[0], &review.comments[1]);
+        assert_eq!(root.thread, Some(GithubThread { id: "T".into(), resolved: true, can_resolve: true, can_reply: true }));
+        assert_eq!((reply.reply_to.as_deref(), &reply.thread), (Some("C1"), &None));
     }
 }

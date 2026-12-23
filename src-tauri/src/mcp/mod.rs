@@ -57,9 +57,14 @@ impl McpProfile {
             Self::Subagent => {
                 Self::ReadOnlyWorker.allows_tool(tool) || CHECK_TOOLS.contains(&tool) || matches!(tool, "read_code_session" | "search_sessions")
             }
-            Self::ReadOnlyWorker => LSP_TOOLS.contains(&tool) || ARCHITECTURE_TOOLS.contains(&tool) || tool == WORKSPACE_TOOL,
+            Self::ReadOnlyWorker => read_only_tools().any(|name| name == tool),
         }
     }
+}
+
+/// The tools of m4code's own that only read, which every read-only worker may call.
+pub(crate) fn read_only_tools() -> impl Iterator<Item = &'static str> {
+    LSP_TOOLS.into_iter().chain(ARCHITECTURE_TOOLS).chain([WORKSPACE_TOOL])
 }
 
 /// A group of m4code's tools the user can switch off (Settings → m4code tools).

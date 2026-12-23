@@ -14,12 +14,14 @@ interface Fence {
 /** A line that opens or closes a fenced code block, as its marker character and how many of it there are. */
 export function fenceMarker(line: string): Fence | null {
   const match = /^\s*(([`~])\2{2,})(.*)$/s.exec(line);
-  return match === null ? null : { marker: match[2]!, length: match[1]!.length, info: match[3]!.trim() };
+  // Backticks after the opening run make it inline code, which opens nothing.
+  if (match === null || (match[2] === "`" && match[3]!.includes("`"))) return null;
+  return { marker: match[2]!, length: match[1]!.length, info: match[3]!.trim() };
 }
 
-/** Whether `fence` can close `open`: the same marker, at least as many of it. */
+/** Whether `fence` closes `open`: the same marker, at least as many of it, and nothing after it. */
 export function closesFence(fence: Fence | null, open: Fence): boolean {
-  return fence !== null && fence.marker === open.marker && fence.length >= open.length;
+  return fence !== null && fence.info === "" && fence.marker === open.marker && fence.length >= open.length;
 }
 
 /**

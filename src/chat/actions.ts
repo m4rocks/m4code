@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { createContext, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { create } from "zustand";
 
@@ -6,6 +6,7 @@ import { useEditor } from "@/editor/editorStore";
 import { messageOf } from "@/lib/errors";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
+import type { Effort } from "@/protocol/Effort";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import { api } from "@/runtime/api";
 import { usePendingSends } from "@/runtime/pendingSends";
@@ -15,6 +16,7 @@ import { patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 
 import { clipQuote, useComposerDraft } from "@/composer/composerDraft";
+import { withoutAttachments } from "@/composer/editor/references.logic";
 import { buildRetryPrompt, nextThinkingLevel } from "./message/retry.logic";
 import { checkpointForEntry } from "./timeline/timeline.logic";
 
@@ -37,17 +39,21 @@ async function attempt(failure: string, work: () => Promise<unknown>, takeBack?:
   }
 }
 
-/** The folder relative links resolve against: the conversation on screen. Read at click time, not through a hook. */
-export function selectedCwd(): string | null {
-  const { threadId } = useSelection.getState();
-  return threadId === null ? null : (useAppStore.getState().threads[threadId]?.cwd ?? null);
+/** The conversation something is drawn in, which is not the selected one in a pane beside it. */
+export const InThread = createContext<string | null>(null);
+
+/** Where relative links resolve: the folder and host of the conversation they are in, else of the one selected. */
+export function linkBase(threadId: string | null): { cwd: string | null; hostId: string | undefined } {
+  const id = threadId ?? useSelection.getState().threadId;
+  const { threads, threadHosts } = useAppStore.getState();
+  return id === null ? { cwd: null, hostId: undefined } : { cwd: threads[id]?.cwd ?? null, hostId: threadHosts[id] };
 }
 
-export function openFile(path: string): void {
+export function openFile(path: string, hostId?: string): void {
   // The editor pane can be collapsed; a location or a checkpoint is only useful with the pane showing.
   const layout = useShellLayout.getState();
   if (layout.split?.kind !== "editor") layout.openSplit({ kind: "editor" });
-  useEditor.getState().open({ kind: "file", path });
+  useEditor.getState().open({ kind: "file", path, hostId });
 }
 
 export function copyText(text: string): void {
@@ -113,15 +119,20 @@ export async function editQueuedInComposer(threadId: string, message: QueuedMess
       putBack = hideQueued(threadId, message.id);
       await api.removeQueued(threadId, message.id);
       draftAgain(threadId, message.text, files);
+      const target = message.handoff;
+      if (target?.model) {
+        useComposerDraft.getState().setHandoff(threadId, { ...target, model: target.model, effort: target.effort as Effort | null });
+      }
     },
     () => putBack?.(),
   );
 }
 
-/** Puts a message's words and files in the composer. */
+/** Puts a message's words and files in the composer. The files come back as chips, so the words lose their markers. */
 function draftAgain(threadId: string, text: string, files: Awaited<ReturnType<typeof downloadAll>>): void {
   const draft = useComposerDraft.getState();
-  draft.insert(threadId, { kind: "text", text });
+  const words = files.length === 0 ? text : withoutAttachments(text, files.map(({ attachment }) => attachment.name));
+  draft.insert(threadId, { kind: "text", text: words });
   draft.insert(threadId, { kind: "files", files });
   focusComposer();
 }
@@ -219,6 +230,11 @@ export function continueFreshThread(threadId: string): Promise<boolean> {
 
 /** Promote by ID so a turn ending during the click cannot send a second copy. */
 export async function sendQueuedNow(threadId: string, message: QueuedMessage): Promise<void> {
+  // The host keeps one for another agent in the queue until the session has moved there.
+  if (message.handoff !== undefined) {
+    await attempt("Could not send the queued message", () => api.sendQueued(threadId, message.id));
+    return;
+  }
   // Out of the queue first: a pending message whose words are still queued counts as shown there.
   const putBack = hideQueued(threadId, message.id);
   const origin = message.origin ?? (turnStart(threadId) !== null ? { kind: "steer" as const } : undefined);

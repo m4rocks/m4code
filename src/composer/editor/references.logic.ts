@@ -111,6 +111,21 @@ export function parseReferences(text: string, { attachmentsOnly = false }: { att
   return out;
 }
 
+/** `text` without the markers of the files called `names`, one marker for each; any other marker is the writer's words. */
+export function withoutAttachments(text: string, names: string[]): string {
+  const left = [...names];
+  return parseReferences(text, { attachmentsOnly: true })
+    .map((part) => {
+      if (typeof part === "string" || part.kind !== "attachment") return typeof part === "string" ? part : "";
+      const at = left.indexOf(part.name);
+      if (at < 0) return attachmentMarker(part.name, part.mime, part.index);
+      left.splice(at, 1);
+      return "";
+    })
+    .join("")
+    .trim();
+}
+
 /** The link scheme a sent message's references travel under through the markdown renderer, to be drawn as badges. */
 const REFERENCE_SCHEME = "m4ref:";
 

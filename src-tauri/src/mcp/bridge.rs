@@ -15,6 +15,10 @@ pub const PATIENCE: Duration = Duration::from_secs(300);
 /// request): m4code keeps the question open, and the answer reaches the session as the user's message instead.
 pub const DETACH_ASK: &str = "ask_user_detach";
 
+/// The request a helper files when its client gives up on a call m4code already has (`args.id` names that call's
+/// request), for the tools whose work would otherwise go on with nobody to read it.
+pub const CANCEL: &str = "cancel_request";
+
 /// What the model reads when `ask_user` stopped waiting before the user answered.
 pub const DETACHED_ASK: &str = "The user hasn't answered yet. The question stays open in m4code, and their answer will reach you as their next message. Don't ask again; end your turn or go on with work that doesn't need the answer.";
 
@@ -61,10 +65,16 @@ fn ask_in(base: &Path, from: &str, tool: &str, args: &Value, cancelled: Option<&
     let (req_path, res_path) = (dir(base, "req").join(format!("{}.json", stem(&id))), dir(base, "res").join(format!("{}.json", stem(&id))));
     let body = serde_json::to_string(&req).map_err(|e| e.to_string())?;
     crate::datadir::write_atomic(&req_path, &body).map_err(|e| format!("could not reach m4code: {e}"))?;
-    // A question m4code already shows stays open when this stops waiting; its answer then comes as a message.
-    let detach = || {
-        if tool == "ask_user" && !req_path.exists() {
-            let detach = Request { id: crate::store::new_id(), from: from.into(), tool: DETACH_ASK.into(), args: serde_json::json!({ "id": id }), deadline: crate::store::now() + PATIENCE.as_secs() as i64 };
+    // Takes the request back, or, once m4code has it, says that nobody waits for it any more. A question it already
+    // shows stays open, and its answer then comes as a message; a command it runs is stopped.
+    let give_up = || {
+        let word = match tool {
+            "ask_user" => DETACH_ASK,
+            "run_check" => CANCEL,
+            _ => "",
+        };
+        if std::fs::remove_file(&req_path).is_err() && !word.is_empty() {
+            let detach = Request { id: crate::store::new_id(), from: from.into(), tool: word.into(), args: serde_json::json!({ "id": id }), deadline: crate::store::now() + PATIENCE.as_secs() as i64 };
             if let Ok(body) = serde_json::to_string(&detach) {
                 let _ = crate::datadir::write_atomic(&dir(base, "req").join(format!("{}.json", stem(&detach.id))), &body);
             }
@@ -73,8 +83,7 @@ fn ask_in(base: &Path, from: &str, tool: &str, args: &Value, cancelled: Option<&
     let start = Instant::now();
     while start.elapsed() < PATIENCE {
         if cancelled.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            detach();
-            let _ = std::fs::remove_file(&req_path);
+            give_up();
             return Err("m4code closed the session.".into());
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -84,8 +93,7 @@ fn ask_in(base: &Path, from: &str, tool: &str, args: &Value, cancelled: Option<&
             return if reply.ok { Ok(reply.text) } else { Err(reply.text) };
         }
     }
-    detach();
-    let _ = std::fs::remove_file(&req_path);
+    give_up();
     if tool == "ask_user" {
         return Err(DETACHED_ASK.into());
     }
@@ -106,7 +114,8 @@ fn take_requests_in(base: &Path) -> Vec<Request> {
         .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
         .filter_map(|e| {
             let text = std::fs::read_to_string(e.path()).ok()?;
-            let _ = std::fs::remove_file(e.path());
+            // Whoever deletes the file has the request: one its helper took back meanwhile is not run.
+            std::fs::remove_file(e.path()).ok()?;
             serde_json::from_str::<Request>(&text).ok().filter(|r| r.deadline > now)
         })
         .collect();
@@ -136,6 +145,31 @@ fn respond_in(base: &Path, id: &str, ok: bool, text: impl Into<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_check_given_up_after_m4code_took_it_is_cancelled() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let tmp = tempfile::tempdir().unwrap();
+        let give_up = AtomicBool::new(false);
+        let next = |base: &Path| {
+            for _ in 0..500 {
+                if let Some(request) = take_requests_in(base).pop() {
+                    return request;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            give_up.store(true, Ordering::Relaxed);
+            panic!("no request came");
+        };
+        std::thread::scope(|scope| {
+            let asker = scope.spawn(|| ask_in(tmp.path(), "code:c1", "run_check", &serde_json::json!({}), Some(&give_up)));
+            let check = next(tmp.path());
+            give_up.store(true, Ordering::Relaxed);
+            let word = next(tmp.path());
+            assert_eq!((word.tool.as_str(), word.from.as_str(), word.args["id"].as_str()), (CANCEL, "code:c1", Some(check.id.as_str())));
+            assert!(asker.join().unwrap().is_err());
+        });
+    }
 
     #[test]
     fn requests_are_taken_once_answered_and_expire() {

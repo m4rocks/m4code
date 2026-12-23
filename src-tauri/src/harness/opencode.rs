@@ -22,7 +22,10 @@ const CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
 /// because an agent's own permissions in a project's or the user's opencode.json beat the top-level ones. Only reading
 /// and searching files is allowed: OpenCode has no sandbox that would let a command run without changing anything.
 fn read_only_config() -> Value {
-    let permission = json!({ "*": "deny", "read": "allow", "glob": "allow", "grep": "allow", "list": "allow", "m4code_workspace_context": "allow" });
+    let mut permission = json!({ "*": "deny", "read": "allow", "glob": "allow", "grep": "allow", "list": "allow" });
+    for tool in crate::mcp::read_only_tools() {
+        permission[format!("m4code_{tool}")] = json!("allow");
+    }
     json!({ "default_agent": "build", "permission": permission, "agent": { "build": { "permission": permission } } })
 }
 
@@ -224,7 +227,9 @@ mod tests {
         ).unwrap()).unwrap();
         assert_eq!(value["model"], "provider/model");
         assert_eq!(value["compaction"], json!({"auto":false,"background":false,"keep":{"tokens":24000}}));
-        let read_only = json!({ "*": "deny", "read": "allow", "glob": "allow", "grep": "allow", "list": "allow", "m4code_workspace_context": "allow" });
+        let read_only = json!({ "*": "deny", "read": "allow", "glob": "allow", "grep": "allow", "list": "allow", "m4code_workspace_context": "allow",
+            "m4code_lsp_diagnostics": "allow", "m4code_lsp_definition": "allow", "m4code_lsp_references": "allow", "m4code_lsp_symbols": "allow",
+            "m4code_lsp_hover": "allow", "m4code_architecture_map": "allow", "m4code_architecture_lookup": "allow" });
         assert_eq!(value["agent"]["build"]["permission"], read_only);
         assert_eq!((&value["permission"]["*"], &value["permission"]["read"]), (&json!("deny"), &json!("allow")));
         assert_eq!(value["permission"]["question"], "deny");

@@ -14,7 +14,11 @@ mergeable: string,
 /**
  * `CLEAN` / `BLOCKED` / `BEHIND` / `DIRTY` / `UNSTABLE` / `DRAFT` / `UNKNOWN`.
  */
-mergeState: string, headOid: string, headRepo: string, crossRepo: boolean, additions: number, deletions: number, files: number, commits: number, 
+mergeState: string, headOid: string, headRepo: string, crossRepo: boolean, 
+/**
+ * The head branch is still there. Deleted after a merge, it can be restored.
+ */
+headExists: boolean, canDeleteBranch: boolean, canUpdateBranch: boolean, additions: number, deletions: number, files: number, commits: number, 
 /**
  * Reviewers asked for a review who have not answered yet.
  */
