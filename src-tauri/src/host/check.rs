@@ -34,29 +34,19 @@ pub async fn run_check(host: &Arc<Host>, asking: &str, args: &Value, deadline: i
     let settings = host.settings();
     // Match `subagents::spawn`: a missing permission never escalates past the configured default or ReadOnly.
     let permission = thread.permission.or(settings.new_session.permission_mode).unwrap_or(Permission::ReadOnly);
-    match permission {
-        Permission::ReadOnly => {
-            return Err("run_check cannot execute commands in ReadOnly mode.".into());
-        }
-        Permission::Auto => {
-            approve_command(host, asking, command, &thread.cwd, deadline).await?;
-        }
-        Permission::FullAccess => {}
+    if permission == Permission::ReadOnly {
+        return Err("run_check cannot execute commands in ReadOnly mode.".into());
     }
 
-    let root = super::workers::files::guarded(host, &thread.cwd).map_err(|e| e.message)?;
-    let cwd = match opt_str(args, "cwd") {
-        Some(sub) => {
-            let candidate = Path::new(sub);
-            let joined = if candidate.is_absolute() { candidate.to_path_buf() } else { root.join(candidate) };
-            let canonical = dunce::canonicalize(&joined).map_err(|_| format!("Folder not found: {sub}"))?;
-            if !canonical.starts_with(&root) || !canonical.is_dir() {
-                return Err(format!("`cwd` must be a folder inside the session workspace: {sub}"));
-            }
-            canonical
+    let folder = || resolve_folder(host, &thread.cwd, opt_str(args, "cwd"));
+    let cwd = folder()?;
+    // Asked once the folder is known: the user allows the command in the folder it runs in, and in no other.
+    if permission == Permission::Auto {
+        approve_command(host, asking, command, &cwd.to_string_lossy(), deadline).await?;
+        if folder()? != cwd {
+            return Err("The folder changed while the command waited for approval. Run it again.".into());
         }
-        None => root,
-    };
+    }
 
     let requested_secs = args["timeout_seconds"].as_u64().unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(5, MAX_TIMEOUT_SECS);
     let remaining_secs = seconds_left(deadline);
@@ -107,6 +97,19 @@ pub async fn run_check(host: &Arc<Host>, asking: &str, args: &Value, deadline: i
     Ok(summary)
 }
 
+/// The folder a check runs in: the session's own, or `sub` when it lies inside that one.
+fn resolve_folder(host: &Host, session: &str, sub: Option<&str>) -> Result<PathBuf, String> {
+    let root = super::workers::files::guarded(host, session).map_err(|e| e.message)?;
+    let Some(sub) = sub else { return Ok(root) };
+    let candidate = Path::new(sub);
+    let joined = if candidate.is_absolute() { candidate.to_path_buf() } else { root.join(candidate) };
+    let canonical = dunce::canonicalize(&joined).map_err(|_| format!("Folder not found: {sub}"))?;
+    if !canonical.starts_with(&root) || !canonical.is_dir() {
+        return Err(format!("`cwd` must be a folder inside the session workspace: {sub}"));
+    }
+    Ok(canonical)
+}
+
 async fn approve_command(host: &Arc<Host>, asking: &str, command: &str, cwd: &str, deadline: i64) -> Result<(), String> {
     let session = host
         .running_session(asking)
@@ -147,20 +150,27 @@ async fn approve_command(host: &Arc<Host>, asking: &str, command: &str, cwd: &st
     }
 }
 
-async fn read_capped<R: tokio::io::AsyncRead + Unpin>(mut reader: R) -> Vec<u8> {
+type Captured = Arc<std::sync::Mutex<Vec<u8>>>;
+
+async fn read_capped<R: tokio::io::AsyncRead + Unpin>(mut reader: R, captured: Captured) {
     use tokio::io::AsyncReadExt;
-    let mut out = Vec::new();
     let mut buf = [0u8; 8192];
     loop {
         match reader.read(&mut buf).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
+                let mut out = captured.lock().unwrap();
                 let take = n.min(MAX_RAW_BYTES - out.len());
                 out.extend_from_slice(&buf[..take]);
             }
         }
     }
-    out
+}
+
+/// Reads a pipe into a buffer that can be taken before the pipe closes.
+fn capture<R: tokio::io::AsyncRead + Unpin + Send + 'static>(reader: R) -> (tokio::task::JoinHandle<()>, Captured) {
+    let captured = Captured::default();
+    (tokio::spawn(read_capped(reader, captured.clone())), captured)
 }
 
 fn kill_tree_by_pid(pid: Option<u32>) {
@@ -195,8 +205,8 @@ async fn execute_shell(command: &str, cwd: &Path, timeout: Duration) -> Result<(
     cmd.kill_on_drop(true);
     let mut child = cmd.spawn().map_err(|e| format!("Could not start command: {e}"))?;
     let pid = child.id();
-    let out_task = child.stdout.take().map(|r| tokio::spawn(read_capped(r)));
-    let err_task = child.stderr.take().map(|r| tokio::spawn(read_capped(r)));
+    let out_task = child.stdout.take().map(capture);
+    let err_task = child.stderr.take().map(capture);
 
     let (exit_code, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
         Ok(Ok(status)) => (status.code().unwrap_or(-1), false),
@@ -210,9 +220,12 @@ async fn execute_shell(command: &str, cwd: &Path, timeout: Duration) -> Result<(
     };
 
     let mut combined = String::new();
-    for task in [out_task, err_task].into_iter().flatten() {
-        // What it started in the background can hold a pipe open past its own end.
-        let output = tokio::time::timeout(Duration::from_secs(2), task).await.ok().and_then(Result::ok).unwrap_or_default();
+    for (mut task, captured) in [out_task, err_task].into_iter().flatten() {
+        // What it started in the background can hold a pipe open past its own end; what came before then still counts.
+        if tokio::time::timeout(Duration::from_secs(2), &mut task).await.is_err() {
+            task.abort();
+        }
+        let output = std::mem::take(&mut *captured.lock().unwrap());
         append_block(&mut combined, &String::from_utf8_lossy(&output));
     }
     if timed_out {
@@ -446,9 +459,24 @@ fn distill_tsc(text: &str, passed: bool) -> String {
     }
     let mut seen = HashSet::new();
     let mut errs = Vec::new();
-    for line in text.lines() {
-        if line.contains("error TS") && seen.insert(line.trim().to_owned()) {
-            errs.push(line.trim().to_owned());
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        if !line.contains("error TS") {
+            continue;
+        }
+        let mut error = line.trim().to_owned();
+        // The indented lines under an error say which part of a type did not fit, the last of them most exactly.
+        let mut why = Vec::new();
+        while let Some(more) = lines.next_if(|next| next.starts_with("  ") && !next.trim().is_empty() && !next.contains("error TS")) {
+            why.push(more.trim_end());
+        }
+        let skipped = why.len().saturating_sub(4);
+        for more in why.into_iter().skip(skipped) {
+            error.push('\n');
+            error.push_str(more);
+        }
+        if seen.insert(error.clone()) {
+            errs.push(error);
         }
     }
     if errs.is_empty() {
@@ -601,11 +629,22 @@ test result: FAILED. 119 passed; 1 failed; 0 ignored
         assert_eq!(out2.matches("error[E0308]").count(), 1, "{out2}");
     }
 
+    /// A helper left running holds the pipe open; what the command said before it ended is still in the log.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_survives_a_helper_that_outlives_the_command() {
+        let (code, raw, timed_out) = execute_shell("echo said; (sleep 20) &", Path::new("/"), Duration::from_secs(10)).await.unwrap();
+        assert_eq!((code, raw.trim(), timed_out), (0, "said", false));
+    }
+
     #[test]
     fn tsc_vitest_pytest_and_go_parsers_distill_cleanly() {
         let tsc = "src/a.ts(1,2): error TS2322: Type 'number' is not assignable to type 'string'.\nsrc/a.ts(1,2): error TS2322: Type 'number' is not assignable to type 'string'.\n";
         let tout = distill("tsc --noEmit", None, tsc, 2, 100, None, false);
         assert!(tout.contains("1 unique TypeScript errors"), "{tout}");
+        let nested = "a.ts(1,2): error TS2322: Type 'A' is not assignable to type 'B'.\n  Types of property 'port' are incompatible.\n    Type 'string' is not assignable to type 'number'.\na.ts(9,1): error TS1005: ';' expected.\n";
+        let nout = distill("tsc --noEmit", None, nested, 2, 100, None, false);
+        assert!(nout.contains("2 unique") && nout.contains("Type 'string' is not assignable to type 'number'."), "{nout}");
 
         let vitest = " ✓ src/ok.test.ts (20 tests)\n FAIL src/bad.test.ts > fails\n   AssertionError: expected 1 to be 2\n Test Files  1 failed | 1 passed (2)\n Tests  1 failed | 20 passed (21)\n";
         let vout = distill("vp test", None, vitest, 1, 200, None, false);

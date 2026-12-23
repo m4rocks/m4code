@@ -67,6 +67,57 @@ fn thread(host: &Host, id: &str) -> Result<ThreadSummary, RpcError> {
     host.db.thread(id).ok_or_else(|| not_found("thread"))
 }
 
+/// A conversation as it stands: a running session's own copy, which it saves a moment after it shows it, else the store's.
+async fn entries_now(host: &Host, id: &str) -> Vec<Entry> {
+    let live = match host.running_session(id) {
+        Some(session) => session.snapshot().await.map(|live| live.entries),
+        None => None,
+    };
+    live.unwrap_or_else(|| host.db.entries(id))
+}
+
+/// Keeps a session's queue from sending for as long as it lives.
+struct QueueHold<'a>(&'a Host, Option<String>);
+
+impl<'a> QueueHold<'a> {
+    fn new(host: &'a Host, id: &str) -> Self {
+        host.hold_queue(id);
+        Self(host, Some(id.to_string()))
+    }
+
+    /// The session lifts it itself, as it takes a `Command::Release`.
+    fn handed_over(mut self) {
+        self.1 = None;
+    }
+}
+
+impl Drop for QueueHold<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = &self.1 {
+            self.0.release_queue(id);
+        }
+    }
+}
+
+/// End the turn `id` is running, if any, and wait until it has: an agent still at work would write over files being
+/// put back.
+async fn stop_turn(host: &Host, id: &str) -> Result<(), RpcError> {
+    // Working before its run is on record: it is still taking the checkpoint the turn starts from.
+    let running = || host.db.turn_spans(id).last().is_some_and(|turn| turn.ended_at.is_none())
+        || host.db.thread(id).is_some_and(|thread| thread.status == ThreadStatus::Working);
+    if !running() || !host.tell_running(id, Command::Interrupt) {
+        return Ok(());
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while running() {
+        if Instant::now() >= deadline {
+            return Err(RpcError::new(ErrorCode::Conflict, "The agent did not stop, so its files were left alone. Try again in a moment."));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok(())
+}
+
 fn ok() -> Result<Value, RpcError> {
     Ok(Value::Null)
 }
@@ -250,11 +301,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         }
         "threads.toolImage" => {
             params!(params => id: String, tool_id: String, part: usize);
-            let live = match host.running_session(&id) {
-                Some(session) => session.snapshot().await.map(|live| live.entries),
-                None => None,
-            };
-            let entries = live.unwrap_or_else(|| host.db.entries(&id));
+            let entries = entries_now(host, &id).await;
             let call = entries.iter().rev().find_map(|entry| match entry {
                 Entry::Tool(call) if call.id == tool_id => Some(call),
                 _ => None,
@@ -402,6 +449,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         }
         "threads.compact" => {
             let id = id_param(params)?;
+            thread(host, &id)?;
             host.session(&id).send(Command::Compact);
             ok()
         }
@@ -444,7 +492,10 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 return Err(RpcError::new(ErrorCode::Failed, reason));
             }
             let checkpoint = host.db.checkpoints(&id).into_iter().find(|c| c.ordinal == ordinal).ok_or_else(|| not_found("checkpoint"))?;
+            // From here until the cut, no queued message may start a turn that writes over what is put back.
+            let hold = files.then(|| QueueHold::new(host, &id));
             if files {
+                stop_turn(host, &id).await?;
                 let cwd = std::path::PathBuf::from(&thread.cwd);
                 // A checkpoint's snapshot is of the checkout it was taken in. Restoring it into another one, after the
                 // session switched worktrees, would overwrite and delete that checkout's own work.
@@ -468,7 +519,13 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             host.db.drop_checkpoints_after(&id, ordinal.saturating_sub(1));
             let len = checkpoint.entry_index as usize;
             match host.running_session(&id) {
-                Some(session) => { session.send(Command::Truncate(len)); }
+                Some(session) => {
+                    session.send(Command::Truncate(len));
+                    // What was sent meanwhile goes out after the cut, unless the user stopped the queue.
+                    if let Some(hold) = hold && !super::session::queue_stopped(host, &id) && session.send(Command::Release(None)) {
+                        hold.handed_over();
+                    }
+                }
                 None => {
                     let entries = host.db.entries(&id);
                     host.db.save_entries(&id, &[], len.min(entries.len()));
@@ -485,7 +542,8 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             if let Some(reason) = source.harness.adapter().capabilities.get(Group::Fork).refusal() {
                 return Err(RpcError::new(ErrorCode::Failed, reason));
             }
-            let entries = host.db.entries(&id);
+            // Forked while it writes, a session has said more than it has saved.
+            let entries = entries_now(host, &id).await;
             let mut thread = new_thread(&source.cwd, source.project_id.clone(), source.harness);
             thread.title = format!("{} (fork)", source.title);
             thread.model = source.model.clone();
@@ -803,19 +861,37 @@ pub(super) fn prepare_thread(
 }
 
 pub(super) async fn create_profiled_thread(
-    host: &Arc<Host>, p: CreateThread, anywhere: bool, worker: Option<(crate::mcp::McpProfile, &str, &str)>,
+    host: &Arc<Host>, mut p: CreateThread, anywhere: bool, worker: Option<(crate::mcp::McpProfile, &str, &str)>,
 ) -> Result<ThreadSummary, RpcError> {
     host.check_attachments(&p.attachments)?;
+    let (prompt, attachments, origin) = (p.prompt.take().unwrap_or_default(), std::mem::take(&mut p.attachments), p.origin.take());
+    let thread = store_thread(host, p, anywhere, worker).await?;
+    host.publish_new(&thread);
+    host.session(&thread.id);
+    if !prompt.trim().is_empty() || !attachments.is_empty() {
+        host.deliver(&thread.id, QueuedMessage { attachments, ..QueuedMessage::new(prompt, origin) }, false);
+    }
+    Ok(thread)
+}
+
+/// The row of a new thread, stored without telling anyone or starting its agent, so a caller can give it a history
+/// first: an agent's session reads the conversation once, when it starts.
+pub(super) async fn store_thread(
+    host: &Arc<Host>, p: CreateThread, anywhere: bool, worker: Option<(crate::mcp::McpProfile, &str, &str)>,
+) -> Result<ThreadSummary, RpcError> {
     let path = host.workspace(&p.cwd, anywhere).map_err(|(code, why)| RpcError::new(code, why))?;
     let settings = host.settings();
     let harness = p.harness.unwrap_or(settings.harness);
     let cwd = path.to_string_lossy().into_owned();
+    // The deepest one, as a project may sit inside another.
     let in_project = |folder: &std::path::Path| {
         host.db
             .projects()
             .into_iter()
-            .find(|project| host.resolve_path(std::path::Path::new(&project.path)).is_some_and(|root| crate::platform::is_same_or_under(folder, &root)))
-            .map(|project| project.id)
+            .filter_map(|project| Some((host.resolve_path(std::path::Path::new(&project.path))?, project.id)))
+            .filter(|(root, _)| crate::platform::is_same_or_under(folder, root))
+            .max_by_key(|(root, _)| root.components().count())
+            .map(|(_, id)| id)
     };
     // A linked worktree lives outside its repository (m4code keeps its own in the data folder): it belongs to the
     // project of its main checkout, and the session is in a worktree from the start.
@@ -868,12 +944,6 @@ pub(super) async fn create_profiled_thread(
         host.db.set_thread_meta(&thread.id, &json!({"mcpProfile": profile.as_str(), "asymmetricKind": kind}));
         host.db.set_title(&thread.id, title);
         thread.title = title.to_owned();
-    }
-    host.publish_new(&thread);
-    host.session(&thread.id);
-    if let Some(prompt) = p.prompt.filter(|t| !t.trim().is_empty()) {
-        let message = QueuedMessage { attachments: p.attachments, ..QueuedMessage::new(prompt, p.origin) };
-        host.deliver(&thread.id, message, false);
     }
     Ok(thread)
 }

@@ -456,6 +456,9 @@ fn read_session_local(host: &Host, args: &Value) -> Result<String, String> {
         Some(one_based) => (one_based.saturating_sub(1) as usize).min(total),
         None => total.saturating_sub(count),
     };
+    if start == total {
+        return Ok(format!("{header}\n\nNothing from line {} on: the conversation has {total} lines.", start + 1));
+    }
     let end = (start + count).min(total);
     Ok(format!("{header}\nShowing lines {}–{end} of {total}:\n\n{}", start + 1, lines[start..end].join("\n")))
 }
@@ -1006,15 +1009,15 @@ async fn receive_moved_session(host: &Arc<Host>, args: &Value, from_host: Option
         return Err(format!("The follow-up prompt is too long ({MAX_PROMPT} characters at most)."));
     }
 
-    let created = super::rpc::create_thread(host, CreateThread {
+    // Its history goes in before its agent starts: one already running would save its empty conversation over it.
+    let created = super::rpc::store_thread(host, CreateThread {
         cwd: path.to_string_lossy().into_owned(),
         harness: Some(harness),
         model,
         effort,
         permission: transfer.permission,
-        prompt: None,
         ..Default::default()
-    }).await.map_err(|e| e.message)?;
+    }, true, None).await.map_err(|e| e.message)?;
 
     let from_label = from_host.unwrap_or("another device");
     let now = now_ms();
@@ -1037,7 +1040,8 @@ async fn receive_moved_session(host: &Arc<Host>, args: &Value, from_host: Option
         .map_err(|e| e.message)?;
         tx.commit().map_err(|e| e.to_string())?;
     }
-    host.publish_row(&created.id);
+    host.publish_new(&host.db.thread(&created.id).unwrap_or(created.clone()));
+    host.session(&created.id);
 
     if let Some(text) = prompt {
         host.deliver(&created.id, QueuedMessage::new(text, None), false);
@@ -1230,6 +1234,8 @@ mod tests {
         assert!(page.contains("Showing lines 1–1 of 2"), "{page}");
         assert!(page.contains("Safari"), "{page}");
         assert!(!page.contains("cookie"), "{page}");
+        let past = read_session(&host, &json!({"id": "t2", "start": 9})).await.unwrap();
+        assert!(past.contains("the conversation has 2 lines") && !past.contains("Showing"), "{past}");
     }
 
     #[tokio::test]

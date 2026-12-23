@@ -564,7 +564,7 @@ impl Host {
             let stored = crate::store::StoredSettings::read(Some(current));
             if let Some(key) = changed_keys.iter().find(|key| stored.unreadable.contains_key(**key)) {
                 let alone = json!({ *key: stored.unreadable[*key] });
-                let why = serde_json::from_value::<crate::store::Settings>(alone).err().map(|e| e.to_string()).unwrap_or_default();
+                let why = serde_json::from_value::<crate::store::Settings>(alone).err().map_or_else(|| "it is an older name of a setting that has a value.".into(), |e| e.to_string());
                 return Err(format!("That setting is not valid: {why}"));
             }
             let wake_lock = stored.settings.wake_lock;

@@ -91,6 +91,8 @@ pub enum Command {
         reply: oneshot::Sender<Result<String, String>>,
     },
     Brief(oneshot::Sender<Option<String>>),
+    /// The one who asked for the brief stopped waiting: end it if it is what runs, and never a turn of the user's.
+    StopBrief,
     Send(QueuedMessage, bool),
     Interrupt,
     /// Only decline a specific outstanding request; never grant a permission on the parent's behalf.
@@ -1219,6 +1221,11 @@ impl Actor {
                 self.queue.push_front(QueuedMessage::new(super::fresh::LIVE_BRIEF, None));
                 self.send_next().await;
             }
+            Command::StopBrief => {
+                if self.brief.is_some() {
+                    self.interrupt();
+                }
+            }
             Command::Worker { message, started, reply } => {
                 if !reply.is_closed() {
                     let _ = started.send(());
@@ -2044,7 +2051,8 @@ impl Actor {
             AcpEvent::Extension { method, params } => {
                 if method == "_claude/rate_limit"
                     && let Some(kind) = params["kind"].as_str()
-                    && let Some(utilization) = params["utilization"].as_f64()
+                    // A refusal need not say how much is used: all of it is.
+                    && let Some(utilization) = params["utilization"].as_f64().or_else(|| (params["status"] == "rejected").then_some(1.0))
                 {
                     let resets_at = params["resetsAt"].as_i64();
                     super::usage::record_rate_limit(&self.host, self.harness, kind, utilization as f32, resets_at);
@@ -2478,6 +2486,8 @@ impl Actor {
     }
 
     fn end_run(&mut self, run: i64, status: &str, usage: Option<&Value>, error: Option<(&str, &str)>) {
+        // Whoever waits for this run to end reads the reply from the store next.
+        self.save();
         self.host.db.end_run(run, status, usage, error);
         self.spans = self.host.db.turn_spans(&self.id);
     }
@@ -2900,7 +2910,7 @@ impl Actor {
                 continue;
             }
             child.owed.settle_tools(&mut child.thread.entries, true);
-            if matches!(child.status, ThreadStatus::Starting | ThreadStatus::Working) {
+            if matches!(child.status, ThreadStatus::Starting | ThreadStatus::Working | ThreadStatus::NeedsYou) {
                 child.status = ThreadStatus::Stopped;
                 show_child_status(&self.host, &child.thread_id, ThreadStatus::Stopped, Some("Stopped"));
             }
@@ -3524,6 +3534,7 @@ impl Actor {
         self.idle_due = None;
         self.set_cache_deadline(None);
         self.interrupt();
+        // The agents its own agent started go with it; nobody else would ever say they ended.
         self.settle_running_tools(true);
         self.flush_publish();
         self.save();
@@ -5580,6 +5591,35 @@ mod tests {
             }
         }))).await;
         assert_eq!(host.db.thread(&child_id).unwrap().status, ThreadStatus::Idle);
+    }
+
+    #[tokio::test]
+    async fn a_session_that_shuts_down_ends_the_agents_its_own_agent_started() {
+        let (_dir, host, summary, mut actor, _agent) = live(Harness::Codex);
+        for state in [json!({ "title": "Explorer", "description": "explorer", "capabilities": {} }), json!({ "state": { "state": "running" } })] {
+            let mut payload = json!({ "sessionUpdate": "subagent_update", "sessionId": "child" });
+            payload.as_object_mut().unwrap().extend(state.as_object().unwrap().clone());
+            actor.on_event(update(payload)).await;
+        }
+        let child = || host.db.threads().into_iter().find(|t| t.parent_id.as_deref() == Some(summary.id.as_str())).unwrap();
+        assert_eq!(child().status, ThreadStatus::Working);
+        actor.shutdown(None);
+        assert_eq!(child().status, ThreadStatus::Stopped);
+    }
+
+    #[tokio::test]
+    async fn a_refused_rate_limit_without_a_percentage_is_a_full_one() {
+        let (_dir, host, _, mut actor, _agent) = live(Harness::Claude);
+        let said = |status: &str| {
+            let params = json!({ "kind": "five_hour", "status": status, "utilization": null, "resetsAt": 4_000_000_000i64 });
+            AcpEvent::Extension { method: "_claude/rate_limit".into(), params }
+        };
+        let (allowed, rejected) = (said("allowed"), said("rejected"));
+        actor.on_event(allowed).await;
+        assert!(host.db.usage_windows().is_empty());
+        actor.on_event(rejected).await;
+        let window = host.db.usage_windows().remove(0);
+        assert_eq!((window.used_pct, window.resets_at), (Some(100.0), Some(4_000_000_000_000)));
     }
 
     #[tokio::test]

@@ -43,7 +43,7 @@ pub(super) async fn live_brief(host: &Host, id: &str) -> Option<String> {
         Err(_) => {
             // A brief that never came back must not keep spending, nor keep the session busy so the handoff cannot
             // fall back to the saved history: stop it and give it a moment to settle.
-            actor.send(super::session::Command::Interrupt);
+            actor.send(super::session::Command::StopBrief);
             let status = || host.db.thread(id).map(|t| t.status);
             super::rpc::turn_ends(Duration::from_secs(10), Duration::from_millis(200), status).await;
             None

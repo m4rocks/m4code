@@ -498,10 +498,14 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
 
 /// The calls that must run in the order they arrived: what is typed into one terminal, and its sizes. A shell that
 /// stopped reading holds up its own typing alone, and never its resize or its close. And what the client follows:
-/// leaving a session and coming straight back must not end with the leaving.
+/// leaving a session and coming straight back must not end with the leaving. And the messages to one session: two sent
+/// in a row, or resent together after a reconnect, reach it as they were written.
 fn lane_of(method: &str, params: &Value) -> Option<String> {
     if matches!(method, "host.hello" | "threads.get" | "threads.unsubscribe") {
         return Some("following".into());
+    }
+    if method == "message.send" {
+        return Some(format!("{method} {}", params["threadId"].as_str().unwrap_or_default()));
     }
     matches!(method, "terminal.input" | "terminal.resize").then(|| format!("{method} {}", params["id"].as_str().unwrap_or_default()))
 }

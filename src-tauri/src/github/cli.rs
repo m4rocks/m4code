@@ -68,6 +68,8 @@ impl RepoRef {
 type Tokens = Vec<(Option<String>, Option<String>, Instant)>;
 static TOKENS: Mutex<Tokens> = Mutex::new(Vec::new());
 const MISS_FOR: Duration = Duration::from_secs(60);
+/// How long reads use a login before asking `gh` which account is active now.
+const HIT_FOR: Duration = Duration::from_secs(60);
 
 /// A `gh` bound to one working folder (and Enterprise host, if any).
 #[derive(Clone, Debug)]
@@ -135,10 +137,11 @@ impl Gh {
     }
 
     /// The login `gh` holds for this host, asked for once and kept in memory only (never written anywhere).
-    fn token(&self) -> Option<String> {
+    /// A write asks again: `gh auth switch` leaves the old login valid, and a comment must not go out under it.
+    fn token(&self, fresh: bool) -> Option<String> {
         let cached = TOKENS.lock().ok()?.iter().find(|(h, _, _)| *h == self.host).map(|(_, t, at)| (t.clone(), *at));
         match cached {
-            Some((Some(t), _)) => return Some(t),
+            Some((Some(t), at)) if !fresh && at.elapsed() < HIT_FOR => return Some(t),
             Some((None, at)) if at.elapsed() < MISS_FOR => return None,
             _ => {}
         }
@@ -163,7 +166,7 @@ impl Gh {
     /// `gh` instead": no token, a rejected token, or (only when `safe`, i.e. nothing was changed) a failed request.
     fn fast(&self, method: &str, path: &str, body: Option<&str>, safe: bool) -> Option<Result<String, Error>> {
         static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-        let token = self.token()?;
+        let token = self.token(!safe)?;
         let path = path.trim_start_matches('/');
         let url = match (&self.host, path) {
             (None, p) => format!("https://api.github.com/{p}"),
