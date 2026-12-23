@@ -28,6 +28,8 @@ import { isTailnetIp } from "./tailscale.ts";
 const MAX_FRAME = 8 * 1024 * 1024;
 const MAX_UPLOAD = 50 * 1024 * 1024;
 const MAX_JSON = 2 * 1024 * 1024;
+/** Another desktop sends its skills and what it learned along. */
+const MAX_PEER_JSON = 10 * 1024 * 1024;
 
 const FILE_NAME = "x-file-name";
 const COOKIE = "m4code_token";
@@ -254,7 +256,7 @@ class HostServer {
       return this.#download(response, decodeURIComponent(path.slice("/attachments/".length)));
     }
     const caller = this.#allow(request, null, "orchestrate", "This device lacks orchestrate permission.");
-    const body = await readJson(request);
+    const body = await readJson(request, MAX_PEER_JSON);
     const outdated = VERSIONED.has(path) ? versionRefusal(body) : null;
     if (outdated !== null) throw new Refused(400, outdated.message);
     const answer = await Effect.runPromise(this.#needs.peer(path as PeerPath, caller, body));
@@ -383,13 +385,13 @@ const headerText = (request: IncomingMessage, name: string): string | null => {
 
 const formDecode = (words: string): string => new URLSearchParams(`n=${words}`).get("n") ?? words;
 
-async function readJson(request: IncomingMessage): Promise<unknown> {
+async function readJson(request: IncomingMessage, limit = MAX_JSON): Promise<unknown> {
   if (!/^application\/(?:[^;]*\+)?json\b/i.test(request.headers["content-type"] ?? "")) throw new Refused(415, "Send this as application/json.");
   const chunks: Buffer[] = [];
   let bytes = 0;
   for await (const chunk of request as AsyncIterable<Buffer>) {
     bytes += chunk.length;
-    if (bytes > MAX_JSON) throw new Refused(413, "That request is too large.");
+    if (bytes > limit) throw new Refused(413, "That request is too large.");
     chunks.push(chunk);
   }
   try {

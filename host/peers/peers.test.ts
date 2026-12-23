@@ -1,0 +1,260 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+
+import { Effect, Semaphore } from "effect";
+import { afterEach, expect, test } from "vite-plus/test";
+
+import { closeTestHosts, testHost } from "../test-host.ts";
+import { createPeers, normalizePeerOrigin, type PeerTransport } from "./peers.ts";
+import { failure } from "../base/errors.ts";
+
+afterEach(closeTestHosts);
+test("peer origins accept only tailscale and loopback", async () => {
+  for (const [raw, expected] of [
+    ["127.0.0.1:8734", "http://127.0.0.1:8734"],
+    ["100.64.1.2:8734", "http://100.64.1.2:8734"],
+    ["mac.tailnet.ts.net:8734", "https://mac.tailnet.ts.net:8734"],
+    ["mac.tailnet.ts.net", "https://mac.tailnet.ts.net"],
+    ["http://mac.tailnet.ts.net:8734", "http://mac.tailnet.ts.net:8734"],
+    ["[::1]:8734", "http://[::1]:8734"],
+  ])
+    expect(await Effect.runPromise(normalizePeerOrigin(raw!))).toBe(expected);
+  for (const raw of ["192.168.1.42:8734", "https://example.com", "http://example.com", "http://[fd7a:ffff::1]", "file:///tmp/x"])
+    expect(await Effect.runPromise(normalizePeerOrigin(raw).pipe(Effect.result))).toMatchObject({
+      _tag: "Failure",
+      failure: { code: "bad_request" },
+    });
+});
+
+test("an unproven backlink cannot redirect or replace an existing link", async () => {
+  const h = await testHost();
+  const real = h.host.auth.mintDevice("real");
+  const attacker = h.host.auth.mintDevice("attacker");
+  const old = {
+    hostId: "A",
+    hostName: "A",
+    address: "http://127.0.0.1:1234",
+    token: "real-secret",
+    returnDeviceId: real.deviceId,
+    lastReachedAt: null,
+    lastError: null,
+  };
+  h.host.db.upsertPeer(old);
+  const seen: string[] = [];
+  const transport: PeerTransport = {
+    request: (_method, url) => {
+      seen.push(url);
+      return Effect.fail(failure("no proof"));
+    },
+  };
+  const p = createPeers(h.host, {
+    lock: Effect.runSync(Semaphore.make(1)),
+    targets: [],
+    home: () => h.folder,
+    syncSkills: () => undefined,
+    transport,
+  });
+  await Effect.runPromise(
+    p.paired({
+      deviceId: attacker.deviceId,
+      replaced: null,
+      peer: { environmentId: "A", hostName: "attacker", address: "http://127.0.0.1:9999", token: "forged" },
+    }),
+  );
+  expect(seen).toEqual(["http://127.0.0.1:1234/sync/v2"]);
+  expect(h.host.db.peer("A")).toEqual(old);
+  expect(h.host.auth.check(real.token)).not.toBe(null);
+});
+
+test("sync pins reply sender, never falls back to old routes and prunes transitive discovery", async () => {
+  const h = await testHost();
+  const device = h.host.auth.mintDevice("M");
+  const make = (id: string, address: string, returnDeviceId: string | null) => ({
+    hostId: id,
+    hostName: id,
+    address,
+    token: id,
+    returnDeviceId,
+    lastReachedAt: null,
+    lastError: null,
+  });
+  h.host.db.upsertPeer(make("M", "http://127.0.0.1:1", device.deviceId));
+  h.host.db.upsertPeer(make("C", "http://127.0.0.1:2", null));
+  const seen: string[] = [];
+  let fail = false;
+  const transport: PeerTransport = {
+    request: (_method, url) => {
+      seen.push(url);
+      return fail
+        ? Effect.fail(failure("HTTP 404"))
+        : Effect.succeed({
+            protocolVersion: 2,
+            fromEnvironmentId: "C",
+            fromHostName: "Spoofed",
+            fromAddress: "http://127.0.0.1:6666",
+          });
+    },
+  };
+  const p = createPeers(h.host, {
+    lock: Effect.runSync(Semaphore.make(1)),
+    targets: [],
+    home: () => h.folder,
+    syncSkills: () => undefined,
+    transport,
+  });
+  await Effect.runPromise(p.syncPeer("M"));
+  expect(h.host.db.peer("C")?.address).toBe("http://127.0.0.1:2");
+  expect(h.host.db.peer("C")?.hostName).toBe("C");
+  const identity = { device: device.deviceId, scopes: ["orchestrate"] };
+  await Effect.runPromise(
+    p.peer("/sync/v2", identity, {
+      protocolVersion: 2,
+      fromEnvironmentId: "M",
+      fromHostName: "M",
+      peers: [{ hostId: "D", hostName: "D", address: "http://127.0.0.1:4", reachable: false }],
+    }),
+  );
+  expect(p.list().find((p) => p.hostId === "D")).toMatchObject({ reachable: false, viaHostId: "M", linked: false });
+  await Effect.runPromise(
+    p.peer("/sync/v2", identity, { protocolVersion: 2, fromEnvironmentId: "M", fromHostName: "M", peers: [] }),
+  );
+  expect(p.list().some((p) => p.hostId === "D")).toBe(false);
+  fail = true;
+  seen.length = 0;
+  expect(await Effect.runPromise(p.syncPeer("M").pipe(Effect.result))).toMatchObject({
+    _tag: "Failure",
+    failure: { message: "HTTP 404" },
+  });
+  expect(seen).toHaveLength(1);
+  expect(seen[0]).toMatch(/\/sync\/v2$/);
+});
+
+test("caller identity pins sync and remote unlink cannot remove another peer", async () => {
+  const h = await testHost();
+  const lock = Effect.runSync(Semaphore.make(1));
+  const p = createPeers(h.host, { lock, targets: [], home: () => h.folder, syncSkills: () => undefined });
+  const a = h.host.auth.mintDevice("A");
+  const b = h.host.auth.mintDevice("B");
+  h.host.db.upsertPeer({
+    hostId: "A",
+    hostName: "A",
+    address: "http://127.0.0.1:1",
+    token: "a",
+    returnDeviceId: a.deviceId,
+    lastReachedAt: null,
+    lastError: null,
+  });
+  h.host.db.upsertPeer({
+    hostId: "B",
+    hostName: "B",
+    address: "http://127.0.0.1:2",
+    token: "b",
+    returnDeviceId: b.deviceId,
+    lastReachedAt: null,
+    lastError: null,
+  });
+  const identity = { device: a.deviceId, scopes: ["orchestrate"] };
+  await Effect.runPromise(
+    p.peer("/sync/v2", identity, {
+      protocolVersion: 2,
+      fromEnvironmentId: "B",
+      fromHostName: "A",
+      fromAddress: "http://127.0.0.1:3",
+    }),
+  );
+  expect(h.host.db.peer("B")?.address).toBe("http://127.0.0.1:2");
+  expect(h.host.db.peer("A")?.address).toBe("http://127.0.0.1:3");
+  await Effect.runPromise(p.peer("/peer-unlink", identity, { environmentId: "B" }));
+  expect(h.host.db.peer("B")).not.toBe(null);
+  expect(h.host.auth.check(a.token)).toBe(null);
+  expect(h.host.auth.check(b.token)).not.toBe(null);
+});
+
+test("two loopback hosts link both ways, sync settings, invite and revoke both tokens on unlink", async () => {
+  const a = await testHost();
+  const b = await testHost();
+  const servers: ReturnType<typeof createServer>[] = [];
+  const serve = async (h: typeof a) => {
+    let address = "";
+    let didUnlink!: () => void;
+    const unlinked = new Promise<void>((resolve) => {
+      didUnlink = resolve;
+    });
+    const host = { ...h.host, network: { address: () => address, port: () => Number(new URL(address).port) } };
+    const peers = createPeers(host, {
+      lock: Effect.runSync(Semaphore.make(1)),
+      targets: [],
+      home: () => h.folder,
+      syncSkills: () => undefined,
+    });
+    const server = createServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        const body: unknown = chunks.length === 0 ? {} : JSON.parse(Buffer.concat(chunks).toString());
+        if (req.url === "/.well-known/m4code/host") {
+          res.end(
+            JSON.stringify({
+              environmentId: host.environmentId,
+              hostName: host.hostName,
+              protocolVersion: 2,
+              machine: "desktop",
+            }),
+          );
+          return;
+        }
+        if (req.url === "/pair") {
+          const value = body as { code: string; name: string; replaces: string | null; peer: unknown };
+          const paired = host.auth.redeem(value.code, value.name, value.replaces);
+          if (!("token" in paired)) {
+            res.writeHead(403).end();
+            return;
+          }
+          await Effect.runPromise(peers.paired({ deviceId: paired.deviceId, replaced: null, peer: value.peer }));
+          res.end(JSON.stringify({ token: paired.token, environmentId: host.environmentId, hostName: host.hostName }));
+          return;
+        }
+        const identity = host.auth.check(req.headers.authorization?.slice(7) ?? "");
+        if (identity === null) {
+          res.writeHead(403).end();
+          return;
+        }
+        const reply = await Effect.runPromise(peers.peer(req.url as "/sync/v2", identity, body));
+        res.writeHead(reply.status).end(JSON.stringify(reply.body));
+        if (req.url === "/peer-unlink") didUnlink();
+      })().catch((error: unknown) => {
+        res.writeHead(500).end(JSON.stringify({ error: String(error) }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    servers.push(server);
+    return { peers, address, unlinked };
+  };
+  try {
+    const sa = await serve(a);
+    const sb = await serve(b);
+    a.host.settings.set([["scale", 125]], false);
+    sa.peers.recordChange("scale", 125);
+    const code = b.host.auth.openPairing().code;
+    await Effect.runPromise(sa.peers.link(sb.address, code));
+    expect(a.host.db.peers()).toHaveLength(1);
+    expect(b.host.db.peers()).toHaveLength(1);
+    expect(b.host.settings.current.scale).toBe(125);
+    const invite = await Effect.runPromise(sa.peers.invite(b.host.environmentId, true));
+    expect(invite.address).toBe(sb.address);
+    const tokenA = a.host.db.peers()[0]!.token;
+    const tokenB = b.host.db.peers()[0]!.token;
+    await Effect.runPromise(sa.peers.unlink(b.host.environmentId));
+    expect(a.host.auth.check(tokenB)).toBe(null);
+    await sb.unlinked;
+    expect(a.host.db.peers()).toEqual([]);
+    expect(b.host.db.peers()).toEqual([]);
+    expect(b.host.auth.check(tokenA)).toBe(null);
+  } finally {
+    for (const server of servers) {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+}, 20000);

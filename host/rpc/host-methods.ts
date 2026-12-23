@@ -2,7 +2,6 @@ import { basename } from "node:path";
 
 import { Effect } from "effect";
 
-import type { Device } from "@/protocol/Device";
 import type { HostDescriptor } from "@/protocol/HostDescriptor";
 import type { PeerInvite } from "@/protocol/PeerInvite";
 import type { PeerSummary } from "@/protocol/PeerSummary";
@@ -11,6 +10,7 @@ import type { Welcome } from "@/protocol/Welcome";
 import { type Failure, refuse, type RpcError } from "../base/errors.ts";
 import { CAPABILITIES, PROTOCOL_VERSION, versionRefusal } from "../base/protocol.ts";
 import { VERSION } from "../base/version.ts";
+import { devicesOf } from "../core/devices.ts";
 import type { SettingUpdate } from "../core/settings.ts";
 import type { Host } from "../host.ts";
 import { homeDir } from "../platform/paths.ts";
@@ -165,17 +165,6 @@ export const settingMethods =
       }
       return null;
     });
-
-export function devicesOf(host: Host, current: string | null): Device[] {
-  const online = host.presence.onlineDevices();
-  const links = new Set(host.db.peers().map((peer) => peer.returnDeviceId));
-  return host.db.devices().map((device) => ({
-    ...device,
-    current: device.id === current,
-    online: online.has(device.id),
-    peerLink: links.has(device.id),
-  }));
-}
 
 /** `devices.*` and `push.*`: who is paired, and where a device's notices go. */
 export const deviceMethods =
