@@ -33,14 +33,11 @@ const TONES: Record<Permission, string> = {
 export function PermissionChip({
   value,
   allowed,
-  compact,
   onPick,
 }: {
   value: Permission | null;
   /** The modes the session's harness can run; the others stay listed but cannot be picked. */
   allowed?: readonly Permission[];
-  /** In a phone's toolbar beside other chips: just its lock, whose shape and colour say the mode. */
-  compact: boolean;
   onPick: (permission: Permission) => void;
 }) {
   const Icon = ICONS[value ?? "read-only"];
@@ -56,7 +53,7 @@ export function PermissionChip({
               value === null ? "text-muted-foreground" : TONES[value],
             )}
           />
-          <span className={cn("truncate max-md:max-w-24", compact && "sr-only")}>{mode}</span>
+          <span className="truncate max-md:sr-only">{mode}</span>
           <ChevronDown aria-hidden className="size-[13px] text-subtle-foreground max-md:hidden" />
         </ComposerChip>
       </DropdownMenuTrigger>

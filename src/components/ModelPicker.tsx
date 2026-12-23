@@ -327,7 +327,7 @@ export function ModelPicker({
           aria-label={
             ariaLabel ?? `Model: ${picker.modelName}${picker.effortName ? `, ${picker.effortName} thinking` : ""}`
           }
-          className={cn(isComposer && "max-md:shrink max-md:px-1.5", className)}
+          className={cn(isComposer && "max-md:px-0", className)}
         >
           {picker.selected.harness ? (
             <HarnessLogo
@@ -337,9 +337,9 @@ export function ModelPicker({
           ) : isComposer ? (
             <Bot className={cn(MARK_CLASS, "max-md:size-[18px]")} aria-hidden="true" />
           ) : null}
-          <span className={cn("max-w-44 truncate", isComposer && "max-md:max-w-28")}>{picker.modelName}</span>
+          <span className={cn("max-w-44 truncate", isComposer && "max-md:hidden")}>{picker.modelName}</span>
           {picker.effortName ? (
-            <span className="shrink-0 rounded-sm bg-muted px-1 text-[12px] text-muted-foreground">{picker.effortName}</span>
+            <span className={cn("shrink-0 rounded-sm bg-muted px-1 text-[12px] text-muted-foreground", isComposer && "max-md:hidden")}>{picker.effortName}</span>
           ) : null}
           <ChevronDown
             className={cn("ms-auto size-[13px] shrink-0 text-subtle-foreground", isComposer && "max-md:hidden")}

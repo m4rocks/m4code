@@ -90,7 +90,7 @@ function DetailCard({
   row: boolean;
 }) {
   return (
-    <div className={cn("flex gap-3", row ? "flex-wrap items-center" : "flex-col")}>
+    <div className={cn("flex gap-3", row ? "max-md:flex-col md:items-center" : "flex-col")}>
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <div className="relative grid size-8 shrink-0 place-items-center rounded-md bg-background text-foreground">
           {icon}
@@ -105,7 +105,8 @@ function DetailCard({
           <div className="mt-0.5 text-[13px] text-muted-foreground">{detail}</div>
         </div>
       </div>
-      <div className="flex items-center justify-end gap-1.5">{actions}</div>
+      {/* On a phone under the device, lined up with its name, so a long name or address keeps the whole width. */}
+      <div className={cn("flex items-center justify-end gap-1.5 empty:hidden", row && "max-md:justify-start max-md:pl-11")}>{actions}</div>
     </div>
   );
 }
@@ -390,10 +391,10 @@ export function DevicesSection(scope: DeviceScope) {
         detail={
           <span className="flex flex-wrap items-center gap-1.5">
             {host.address && (
-              <>
+              <span className="flex min-w-0 max-w-full items-center gap-1.5">
                 <code className="truncate font-mono text-[12.5px]">{host.address}</code>
-                <CopyButton value={host.address} label="Copy address" className={copyClass} />
-              </>
+                <CopyButton value={host.address} label="Copy address" className={cn(copyClass, "max-md:-my-2")} />
+              </span>
             )}
             {paired > 0 && <span className="text-subtle-foreground">{paired} paired</span>}
           </span>

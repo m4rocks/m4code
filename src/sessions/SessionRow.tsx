@@ -244,15 +244,15 @@ export const SessionRow = memo(function SessionRow({
   );
   const elapsedLabel = useClock((now) => relativeTime(thread.lastActivity, now).label);
   const timeLabel = snoozed ? `wakes in ${timeValue}` : elapsedLabel;
-  // What it is doing, asking or stuck on: the list answers that without opening the session.
+  // Why it stopped, for the pointer resting on the word that says it did.
   const resets = useClock((now) => thread.limitResetsAt === undefined ? null : `${thread.resumes ? "Carries on" : "Resets"} at ${wakeTimeLabel(thread.limitResetsAt, now)}`);
-  const step = status === "limited" && resets !== null ? resets : status === "working" || status === "needsYou" ? (thread.currentStep ?? null) : status === "failed" || status === "limited" ? (thread.statusReason ?? null) : null;
+  const why = status === "limited" ? (resets ?? thread.statusReason) : status === "failed" ? thread.statusReason : null;
   const worktree = thread.worktree === null ? null : lastPathSegment(thread.worktree);
   const project = projectName || lastPathSegment(thread.cwd);
 
   const describe =
     `${thread.title}, ${STATUS_LABEL[status]}, ${harnessLabel(thread.harness)}` +
-    `${unread ? ", unread" : ""}, ${timeLabel}${step === null ? "" : `. ${step}`}`;
+    `${unread ? ", unread" : ""}, ${timeLabel}${why ? `. ${why}` : ""}`;
 
   // The row's menu is the list's right-click menu (`SessionList`), which finds the row by its `data-session-id`; the
   // row itself carries only its two triage actions.
@@ -293,16 +293,23 @@ export const SessionRow = memo(function SessionRow({
       <div className="flex h-[18px] min-w-0 items-center gap-1.5 text-[12.5px] text-subtle-foreground">
         <HarnessLogo harness={thread.harness} className="size-3" />
         <span className="min-w-0 truncate">{project}</span>
-        {/* The line ends in the state or the time; under the pointer the two triage actions a row is most often given take
-            its place. The line keeps its height, so the row does not grow. */}
+        {worktree !== null && (
+          <span title={thread.worktree ?? undefined} className="flex min-w-0 items-center gap-1">
+            <GitBranch aria-hidden className="size-[11px] shrink-0" />
+            <span className="truncate">{worktree}</span>
+          </span>
+        )}
+        {/* The line ends in the state; under the pointer the two triage actions a row is most often given take its place.
+            The line keeps its height, so the row does not grow. */}
         <span
+          title={why ?? undefined}
           className={cn(
-            "ml-auto shrink-0 tabular-nums",
-            !snoozed && STATE_PHRASE[status]?.className,
+            "ml-auto shrink-0",
+            STATE_PHRASE[status]?.className,
             !phone && "group-hover/session:hidden group-focus-within/session:hidden group-has-[[data-state=open]]/session:hidden",
           )}
         >
-          {(snoozed ? undefined : STATE_PHRASE[status]?.text) ?? timeValue}
+          {snoozed ? null : STATE_PHRASE[status]?.text}
         </span>
         {!phone && (
           <span
@@ -322,48 +329,37 @@ export const SessionRow = memo(function SessionRow({
         )}
       </div>
 
-      {renaming ? (
-        <TitleEditor
-          title={thread.title}
-          onCommit={(title) => {
-            renameSession(thread.id, title);
-            onEndRename();
-          }}
-          onCancel={onEndRename}
-        />
-      ) : (
-        // What you have not read yet stands out by its weight alone.
-        <span
-          className={cn(
-            "line-clamp-2 min-w-0 leading-5 wrap-anywhere",
-            phone ? "text-[15px]" : "text-[14px]",
-            unread || status === "needsYou" ? "font-semibold text-foreground" : showSelected ? "text-foreground" : "text-foreground/85",
-          )}
-        >
-          {thread.title}
-        </span>
-      )}
+      <div className="flex min-w-0 items-center gap-1.5">
+        {renaming ? (
+          <TitleEditor
+            title={thread.title}
+            onCommit={(title) => {
+              renameSession(thread.id, title);
+              onEndRename();
+            }}
+            onCancel={onEndRename}
+          />
+        ) : (
+          // What you have not read yet stands out by its weight alone.
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate leading-5 text-foreground",
+              phone ? "text-[15px]" : "text-[14px]",
+              unread || status === "needsYou" ? "font-semibold" : showSelected && "font-medium",
+            )}
+          >
+            {thread.title}
+          </span>
+        )}
+        <span className="ml-auto shrink-0 text-[12.5px] text-subtle-foreground tabular-nums">{timeValue}</span>
+      </div>
 
-      {step !== null && !renaming && (
-        <div title={step} className="truncate text-[13px] leading-[18px] text-muted-foreground">{step}</div>
-      )}
-
-      {(worktree !== null || hostName !== null) && (
-        <div className="flex min-w-0 items-center gap-2.5 text-[12.5px] leading-[18px] text-subtle-foreground">
-          {worktree !== null && (
-            <span title={thread.worktree ?? undefined} className="flex min-w-0 items-center gap-1">
-              <GitBranch aria-hidden className="size-[11px] shrink-0" />
-              <span className="truncate">{worktree}</span>
-            </span>
-          )}
-          {hostName !== null && (
-            <span title={hostName} className="flex min-w-0 items-center gap-1">
-              <DeviceIcon name={hostName} isLocal={isLocalHost} className="size-[11px] shrink-0" />
-              <span className="truncate">{hostName}</span>
-              {hostAway !== null && (
-                <span className="shrink-0 text-subtle-foreground/70">· {hostAway === "offline" ? "offline" : "not connected"}</span>
-              )}
-            </span>
+      {hostName !== null && (
+        <div title={hostName} className="flex min-w-0 items-center gap-1 text-[12.5px] leading-[18px] text-subtle-foreground">
+          <DeviceIcon name={hostName} isLocal={isLocalHost} className="size-[11px] shrink-0" />
+          <span className="truncate">{hostName}</span>
+          {hostAway !== null && (
+            <span className="shrink-0 text-subtle-foreground/70">· {hostAway === "offline" ? "offline" : "not connected"}</span>
           )}
         </div>
       )}
