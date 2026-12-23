@@ -676,53 +676,13 @@ export function Composer({
   const cacheExpired = state?.cacheExpired === true && !working && staged === null && !dismissed.includes(cacheNotice);
   const dismiss = (key: string) => setDismissed((keys) => [...keys, key]);
 
-  // On a phone the top bar names an open session's project and device, so the strip under the box goes and what can
-  // still change moves into the box: the branch, and the device when there is another to continue on. A new session
-  // still picks all three in the strip.
-  const chipsInBox = narrow && threadId !== null;
-  const hideContextStrip = chipsInBox || (narrow && focused);
-  const otherDevices = orderedEnvironments.length > 1;
-  const deviceChip = (
-    <DeviceChip
-      environments={orderedEnvironments}
-      value={targetHostId}
-      locked={threadId !== null}
-      remoteName={remoteHostName}
-      onPick={pickDevice}
-      threadId={threadId}
-      working={working}
-      compact={chipsInBox}
-    />
-  );
-  const gitChip = (
-    <GitChip
-      cwd={cwd}
-      hostId={targetHostId}
-      threadId={threadId}
-      compact={chipsInBox}
-      worktree={summary?.worktree ?? null}
-      choice={
-        newSession.worktreeName === null
-          ? null
-          : { name: newSession.worktreeName, isNew: newSession.worktree, base: newSession.worktreeBase }
-      }
-      onChoose={
-        threadId === null
-          ? (choice) =>
-              pick(
-                choice === null
-                  ? { worktree: false, worktreeName: null }
-                  : { worktree: choice.isNew, worktreeName: choice.name, worktreeBase: choice.base },
-              )
-          : undefined
-      }
-    />
-  );
+  // On a phone the strip under the box gives its room to the message while it is being typed.
+  const hideContextStrip = narrow && focused;
 
   return (
     <TooltipProvider delayDuration={200}>
       {/* On a phone the strip's finger-sized chips already leave room under their labels, above the home indicator. */}
-      <div className={cn("w-full px-3 pb-1 md:px-4 md:pb-4", narrow && focused && "px-2", chipsInBox && "pb-2")}>
+      <div className={cn("w-full px-3 pb-1 md:px-4 md:pb-4", hideContextStrip && "px-2")}>
         <div className="mx-auto w-full max-w-3xl">
           <div
             onDragOver={(e) => {
@@ -903,7 +863,6 @@ export function Composer({
               <PermissionChip
                 value={threadId === null ? newSession.permission : (summary?.permission ?? null)}
                 allowed={activeHarnessInfo?.permissions}
-                compact={chipsInBox}
                 onPick={(permission) => {
                   if (threadId === null) return pick({ permission });
                   const rollback = patchThreadOptimistic(threadId, { permission });
@@ -914,8 +873,6 @@ export function Composer({
                 }}
               />
 
-              {chipsInBox ? gitChip : null}
-              {chipsInBox && otherDevices ? deviceChip : null}
 
               <div className="ms-auto flex shrink-0 items-center gap-1.5">
                 <button
@@ -975,7 +932,15 @@ export function Composer({
 
           {!hideContextStrip && (
             <div className="mt-2 flex flex-wrap items-center gap-1.5 px-1">
-              {deviceChip}
+              <DeviceChip
+                environments={orderedEnvironments}
+                value={targetHostId}
+                locked={threadId !== null}
+                remoteName={remoteHostName}
+                onPick={pickDevice}
+                threadId={threadId}
+                working={working}
+              />
               <ProjectChip
                 projects={projects}
                 value={threadId === null ? newSession.projectId : (summary?.projectId ?? null)}
@@ -983,7 +948,27 @@ export function Composer({
                 locked={threadId !== null}
                 onPick={(projectId) => pick({ projectId, worktree: false, worktreeName: null })}
               />
-              {gitChip}
+              <GitChip
+                cwd={cwd}
+                hostId={targetHostId}
+                threadId={threadId}
+                worktree={summary?.worktree ?? null}
+                choice={
+                  newSession.worktreeName === null
+                    ? null
+                    : { name: newSession.worktreeName, isNew: newSession.worktree, base: newSession.worktreeBase }
+                }
+                onChoose={
+                  threadId === null
+                    ? (choice) =>
+                        pick(
+                          choice === null
+                            ? { worktree: false, worktreeName: null }
+                            : { worktree: choice.isNew, worktreeName: choice.name, worktreeBase: choice.base },
+                        )
+                    : undefined
+                }
+              />
             </div>
           )}
         </div>

@@ -348,7 +348,7 @@ export function ScopeBadge({ synced, title, className }: { synced?: number; titl
   return (
     <span
       title={title ?? (local ? "These settings stay on this device and do not sync" : "These settings are the same on every connected device")}
-      className={cn("inline-flex h-6 items-center gap-1.5 rounded-md bg-muted px-2 text-[12px] text-muted-foreground", className)}
+      className={cn("inline-flex h-6 items-center gap-1.5 self-start rounded-md bg-muted px-2 text-[12px] text-muted-foreground", className)}
     >
       <Icon aria-hidden className="size-3 shrink-0 text-subtle-foreground" />
       <span className="truncate">{local ? "Local only" : `Synced to ${synced} devices`}</span>
