@@ -122,8 +122,25 @@ pub fn run_hook() -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// Runs a hook script just written. A process another test forks before it execs holds an inherited copy of the
+    /// script's write handle, and Linux refuses to run a file open for writing until that child has exec'd.
+    pub fn run_script(script: &Path) -> std::process::Output {
+        let mut command = std::process::Command::new(if cfg!(windows) { Path::new("cmd") } else { script });
+        if cfg!(windows) {
+            command.arg("/c").arg(script);
+        }
+        command.stdin(std::process::Stdio::null());
+        for _ in 0..50 {
+            match command.output() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => std::thread::sleep(std::time::Duration::from_millis(20)),
+                run => return run.unwrap(),
+            }
+        }
+        command.output().unwrap()
+    }
 
     fn payload(tool: &str) -> String {
         json!({ "hookEventName": "PreToolUse", "toolCall": { "id": "c1", "name": tool, "args": {} }, "cwd": "/work" }).to_string()
@@ -144,23 +161,7 @@ mod tests {
     fn the_script_denies_when_m4code_is_missing() {
         let data = tempfile::tempdir().unwrap();
         let gemini = prepare(data.path(), &data.path().join("gone")).unwrap();
-        let out = if cfg!(windows) {
-            std::process::Command::new("cmd").arg("/c").arg(gemini.join("config").join("read-only-hook.cmd")).stdin(std::process::Stdio::null()).output().unwrap()
-        } else {
-            // A process another test forks before it execs holds an inherited copy of the script's write handle, and
-            // Linux refuses to run a file open for writing until that child has exec'd.
-            let script = gemini.join("config").join("read-only-hook.sh");
-            let mut tries = 0;
-            loop {
-                match std::process::Command::new(&script).stdin(std::process::Stdio::null()).output() {
-                    Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
-                        tries += 1;
-                        std::thread::sleep(std::time::Duration::from_millis(20));
-                    }
-                    run => break run.unwrap(),
-                }
-            }
-        };
+        let out = run_script(&gemini.join("config").join(if cfg!(windows) { "read-only-hook.cmd" } else { "read-only-hook.sh" }));
         let answer: Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
         assert_eq!(answer["decision"], "deny");
     }

@@ -28,7 +28,9 @@ const LOGS_TO_TRY: usize = 3;
 
 /// Per Codex folder, the logs last looked at and what they gave. The sidebar asks often and the logs are large, so they
 /// are read again only when one of them was written since.
-static LAST: LazyLock<Mutex<HashMap<PathBuf, (Vec<Log>, Option<UsageLimits>)>>> = LazyLock::new(Default::default);
+static LAST: LazyLock<Mutex<HashMap<PathBuf, Reading>>> = LazyLock::new(Default::default);
+
+type Reading = (Vec<Log>, Option<UsageLimits>);
 
 /// A rollout log, with its write time and size: either changes when Codex writes to it.
 #[derive(PartialEq)]

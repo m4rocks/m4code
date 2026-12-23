@@ -193,14 +193,7 @@ mod tests {
         let group = &hooks["m4code-read-only"]["PreToolUse"][0];
         assert_eq!(group["matcher"], "*");
         let script = group["hooks"][0]["command"].as_str().unwrap().trim_matches('"');
-        let mut command = if cfg!(windows) {
-            let mut command = std::process::Command::new("cmd");
-            command.arg("/c").arg(script);
-            command
-        } else {
-            std::process::Command::new(script)
-        };
-        let output = command.stdin(std::process::Stdio::null()).output().unwrap();
+        let output = read_only::tests::run_script(std::path::Path::new(script));
         assert!(output.status.success());
         let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(answer["decision"], "deny");
