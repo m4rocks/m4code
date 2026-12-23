@@ -122,6 +122,8 @@ pub struct Host {
     /// Queued messages someone waits on a reply to (`send_session_message` with `wait`), with the entry their turn
     /// began at once the session sends them.
     watched_sends: Mutex<HashMap<String, Option<usize>>>,
+    /// Held while a session changes its harness or its folder, which each stop its agent and start it again.
+    places: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// The `run_check` commands running now.
     pub(super) checks: check::Checks,
 }
@@ -236,6 +238,7 @@ impl Host {
             queue_holds: Default::default(),
             blobs: Default::default(),
             watched_sends: Default::default(),
+            places: Default::default(),
             checks: Default::default(),
         });
         host.recover();
@@ -246,12 +249,14 @@ impl Host {
     /// in flight reopen so the user sees them again (lifetime rule 6). Nothing is re-sent: the prompt was delivered. One
     /// still being got ready for its agent was not, and goes back to the queue.
     fn recover(self: &Arc<Self>) {
+        for thread in self.db.threads() {
+            session::requeue_unsent(&self.db, &thread.id);
+        }
         for (run, thread_id) in self.db.interrupted_runs() {
             self.db.end_run(run, "interrupted", None, Some(("host_stopped", "The host stopped during this turn.")));
             self.db.set_status(&thread_id, ThreadStatus::Stopped, Some("The host stopped during the last turn. Send a message to continue."), false);
         }
         for thread in self.db.threads() {
-            session::requeue_unsent(&self.db, &thread.id);
             if !matches!(thread.status, ThreadStatus::Stopped | ThreadStatus::Failed | ThreadStatus::Limited) {
                 self.db.set_status(&thread.id, ThreadStatus::Stopped, None, false);
             }
@@ -291,6 +296,10 @@ impl Host {
 
     pub fn queue_held(&self, id: &str) -> bool {
         self.queue_holds.lock().unwrap().contains_key(id)
+    }
+
+    pub(super) fn place_lock(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.places.lock().unwrap().entry(id.to_string()).or_default().clone()
     }
 
     pub fn watch_send(&self, message_id: &str) {

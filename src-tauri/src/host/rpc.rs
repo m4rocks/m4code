@@ -589,7 +589,10 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                     let message = QueuedMessage { attachments: p.attachments, ..QueuedMessage::new(p.text, origin) };
                     if moving || (busy && !steer) {
                         // The session moves over when the message's turn comes (`start_queued_handoff`).
-                        host.deliver(&p.thread_id, QueuedMessage { handoff: Some(target), ..message }, false);
+                        // Stored first, so the next send sees it, and a host that stops now still has it.
+                        let message = QueuedMessage { handoff: Some(target), ..message };
+                        host.db.enqueue(&p.thread_id, &message);
+                        host.deliver(&p.thread_id, message, false);
                         return Ok(json!({"queued": true, "outcome": "queued"}));
                     }
                     handoff(host, &p.thread_id, target.harness, target.model, target.effort).await?;
@@ -769,7 +772,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         }
         "peers.invite" => {
             params!(params => host_id: String);
-            let invite = super::peers::invite_peer(host, &host_id, 0).await?;
+            let invite = super::peers::invite_peer(host, &host_id, 0, client.identity.device.is_none()).await?;
             Ok(serde_json::to_value(invite)?)
         }
         m if m.starts_with("files.") || m.starts_with("fs.") => super::workers::files(host, m, params).await,
@@ -983,6 +986,11 @@ pub(super) fn start_queued_handoff(host: &Arc<Host>, id: &str, mut message: Queu
                 if super::session::queue_stopped(&host, &id) {
                     return host.release_queue(&id);
                 }
+                // Taken back meanwhile: the session stays, and what is next in the queue goes.
+                if host.db.queued_state(&message.id).as_deref() != Some("queued") {
+                    host.tell(&id, Command::Release(None));
+                    return;
+                }
                 move_over(&host, &thread, target.harness, target.model, target.effort, brief).await
             }
             Ok(None) => {
@@ -1064,6 +1072,8 @@ async fn move_over(
     brief: Option<String>,
 ) -> Result<(), RpcError> {
     let id = thread.id.as_str();
+    let place = host.place_lock(id);
+    let _place = place.lock().await;
     // The old actor must be gone before the row changes: while it lives it keeps saving its own status and turns, and
     // `host.session` would hand back its handle instead of a new one. An actor that will not stop is an error, not a
     // handoff that silently did nothing.
@@ -1072,6 +1082,10 @@ async fn move_over(
     }
     let from = thread.harness.name().to_string();
     host.db.set_harness(id, harness, model.as_deref(), effort.as_deref());
+    // One a message started in between still runs the old harness.
+    if host.running_session(id).is_some() {
+        host.stop_session(id, std::time::Duration::from_secs(5)).await;
+    }
     host.db.set_session_id(id, None);
     let seed = !host.db.entries(id).is_empty();
     host.db.update_thread_meta(id, |meta| {

@@ -13,6 +13,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures::FutureExt;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
@@ -240,6 +241,9 @@ async fn execute_shell(command: &str, cwd: &Path, timeout: Duration, stop: &Noti
     let cmd = crate::platform::on_login_path(cmd).await?;
     let mut cmd = tokio::process::Command::from(cmd);
     cmd.kill_on_drop(true);
+    if stop.notified().now_or_never().is_some() {
+        return Err(CANCELLED.into());
+    }
     let mut child = cmd.spawn().map_err(|e| format!("Could not start command: {e}"))?;
     let pid = child.id();
     let out_task = child.stdout.take().map(capture);

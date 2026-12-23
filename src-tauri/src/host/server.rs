@@ -841,9 +841,11 @@ async fn peer_sync(
     Ok(axum::Json(reply))
 }
 
-async fn peer_code(State(host): State<Arc<Host>>, headers: HeaderMap) -> Result<impl IntoResponse, PeerRefused> {
+async fn peer_code(State(host): State<Arc<Host>>, headers: HeaderMap, axum::Json(body): axum::Json<Value>) -> Result<impl IntoResponse, PeerRefused> {
     let caller = require_orchestrate(&host, &headers)?;
-    let invite = super::peers::own_invite(&host, super::peers::authenticated_sender(&host, caller.device.as_deref()));
+    // A desktop that asks for someone else's client does not become that client's owner.
+    let asker = super::peers::authenticated_sender(&host, caller.device.as_deref()).filter(|_| body["own"] == true);
+    let invite = super::peers::own_invite(&host, asker);
     invite.map(axum::Json).map_err(|err| PeerRefused(StatusCode::INTERNAL_SERVER_ERROR, err.message))
 }
 
@@ -861,7 +863,7 @@ async fn peer_invite(
     axum::Json(body): axum::Json<PeerInviteBody>,
 ) -> Result<impl IntoResponse, PeerRefused> {
     require_orchestrate(&host, &headers)?;
-    let invite = super::peers::invite_peer(&host, &body.host_id, body.hops).await;
+    let invite = super::peers::invite_peer(&host, &body.host_id, body.hops, false).await;
     invite.map(axum::Json).map_err(|err| PeerRefused(StatusCode::BAD_GATEWAY, err.message))
 }
 

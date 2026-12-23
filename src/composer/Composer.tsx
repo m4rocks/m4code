@@ -299,7 +299,9 @@ export function Composer({
   }, [auto.suggestions, threadId, targetHostId, nudgeKey, summary?.status, summary?.harness, state?.cacheExpired, newSession.harness, primaryUsage]);
 
   const rawStaged = useComposerDraft((s) => (threadId === null ? null : (s.handoff[threadId] ?? null)));
-  const staged = rawStaged !== null && summary !== undefined && rawStaged.harness !== summary.harness ? rawStaged : null;
+  // With a message for another agent waiting, the session will have left this one by the time the next is read.
+  const leaving = state?.queued.some((message) => message.handoff !== undefined) === true;
+  const staged = rawStaged !== null && summary !== undefined && (leaving || rawStaged.harness !== summary.harness) ? rawStaged : null;
   const effectiveHarness = threadId === null ? newSession.harness : (staged?.harness ?? summary?.harness ?? null);
   const activeHarnessInfo = harnesses.find((info) => info.harness === effectiveHarness);
   const canSteer = staged !== null || (activeHarnessInfo?.steering ?? "followUp") !== "queueOnly";

@@ -114,7 +114,8 @@ fn take_requests_in(base: &Path) -> Vec<Request> {
         .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
         .filter_map(|e| {
             let text = std::fs::read_to_string(e.path()).ok()?;
-            let _ = std::fs::remove_file(e.path());
+            // Whoever deletes the file has the request: one its helper took back meanwhile is not run.
+            std::fs::remove_file(e.path()).ok()?;
             serde_json::from_str::<Request>(&text).ok().filter(|r| r.deadline > now)
         })
         .collect();

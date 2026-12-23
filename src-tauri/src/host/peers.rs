@@ -940,7 +940,7 @@ pub fn handle_remote_unlink(host: &Host, remote_environment_id: &str, caller_dev
     publish_peers(host);
 }
 
-/// A one-time pairing code for this host. `asker` is the linked desktop that wants it, for one of its own clients.
+/// A one-time pairing code for this host. `asker` is the linked desktop that wants it, for its own window.
 pub fn own_invite(host: &Host, asker: Option<String>) -> Result<PeerInvite, RpcError> {
     let (code, expires_at) = host
         .auth
@@ -959,8 +959,9 @@ pub fn own_invite(host: &Host, asker: Option<String>) -> Result<PeerInvite, RpcE
 }
 
 /// Asks a linked peer (or a discovered peer via its intermediary, up to 3 hops) for a fresh one-time pairing code so
-/// an already-authorized client can connect directly to that peer over Tailscale/LAN.
-pub async fn invite_peer(host: &Arc<Host>, target_host_id: &str, hops: u8) -> Result<PeerInvite, RpcError> {
+/// an already-authorized client can connect directly to that peer over Tailscale/LAN. `own` says that client is this
+/// desktop's own window.
+pub async fn invite_peer(host: &Arc<Host>, target_host_id: &str, hops: u8, own: bool) -> Result<PeerInvite, RpcError> {
     if hops >= MAX_INVITE_HOPS {
         return Err(RpcError::new(ErrorCode::Failed, "Peer invite exceeded maximum hop limit."));
     }
@@ -968,7 +969,7 @@ pub async fn invite_peer(host: &Arc<Host>, target_host_id: &str, hops: u8) -> Re
         return own_invite(host, None);
     }
     if let Some(peer) = host.db.peer(target_host_id) {
-        let mut invite: PeerInvite = post(format!("{}/peer-code", peer.address), Some(peer.token), json!({})).await?;
+        let mut invite: PeerInvite = post(format!("{}/peer-code", peer.address), Some(peer.token), json!({ "own": own })).await?;
         if invite.address.is_empty() {
             invite.address = peer.address;
         }
@@ -1312,7 +1313,7 @@ mod tests {
             peers_a.iter().any(|p| p.host_id == c.environment_id && !p.linked && p.via_host_id.as_deref() == Some(b.environment_id.as_str())),
             "A discovered C via B: {peers_a:?}"
         );
-        let invite_c = invite_peer(&a, &c.environment_id, 0).await.unwrap();
+        let invite_c = invite_peer(&a, &c.environment_id, 0, true).await.unwrap();
         assert_eq!(invite_c.host_id, c.environment_id);
         assert_eq!(invite_c.address, url_c);
         assert_eq!(invite_c.code.len(), 6);
