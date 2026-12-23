@@ -3,6 +3,9 @@ import { join } from "node:path";
 
 import { app, BrowserWindow } from "electron";
 
+// Chromium's own files. Electron would put them in `m4code`, which on macOS is the folder the host keeps its data in.
+app.setPath("userData", join(app.getPath("appData"), "rocks.m4.code", "window"));
+
 const host = join(import.meta.dirname, "host.mjs");
 
 /** The host's answer to `--selfcheck`, run the way the app runs the host: this program, as Node. */

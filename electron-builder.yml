@@ -11,13 +11,13 @@ files:
   - node_modules/node-pty/package.json
   - node_modules/node-pty/lib/**
   - "!node_modules/node-pty/lib/**/*.{map,test.js}"
-  - node_modules/node-pty/prebuilds/${platform}-${arch}/**
   - "!**/*.pdb"
 asarUnpack:
   - node_modules/node-pty/**
 npmRebuild: false
 electronLanguages: [en, en-US]
 win:
+  files: ["node_modules/node-pty/prebuilds/win32-${arch}/**"]
   target: [{ target: nsis, arch: [x64] }]
   icon: src-tauri/icons/icon.ico
 nsis:
@@ -26,6 +26,7 @@ nsis:
   artifactName: m4code_${version}_x64-setup.${ext}
   include: build/installer.nsh
 mac:
+  files: ["node_modules/node-pty/prebuilds/darwin-${arch}/**"]
   target: [{ target: zip, arch: [arm64] }]
   icon: src-tauri/icons/icon.icns
   category: public.app-category.developer-tools
