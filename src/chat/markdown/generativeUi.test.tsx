@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import replies from "../../../src-tauri/src/mcp/replies.md?raw";
+import { REPLIES as replies } from "../../../host/mcp/texts";
 import { useEditor } from "@/editor/editorStore";
 import { useSelection } from "@/runtime/selection";
 
