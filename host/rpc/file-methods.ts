@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 
+import type { Architecture } from "../architecture/architecture.ts";
 import { refuse } from "../base/errors.ts";
 import { type Access, guarded } from "../files/access.ts";
 import { scanThrottled } from "../files/architecture.ts";
@@ -11,6 +12,8 @@ import { read } from "./params.ts";
 
 export interface FileNeeds {
   readonly home: () => string;
+  /** Adds the project's stored components to a `files.architecture` answer. */
+  readonly attach?: Architecture["attach"];
 }
 
 export const fileMethods =
@@ -71,10 +74,11 @@ export const fileMethods =
             return yield* searchFiles({ ...p, root }).pipe(Effect.mapError((e) => refuse("failed", e.message)));
           return yield* searchSymbols({ ...p, root }).pipe(Effect.mapError((e) => refuse("failed", e.message)));
         }
-        case "files.architecture":
-          return yield* scanThrottled(yield* guarded(access, yield* read(params, (p) => d.required(p, "root", d.string)))).pipe(
-            Effect.mapError((e) => refuse("failed", e.message)),
-          );
+        case "files.architecture": {
+          const root = yield* guarded(access, yield* read(params, (p) => d.required(p, "root", d.string)));
+          const map = yield* scanThrottled(root).pipe(Effect.mapError((e) => refuse("failed", e.message)));
+          return needs.attach?.(root, map) ?? map;
+        }
         default:
           return yield* refuse("unsupported", `Unknown method ${method}.`);
       }
