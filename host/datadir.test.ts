@@ -31,7 +31,8 @@ setInterval(() => {}, 1000);`,
   const child = spawn(process.execPath, [script, dir], { stdio: ["ignore", "pipe", "inherit"] });
   const said = new Promise<string>((resolve, reject) => {
     child.stdout.once("data", (chunk: Buffer) => resolve(chunk.toString().trim()));
-    child.once("exit", (code) => reject(new Error(`holder exited ${code}`)));
+    // Not `exit`, which can come before the last of what it said.
+    child.once("close", (code) => reject(new Error(`holder exited ${code}`)));
   });
   const gone = new Promise<void>((resolve) => child.once("exit", () => resolve()));
   return { child, said, gone };
