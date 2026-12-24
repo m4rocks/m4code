@@ -14,6 +14,7 @@ import { Checks, executeShell, runCheck, CANCELLED } from "./checks.ts";
 afterEach(closeTestHosts);
 const needs = {
   canFix: () => false,
+  reviewed: () => false,
   canAdvise: () => true,
   approve: () => Effect.succeed(true),
   withdraw: () => undefined,
@@ -130,4 +131,18 @@ test("timeout ends the process tree and keeps preceding output; raw captures are
       }),
     ).pipe(Effect.provide(TestClock.layer())),
   );
+});
+
+test("the last check is kept for a session whose work is reviewed, and for no other", async () => {
+  const h = await testHost();
+  h.host.db.addProject(h.folder, "test", true);
+  const t = h.add({ permission: "full-access" });
+  const check = (command: string, reviewed: boolean) =>
+    Effect.runPromise(runCheck(h.host, { ...needs, reviewed: () => reviewed }, t.id, { command }, Date.now() + 60_000, Deferred.makeUnsafe<void>()));
+  await check("echo ok", false);
+  expect(h.host.db.threadMeta(t.id)["lastCheck"]).toBeUndefined();
+  await check("echo broke; exit 1", true);
+  expect(h.host.db.threadMeta(t.id)["lastCheck"]).toMatchObject({ passed: false, output: expect.stringContaining("broke") });
+  await check("echo ok", true);
+  expect(h.host.db.threadMeta(t.id)["lastCheck"]).toMatchObject({ passed: true });
 });

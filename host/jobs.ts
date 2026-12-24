@@ -49,10 +49,14 @@ export function resetDeadline(host: Host, thread: ThreadSummary): number | null 
   return at;
 }
 
+/** A hidden side session m4code runs for one bounded task: nobody carries it on. */
+const isWorker = (db: Host["db"], id: string): boolean => db.threadMeta(id)["asymmetricKind"] !== undefined;
+
 /** Whether a limited session carries on by itself once its window resets: the setting says so for all, or the user asked it
  * for this one. The ask names the reset it was made for, so it never outlives that limit. */
+
 export function resumes(host: Pick<Host, "db" | "settings">, thread: ThreadSummary): boolean {
-  if (thread.status !== "limited" || isSubagent(thread)) return false;
+  if (thread.status !== "limited" || isSubagent(thread) || isWorker(host.db, thread.id)) return false;
   if (host.settings.current.limit_policy.kind === "autoResume") return true;
   const reset = host.db.limitReset(thread.id);
   return reset !== null && host.db.threadMeta(thread.id)[RESUME_AT] === reset;
@@ -77,7 +81,7 @@ export const resumeAtReset = (host: Host, id: string, on: boolean): Effect.Effec
 export function applyLimitPolicy(host: Host, id: string): void {
   const thread = host.db.thread(id);
   // A closed session is finished with, whatever its last turn ran into.
-  if (thread === null || isSubagent(thread) || thread.closedAt !== null) return;
+  if (thread === null || isSubagent(thread) || isWorker(host.db, id) || thread.closedAt !== null) return;
   // Before the reading taken after the turn rolls the spent window forward.
   resetDeadline(host, thread);
   const policy = host.settings.current.limit_policy;

@@ -183,16 +183,29 @@ export class Thread {
     return this.entries.push(subagentNotice(words, threadId)) - 1;
   }
 
-  /** A replayed operation belonged to a process that no longer owns it. */
-  settleNotices(): void {
-    this.entries = this.entries.map((entry) => {
+  /** The one line a completion review owns: added, then rewritten where it stands. */
+  review(at: number | null, words: string, threadId: string | null, active: boolean): number {
+    const entry: Entry = { Notice: { text: words, error: false, event: { kind: "Review", active }, threadId } };
+    if (at === null) return this.entries.push(entry) - 1;
+    this.entries[at] = entry;
+    return at;
+  }
+
+  /** A replayed operation belonged to a process that no longer owns it. The entries it changed. */
+  settleNotices(): readonly number[] {
+    const settled: number[] = [];
+    this.entries = this.entries.map((entry, index) => {
       if (!("Notice" in entry) || !entry.Notice.event?.active) return entry;
+      settled.push(index);
       const words =
         entry.Notice.event.kind === "Compaction"
           ? "Context compaction failed: the session closed before it finished."
-          : "Handoff did not finish.";
-      return { Notice: { ...entry.Notice, text: words, error: true, event: { ...entry.Notice.event, active: false } } };
+          : entry.Notice.event.kind === "Review"
+            ? "Completion review is incomplete: the session closed before it finished."
+            : "Handoff did not finish.";
+      return { Notice: { ...entry.Notice, text: words, error: entry.Notice.event.kind !== "Review", event: { ...entry.Notice.event, active: false } } };
     });
+    return settled;
   }
 
   /**

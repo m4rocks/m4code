@@ -75,7 +75,9 @@ export const forget = (cwd: string, session: string): Effect.Effect<void> =>
     if (refs.trim() !== "") yield* git(root, ["update-ref", "--stdin"], { input: refs });
   }).pipe(Effect.ignore);
 
-export const capture = (cwd: string, snapshot: string): Effect.Effect<string, Failure> =>
+/** What changed in the working tree since `snapshot`, untracked files included, without touching the user's index.
+ * `context` is the lines kept around each change; `binary` carries binary files' bytes, which only applying needs. */
+export const capture = (cwd: string, snapshot: string, { context = 3, binary = true } = {}): Effect.Effect<string, Failure> =>
   Effect.scoped(
     Effect.gen(function* () {
       const root = yield* topLevel(cwd);
@@ -84,7 +86,7 @@ export const capture = (cwd: string, snapshot: string): Effect.Effect<string, Fa
       yield* git(root, ["add", "-A", "--intent-to-add", "."], { env });
       return yield* git(
         root,
-        ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--binary", "-U3", snapshot],
+        ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", ...(binary ? ["--binary"] : []), `-U${context}`, snapshot],
         { env },
       );
     }),

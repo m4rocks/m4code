@@ -1,14 +1,15 @@
 import { Effect } from "effect";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import type { Entry } from "@/protocol/Entry";
 
 import type { Adapter } from "../harness/adapter.ts";
-import { HANGS, makeBench, testAdapter } from "./bench.ts";
+import { HANGS, makeBench, testAdapter, warmBench } from "./bench.ts";
 import type { SessionHost } from "./ports.ts";
 
 type Made = ReturnType<typeof makeBench>;
 const benches: Made[] = [];
+beforeAll(warmBench);
 const bench = (adapter: Adapter = testAdapter("claude"), override: Partial<SessionHost> = {}): Made => {
   const made = makeBench(adapter, override);
   benches.push(made);

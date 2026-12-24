@@ -73,7 +73,8 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
   const ask = questions(host);
   const asymmetric = createAsymmetric(host, { advice: needs.advice, targets: (parent) => needs.subagents.targets(parent) });
   const checks = new Checks();
-  const checkNeeds = { ...ask.approval, lasting: ask.lastingApproval, canFix: asymmetric.canFix, canAdvise: asymmetric.canAdvise };
+  const reviewed = (thread: ThreadSummary) => needs.advice.reviewChoice(thread.id) !== null;
+  const checkNeeds = { ...ask.approval, lasting: ask.lastingApproval, canFix: asymmetric.canFix, canAdvise: asymmetric.canAdvise, reviewed };
   const background = backgroundChecks(host, checkNeeds, checks);
 
   /**

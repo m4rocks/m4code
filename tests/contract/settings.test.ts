@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, test } from "vite-plus/test";
 
 import { refuses, type Client, type Json } from "./lib/client.ts";
+import { HOST } from "./lib/env.ts";
 import { eventually, Host, outsideDir } from "./lib/host.ts";
 
 const windows = process.platform === "win32";
@@ -302,11 +303,13 @@ describe("intelligence", () => {
   test("intelligence.advisor sets one session's model, and session reads it", async () => {
     const thread = await client.chat(host.work);
     const read = () => client.call("intelligence.session", { id: thread.id });
-    expect(await read()).toEqual({ advisor: null });
+    // The Rust host has no completion review, so says nothing of a reviewer.
+    const review = HOST === "node" ? { review: null } : {};
+    expect(await read()).toEqual({ advisor: null, ...review });
     expect(await client.call("intelligence.advisor", { id: thread.id, model: { harness: "codex", id: "m" } })).toBe(true);
-    expect(await read()).toEqual({ advisor: { harness: "codex", id: "m" } });
+    expect(await read()).toEqual({ advisor: { harness: "codex", id: "m" }, ...review });
     await client.call("intelligence.advisor", { id: thread.id, model: null });
-    expect(await read()).toEqual({ advisor: null });
+    expect(await read()).toEqual({ advisor: null, ...review });
   });
 
   test("malformed requests are refused", async () => {

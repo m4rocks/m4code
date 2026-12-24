@@ -115,7 +115,7 @@ describe("the advisor", () => {
     expect(h.advice.preferredAdvisor(id)).toBe("codex:gpt-pro");
     expect(await pick({ harness: "claude", id: "opus" })).toBe(true);
     expect(h.advice.preferredAdvisor(id)).toBe("claude:opus");
-    expect(await h.call(h.client(["read"]), "intelligence.session", { id })).toEqual({ advisor: { harness: "claude", id: "opus" } });
+    expect(await h.call(h.client(["read"]), "intelligence.session", { id })).toEqual({ advisor: { harness: "claude", id: "opus" }, review: null });
     await pick(null);
     expect(h.advice.preferredAdvisor(id)).toBe("codex:gpt-pro");
     expect(await pick({ harness: "nope", id: "x" })).toMatchObject({ code: "bad_request" });

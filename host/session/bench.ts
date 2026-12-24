@@ -269,6 +269,7 @@ export function makeBench(adapter: Adapter, override: Partial<SessionHost> = {})
       refreshAfterTurn: () => undefined,
       applyLimitPolicy: note("limitPolicy"),
     },
+    review: { on: () => false, rules: "", run: () => Effect.die("no reviews in a benchmark") },
     insight: { record: () => undefined, rewound: () => undefined, measuredMinutes: () => null, canAdvise: () => true },
     workspace: {
       checkpoint: () => Effect.succeed("refs/test"),
@@ -340,4 +341,12 @@ export function makeBench(adapter: Adapter, override: Partial<SessionHost> = {})
     },
   });
   return result;
+}
+
+/** Run one session to its agent, for `beforeAll`: a process's first takes longer to start than `settle` waits. */
+export async function warmBench(): Promise<void> {
+  const bench = makeBench(testAdapter("claude"));
+  bench.send(bench.add().id, "warm up");
+  while (bench.agents.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+  await bench.close();
 }

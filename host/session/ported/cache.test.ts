@@ -1,11 +1,12 @@
 import { Effect } from "effect";
-import { afterEach, expect, it } from "vite-plus/test";
+import { afterEach, beforeAll, expect, it } from "vite-plus/test";
 
 import type { Harness } from "@/protocol/Harness";
 import { adapterOf } from "../../harness/registry.ts";
-import { makeBench, testAdapter } from "../bench.ts";
+import { makeBench, testAdapter, warmBench } from "../bench.ts";
 
 const benches: ReturnType<typeof makeBench>[] = [];
+beforeAll(warmBench);
 const bench = (harness: Harness = "claude") => {
   const b = makeBench(testAdapter(harness, {}, adapterOf(harness).protocol));
   benches.push(b);

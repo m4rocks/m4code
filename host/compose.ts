@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 import { Effect, type Scope } from "effect";
 
+import type { Entry } from "@/protocol/Entry";
 import type { MachineKind } from "@/protocol/MachineKind";
 
 import { v7 } from "./base/uuid.ts";
@@ -19,10 +20,12 @@ import { isBusy, newThread, Sessions } from "./core/sessions.ts";
 import { migrateScoutSetting, SettingsService } from "./core/settings.ts";
 import { Titles } from "./core/titles.ts";
 import type { Adapter } from "./harness/adapter.ts";
+import { Thread } from "./harness/thread/thread.ts";
 import type { Host, Network, Peers, Subagents, Worktrees } from "./host.ts";
 import { SubagentTools } from "./agents/subagents.ts";
 import { Advice } from "./insight/advice.ts";
 import { Observations } from "./insight/observations.ts";
+import { createReviews } from "./insight/review.ts";
 import { applyLimitPolicy, resumes } from "./jobs.ts";
 import { push } from "./push.ts";
 import { Auth } from "./server/auth.ts";
@@ -30,6 +33,7 @@ import { requeueUnsent } from "./session/queue-state.ts";
 import type { GithubSupport, LaunchSupport, SessionHost, SubagentSupport, WorkspaceSupport } from "./session/ports.ts";
 import { startSession } from "./session/start.ts";
 import { Db } from "./store/db.ts";
+import { HARNESSES } from "./store/wire.ts";
 import type { StoredWindow } from "./store/usage.ts";
 import { startQueuedHandoff } from "./threads/move.ts";
 import { Usage, type UsageNeeds } from "./usage/usage.ts";
@@ -203,7 +207,9 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
       syncSkills: (extra) => later().syncSkills(extra),
       usageWindows: () => usage.windows(),
     };
+    const reviews = createReviews(host, { advice, targets: (parent) => HARNESSES.filter((known) => later().subagents.targets(parent).includes(known)) });
     const sessionHost: SessionHost = {
+      review: reviews,
       fork,
       db,
       settings: () => settings.current,
@@ -274,12 +280,21 @@ function environmentIdOf(db: Db): string {
   return id;
 }
 
+function settleNotices(db: Db, threadId: string): void {
+  const thread = new Thread();
+  thread.entries = db.entries(threadId);
+  const changed = thread.settleNotices().map((at): [number, Entry] => [at, thread.entries[at] as Entry]);
+  if (changed.length > 0) db.saveEntries(threadId, changed, thread.entries.length);
+}
+
 /**
  * What the last host left unfinished: turns that ran end as interrupted, and their sessions say so. Nothing is sent again,
  * since the agent had the prompt. A message still being got ready for its agent had not, and goes back to the queue.
  */
 export function recover(db: Db): void {
   for (const thread of db.threads()) requeueUnsent(db, thread.id);
+  // A review runs between turns, so no run of its own says it was cut off: its notice does.
+  for (const thread of db.threads()) if (isBusy(thread.status)) settleNotices(db, thread.id);
   for (const [run, threadId] of db.interruptedRuns()) {
     db.endRun(run, "interrupted", null, ["host_stopped", "The host stopped during this turn."]);
     db.setStatus(threadId, "stopped", "The host stopped during the last turn. Send a message to continue.", false);

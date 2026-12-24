@@ -31,14 +31,22 @@ export class Prompting {
   readonly pace = new PaceTracker();
   /** Set while the agent has not read the guidance: at the start, and after its context was emptied. */
   guidancePending = true;
+  /** The same for what an agent is told while its work gets a completion review. */
+  #reviewRulesPending = true;
   /** An advisor nudge that could not be given mid-turn, for the next prompt. */
   waiting: AdvisorNudge | null = null;
 
+  /** The agent's context was emptied or cut down: it has to hear everything again. */
+  forgot(): void {
+    this.guidancePending = true;
+    this.#reviewRulesPending = true;
+  }
+
   /** `evaluatePace` is asked now, so a changed setting or a window that reset is honored and nothing stale is sent. */
-  prepare(text: string, adapter: Adapter, guidance: string | null, settings: Settings, evaluatePace: () => PaceNudge | null): PreparedPrompt {
+  prepare(text: string, adapter: Adapter, guidance: string | null, settings: Settings, evaluatePace: () => PaceNudge | null, reviewRules: string | null = null): PreparedPrompt {
     if (text.startsWith("/")) {
       if (resetsContext(adapter, text)) {
-        this.guidancePending = true;
+        this.forgot();
         this.waiting = null;
         this.monitor.resetTurn();
       }
@@ -48,6 +56,10 @@ export class Prompting {
     if (this.guidancePending && guidance !== null) {
       this.guidancePending = false;
       blocks.push(block(`\n\nm4code: ${guidance}`));
+    }
+    if (this.#reviewRulesPending && reviewRules !== null) {
+      this.#reviewRulesPending = false;
+      blocks.push(block(`\n\nm4code: ${reviewRules}`));
     }
     const advisor = this.waiting;
     this.waiting = null;

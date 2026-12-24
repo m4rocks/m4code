@@ -84,7 +84,7 @@ describe("settings", () => {
     expect(JSON.stringify(defaultSettings())).toBe(
       '{"claude_path":null,"shell":null,"update_url":null,"editor":null,"scale":null,"chrome_default":false,"harness":"claude",' +
         '"limit_policy":{"kind":"pause"},"enabled_harnesses":null,"new_session":{"model":null,"effort":null,"permission_mode":null},' +
-        '"text_generation_model":null,"architecture_model":null,"advisor_model":null,"scout_model":null,"m4code_tools_off":[],' +
+        '"text_generation_model":null,"architecture_model":null,"advisor_model":null,"scout_model":null,"review_model":"none","m4code_tools_off":[],' +
         '"trimmed_tools":[],"applied_trims":[],"limits":{"skills_off":[]},"custom_subagents":{' +
         ["codex", "opencode", "antigravity", "vibe"]
           .map((a) => `"${a}":true,"${a}_models":[],"${a}_edits":true,"${a}_catalog":[],"${a}_cross_harness":true`)

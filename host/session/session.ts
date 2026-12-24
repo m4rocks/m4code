@@ -29,7 +29,7 @@ import { usageLimitMessage } from "../harness/limits/message.ts";
 import type { PaceNudge } from "../harness/limits/pace.ts";
 import { RunwayTracker } from "../harness/limits/runway.ts";
 import { transcriptOf } from "../harness/thread/entry.ts";
-import { handoffPrompt } from "../harness/thread/prompt.ts";
+import { handoffPrompt, isHiddenPrompt } from "../harness/thread/prompt.ts";
 import { Thread } from "../harness/thread/thread.ts";
 import { cacheReads, parseTurnUsage } from "../harness/thread/usage.ts";
 import { isOwnTool } from "../mcp/tool-names.ts";
@@ -39,7 +39,7 @@ import { LIVE_BRIEF } from "./brief.ts";
 import { NativeChildren } from "./children.ts";
 import type { Asker, SessionCommand, SessionMailbox, WorkerResult } from "./handle.ts";
 import { Owed } from "./owed.ts";
-import type { SessionHost } from "./ports.ts";
+import type { ReviewNews, ReviewResult, SessionHost } from "./ports.ts";
 import { type AdvisorNudge, Prompting, resetsContext } from "./prompting.ts";
 import { Questions } from "./questions.ts";
 import { forgetOpening, isParked, queueStopped, rememberOpening, setQueueStopped } from "./queue-state.ts";
@@ -120,6 +120,64 @@ interface Compaction {
   call: string | null;
 }
 
+/** What a completion review would look at: a user's request, from its checkpoint until it is reviewed. */
+interface Request {
+  /** The snapshot taken as it began, and the folder it is of. */
+  readonly base: string;
+  readonly folder: string;
+  /** Its message, and those steered in after it. */
+  readonly words: string[];
+  readonly since: number;
+}
+
+/** The completion review under way. No turn runs meanwhile, and the session reads as working. */
+interface Review {
+  readonly fiber: Fiber.Fiber<void>;
+  /** Its notice, once the reviewer is at work. */
+  notice: { readonly at: number; readonly threadId: string } | null;
+  /** The turn it follows, which is announced as finished once the review is over. */
+  readonly turn: Turn;
+  readonly regular: boolean;
+}
+
+/** Why a command ends the review under way, or null for one that leaves it be. */
+function endsReview(command: SessionCommand): string | null {
+  switch (command.type) {
+    case "interrupt":
+      return "you stopped it";
+    case "send": {
+      const kind = command.message.origin?.kind;
+      if (kind === "githubCleanup") return null;
+      // A check the agent left running: its result wakes the agent, and nobody typed it.
+      return kind === "check" ? "the agent went back to work" : "a new message came in";
+    }
+    case "release":
+      return command.message === null ? null : "a new message came in";
+    case "sendQueued":
+      return "a new message came in";
+    case "brief":
+      return "the session is being handed over";
+    case "reportLive":
+      return "the agent went back to work";
+    case "compact":
+      return "the context was compacted";
+    case "truncate":
+      return "the conversation was rewound";
+    default:
+      return null;
+  }
+}
+
+/** The line a finished review leaves in the conversation. */
+function reviewWords(result: Exclude<ReviewResult, { kind: "nothing" }>): string {
+  if (result.kind === "skipped") return `Completion review skipped: ${result.reason}`;
+  const name = result.reviewer === null ? "Completion review" : `Completion review (${result.reviewer})`;
+  if (result.kind === "incomplete") return `${name} is incomplete: ${result.reason.replace(/\.$/, "")}.`;
+  if (result.kind === "approved") return `${name}: approved${result.checksFailed ? ", though the last check failed" : ""}.`;
+  const asked = result.count === 0 ? "changes requested" : `changes requested, ${result.count} ${result.count === 1 ? "fix" : "fixes"}`;
+  return `${name}: ${asked}. Sent to the agent; its fixes are not reviewed again.\n\n${result.findings}`;
+}
+
 type Outcome = { readonly value: unknown } | { readonly error: string; readonly limited: boolean };
 type RestartOutcome = { readonly type: "done" } | { readonly type: "failed" };
 
@@ -178,6 +236,8 @@ export class Session {
   #steerRestarting = false;
   /** The user stopped the running turn, however the agent reports its end. */
   #interrupted = false;
+  #request: Request | null = null;
+  #review: Review | null = null;
 
   // When things are due, on the session's clock.
   #publishDue: number | null = null;
@@ -197,8 +257,9 @@ export class Session {
     this.#now = () => clock.currentTimeMillisUnsafe();
     this.#folder = summary.cwd;
     this.#thread.entries = host.db.entries(id);
-    this.#thread.settleNotices();
+    const settled = this.#thread.settleNotices();
     this.#owed = new Owed(this.#thread.entries.length);
+    for (const at of settled) this.#owed.changed(at);
     for (const [index, origin] of host.db.entryOrigins(id).entries()) if (origin !== null) this.#origins.set(index, origin);
     this.#queue = host.db.queued(id);
     this.#checkpoints = host.db.checkpoints(id);
@@ -404,7 +465,7 @@ export class Session {
           const { command } = next;
           if (command.type === "stop") return { stopping: true, reason: command.reason };
           if (command.type === "stopIfIdle") {
-            const idle = this.#turn === null && this.#queue.length === 0 && this.#questions.isEmpty;
+            const idle = this.#turn === null && this.#review === null && this.#queue.length === 0 && this.#questions.isEmpty;
             if (command.reply.send(idle) && idle) return { stopping: true, reason: null };
             continue;
           }
@@ -448,6 +509,7 @@ export class Session {
   readonly #shutdown = (reason: string | null): Effect.Effect<void> =>
     Effect.gen({ self: this }, function* () {
       const [host, id] = [this.#host, this.#id];
+      yield* this.#dropReview("the session closed");
       this.#endCompaction("the agent stopped.");
       this.#idleDue = null;
       this.#setCacheDeadline(null);
@@ -527,7 +589,20 @@ export class Session {
 
   // ---- commands ------------------------------------------------------------------------------------------------------
 
+  /** A command that ends the review under way does that first, and then what it says. */
   readonly #onCommand = (command: SessionCommand): Effect.Effect<void> =>
+    Effect.gen({ self: this }, function* () {
+      const why = this.#review === null ? null : endsReview(command);
+      if (why === null) return yield* this.#obey(command);
+      // Stopped by the user, the request is not reviewed later either.
+      if (command.type === "interrupt") this.#request = null;
+      yield* this.#dropReview(why);
+      yield* this.#obey(command);
+      // Nothing may have started in its place.
+      if (this.#turn === null && this.#host.db.thread(this.#id)?.status === "working") this.#rest();
+    });
+
+  readonly #obey = (command: SessionCommand): Effect.Effect<void> =>
     Effect.gen({ self: this }, function* () {
       const host = this.#host;
       switch (command.type) {
@@ -609,6 +684,8 @@ export class Session {
         case "stopBrief":
           if (this.#brief !== null) this.#interrupt();
           return;
+        case "review":
+          return yield* this.#onReview(command.news);
         case "stop":
         case "stopIfIdle":
           // The loop takes these before they get here.
@@ -618,7 +695,7 @@ export class Session {
 
   /** The agent is there, and nothing is going on or waiting. */
   get #isAtRest(): boolean {
-    return !this.#gone && this.#agent.live !== null && this.#turn === null && this.#queue.length === 0 && this.#questions.isEmpty;
+    return !this.#gone && this.#agent.live !== null && this.#turn === null && this.#review === null && this.#queue.length === 0 && this.#questions.isEmpty;
   }
 
   readonly #onSend = (message: QueuedMessage, steer: boolean) =>
@@ -762,6 +839,7 @@ export class Session {
   get #canRestartNow(): boolean {
     return (
       this.#turn === null &&
+      this.#review === null &&
       this.#questions.isEmpty &&
       this.#compaction === null &&
       this.#brief === null &&
@@ -956,6 +1034,7 @@ export class Session {
       this.#endCompaction("the conversation was rewound.");
       this.#brief?.reply.drop();
       this.#brief = null;
+      this.#request = null;
       host.insight.rewound(id, length);
       this.#idleDue = null;
       this.#setCacheDeadline(null);
@@ -992,7 +1071,7 @@ export class Session {
         this.#finished = true;
         return;
       }
-      this.#prompting.guidancePending = true;
+      this.#prompting.forgot();
       this.#startedAdapter = true;
       this.#setStatus("idle", null);
     });
@@ -1088,8 +1167,10 @@ export class Session {
   /** Show a message that joined the running turn. One from another session keeps saying so; otherwise it reads as steered
    * in. */
   #steered(message: QueuedMessage, prompt: readonly object[]): void {
-    const index = this.#sent(message.text, message.origin ?? { kind: "steer" }, promptText(prompt));
+    const origin = message.origin ?? { kind: "steer" };
+    const index = this.#sent(message.text, origin, promptText(prompt));
     if (index !== null) this.#host.db.setEntryAttachments(this.#id, index, message.attachments);
+    if (this.#turn !== null && origin.kind !== "session") this.#noteRequest({ ...message, origin }, this.#turn.from);
   }
 
   /** Cancel the running turn and send the message as soon as it has ended. */
@@ -1216,6 +1297,7 @@ export class Session {
       this.#setStatus("working", null);
       this.#publishState();
       if (!slash && this.#brief === null && !this.#isReadOnlyWorker) yield* this.#checkpoint(from, message.text);
+      if (own && !compacts) this.#noteRequest(message, from);
       const turn = this.#beginTurn(from);
       turn.prompted = !slash && this.#brief === null;
       turn.pausedIdle = pausedIdle;
@@ -1255,7 +1337,8 @@ export class Session {
   }
 
   #prepare(words: string) {
-    return this.#prompting.prepare(words, this.#adapter, this.#agent.guidance, this.#host.settings(), () => this.#evaluatePace());
+    const rules = this.#reviews() ? this.#host.review.rules : null;
+    return this.#prompting.prepare(words, this.#adapter, this.#agent.guidance, this.#host.settings(), () => this.#evaluatePace(), rules);
   }
 
   /** The warnings in a prompt that goes out count as given. */
@@ -1292,7 +1375,7 @@ export class Session {
     this.#compaction = null;
     const entry = compaction === null ? undefined : this.#thread.entries[compaction.at];
     if (compaction === null || entry === undefined || !("Notice" in entry) || !entry.Notice.event) return;
-    if (failure === null) this.#prompting.guidancePending = true;
+    if (failure === null) this.#prompting.forgot();
     const done = compaction.reason === null ? "Context compacted." : `Context compacted: ${compaction.reason}.`;
     const words = failure === null ? done : `Context compaction failed: ${failure.trim()}`;
     this.#thread.entries[compaction.at] = { Notice: { ...entry.Notice, text: words, error: failure !== null, event: { ...entry.Notice.event, active: false } } };
@@ -1418,7 +1501,8 @@ export class Session {
       const kind = at(update, "sessionUpdate");
       if (kind === "_m4code/session_ended") return this.#ended(text(at(update, "error")));
       const child = this.#children.sender(update);
-      this.#heard(update, child !== null);
+      // Taking up work on its own, the agent is not done: the request is reviewed when it is.
+      if (this.#heard(update, child !== null)) yield* this.#dropReview("the agent went back to work");
       if (kind === "subagent_update") return this.#children.announce(update);
       if (kind === "session_message") return;
       if (child !== null) return this.#children.apply(child, update);
@@ -1593,21 +1677,22 @@ export class Session {
    * so the session reads as working while it does. A child's update keeps a held turn alive, but is never the parent's
    * own work.
    */
-  #heard(update: unknown, fromChild: boolean): void {
+  #heard(update: unknown, fromChild: boolean): boolean {
     const { protocol } = this.#adapter;
     const hold = this.#turn?.hold;
     if (hold) {
       hold.heard = this.#now();
       hold.closed = protocol.closesStep(update);
-      return;
+      return false;
     }
-    if (this.#turn !== null || fromChild || !isNewWork(update) || !protocol.worksUnprompted || !this.#canSteer) return;
+    if (this.#turn !== null || fromChild || !isNewWork(update) || !protocol.worksUnprompted || !this.#canSteer) return false;
     const from = this.#thread.entries.length;
     this.#beginTurn(from).hold = { result: { stopReason: "end_turn" }, from, heard: this.#now(), closed: false };
     this.#idleDue = null;
     this.#setCacheDeadline(null);
     this.#turnStartedAt = this.#now();
     this.#setStatus("working", null);
+    return true;
   }
 
   /** Record a run that starts at entry `from`, and make it the current turn. */
@@ -1697,9 +1782,12 @@ export class Session {
       const worker = this.#worker;
       this.#worker = null;
       if (worker !== null) {
-        const reply = thread.entries.slice(turn.from).findLast((entry) => "Agent" in entry && entry.Agent.trim() !== "");
+        const said = thread.entries.slice(turn.from);
+        const at = said.findLastIndex((entry) => "Agent" in entry && entry.Agent.trim() !== "");
+        const reply = said[at];
         const words = reply !== undefined && "Agent" in reply ? reply.Agent.trim() : null;
-        worker.send(failure !== null ? { failure } : words === null ? { failure: "The worker produced no reply." } : { text: words });
+        const unfinished = said.slice(at + 1).some((entry) => "Tool" in entry);
+        worker.send(failure !== null ? { failure } : words === null ? { failure: "The worker gave an empty answer." } : unfinished ? { text: words, unfinished } : { text: words });
       }
       this.#endCompaction(failure);
       if (compaction === null && this.#idleDue === null && turn.pausedIdle !== null && this.#cacheDeadline !== null) this.#idleDue = Math.max(turn.pausedIdle, this.#now());
@@ -1742,15 +1830,123 @@ export class Session {
       this.#save();
       // Stop leaves unsent messages editable in the queue, including deferred steers.
       if (was.cancelled && !steered && !was.moving && this.#queue.length > 0) setQueueStopped(host.db, id, true);
+      if (was.cancelled && !steered) this.#request = null;
       // A queued message starts before the status is touched, so the session goes from one turn straight to the next
       // instead of reading idle, or finished, in between.
       if (!was.cancelled || steered) yield* this.#sendNext();
       if (this.#turn !== null) return;
+      // Reviewed first: the session stays working, and is announced as finished once.
+      if (was.completed && !was.compacted && !was.automatic && this.#reviewDue()) return yield* this.#startReview(turn, regular);
       this.#rest();
       if (was.automatic || was.cancelled || this.#queue.length > 0 || !this.#questions.isEmpty) return;
-      this.#afterCleanup(turn, was.completed);
+      yield* this.#announce(turn, was.completed, regular);
+    });
+
+  /** The session is done with what it was asked: say so, and tidy up. */
+  readonly #announce = (turn: Turn, completed: boolean, regular: boolean) =>
+    Effect.suspend(() => {
+      const [host, id] = [this.#host, this.#id];
+      this.#afterCleanup(turn, completed);
       host.notify(id, host.db.thread(id)?.title ?? "", "Finished.", "finished");
-      if (regular && turn.contextUpdated) yield* this.#compactOverLimit();
+      return regular && turn.contextUpdated ? this.#compactOverLimit() : Effect.void;
+    });
+
+  // ---- completion review ---------------------------------------------------------------------------------------------
+
+  /** Whether this session's work gets one now: the setting, its own choice, and a session that edits. */
+  #reviews(): boolean {
+    const thread = this.#host.db.thread(this.#id);
+    if (thread === null || this.#brief !== null || this.#worker !== null || !this.#host.review.on(thread)) return false;
+    return this.#thread.mode !== "plan" && (this.#agent.permission() ?? thread.permission) !== "read-only";
+  }
+
+  /**
+   * A message of the user's starts a new request, which begins at the checkpoint of the turn it opens; one steered in or
+   * answering a question adds to it. What m4code says on its own, or what carries an earlier request on, leaves it be.
+   */
+  #noteRequest(message: QueuedMessage, from: number): void {
+    const { text: words, origin } = message;
+    const kind = origin?.kind;
+    if (isHiddenPrompt(words) || kind === "limitResume" || kind === "limitHandoff" || kind === "worktree" || kind === "check") return;
+    if (this.#request !== null && (kind === "steer" || kind === "answer")) {
+      this.#request.words.push(words);
+      return;
+    }
+    this.#request = null;
+    // A slash command takes no checkpoint, so it starts no request below.
+    if (kind === "session" || kind === "githubCleanup") return;
+    const checkpoint = this.#checkpoints.at(-1);
+    if (checkpoint?.entryIndex === from) {
+      this.#request = { base: checkpoint.gitRef, folder: this.#folder, words: [words], since: checkpoint.createdAt };
+    }
+  }
+
+  /** The request is done: nothing waits, and nothing of its own is still working. */
+  #reviewDue(): boolean {
+    const [host, id] = [this.#host, this.#id];
+    if (this.#request === null || this.#request.folder !== this.#folder || this.#gone) return false;
+    if (this.#queue.length > 0 || !this.#questions.isEmpty || host.queue.held(id) || !this.#reviews()) return false;
+    return !host.db.threads().some((other) => other.parentId === id && !other.side && BUSY.includes(other.status));
+  }
+
+  readonly #startReview = (turn: Turn, regular: boolean) =>
+    Effect.gen({ self: this }, function* () {
+      const [host, request] = [this.#host, this.#request];
+      const thread = host.db.thread(this.#id);
+      if (request === null || thread === null) return;
+      const tell = (news: ReviewNews) => void this.#mailbox.command({ type: "review", news });
+      const run = host.review.run({
+        thread,
+        folder: request.folder,
+        base: request.base,
+        request: request.words.join("\n\n"),
+        since: request.since,
+        model: this.#agent.choice("model") ?? thread.model,
+        started: (threadId, reviewer) => tell({ type: "started", threadId, reviewer }),
+      });
+      const fiber = yield* Effect.forkChild(Effect.flatMap(run, (result) => Effect.sync(() => tell({ type: "done", result }))), { startImmediately: true });
+      this.#review = { fiber, notice: null, turn, regular };
+    });
+
+  /** End the review under way, saying why on its notice. */
+  readonly #dropReview = (why: string) =>
+    Effect.gen({ self: this }, function* () {
+      const review = this.#review;
+      if (review === null) return;
+      this.#review = null;
+      yield* Fiber.interrupt(review.fiber);
+      const at = review.notice?.at ?? null;
+      this.#changed(this.#thread.review(at, `Completion review is incomplete: ${why}.`, review.notice?.threadId ?? null, false));
+      this.#save();
+    });
+
+  /** Word of the review under way. One ended has nothing left to say: its fiber was awaited, and its words came first. */
+  readonly #onReview = (news: ReviewNews) =>
+    Effect.gen({ self: this }, function* () {
+      const review = this.#review;
+      if (review === null) return;
+      if (news.type === "started") {
+        const at = this.#thread.review(null, `Reviewing the changes (${news.reviewer})...`, news.threadId, true);
+        review.notice = { at, threadId: news.threadId };
+        this.#changed(at);
+        return this.#save();
+      }
+      this.#review = null;
+      const { result } = news;
+      if (result.kind !== "nothing") {
+        // One review for each request.
+        this.#request = null;
+        this.#changed(this.#thread.review(review.notice?.at ?? null, reviewWords(result), review.notice?.threadId ?? null, false));
+        this.#save();
+      }
+      if (result.kind === "changes") {
+        yield* this.#submit(this.#message(result.followUp), false, false);
+        // Held back, by a model switch say: it goes when that is over.
+        if (this.#turn === null) this.#rest();
+        return;
+      }
+      this.#rest();
+      yield* this.#announce(review.turn, true, review.regular);
     });
 
   /** The turn that tidied up after a finished pull request is over: the session can be closed. */
@@ -1783,6 +1979,8 @@ export class Session {
         if (this.#turn === null) this.#rest();
         return;
       }
+      // A limit interrupts the request, which its resumption finishes. Any other failure ends it.
+      if (!limited) this.#request = null;
       // An agent can answer a stop with an error too.
       const stopped = this.#interrupted && !was.moving;
       if (stopped && this.#queue.length > 0) setQueueStopped(host.db, id, true);

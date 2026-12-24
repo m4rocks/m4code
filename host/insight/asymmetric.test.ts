@@ -305,3 +305,22 @@ test("advising and fixing are possible only while a worker could be found", asyn
   expect([asymmetric.canAdvise(parent), asymmetric.canFix(parent)]).toEqual([true, false]);
   expect(truncated("short", 40)).toBe("short");
 });
+
+test("an advisor with no answer fails and says why", async () => {
+  const { h, asymmetric } = await setup();
+  const ask = async (speak: (agent: Awaited<ReturnType<typeof worker>>["agent"]) => void) => {
+    const parent = parentOf(h);
+    const asked = Effect.runPromise(Effect.flip(asymmetric.tool(parent.id, "ask_advisor", { question: "q" }, Date.now() + 120_000)));
+    const advisor = await worker(h, parent);
+    speak(advisor.agent);
+    advisor.agent.prompts[0]!.answer({ stopReason: "end_turn" });
+    return (await asked).message;
+  };
+  expect(await ask((agent) => agent.says("  \n"))).toBe("Read-only Advisor: The worker gave an empty answer.");
+  expect(
+    await ask((agent) => {
+      agent.says("Let me look.");
+      agent.update({ sessionUpdate: "tool_call", toolCallId: "1", title: "Read a.ts", kind: "read", status: "completed" });
+    }),
+  ).toBe("Read-only Advisor: The worker ended without an answer after reading.");
+});

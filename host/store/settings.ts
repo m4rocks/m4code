@@ -92,6 +92,8 @@ export interface Settings {
   architecture_model: TextGenerationModel | null;
   advisor_model: TextGenerationModel | null;
   scout_model: ScoutModel | null;
+  /** Who reviews a finished request: `"none"` (off, the default), a model, or null for an automatic choice. */
+  review_model: ScoutModel | null;
   m4code_tools_off: Feature[];
   trimmed_tools: Trim[];
   applied_trims: string[];
@@ -308,6 +310,7 @@ const FIELDS: { readonly [K in keyof Settings]: Field<Settings[K]> } = {
   architecture_model: optionField(textGenerationModel),
   advisor_model: optionField(textGenerationModel),
   scout_model: optionField(scoutModel),
+  review_model: field(d.nullable(scoutModel), () => "none"),
   m4code_tools_off: field(features, () => []),
   trimmed_tools: list(d.variant(TRIMS)),
   applied_trims: list(d.string),

@@ -131,7 +131,7 @@ const toolCall: d.Decoder<ToolCall> = (value) => {
 const noticeEvent: d.Decoder<NoticeEvent> = (value) => {
   const fields = d.object(value, "struct NoticeEvent");
   return {
-    kind: d.required(fields, "kind", d.variant(["Compaction", "Handoff"] as const)),
+    kind: d.required(fields, "kind", d.variant(["Compaction", "Handoff", "Review"] as const)),
     active: d.required(fields, "active", d.boolean),
   };
 };

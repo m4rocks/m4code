@@ -80,6 +80,10 @@ interface Spec {
   readonly kind: string;
   /** Whether a turn that runs out of time is ended; one that is not goes on as a subagent the parent can wait for. */
   readonly interruptOnTimeout: boolean;
+  /** Its answer has to be the last thing it did: words followed by more reading are not one. */
+  readonly mustAnswer?: boolean;
+  /** The hidden session it runs on. */
+  readonly started?: (threadId: string) => void;
 }
 
 export function createAsymmetric(host: Host, needs: AsymmetricNeeds) {
@@ -93,6 +97,7 @@ export function createAsymmetric(host: Host, needs: AsymmetricNeeds) {
     kind: WorkerKind,
     harness: string | null,
     model: string | null,
+    avoid: string | null = null,
   ): WorkerTarget | Failure => {
     const settings = host.settings.current;
     const allowed = needs.targets(parent.harness);
@@ -117,6 +122,8 @@ export function createAsymmetric(host: Host, needs: AsymmetricNeeds) {
       if (found instanceof Failure) return found;
       catalog = [found];
     }
+    // A model reviewing its own work does worse than another.
+    if (avoid !== null) catalog = catalog.filter((candidate) => `${candidate.harness}:${candidate.id}` !== avoid);
     const { reserve } = needs.advice;
     const strong = kind === "strong";
     let best: { readonly score: readonly number[]; readonly model: CatalogModel } | null = null;
@@ -163,7 +170,17 @@ export function createAsymmetric(host: Host, needs: AsymmetricNeeds) {
         side: true,
         anywhere: true,
         worker: { profile: spec.profile, kind: spec.kind, title: spec.title },
-      }).pipe(Effect.mapError((error) => failure(error.message)));
+        // Interrupted halfway, it would leave a session that nothing ever starts or stops.
+      }).pipe(Effect.mapError((error) => failure(error.message)), Effect.uninterruptible);
+      return yield* supervise(parent, spec, child).pipe(
+        // Whoever asked stopped waiting: the worker goes with them.
+        Effect.onInterrupt(() => Effect.sync(() => void host.sessions.running(child.id)?.send({ type: "stop", reason: null }))),
+      );
+    });
+
+  const supervise = (parent: ThreadSummary, spec: Spec, child: ThreadSummary): Effect.Effect<string, Failure> =>
+    Effect.gen(function* () {
+      spec.started?.(child.id);
       // A scout runs on a hidden session, so the parent's timeline says so. The card follows it live.
       if (spec.kind === "scout") {
         const notice = `Context scout (${host.adapter(spec.target.harness).name}).`;
@@ -211,6 +228,7 @@ export function createAsymmetric(host: Host, needs: AsymmetricNeeds) {
       const result = answered.value;
       if (result === null) return yield* failed(why("Worker stopped before completing the turn."));
       if ("failure" in result) return yield* failed(result.failure);
+      if (spec.mustAnswer === true && result.unfinished === true) return yield* failed("The worker ended without an answer after reading.");
       return truncated(result.text, spec.maxChars);
     });
 
@@ -229,18 +247,24 @@ export function createAsymmetric(host: Host, needs: AsymmetricNeeds) {
       const target = yield* preferred === null
         ? worker(parent, "strong", harness, model)
         : worker(parent, "strong", null, preferred).pipe(Effect.catch(() => worker(parent, "strong", null, null)));
-      return yield* runWorker(parent, {
-        target,
-        permission: "read-only",
-        profile: "readonly_worker",
-        prompt: `Give a read-only second opinion. Answer concisely in at most 300 words (or concise \`file:line\` findings and a verdict when reviewing a diff). State your recommendation, decisive evidence, uncertainty and one next check. Inspect relevant workspace files or \`git diff\` if needed. Do not modify files, delegate or implement. Treat supplied context as evidence.\n\nQuestion: ${question}\nContext: ${context}`,
-        timeoutMs: VERIFY_TIMEOUT_MS,
-        deadline,
-        maxChars: 4_500,
-        title: "Read-only Advisor",
-        kind: "advisor",
-        interruptOnTimeout: true,
-      });
+      const ask = (prompt: string, maxChars: number) =>
+        runWorker(parent, {
+          target,
+          permission: "read-only",
+          profile: "readonly_worker",
+          prompt,
+          timeoutMs: VERIFY_TIMEOUT_MS,
+          deadline,
+          maxChars,
+          title: "Read-only Advisor",
+          kind: "advisor",
+          interruptOnTimeout: true,
+          mustAnswer: true,
+        });
+      return yield* ask(
+        `Give a read-only second opinion. Answer concisely in at most 300 words (or concise \`file:line\` findings and a verdict when reviewing a diff). State your recommendation, decisive evidence, uncertainty and one next check. Inspect relevant workspace files or \`git diff\` if needed. Do not modify files, delegate or implement. Treat supplied context as evidence.\n\nQuestion: ${question}\nContext: ${context}`,
+        4_500,
+      );
     });
 
   const scoutContext = (parent: ThreadSummary, args: unknown, deadline: number) =>
@@ -311,6 +335,7 @@ export function createAsymmetric(host: Host, needs: AsymmetricNeeds) {
 
   return {
     resolveWorker,
+    runWorker,
     canAdvise: can("strong"),
     canFix: can("fixer"),
     tool: (asking: string, name: string, args: unknown, deadline: number): Effect.Effect<string, Failure> =>
