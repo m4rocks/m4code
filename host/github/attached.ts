@@ -9,6 +9,7 @@ import type { GithubRepoRef } from "@/protocol/GithubRepoRef";
 import type { GithubState } from "@/protocol/GithubState";
 
 import { at, text } from "../base/json.ts";
+import { retryWait } from "../base/retry.ts";
 import { safeFileStem } from "../datadir.ts";
 import { gitMaybe } from "../git/exec.ts";
 import type { Host } from "../host.ts";
@@ -24,9 +25,8 @@ export const CLEANUP =
 const PICKUP_TICK = 500;
 /** Between full refreshes when every attached item already has a title and state. */
 const REFRESH_EVERY = 120_000;
-/** Between retries while some item still has no answer from GitHub; doubles on each failed pass up to `REFRESH_EVERY`. */
-const RETRY_EVERY = 15_000;
-export const retryWait = (failures: number): number => Math.min(RETRY_EVERY * 2 ** Math.min(failures, 4), REFRESH_EVERY);
+/** Between retries while some item still has no answer from GitHub; doubles on each failed pass up to REFRESH_EVERY. */
+export { retryWait };
 export interface Answer {
   readonly id: string;
   readonly repo: string | null;

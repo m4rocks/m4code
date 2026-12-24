@@ -13,6 +13,7 @@ import { failure, type Failure, refuse } from "../base/errors.ts";
 import { tempDir } from "../git/test-repo.ts";
 import type { Adapter, HarnessCatalog, Installer } from "../harness/adapter.ts";
 import { createMaintenance } from "../harness/maintenance.ts";
+import { probeLock } from "../harness/probe.ts";
 import { adapterOf } from "../harness/registry.ts";
 import { testProgram } from "../platform/test-program.ts";
 import type { Client } from "../server/client.ts";
@@ -445,7 +446,7 @@ test("a sign-in status read asks for models again only when the reading changed"
 }, 60_000);
 
 test("opening a harness page refreshes its models in the background, at most once a minute", async () => {
-  const gate = Deferred.makeUnsafe<HarnessCatalog>();
+  const gate = Deferred.makeUnsafe<HarnessCatalog, Failure>();
   let probes = 0;
   let running = 0;
   let most = 0;
@@ -526,7 +527,7 @@ test("a changed sign-in refreshes models within the page minute", async () => {
 }, 60_000);
 
 test("a changed sign-in during a lookup runs one more lookup after it", async () => {
-  const gates = [Deferred.makeUnsafe<HarnessCatalog>(), Deferred.makeUnsafe<HarnessCatalog>()];
+  const gates = [Deferred.makeUnsafe<HarnessCatalog, Failure>(), Deferred.makeUnsafe<HarnessCatalog, Failure>()];
   let probes = 0;
   let running = 0;
   let most = 0;
@@ -590,6 +591,102 @@ test("rechecking answers what was found just now", async () => {
   const found = await s.call<HarnessInfo[]>("harness.doctor", {});
   expect(found.find((info) => info.harness === "claude")?.problem).toBe("claude is gone");
   expect(s.h.events.some((event) => event.type === "harnesses")).toBe(true);
+}, 60_000);
+
+test("a failed model check keeps the known models on the page, in the picker and for list_models", async () => {
+  const gate = Deferred.makeUnsafe<HarnessCatalog, Failure>();
+  let calls = 0;
+  const s = await setup({
+    probe: () =>
+      Effect.suspend(() => {
+        calls++;
+        return calls === 1 ? Deferred.await(gate) : Effect.succeed({ models: [{ efforts: null, id: "fresh", name: "Fresh" }], modes: [] });
+      }),
+  });
+  s.enable("claude");
+  expect(
+    s.h.host.settings.set(
+      [
+        ["claude_models", [{ id: "opus", name: "Opus", efforts: null }]],
+        ["claude_picked", ["opus"]],
+      ],
+      false,
+    ),
+  ).toBe(null);
+  s.say("status.json", '{"loggedIn":true}');
+
+  const slow = await config(s.call);
+  expect(slow).toMatchObject({
+    models: [{ id: "opus", name: "Opus" }],
+    checking: true,
+    modelsError: null,
+    problem: null,
+  });
+  await vi.waitFor(() => expect(calls).toBe(1), { timeout: 20_000 });
+  const rows = [{ id: "opus", name: "Opus", picked: true, offered: true }];
+  expect(await s.call("harness.models", { harness: "claude" })).toEqual(rows);
+
+  Effect.runSync(Deferred.fail(gate, failure("claude didn't answer within 60 seconds")));
+  await expect
+    .poll(async () => (await config(s.call)).modelsError, { timeout: 20_000 })
+    .toBe("claude didn't answer within 60 seconds");
+  expect(await config(s.call)).toMatchObject({
+    models: [{ id: "opus", name: "Opus" }],
+    checking: false,
+    modelsError: "claude didn't answer within 60 seconds",
+    problem: null,
+  });
+  expect(await s.call("harness.models", { harness: "claude" })).toEqual(rows);
+  expect(await Effect.runPromise(s.h.host.harnesses.models)).toEqual([
+    { harness: "claude", id: "opus", name: "Opus", efforts: null },
+  ]);
+
+  // Try again asks the agent at once and replaces the stale list when it answers.
+  await s.call("harness.doctor", {});
+  await vi.waitFor(() => expect(s.h.host.settings.current.claude_models.map((model) => model.id)).toEqual(["fresh"]), {
+    timeout: 20_000,
+  });
+  expect(await config(s.call)).toMatchObject({
+    models: [{ id: "fresh", name: "Fresh" }],
+    checking: false,
+    modelsError: null,
+    problem: null,
+  });
+  expect(calls).toBeGreaterThanOrEqual(2);
+}, 60_000);
+
+test("reading an agent's page does not wait for a model check holding its probe lock", async () => {
+  const waiting: { release: (() => void) | null } = { release: null };
+  let started = false;
+  const s = await setup({
+    probe: (adapter) =>
+      probeLock(adapter.harness).withPermit(
+        Effect.promise(async () => {
+          started = true;
+          await new Promise<void>((done) => {
+            waiting.release = done;
+          });
+          return { models: [{ efforts: null, id: "late", name: "Late" }], modes: [] };
+        }),
+      ),
+  });
+  s.enable("claude");
+  s.say("status.json", '{"loggedIn":true}');
+  await s.call("harness.doctor", {});
+  await vi.waitFor(() => expect(started).toBe(true), { timeout: 20_000 });
+  try {
+    const result = await Promise.race([
+      s.call<HarnessConfig>("harness.config", { harness: "claude" }),
+      new Promise<"blocked">((done) => setTimeout(() => done("blocked"), 2_000)),
+    ]);
+    expect(result).not.toBe("blocked");
+    if (result !== "blocked") expect(result).toMatchObject({ harness: "claude", setup: { installed: true } });
+  } finally {
+    waiting.release?.();
+  }
+  await vi.waitFor(() => expect(s.h.host.settings.current.claude_models.map((model) => model.id)).toEqual(["late"]), {
+    timeout: 20_000,
+  });
 }, 60_000);
 
 test.runIf(process.platform !== "win32")("npm's own CLI is still recognized when npm's prefix is reached through a link", async () => {

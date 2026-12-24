@@ -148,26 +148,29 @@ export function createMaintenance(needs: MaintenanceNeeds) {
       });
       const cached = yield* known;
       if (cached !== null) return cached;
-      // Alone with the other lookups of this agent: two processes refreshing one login would lose it.
-      return yield* probeLock(harness).withPermits(1)(
-        Effect.gen(function* () {
-          const meanwhile = yield* known;
-          if (meanwhile !== null) return meanwhile;
-          const started = generation;
-          const { status } = signIn;
-          const out = status === null ? null : yield* runQuiet(executable, status.args);
-          const reading = status === null || out === null ? AUTH_UNKNOWN : status.read(out.ok, out.stdout, out.stderr);
-          if (started === generation) {
-            const previous = lastReads.get(harness);
-            lastReads.set(harness, reading);
-            readings.set(harness, { executable, at: yield* Clock.currentTimeMillis, reading });
-            if (previous !== undefined && !sameReading(previous, reading) && needs.onAuthChanged !== undefined) {
-              yield* needs.onAuthChanged(harness);
+      // Alone with the other lookups of this agent: two processes refreshing one login would lose it. A model check
+      // that holds the lock must not hold up the agent's page, so a busy lock reads as unknown until the next visit.
+      return yield* probeLock(harness)
+        .withPermitsIfAvailable(1)(
+          Effect.gen(function* () {
+            const meanwhile = yield* known;
+            if (meanwhile !== null) return meanwhile;
+            const started = generation;
+            const { status } = signIn;
+            const out = status === null ? null : yield* runQuiet(executable, status.args);
+            const reading = status === null || out === null ? AUTH_UNKNOWN : status.read(out.ok, out.stdout, out.stderr);
+            if (started === generation) {
+              const previous = lastReads.get(harness);
+              lastReads.set(harness, reading);
+              readings.set(harness, { executable, at: yield* Clock.currentTimeMillis, reading });
+              if (previous !== undefined && !sameReading(previous, reading) && needs.onAuthChanged !== undefined) {
+                yield* needs.onAuthChanged(harness);
+              }
             }
-          }
-          return reading;
-        }),
-      );
+            return reading;
+          }),
+        )
+        .pipe(Effect.map(Option.getOrElse(() => AUTH_UNKNOWN)));
     });
 
   const setup = (adapter: Adapter, configured: string | null): Effect.Effect<HarnessSetup> =>

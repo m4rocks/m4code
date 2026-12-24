@@ -19,6 +19,14 @@ enabled: boolean,
  */
 problem: string | null, 
 /**
+ * Whether a background lookup of its models and modes is running now.
+ */
+checking?: boolean,
+/**
+ * Why the last model lookup failed, in words. The last known models stay listed and usable.
+ */
+modelsError?: string | null,
+/**
  * What the adapter offers, whether or not each one is ticked.
  */
 models: Array<ModelInfo>, 

@@ -146,6 +146,28 @@ test("a harness that was not reported or has a problem offers no models", () => 
   }
 });
 
+test("a lookup failure keeps the stored models and the reason, without calling the agent unusable", () => {
+  for (const harness of HARNESSES) {
+    const adapter = adapterOf(harness);
+    const settings = defaultSettings();
+    setHarnessModels(settings, harness, [{ id: "m1", name: "Model 1", efforts: null }]);
+    storePicked(settings, harness, ["m1"]);
+    expect(configOf(settings, adapter, null, null, setup, { checking: true, modelsError: null })).toMatchObject({
+      models: [{ id: "m1", name: "Model 1" }],
+      checking: true,
+      modelsError: null,
+      problem: null,
+    });
+    expect(configOf(settings, adapter, null, null, setup, { checking: false, modelsError: "timed out" })).toMatchObject({
+      models: [{ id: "m1", name: "Model 1" }],
+      checking: false,
+      modelsError: "timed out",
+      problem: null,
+    });
+    expect(modelRows(settings, harness, null)).toHaveLength(1);
+  }
+});
+
 test("a ticked model the agent stopped offering stays in the picker so it can be unticked", () => {
   const settings = defaultSettings();
   setHarnessModels(settings, "codex", [

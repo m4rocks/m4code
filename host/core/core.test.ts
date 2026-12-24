@@ -594,19 +594,43 @@ describe("the agents", () => {
     expect(real[1]).toMatchObject({ harness: "codex", problem: "Codex is not installed.", models: [] });
   });
 
-  it("are asked again after a failure, five times in all, waiting twice as long each time", async () => {
-    const { make, probes } = setup(() => Effect.fail(failure("offline")));
+  it("are asked again after a failure, with growing pauses, and recover later", async () => {
+    let healthy = false;
+    const { make, probes, settings } = setup(() =>
+      healthy ? Effect.succeed(catalog) : Effect.fail(failure("offline")),
+    );
     await Effect.runPromise(
       Effect.gen(function* () {
         const services = yield* Effect.context<never>();
         const agents = make((effect) => void Effect.runForkWith(services)(effect));
         agents.refreshModelsOf("claude");
-        for (const [seconds, asked] of [[14, 1], [1, 2], [29, 2], [1, 3], [60, 4], [120, 5], [10_000, 5]] as const) {
+        for (const [seconds, asked] of [
+          [14, 1],
+          [1, 2],
+          [29, 2],
+          [1, 3],
+          [59, 3],
+          [1, 4],
+          [119, 4],
+          [1, 5],
+          [119, 5],
+          [1, 6],
+          [119, 6],
+        ] as const) {
           yield* TestClock.adjust(`${seconds} seconds`);
           for (let turn = 0; turn < 5; turn++) yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)));
           expect([seconds, probes()]).toEqual([seconds, asked]);
         }
-        expect((yield* agents.look)[0]?.problem).toBe("offline");
+        const failed = (yield* agents.look)[0]!;
+        expect(failed).toMatchObject({ problem: null, modelsError: "offline", models: [] });
+        // The pause is capped at two minutes and the retries do not stop, so a slow machine recovers on its own.
+        healthy = true;
+        yield* TestClock.adjust("1 second");
+        for (let turn = 0; turn < 5; turn++) yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)));
+        expect(probes()).toBe(7);
+        expect(settings.current.claude_models.map((model) => model.id)).toEqual(["default", "opus"]);
+        const recovered = (yield* agents.look)[0]!;
+        expect(recovered).toMatchObject({ problem: null, modelsError: null, models: [{ id: "opus", name: "opus" }] });
       }).pipe(Effect.provide(TestClock.layer())),
     );
   });

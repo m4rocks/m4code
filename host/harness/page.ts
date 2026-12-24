@@ -36,7 +36,8 @@ import { parseSkillLimits, skillLimitsText } from "./claude/trim.ts";
 
 type AdapterOf = (harness: Harness) => Adapter;
 
-/** The models a harness offers: only those its adapter reported, and none while it has a problem. */
+/** The models a harness offers: only those its adapter reported, and none while it cannot run. A failed refresh keeps
+ * the last known list. */
 const catalog = (settings: Settings, harness: Harness, problem: string | null): readonly AgentModel[] =>
   problem === null ? harnessModels(settings, harness) : [];
 
@@ -61,6 +62,7 @@ export function configOf(
   problem: string | null,
   found: string | null,
   setup: HarnessSetup,
+  lookup: { readonly checking?: boolean; readonly modelsError?: string | null } = {},
 ): HarnessConfig {
   const { harness } = adapter;
   const access = subagentAccess(settings, harness);
@@ -69,6 +71,8 @@ export function configOf(
     harness,
     enabled: harnessEnabled(settings, harness),
     problem,
+    checking: lookup.checking === true,
+    modelsError: lookup.modelsError ?? null,
     models: catalog(settings, harness, problem).map(({ efforts, id, name }) =>
       efforts === null ? { id, name } : { efforts, id, name },
     ),
@@ -90,7 +94,8 @@ export function configOf(
   };
 }
 
-/** The picker's rows: what the adapter offers, then any ticked model it no longer offers so it can be unticked. */
+/** The picker's rows: what the adapter offers, then any ticked model it no longer offers so it can be unticked. A
+ * failed refresh still shows the last known rows. */
 export function modelRows(settings: Settings, harness: Harness, problem: string | null): HarnessModelRow[] {
   const offered = catalog(settings, harness, problem);
   if (offered.length === 0) return [];

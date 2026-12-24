@@ -1,6 +1,8 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { Harness } from "@/protocol/Harness";
@@ -112,5 +114,140 @@ describe("asking an agent for its models", () => {
     expect(held._tag).toBe("None");
     expect(await run(alone("codex", Effect.succeed(1)))).toBe(1);
     expect(await run(lock.withPermit(alone("codex", Effect.succeed(1))))).toBeNull();
+  });
+
+  const realSettle = (ms = 20) => Effect.promise(() => new Promise<void>((done) => setTimeout(done, ms)));
+  const realWait = (ready: () => boolean, timeoutMs = 5_000) =>
+    Effect.promise(
+      () =>
+        new Promise<void>((done, fail) => {
+          const started = Date.now();
+          const look = () => {
+            if (ready()) return done();
+            if (Date.now() - started > timeoutMs) return fail(new Error("timed out waiting"));
+            setTimeout(look, 10);
+          };
+          look();
+        }),
+    );
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "EPERM";
+    }
+  };
+
+  it("ends an agent that never answers after a minute, process tree and all", { timeout: 30_000 }, async () => {
+    const dir = folder();
+    const pidFile = join(dir, "pid");
+    const readyFile = join(dir, "ready");
+    const program = fakeProgram(
+      dir,
+      "silent",
+      `import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+createInterface({ input: process.stdin }).on("line", () => writeFileSync(${JSON.stringify(readyFile)}, "ready"));
+setInterval(() => {}, 1000);
+`,
+    );
+    const adapter = adapterOf("claude");
+    await run(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          probeServer(adapter, { server: { program, args: [] }, cwd: dir, env: [] }),
+        );
+        yield* realWait(() => existsSync(readyFile));
+        yield* TestClock.adjust("60 seconds");
+        for (let round = 0; round < 3; round++) {
+          yield* realSettle();
+          yield* TestClock.adjust("3 seconds");
+        }
+        const error = yield* Effect.flip(Fiber.join(fiber));
+        expect(error.message).toBe(`${adapter.serverName} didn't answer within 60 seconds`);
+        const pid = Number(readFileSync(pidFile, "utf8"));
+        yield* realWait(() => !alive(pid));
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+  });
+
+  it("waits for an agent that answers late", { timeout: 30_000 }, async () => {
+    const dir = folder();
+    const readyFile = join(dir, "ready");
+    const goFile = join(dir, "go");
+    const program = fakeProgram(
+      dir,
+      "late",
+      `import { existsSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const say = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+createInterface({ input: process.stdin }).on("line", async (line) => {
+  const message = JSON.parse(line);
+  if (message.method === undefined) return;
+  if (message.method === "initialize") {
+    writeFileSync(${JSON.stringify(readyFile)}, "ready");
+    while (!existsSync(${JSON.stringify(goFile)})) await new Promise((done) => setTimeout(done, 10));
+    say({ id: message.id, result: {} });
+  } else if (message.method === "session/new") {
+    say({ id: message.id, result: { sessionId: "s1", configOptions: [{ id: "model", category: "model", options: [{ value: "late", name: "Late" }] }] } });
+  } else if (message.method === "session/set_config_option" || message.method === "session/delete") {
+    say({ id: message.id, result: {} });
+  }
+});
+`,
+    );
+    const adapter = adapterOf("claude");
+    const catalog = await run(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          probeServer(adapter, { server: { program, args: [] }, cwd: dir, env: [] }),
+        );
+        yield* realWait(() => existsSync(readyFile));
+        yield* TestClock.adjust("30 seconds");
+        writeFileSync(goFile, "go");
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+    expect(catalog.models.map((model) => model.id)).toEqual(["late"]);
+  });
+
+  it("answers on the second probe after failing the first run", { timeout: 30_000 }, async () => {
+    const dir = folder();
+    const runsFile = join(dir, "runs");
+    const program = fakeProgram(
+      dir,
+      "flaky",
+      `import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const runs = existsSync(${JSON.stringify(runsFile)})
+  ? readFileSync(${JSON.stringify(runsFile)}, "utf8").split("\\n").filter(Boolean).length
+  : 0;
+appendFileSync(${JSON.stringify(runsFile)}, "run\\n");
+if (runs === 0) {
+  process.stderr.write("first run failed\\n");
+  process.exit(1);
+}
+const say = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === undefined) return;
+  if (message.method === "initialize") say({ id: message.id, result: {} });
+  else if (message.method === "session/new") {
+    say({ id: message.id, result: { sessionId: "s1", configOptions: [{ id: "model", category: "model", options: [{ value: "recovered", name: "Recovered" }] }] } });
+  } else if (message.method === "session/set_config_option" || message.method === "session/delete") {
+    say({ id: message.id, result: {} });
+  }
+});
+`,
+    );
+    const adapter = adapterOf("claude");
+    const first = await run(
+      Effect.flip(probeServer(adapter, { server: { program, args: [] }, cwd: dir, env: [] })),
+    );
+    expect(first.message).toContain("first run failed");
+    const second = await run(probeServer(adapter, { server: { program, args: [] }, cwd: dir, env: [] }));
+    expect(second.models.map((model) => model.id)).toEqual(["recovered"]);
   });
 });

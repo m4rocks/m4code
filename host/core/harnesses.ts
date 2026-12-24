@@ -6,6 +6,7 @@ import type { Harness } from "@/protocol/Harness";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
 
 import type { Failure } from "../base/errors.ts";
+import { retryWait } from "../base/retry.ts";
 import type { Adapter, HarnessCatalog } from "../harness/adapter.ts";
 import { allows, type Group, GROUPS } from "../harness/capabilities.ts";
 import { offeredPermissions } from "../harness/permission.ts";
@@ -22,10 +23,6 @@ import type { SettingsService } from "./settings.ts";
 
 const EFFORTS: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"];
 
-/** A failed lookup is tried again this many times, 15 seconds after it and then twice as long each time, so one hiccup at
- * boot does not leave an agent without models until the user checks again. */
-const RETRIES = 4;
-const FIRST_RETRY_MS = 15_000;
 /** Page views refresh an agent's models at most this often. */
 const PAGE_COOLDOWN_MS = 60_000;
 
@@ -46,10 +43,13 @@ export class Harnesses {
   #known: readonly HarnessInfo[] = [];
   /** Asked for its models now, so a second refresh doesn't ask again. */
   readonly #probing = new Set<Harness>();
-  /** Why the last lookup of an agent's models failed, shown as its problem until one succeeds. */
+  /** Why the last lookup of an agent's models failed, shown as its reason until one succeeds. */
   readonly #lookupErrors = new Map<Harness, string>();
-  /** Agents with a retry already waiting. */
-  readonly #retrying = new Set<Harness>();
+  /** Consecutive failed lookups per agent; a success resets them. */
+  readonly #failures = new Map<Harness, number>();
+  /** When a failed lookup's own retry is due, and the token its timer checks before starting. */
+  readonly #retryAt = new Map<Harness, number>();
+  readonly #retryToken = new Map<Harness, number>();
   /** When a page view last started a lookup for an agent. */
   readonly #pageTriggered = new Map<Harness, number>();
   /** Agents whose sign-in changed while a lookup was already running. */
@@ -98,13 +98,15 @@ export class Harnesses {
     const enabled = enabledHarnessesList(settings);
     return this.#needs.adapters.map((adapter) => {
       const { harness, steeringReason } = adapter;
-      const problem = missing(harness) ?? this.#lookupErrors.get(harness) ?? null;
+      const problem = missing(harness);
       return {
         harness,
         name: adapter.name,
         enabled: enabled.includes(harness),
         problem,
-        // Only what the agent itself reported; never made-up placeholders.
+        checking: this.#probing.has(harness),
+        modelsError: this.#lookupErrors.get(harness) ?? null,
+        // Only what the agent itself reported; never made-up placeholders. A failed refresh keeps the last known list.
         models: problem === null ? modelsOf(settings, harness) : [],
         efforts: [...EFFORTS],
         permissions: offeredPermissions(adapter, ownValue(settings.harness_modes, harness) ?? []),
@@ -116,6 +118,19 @@ export class Harnesses {
         commands: ownValue(settings.harness_commands, harness) ?? [],
       };
     });
+  }
+
+  /** Tell every client the agents' current state, without looking up their programs again. */
+  #publishState(): void {
+    if (this.#known.length === 0) return;
+    const settings = this.#needs.settings.current;
+    this.#known = this.#known.map((info) => ({
+      ...info,
+      checking: this.#probing.has(info.harness),
+      modelsError: this.#lookupErrors.get(info.harness) ?? null,
+      models: info.problem === null ? modelsOf(settings, info.harness) : [],
+    }));
+    this.#needs.publish({ type: "harnesses", harnesses: [...this.#known] });
   }
 
   /** Look again and tell every client, in the background. */
@@ -135,23 +150,24 @@ export class Harnesses {
   /** Ask every enabled agent for its models and permission modes, in the background: a session reports them only once one
    * runs, and the model picker needs them before that. */
   refreshModels(): void {
-    for (const harness of enabledHarnessesList(this.#needs.settings.current)) this.refreshModelsOf(harness);
+    for (const harness of enabledHarnessesList(this.#needs.settings.current)) this.#recheck(harness, true);
   }
 
   #enabled(harness: Harness): boolean {
     return enabledHarnessesList(this.#needs.settings.current).includes(harness);
   }
 
-  /** Ask for an agent's models when its page is opened, in the background, at most once a minute. */
+  /** Ask for an agent's models when its page is opened, in the background, at most once a minute. A scheduled retry keeps
+   * its own growing pause. */
   refreshModelsIfStale(harness: Harness): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
       const now = yield* Clock.currentTimeMillis;
       const adapter = this.#needs.adapters.find((known) => known.harness === harness);
-      if (adapter === undefined || !this.#enabled(harness) || this.#probing.has(harness)) return;
+      if (adapter === undefined || !this.#enabled(harness) || this.#probing.has(harness) || this.#retryAt.has(harness)) return;
       const last = this.#pageTriggered.get(harness);
       if (last !== undefined && now - last < PAGE_COOLDOWN_MS) return;
       this.#pageTriggered.set(harness, now);
-      this.refreshModelsOf(harness);
+      this.#recheck(harness, false);
     });
   }
 
@@ -164,25 +180,48 @@ export class Harnesses {
         this.#againAfterLookup.add(harness);
         return;
       }
-      this.refreshModelsOf(harness);
+      this.#recheck(harness, true);
     });
   }
 
-  refreshModelsOf(harness: Harness, attempt = 0): void {
+  /** Ask for an agent's models now, cancelling any waiting retry and its growing pause. */
+  refreshModelsOf(harness: Harness): void {
+    this.#recheck(harness, true);
+  }
+
+  #clearRetry(harness: Harness): void {
+    this.#retryAt.delete(harness);
+    this.#retryToken.set(harness, (this.#retryToken.get(harness) ?? 0) + 1);
+  }
+
+  #recheck(harness: Harness, reset: boolean): void {
     const adapter = this.#needs.adapters.find((known) => known.harness === harness);
-    if (adapter === undefined || this.#probing.has(harness)) return;
+    if (adapter === undefined || !this.#enabled(harness)) return;
+    if (this.#probing.has(harness)) return;
+    if (!reset && this.#retryAt.has(harness)) return;
+    if (reset) {
+      this.#clearRetry(harness);
+      this.#failures.delete(harness);
+    }
+    this.#probeModel(harness, adapter);
+  }
+
+  #probeModel(harness: Harness, adapter: Adapter): void {
+    if (this.#probing.has(harness)) return;
+    this.#lookupErrors.delete(harness);
     this.#probing.add(harness);
+    this.#publishState();
     this.#needs.fork(
       this.#needs.probe(adapter).pipe(
         Effect.matchEffect({
           onSuccess: (catalog) => this.#found(harness, catalog),
-          onFailure: (error) => this.#notFound(harness, error, attempt),
+          onFailure: (error) => this.#notFound(harness, error),
         }),
+        Effect.ensuring(Effect.sync(() => void this.#probing.delete(harness))),
         Effect.andThen(this.refreshed),
-        Effect.ensuring(
+        Effect.andThen(
           Effect.sync(() => {
-            this.#probing.delete(harness);
-            if (this.#againAfterLookup.delete(harness) && this.#enabled(harness)) this.refreshModelsOf(harness);
+            if (this.#againAfterLookup.delete(harness) && this.#enabled(harness)) this.#recheck(harness, true);
           }),
         ),
       ),
@@ -192,6 +231,8 @@ export class Harnesses {
   #found(harness: Harness, catalog: HarnessCatalog): Effect.Effect<void> {
     return Effect.suspend(() => {
       this.#lookupErrors.delete(harness);
+      this.#failures.delete(harness);
+      this.#clearRetry(harness);
       const refused = this.#needs.settings.edit((settings) => {
         setHarnessModels(settings, harness, [...catalog.models]);
         setHarnessModes(settings, harness, catalog.modes.map(([id, name]) => [id, name]));
@@ -201,21 +242,30 @@ export class Harnesses {
     });
   }
 
-  #notFound(harness: Harness, error: Failure, attempt: number): Effect.Effect<void> {
-    return Effect.suspend(() => {
+  #notFound(harness: Harness, error: Failure): Effect.Effect<void> {
+    const attempt = this.#failures.get(harness) ?? 0;
+    return Effect.gen({ self: this }, function* () {
       this.#lookupErrors.set(harness, error.message);
-      if (!this.#needs.fakeAgent && attempt < RETRIES && !this.#retrying.has(harness)) {
-        this.#retrying.add(harness);
-        this.#needs.fork(Effect.andThen(Effect.sleep(FIRST_RETRY_MS * 2 ** attempt), Effect.sync(() => this.#retry(harness, attempt + 1))));
-      }
-      return Effect.logWarning("a harness did not list its models", { harness, why: error.message, attempt });
+      yield* Effect.logWarning("a harness did not list its models", { harness, why: error.message, attempt });
+      if (this.#needs.fakeAgent) return;
+      this.#failures.set(harness, attempt + 1);
+      const delay = retryWait(attempt);
+      const token = (this.#retryToken.get(harness) ?? 0) + 1;
+      this.#retryToken.set(harness, token);
+      this.#retryAt.set(harness, (yield* Clock.currentTimeMillis) + delay);
+      this.#needs.fork(
+        Effect.andThen(Effect.sleep(delay), Effect.sync(() => this.#retry(harness, token))),
+      );
     });
   }
 
-  #retry(harness: Harness, attempt: number): void {
-    this.#retrying.delete(harness);
-    const enabled = enabledHarnessesList(this.#needs.settings.current).includes(harness);
-    if (enabled && this.#lookupErrors.has(harness)) this.refreshModelsOf(harness, attempt);
+  #retry(harness: Harness, token: number): void {
+    if (this.#retryToken.get(harness) !== token) return;
+    if (this.#probing.has(harness)) return;
+    this.#retryAt.delete(harness);
+    const adapter = this.#needs.adapters.find((known) => known.harness === harness);
+    if (adapter === undefined || !this.#enabled(harness) || !this.#lookupErrors.has(harness)) return;
+    this.#probeModel(harness, adapter);
   }
 
   /** The models of every enabled agent that can run. */

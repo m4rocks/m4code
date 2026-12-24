@@ -24,14 +24,25 @@ export function delegationView(config: HarnessConfig): { on: boolean; disabled: 
   };
 }
 
-/** "Couldn't load models (…)", or "12 models · can start other agents". */
+/** "Couldn't load models (…)", "12 models · checking…", or "12 models · can start other agents". */
 export function statusLine(config: HarnessConfig): { text: string; warning: boolean } {
   // The adapter could not be initialized, so its models are unavailable.
   if (config.problem !== null) return { text: `Couldn't load models (${config.problem})`, warning: true };
+  const checking = config.checking === true;
+  const modelsError = config.modelsError ?? null;
+  if (config.models.length === 0) {
+    if (modelsError !== null) return { text: `Couldn't load models (${modelsError})`, warning: true };
+    if (checking) return { text: "Checking models…", warning: false };
+  }
   // The ones ticked, or every offered model when the harness was never configured.
   const count = config.models.length === 0 ? 0 : (config.picked ?? config.models).length;
   const models = count === 0 ? "No models" : count === 1 ? "1 model" : `${count} models`;
-  return { text: `${models} · ${config.delegation.on ? "can start other agents" : "works alone"}`, warning: false };
+  const state =
+    modelsError !== null ? ` · couldn't refresh (${modelsError})` : checking ? " · checking…" : "";
+  return {
+    text: `${models} · ${config.delegation.on ? "can start other agents" : "works alone"}${state}`,
+    warning: modelsError !== null,
+  };
 }
 
 /** The names of the ticked models, in the order they were ticked; the id itself for one no longer offered. */
@@ -45,10 +56,10 @@ export function modelsDetail(config: HarnessConfig): string {
   return config.delegation.on ? "Shown in the model picker and offered to subagents" : "Shown in the model picker";
 }
 
-/** The models row's value: "2 of 107 on", or why there is nothing to count. */
+/** The models row's value: "2 of 107 on", "Checking…", or why there is nothing to count. */
 export function modelsValue(config: HarnessConfig): string {
   if (config.problem !== null) return "Couldn't load";
-  if (config.models.length === 0) return "None loaded";
+  if (config.models.length === 0) return config.checking === true ? "Checking…" : "None loaded";
   // A dropped id is not counted.
   return `${config.models.filter((model) => isTicked(config.picked ?? [], model.id)).length} of ${config.models.length} on`;
 }

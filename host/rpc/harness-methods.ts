@@ -29,8 +29,8 @@ export const harnessMethods = (host: Host, needs: HarnessNeeds): Area => {
     onAuthChanged: (harness) => host.harnesses.refreshModelsOnAuthChange(harness),
   });
 
-  const problemOf = (harness: Harness) =>
-    Effect.map(host.harnesses.list, (known) => known.find((info) => info.harness === harness)?.problem ?? null);
+  const infoOf = (harness: Harness) =>
+    Effect.map(host.harnesses.list, (known) => known.find((info) => info.harness === harness) ?? null);
   const configured = (harness: Harness) => executablePath(host.settings.current, harness);
 
   const save = (change: (after: Settings) => Effect.Effect<void, Failure>) =>
@@ -123,14 +123,20 @@ export const harnessMethods = (host: Host, needs: HarnessNeeds): Area => {
       const harness = yield* read(params, (p) => d.required(p, "harness", harnessName));
       const adapter = host.adapter(harness);
       switch (method) {
-        case "harness.models":
-          return modelRows(host.settings.current, harness, yield* problemOf(harness));
+        case "harness.models": {
+          const info = yield* infoOf(harness);
+          return modelRows(host.settings.current, harness, info?.problem ?? null);
+        }
         case "harness.config": {
-          const problem = yield* problemOf(harness);
+          yield* infoOf(harness);
           const found = harness === "claude" ? yield* adapter.discover(configured(harness)) : null;
           const setup = yield* maintenance.setup(adapter, configured(harness));
           yield* host.harnesses.refreshModelsIfStale(harness);
-          return configOf(host.settings.current, adapter, problem, found, setup);
+          const info = yield* infoOf(harness);
+          return configOf(host.settings.current, adapter, info?.problem ?? null, found, setup, {
+            checking: info?.checking ?? false,
+            modelsError: info?.modelsError ?? null,
+          });
         }
         case "harness.checkUpdate":
           return yield* maintenance.checkUpdate(adapter, configured(harness));
