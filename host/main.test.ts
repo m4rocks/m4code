@@ -285,6 +285,18 @@ describe.each(programs)("the host under %s", (_name, program) => {
   }, 240_000);
 });
 
+test("the public descriptor names this machine as soon as the host is ready", async () => {
+  const box = sandbox();
+  const port = await freePort();
+  const host = startHost(box, port);
+  await host.message("ready");
+  const { http } = advertOf(box);
+  const described = (await (await fetch(`${http}/.well-known/m4code/host`)).json()) as { machine?: unknown };
+  expect(described.machine).toMatch(/^(desktop|laptop)$/);
+  host.child.stdin!.end();
+  expect(await host.exit).toBe(0);
+}, 180_000);
+
 test("one host has a folder, and a taken port is a refusal rather than another port", async () => {
   const box = sandbox();
   const port = await freePort();

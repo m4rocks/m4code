@@ -130,7 +130,8 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       const named = process.env["M4CODE_HOST_NAME"];
       // A dev build says so in its name, so the devices list and linked desktops tell it from the installed app.
       const name = named !== undefined && named.trim() !== "" ? named : `${yield* hostName}${DEV ? " (dev)" : ""}`;
-      let machine: MachineKind | null = null;
+      // Resolved before the host serves, so the first hello and the public descriptor never lack a machine.
+      const machine: MachineKind = yield* machineKind;
 
       let listening: Address | null = null;
       let remote: Address | null = null;
@@ -465,14 +466,6 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       if (host.settings.current.start_on_login) {
         fork(Effect.catch(autostart(true), (error) => Effect.logWarning("could not refresh the sign-in entry", { why: error.message })));
       }
-      fork(
-        machineKind.pipe(
-          Effect.map((kind) => {
-            machine = kind;
-          }),
-        ),
-      );
-
       const stop = stopSessions.pipe(
         Effect.tap((stopped) => (stopped ? Effect.void : Effect.logWarning("a session did not stop in time"))),
         Effect.andThen(close),
