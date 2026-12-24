@@ -9,7 +9,7 @@ import type { Event } from "@/protocol/Event";
 import { messageOf, refuse, type RpcError } from "../base/errors.ts";
 import { v7 } from "../base/uuid.ts";
 import { childEnv, run } from "../platform/command.ts";
-import { loginPathEnv } from "../platform/find.ts";
+import { loginPathEnv, which } from "../platform/find.ts";
 import { defaultShell } from "../platform/shell.ts";
 import type { Client } from "../server/client.ts";
 import * as d from "../store/decode.ts";
@@ -147,6 +147,14 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
           if (/^M4CODE_/i.test(key) || key.toUpperCase() === "ELECTRON_RUN_AS_NODE") delete env[key];
         env["TERM"] = "xterm-256color";
         env["CHERE_INVOKING"] = "1";
+        // node-pty only throws for a program it cannot start on Windows: elsewhere the terminal opens and just ends.
+        if (process.platform !== "win32") {
+          const program = opening.program.includes("/") ? resolve(opening.cwd, opening.program) : opening.program;
+          if (which(program, env["PATH"] ?? "/usr/bin:/bin") === null) {
+            yield* Scope.close(scope, Exit.void);
+            return yield* refuse("failed", `${opening.program} could not be started: no such program.`);
+          }
+        }
         // PTYs need node-pty's native spawn; all auxiliary processes go through command.ts.
         const pty = yield* Effect.try({
           try: () =>
