@@ -79,8 +79,9 @@ async function groupGone(pid: number): Promise<void> {
   for (let tries = 0; tries < 200; tries++) {
     try {
       process.kill(-pid, 0);
-    } catch {
-      return;
+    } catch (error) {
+      // macOS answers `EPERM` for a group of which only the unreaped are left.
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
     }
     await delay(10);
   }
