@@ -142,6 +142,19 @@ export const isSafeBind = (ip: string): boolean => isLoopback(ip) || isTailnetIp
 
 const FORWARDED = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "tailscale-user-login"];
 
+const DROP_WITHIN_MS = 10_000;
+
+/** Reads the rest of a request without keeping it, until it ends, breaks or takes too long. */
+const dropped = (request: IncomingMessage): Promise<void> =>
+  new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(limit);
+      resolve();
+    };
+    const limit = setTimeout(done, DROP_WITHIN_MS);
+    request.once("end", done).once("close", done).resume();
+  });
+
 class HostServer {
   readonly #needs: ServerNeeds;
   /** Refuse what a proxy passes on: `tailscale serve` may still point at this port from before remote access went off. */
@@ -211,9 +224,10 @@ class HostServer {
       if (!(error instanceof Refused)) this.#needs.fork(Effect.logError("a request broke", { path: request.url?.split("?")[0] }, error));
       const refused = error instanceof Refused ? error : new Refused(500, "Something went wrong in m4code.");
       const path = (request.url ?? "").split("?")[0] ?? "";
-      // A refusal can come before the body is read (auth or size). Drain the rest so the answer reaches the client
-      // instead of the socket resetting under a still-writing upload.
-      if (!request.complete) request.resume();
+      // A refusal can come before the body is read (auth or size). A client that is still sending would only see its
+      // connection break, so what it sends is dropped first, for as long as that is reasonable.
+      if (!request.complete && !request.destroyed) await dropped(request);
+      if (!request.complete) response.setHeader("Connection", "close");
       // Linked hosts and pairing clients read the reason from `error`.
       if (PEER_PATHS.has(path) || path === "/pair") json(response, refused.status, { error: refused.message });
       else plain(response, refused.status, refused.message);
