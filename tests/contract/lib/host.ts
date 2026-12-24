@@ -2,7 +2,7 @@
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,8 +13,9 @@ import { afterAll, onTestFinished } from "vite-plus/test";
 import { Client, PROTOCOL, type Json } from "./client.ts";
 import { type Folders, HOST, hostCommand, hostEnv, makeFolders } from "./env.ts";
 
+/** Resolved, since the host answers with resolved paths and the temp folder is reached through a link on macOS. */
 export function tempDir(prefix = "m4code-contract-"): string {
-  return mkdtempSync(join(tmpdir(), prefix));
+  return realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
 }
 
 export function remove(path: string) {
@@ -41,7 +42,7 @@ export function git(cwd: string, ...args: string[]): string {
 
 /** A folder that is under no home folder and no project: what the host's guard refuses. */
 export function outsideDir(): string {
-  const path = mkdtempSync(join(process.platform === "win32" ? process.env.PUBLIC! : "/tmp", "m4code-outside-"));
+  const path = realpathSync.native(mkdtempSync(join(process.platform === "win32" ? process.env.PUBLIC! : "/tmp", "m4code-outside-")));
   folders.add(path);
   return path;
 }
