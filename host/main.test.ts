@@ -141,18 +141,32 @@ const startHost = (box: Sandbox, port: number, data = box.data, program = proces
 const advertOf = (box: Sandbox) =>
   JSON.parse(readFileSync(join(box.data, "host.json"), "utf8")) as { url: string; http: string; token: string; pid: number };
 
+interface TerminalEvent {
+  readonly type?: string;
+  readonly id?: string;
+  readonly data?: string;
+}
+
 interface Client {
   readonly call: (method: string, params?: unknown) => Promise<{ result?: unknown; error?: { message: string } }>;
+  readonly events: TerminalEvent[];
 }
 
 async function connect(box: Sandbox): Promise<Client> {
   const { url, token } = advertOf(box);
   const socket = new WebSocket(`${url}?protocol=2&token=${token}`);
   const waiting = new Map<number, (reply: { result?: unknown; error?: { message: string } }) => void>();
+  const events: TerminalEvent[] = [];
   socket.on("error", () => undefined);
   socket.on("message", (data) => {
-    const reply = JSON.parse((data as Buffer).toString("utf8")) as { id?: number; result?: unknown; error?: { message: string } };
-    if (reply.id !== undefined) waiting.get(reply.id)?.(reply);
+    const message = JSON.parse((data as Buffer).toString("utf8")) as {
+      id?: number;
+      result?: unknown;
+      error?: { message: string };
+      params?: TerminalEvent;
+    };
+    if (message.params?.type === "terminal") events.push(message.params);
+    if (message.id !== undefined) waiting.get(message.id)?.(message);
   });
   await new Promise((resolve, reject) => {
     socket.once("open", resolve);
@@ -160,6 +174,7 @@ async function connect(box: Sandbox): Promise<Client> {
   });
   let next = 0;
   return {
+    events,
     call: (method, params = {}) =>
       new Promise((resolve) => {
         const id = ++next;
@@ -188,13 +203,21 @@ async function busy(box: Sandbox, client: Client): Promise<number[]> {
   expect(created.error).toBeUndefined();
   const opened = await client.call("terminal.open", { cwd: box.work, cols: 80, rows: 24 });
   expect(opened.error).toBeUndefined();
+  const terminalId = (opened.result as { id: string }).id;
+  if (process.platform === "win32") {
+    await until(
+      () => client.events.some((event) => event.id === terminalId && event.data?.includes("\u001b[6n") === true),
+      10_000,
+    );
+    await client.call("terminal.input", { id: terminalId, data: "\u001b[1;1R" });
+  }
   writeFileSync(join(box.root, "typed.mjs"), `import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { stdio: "ignore", windowsHide: true, detached: process.platform === "win32" });
 writeFileSync(${JSON.stringify(join(box.root, "typed.pids"))}, process.pid + " " + child.pid);
 setInterval(() => {}, 1000);
 `);
-  await client.call("terminal.input", { id: (opened.result as { id: string }).id, data: `node "${join(box.root, "typed.mjs")}"\r` });
+  await client.call("terminal.input", { id: terminalId, data: `node "${join(box.root, "typed.mjs")}"\r` });
   // The session's agent and its child, the model lookups' agents, and what was typed.
   await until(() => existsSync(join(box.root, "typed.pids")) && pidsIn(box.root).length >= 4, 60_000);
   const pids = pidsIn(box.root);
