@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { Entry } from "@/protocol/Entry";
 
@@ -325,4 +325,20 @@ describe("the session around the conversation", () => {
     expect(transcriptOf(entries, 4, 10)).toBe("Agent: hi");
     expect(transcriptOf(entries, 99, 10)).toBe("User: hello\n\n[read: a.ts]\n\nAgent: hi");
   });
+});
+
+it("a call is timed from the first word of it to the one that ends it, unless it was over by then", () => {
+  vi.useFakeTimers();
+  try {
+    const thread = new Thread();
+    thread.apply({ sessionUpdate: "tool_call", toolCallId: "a", title: "Run", kind: "execute", status: "in_progress" });
+    thread.apply({ sessionUpdate: "tool_call", toolCallId: "b", title: "Read", kind: "read", status: "completed" });
+    vi.advanceTimersByTime(1_500);
+    thread.apply({ sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed" });
+    vi.advanceTimersByTime(1_000);
+    thread.apply({ sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed" });
+    expect(thread.entries.map((entry) => "Tool" in entry && entry.Tool.details?.elapsed_ms)).toEqual([1_500, undefined]);
+  } finally {
+    vi.useRealTimers();
+  }
 });

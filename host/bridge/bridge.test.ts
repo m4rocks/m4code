@@ -508,3 +508,36 @@ test("list_models shows what each model takes and what is left of the limits", a
   expect(text).toContain("+25 pts ahead");
   expect(text).toContain("Codex (codex): 5-hour: 10% used");
 });
+
+test("an audit of a session adds times, results and workers, with secrets taken out", async () => {
+  const { h, tool } = await side();
+  const caller = h.add();
+  const audited = h.add({ status: "idle" });
+  const call = (id: string, title: string, kind: string, rest: object) => ({
+    Tool: { id, title, kind, status: "Done" as const, content: [], locations: [], subagent: null, ...rest },
+  });
+  const details = { command: null, stderr: null, output: null, response: null, request: null, server: null, end_line: null };
+  h.host.live.appendEntries(audited.id, [
+    { User: "Deploy with API_KEY=abc123def" },
+    call("t1", "curl -u admin:hunter2 https://example.test", "execute", {
+      status: "Failed",
+      details: { ...details, stdout: `${"noise ".repeat(100)}DB_PASSWORD=hunter2 denied`, elapsed_ms: 4_200, exit_code: 1, terminal_running: false },
+    }),
+    call("t2", "Read .env", "read", { content: [{ Text: "TOKEN=s3cr3tvalue\nPORT=80" }], child_thread_id: "child-1" }),
+    { Notice: { text: "Spawned subagent Worker.", error: false, threadId: "child-2" } },
+  ]);
+  const plain = await tool(caller, "read_code_session", { id: audited.id });
+  expect(plain).toContain("[tool] curl -u admin:hunter2 https://example.test (Failed)\n[tool] Read .env (Done)\n[m4code] Spawned subagent Worker.");
+  expect(plain).not.toContain("→");
+  const said = await tool(caller, "read_code_session", { id: audited.id, detail: true });
+  for (const secret of ["abc123def", "hunter2", "s3cr3tvalue"]) expect(said).not.toContain(secret);
+  expect(said).toMatch(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ user: Deploy with API_KEY=\[redacted\]/);
+  expect(said).toContain("(Failed, 4.2s, exit 1)\n  → …");
+  expect(said).toContain("DB_PASSWORD=[redacted] denied");
+  expect(said).toContain("(Done, worker child-1)\n  → TOKEN=[redacted] PORT=80");
+  expect(said).toContain("Spawned subagent Worker. (worker child-2)");
+  expect(said.length).toBeLessThan(1_000);
+  const page = await tool(caller, "read_code_session", { id: audited.id, detail: true, start: 3, lines: 1 });
+  expect(page).toContain("Showing lines 3–3 of 4");
+  expect(page).toContain("Read .env");
+});

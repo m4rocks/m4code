@@ -209,7 +209,8 @@ function bridgeTools(): Tool[] {
       "Read the conversation history and metadata of a coding-agent session in m4code (running or closed, local or on a linked device). Read-only.",
       {
         id: text("The session id from list_code_sessions or search_sessions"),
-        lines: whole(1, 400, "How many lines to return (default 120, max 400)"),
+        lines: whole(1, 400, "How many lines to return (default 120, 40 with detail, max 400)"),
+        detail: flag("Add times, durations, result excerpts (secrets redacted) and worker ids (default false)"),
         start: {
           type: "integer",
           minimum: 1,

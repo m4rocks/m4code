@@ -10,7 +10,7 @@ import { at, count, isObject, list, text } from "../../base/json.ts";
 import { usageLimitMessage } from "../limits/message.ts";
 import { adapterStarted, newCall, notice, subagentNotice, transcriptOf } from "./entry.ts";
 import { beforeHiddenTail, typedPart } from "./prompt.ts";
-import { commandFolder, mergeTool } from "./tool.ts";
+import { commandFolder, detailsOf, mergeTool, withDetails } from "./tool.ts";
 import { addTurn, NO_CACHE_USAGE, parseTurnUsage } from "./usage.ts";
 
 type Spoken = "User" | "Agent" | "Thought";
@@ -58,6 +58,8 @@ export class Thread {
    * update names one. */
   readonly #toolIndex = new Map<string, number>();
   #indexed = 0;
+  /** When each call still running was first heard of, for how long it took. */
+  readonly #started = new Map<string, number>();
   /** The folder a running command named, for resolving the paths it prints. */
   readonly #folders = new Map<string, string>();
   /** The agent message being written, by its ACP `messageId`, and its entry. A message the user steers in while it
@@ -90,11 +92,11 @@ export class Thread {
         return this.#append(words, "Thought");
       case "tool_call":
         // A repeated `tool_call` for an id it already sent updates that call, as the protocol allows.
-        if (this.#toolAt(id) === null) this.entries.push({ Tool: newCall(id) });
+        if (this.#toolAt(id) === null) this.#startTool(id, update);
         return this.#updateTool(id, update);
       case "tool_call_update":
         // An update can come before its call, as during a replay; one that names the call starts it.
-        if (id !== "" && this.#toolAt(id) === null && wordsAt(update, "title") !== "") this.entries.push({ Tool: newCall(id) });
+        if (id !== "" && this.#toolAt(id) === null && wordsAt(update, "title") !== "") this.#startTool(id, update);
         return this.#updateTool(id, update);
       case "plan":
         this.plan = list(at(update, "entries")).map((item) => ({ text: wordsAt(item, "content"), status: wordsAt(item, "status") }));
@@ -278,11 +280,23 @@ export class Thread {
     return found;
   }
 
+  #startTool(id: string, update: unknown): void {
+    this.entries.push({ Tool: newCall(id) });
+    // One first heard of when it is over was not timed.
+    const status = wordsAt(update, "status");
+    if (status !== "completed" && status !== "failed") this.#started.set(id, Date.now());
+  }
+
   #updateTool(id: string, update: unknown): number | null {
     const at = this.#toolAt(id);
     const entry = at === null ? undefined : this.entries[at];
     if (at === null || entry === undefined || !("Tool" in entry)) return null;
-    const call = mergeTool(entry.Tool, update);
+    let call = mergeTool(entry.Tool, update);
+    const started = this.#started.get(id);
+    if (started !== undefined && (call.status === "Done" || call.status === "Failed")) {
+      this.#started.delete(id);
+      call = withDetails(call, { ...detailsOf(call), elapsed_ms: Date.now() - started });
+    }
     const folder = commandFolder(call.kind, update);
     if (folder !== null) this.#folders.set(id, folder);
     this.entries[at] = { Tool: call };

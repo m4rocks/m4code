@@ -8,12 +8,16 @@ import type { PeerSummary } from "@/protocol/PeerSummary";
 import type { Project } from "@/protocol/Project";
 import type { ThreadStatus } from "@/protocol/ThreadStatus";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
+import type { ToolCall } from "@/protocol/ToolCall";
 
 import { word } from "../agents/args.ts";
 import { type Failure, failure } from "../base/errors.ts";
 import { at, count, text } from "../base/json.ts";
+import { redact } from "../base/redact.ts";
+import { firstChars, lastChars } from "../base/text.ts";
 import { isBusy } from "../core/sessions.ts";
 import { isHarnessStart } from "../harness/thread/entry.ts";
+import { detailsOf } from "../harness/thread/tool.ts";
 import type { Host } from "../host.ts";
 import { resolveDevice } from "../peers/targets.ts";
 import { gitBranch } from "../platform/git-branch.ts";
@@ -95,14 +99,55 @@ const queryWords = (args: unknown): string[] =>
     .split(/\s+/)
     .filter((part) => part !== "");
 
-/** The conversation as plain lines, so a model reads it the way a person would. */
-function transcript(entries: readonly Entry[]): string[] {
-  return entries.flatMap((entry) => {
-    if ("User" in entry) return [`user: ${entry.User}`];
-    if ("Agent" in entry) return [`agent: ${entry.Agent}`];
-    if ("Notice" in entry) return [`[m4code] ${entry.Notice.text}`];
-    if ("Tool" in entry && !isHarnessStart(entry.Tool)) return [`[tool] ${entry.Tool.title} (${entry.Tool.status})`];
-    return [];
+/** How much of a call's result an audit shows. */
+const EXCERPT_CHARS = 300;
+/** How far into a long result it looks: far more than is shown, so what gives a secret away is in there with it. */
+const SCANNED_CHARS = 20_000;
+
+/** What a call answered, on one line. A command is judged by how it ended, so its excerpt is the end. */
+function excerpt(call: ToolCall): string {
+  const { stdout, stderr, output, response } = detailsOf(call);
+  const printed = [stdout, output, stderr].filter(Boolean).join("\n");
+  const said = printed || response || call.content.flatMap((part) => ("Text" in part ? [part.Text] : [])).join("\n");
+  const ran = call.kind === "execute";
+  const plain = redact(ran ? said.slice(-SCANNED_CHARS) : said.slice(0, SCANNED_CHARS))
+    .replace(/\s+/g, " ")
+    .trim();
+  if (plain.length <= EXCERPT_CHARS) return plain;
+  return ran ? `…${lastChars(plain, EXCERPT_CHARS)}` : `${firstChars(plain, EXCERPT_CHARS)}…`;
+}
+
+/** A call with what an audit asks about it: how long it took, how it exited, which worker it started, what it answered. */
+function detailedCall(call: ToolCall): string {
+  const { elapsed_ms: took, exit_code: code } = detailsOf(call);
+  const facts: string[] = [call.status];
+  if (took !== null) facts.push(took < 1_000 ? `${took}ms` : `${(took / 1_000).toFixed(1)}s`);
+  if (code !== null) facts.push(`exit ${code}`);
+  if (call.child_thread_id) facts.push(`worker ${call.child_thread_id}`);
+  const result = excerpt(call);
+  return `[tool] ${call.title} (${facts.join(", ")})${result === "" ? "" : `\n  → ${result}`}`;
+}
+
+/**
+ * The conversation as plain lines, so a model reads it the way a person would. With `times`, when each entry was made,
+ * each line says that and more, with secrets taken out. Both ways give the same lines, so their numbers agree.
+ */
+function transcript(entries: readonly Entry[], times: readonly (number | null)[] | null): string[] {
+  return entries.flatMap((entry, index) => {
+    const said = ((): string | null => {
+      if ("User" in entry) return `user: ${entry.User}`;
+      if ("Agent" in entry) return `agent: ${entry.Agent}`;
+      if ("Notice" in entry) {
+        const worker = times !== null && entry.Notice.threadId ? ` (worker ${entry.Notice.threadId})` : "";
+        return `[m4code] ${entry.Notice.text}${worker}`;
+      }
+      if (!("Tool" in entry) || isHarnessStart(entry.Tool)) return null;
+      return times === null ? `[tool] ${entry.Tool.title} (${entry.Tool.status})` : detailedCall(entry.Tool);
+    })();
+    if (said === null) return [];
+    const at = times?.[index] ?? null;
+    if (times === null) return [said];
+    return [`${at === null ? "" : `${new Date(at).toISOString().slice(0, 19)}Z `}${redact(said)}`];
   });
 }
 
@@ -195,8 +240,10 @@ export function reading(host: Host, needs: ReadingNeeds) {
       if (id === null) return Effect.fail(failure(NO_ID));
       const thread = host.db.thread(id);
       if (thread === null) return Effect.fail(failure(UNKNOWN_ID));
-      const wanted = Math.min(Math.max(count(at(args, "lines")) ?? 120, 1), 400);
-      const lines = transcript(host.db.entries(id));
+      const detail = at(args, "detail") === true;
+      // Detailed lines are several times as long.
+      const wanted = Math.min(Math.max(count(at(args, "lines")) ?? (detail ? 40 : 120), 1), 400);
+      const lines = transcript(host.db.entries(id), detail ? host.db.entryTimestamps(id) : null);
       const linked = host.db.linkedSessions(id);
       const meta = [`folder ${folderName(thread, host.db.projects())}`, modelTag(thread), statusLabel(thread.status)];
       if (thread.worktree !== null) meta.push(`worktree ${pathLabel(thread.worktree)}`);
