@@ -15,8 +15,9 @@ files:
   - node_modules/node-pty/package.json
   - node_modules/node-pty/lib/**
   - "!node_modules/node-pty/lib/**/*.{map,test.js}"
-  # Only the system being packaged for. Not a `files` under `win` or `mac`: one of only exclusions takes in the whole project.
-  - node_modules/node-pty/prebuilds/${platform}-${arch}/**
+  # Only the system being packaged for, which `build/package.mjs` names: electron-builder's own `${platform}` is the
+  # building machine's. Not a `files` under `win` or `mac`: one of only exclusions takes in the whole project.
+  - node_modules/node-pty/prebuilds/${env.TARGET_PLATFORM}-${arch}/**
   - "!**/*.pdb"
 asarUnpack:
   - node_modules/node-pty/**

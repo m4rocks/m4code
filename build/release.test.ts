@@ -26,11 +26,15 @@ function throwawayKey(name: string): { publicKey: string; env: NodeJS.ProcessEnv
   };
 }
 
-function pack(file: string, top = "m4code.app", hardLink = false, plainHelper = false): void {
+function pack(file: string, top = "m4code.app", hardLink = false, helper: number | null = 0o755): void {
   const source = join(folder, "pack");
   mkdirSync(join(source, top, "Contents/MacOS"), { recursive: true });
   writeFileSync(join(source, top, "Contents/MacOS/m4code"), file);
-  if (plainHelper) writeFileSync(join(source, top, "Contents/MacOS/spawn-helper"), "x", { mode: 0o644 });
+  const cpu = file.includes("_aarch64") ? "arm64" : "x64";
+  const prebuilt = join(source, top, `Contents/Resources/app.asar.unpacked/node_modules/node-pty/prebuilds/darwin-${cpu}`);
+  mkdirSync(prebuilt, { recursive: true });
+  writeFileSync(join(prebuilt, "pty.node"), "x");
+  if (helper !== null) writeFileSync(join(prebuilt, "spawn-helper"), "x", { mode: helper });
   if (hardLink) linkSync(join(source, top, "Contents/MacOS/m4code"), join(source, top, "Contents/MacOS/again"));
   expect(spawnSync("tar", ["-czf", join("..", file), top], { cwd: source }).status).toBe(0);
   rmSync(source, { recursive: true });
@@ -134,8 +138,12 @@ describe("the release", () => {
     expect(() => release()).toThrow("holds no m4code.app");
     pack(arm, "m4code.app", true);
     expect(() => release()).toThrow("holds a hard link");
-    pack(arm, "m4code.app", false, true);
-    expect(() => release()).toThrow("spawn-helper that cannot run");
+    pack(arm, "m4code.app", false, null);
+    expect(() => release()).toThrow("holds no terminal module for arm64");
+    if (process.platform !== "win32") {
+      pack(arm, "m4code.app", false, 0o644);
+      expect(() => release()).toThrow("spawn-helper that cannot run");
+    }
     rmSync(join(folder, arm));
     expect(() => release()).toThrow(`Not packaged: ${arm}`);
   }, 60_000);

@@ -166,6 +166,10 @@ check(existsSync(join(data, "backups", "state-before-electron.sqlite")), "the da
 const moved = JSON.parse(readFileSync(join(userData, "window-state.json"), "utf8"));
 check(moved.width === 900 && moved.height === 640, "the window's place was carried over");
 
+// The installed program as it is: SQLite, the terminal module, and a shell run in it.
+const checked = JSON.parse(spawnSync(newApp, ["--selfcheck"], { encoding: "utf8" }).stdout);
+check(checked.code === 0 && JSON.parse(checked.output).terminal === "ok", "the installed app has a working terminal");
+
 // A second start, after the first has ended: what was carried over is still there, and the app answers.
 spawnSync("taskkill", ["/im", "m4code.exe", "/t", "/f"]);
 await until("the new app to end", () => running(newApp).length === 0);

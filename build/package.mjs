@@ -50,6 +50,9 @@ function run(command, cwd = root) {
 run("vp build");
 run("vp pack");
 
+// Read by `electron-builder.yml`: whose terminal module goes into the package. Its macros take no digits in a name.
+process.env.TARGET_PLATFORM = mac ? "darwin" : "win32";
+
 const artifact = `m4code${values.spike ? "-spike" : ""}_\${version}_x64-setup.\${ext}`;
 await build({
   projectDir: root,
