@@ -3,7 +3,7 @@ name: diag
 on:
   push:
     branches: [electron-port]
-    paths: [.github/workflows/diag.yml]
+    paths: [.github/workflows/diag.yml, tests/diag/**]
 permissions:
   contents: read
 jobs:
