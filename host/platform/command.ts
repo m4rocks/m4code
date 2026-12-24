@@ -95,8 +95,9 @@ export function killTree(child: ChildProcess): Promise<void> {
     // The group outlives a leader that already exited; a killed group's ID is not reused while members remain.
     try {
       process.kill(-pid, "SIGKILL");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH" && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    } catch {
+      // It leads no group of its own.
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     }
     return groupGone(pid);
   }
