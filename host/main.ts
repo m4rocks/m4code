@@ -46,7 +46,7 @@ async function runHost(): Promise<never> {
   const [{ createInterface }, http, { Effect }, logging, { readOptions }, { prepareChildEnv }, { run }] = await Promise.all([
     import("node:readline"),
     import("node:http"),
-    import("effect"),
+    import("./effect.ts"),
     import("./logging.ts"),
     import("./core/options.ts"),
     import("./platform/shell.ts"),
