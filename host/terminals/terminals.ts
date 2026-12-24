@@ -2,7 +2,7 @@ import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { Deferred, Effect, Exit, Fiber, Scope } from "effect";
-import { spawn, type IPty } from "node-pty";
+import type { IPty } from "node-pty";
 
 import type { Event } from "@/protocol/Event";
 
@@ -155,10 +155,12 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
             return yield* refuse("failed", `${opening.program} could not be started: no such program.`);
           }
         }
-        // PTYs need node-pty's native spawn; all auxiliary processes go through command.ts.
-        const pty = yield* Effect.try({
-          try: () =>
-            spawn(opening.program, [...opening.args], {
+        // PTYs need node-pty's native spawn; all auxiliary processes go through command.ts. Load it when a terminal opens
+        // so a host with no terminals never loads the native module at startup.
+        const pty = yield* Effect.tryPromise({
+          try: async () => {
+            const { spawn } = await import("node-pty");
+            return spawn(opening.program, [...opening.args], {
               cwd: opening.cwd,
               cols: Math.max(1, opening.cols),
               rows: Math.max(1, opening.rows),
@@ -166,7 +168,8 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
               name: "xterm-256color",
               // Ask the client terminal for its cursor position at startup, as the Rust host's portable-pty does.
               conptyInheritCursor: true,
-            }),
+            });
+          },
           catch: (error) => refuse("failed", `${opening.program} could not be started: ${messageOf(error)}`),
         }).pipe(Effect.onError(() => Scope.close(scope, Exit.void)));
         const id = v7();
