@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { Effect } from "effect";
-import { afterEach, expect, it } from "vite-plus/test";
+import { afterEach, beforeAll, expect, it } from "vite-plus/test";
 
 import type { Harness } from "@/protocol/Harness";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import { OneShot } from "../../base/one-shot.ts";
-import { makeBench, testAdapter } from "../bench.ts";
+import { makeBench, testAdapter, warmBench, WARM_BENCH_TIMEOUT } from "../bench.ts";
 import type { WorkerResult } from "../handle.ts";
 
 const benches: ReturnType<typeof makeBench>[] = [];
+beforeAll(warmBench, WARM_BENCH_TIMEOUT);
 const bench = (harness: Harness = "claude") => {
   const b = makeBench(testAdapter(harness));
   benches.push(b);

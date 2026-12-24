@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { Effect } from "effect";
-import { afterEach, expect, it } from "vite-plus/test";
+import { afterEach, beforeAll, expect, it } from "vite-plus/test";
 
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import { OneShot } from "../../base/one-shot.ts";
-import { makeBench, testAdapter } from "../bench.ts";
+import { makeBench, testAdapter, warmBench, WARM_BENCH_TIMEOUT } from "../bench.ts";
 import { queueStopped, rememberOpening, requeueUnsent } from "../queue-state.ts";
 
 const benches: ReturnType<typeof makeBench>[] = [];
+beforeAll(warmBench, WARM_BENCH_TIMEOUT);
 const message = (text: string): QueuedMessage => ({ id: randomUUID(), text, attachments: [], createdAt: 0 });
 const bench = () => {
   let held = false;

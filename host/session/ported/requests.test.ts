@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { Effect } from "effect";
-import { afterEach, expect, it } from "vite-plus/test";
+import { afterEach, beforeAll, expect, it } from "vite-plus/test";
 
 import type { Permission } from "@/protocol/Permission";
 import { OneShot } from "../../base/one-shot.ts";
-import { makeBench, testAdapter } from "../bench.ts";
+import { makeBench, testAdapter, warmBench, WARM_BENCH_TIMEOUT } from "../bench.ts";
 
 const benches: ReturnType<typeof makeBench>[] = [];
+beforeAll(warmBench, WARM_BENCH_TIMEOUT);
 const bench = () => {
   const b = makeBench(testAdapter("claude", {}, { liveSteering: () => "followUp" }));
   benches.push(b);

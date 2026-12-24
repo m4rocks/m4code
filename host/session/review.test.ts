@@ -6,7 +6,7 @@ import type { Entry } from "@/protocol/Entry";
 import { recover } from "../compose.ts";
 
 import type { Adapter } from "../harness/adapter.ts";
-import { makeBench, type PlayedAgent, testAdapter, warmBench } from "./bench.ts";
+import { makeBench, type PlayedAgent, testAdapter, warmBench, WARM_BENCH_TIMEOUT } from "./bench.ts";
 import type { ReviewRequest, ReviewResult, ReviewSupport, SessionHost } from "./ports.ts";
 
 /** The session's side of completion review, with a reviewer the test plays. */
@@ -24,7 +24,7 @@ const benches: Made[] = [];
 afterEach(async () => {
   for (const made of benches.splice(0)) await made.close();
 });
-beforeAll(warmBench);
+beforeAll(warmBench, WARM_BENCH_TIMEOUT);
 
 function setup({ on = true, adapter = testAdapter("claude"), override = {} as Partial<SessionHost> } = {}) {
   const runs: Run[] = [];

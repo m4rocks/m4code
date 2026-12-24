@@ -1,13 +1,14 @@
 import { Effect } from "effect";
-import { afterEach, expect, it } from "vite-plus/test";
+import { afterEach, beforeAll, expect, it } from "vite-plus/test";
 
 import { EMPTY_PLAN } from "../../harness/adapter.ts";
 import { adapterOf } from "../../harness/registry.ts";
 import { failsOnConfigErrors } from "../agent.ts";
-import { makeBench, testAdapter } from "../bench.ts";
+import { makeBench, testAdapter, warmBench, WARM_BENCH_TIMEOUT } from "../bench.ts";
 import { decideSteer, mergeMeta } from "../rules.ts";
 
 const benches: ReturnType<typeof makeBench>[] = [];
+beforeAll(warmBench, WARM_BENCH_TIMEOUT);
 afterEach(async () => {
   for (const b of benches.splice(0)) await b.close();
 });

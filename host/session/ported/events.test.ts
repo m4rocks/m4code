@@ -7,12 +7,12 @@ import { repo, sh } from "../../git/test-repo.ts";
 import { createAttachedGithub } from "../../github/attached.ts";
 import { adapterOf } from "../../harness/registry.ts";
 import { SOURCE_CONTROL_PREFERENCE } from "../../harness/thread/prompt.ts";
-import { makeBench, testAdapter, warmBench } from "../bench.ts";
+import { makeBench, testAdapter, warmBench, WARM_BENCH_TIMEOUT } from "../bench.ts";
 import { closeTestHosts, testHost } from "../../test-host.ts";
 import type { GithubSupport, SessionHost } from "../ports.ts";
 
 const benches: ReturnType<typeof makeBench>[] = [];
-beforeAll(warmBench);
+beforeAll(warmBench, WARM_BENCH_TIMEOUT);
 const bench = (harness: Harness = "claude", override: Partial<SessionHost> = {}) => {
   const b = makeBench(testAdapter(harness, {}, adapterOf(harness).protocol), override);
   benches.push(b);

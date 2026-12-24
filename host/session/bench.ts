@@ -350,3 +350,7 @@ export async function warmBench(): Promise<void> {
   while (bench.agents.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
   await bench.close();
 }
+
+/** A file's first session loads the session module and starts its agent; on a busy machine that can pass the default
+ * hook timeout. Pass this as `beforeAll(warmBench, WARM_BENCH_TIMEOUT)`. */
+export const WARM_BENCH_TIMEOUT = 60_000;
