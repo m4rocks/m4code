@@ -213,6 +213,8 @@ export class Session {
   #turnStartedAt: number | null = null;
   #compaction: Compaction | null = null;
   #worker: OneShot<WorkerResult> | null = null;
+  /** Reports steered into the running turn that the agent has not been seen to take up: whether it did anything since. */
+  #unread: { readonly message: QueuedMessage; heard: boolean }[] = [];
   #brief: { readonly reply: OneShot<string>; text: string } | null = null;
   #cacheDeadline: number | null = null;
   #reportedMinutes: number | null = null;
@@ -517,6 +519,7 @@ export class Session {
       this.#questions.clear();
       // The agents its own agent started go with it; nobody else would ever say they ended.
       this.#settleRunningTools(true);
+      this.#settleSteered([]);
       this.#flushPublish();
       this.#save();
       const ending = this.#agent.end();
@@ -668,8 +671,18 @@ export class Session {
         case "reportLive": {
           const { message, notice } = command;
           if (!host.subagents.beginLive(message.id)) return;
-          if (yield* this.#deliverHidden(message.text, notice)) return;
-          if (host.subagents.notLive(message.id)) yield* this.#submit(message, false, false);
+          // Accepted is not read: it stays here until the agent's answer shows it was.
+          if (yield* this.#deliverHidden(message.text, notice, true)) {
+            this.#unread.push({ message, heard: false });
+            return;
+          }
+          if (!host.subagents.notLive(message.id)) return;
+          // A queue the user stopped is not sent for a report's sake.
+          if (this.#turn === null && this.#queue.length > 0 && queueStopped(host.db, this.#id)) {
+            this.#enqueue(message);
+            return this.#stopQueue();
+          }
+          yield* this.#submit(message, false, false);
           return;
         }
         case "redirectChild":
@@ -1030,6 +1043,7 @@ export class Session {
       // the answer it eventually gets cannot mark the reopened thread failed.
       if (this.#turn !== null) host.db.endRun(this.#turn.run, "cancelled", null, null);
       this.#turn = null;
+      this.#settleSteered([]);
       this.#limitsDue = null;
       this.#endCompaction("the conversation was rewound.");
       this.#brief?.reply.drop();
@@ -1113,6 +1127,22 @@ export class Session {
   #enqueue(message: QueuedMessage): void {
     this.#host.db.enqueue(this.#id, message);
     this.#queue.push(message);
+  }
+
+  /** Stop the queue, and say so when a subagent's report is among what waits: nothing else would. */
+  #stopQueue(): void {
+    setQueueStopped(this.#host.db, this.#id, true);
+    if (this.#queue.some((message) => this.#host.subagents.isReport(message))) this.#notice("A subagent's report is waiting in the stopped queue.");
+    this.#save();
+  }
+
+  /** The agent can read no more of the turn: a report it did not take up goes to the queue. `unread` are those it says it
+   * never read; one it did nothing after accepting it cannot have read either. */
+  #settleSteered(unread: readonly string[]): void {
+    for (const { message, heard } of this.#unread.splice(0)) {
+      if (heard && !unread.includes(message.text)) this.#host.subagents.readLive(message.id);
+      else if (this.#host.subagents.notLive(message.id)) this.#enqueue(message);
+    }
   }
 
   /** Whether there is a live agent to steer. */
@@ -1511,6 +1541,7 @@ export class Session {
       const news = call !== null && at(update, "toolCallId") === call ? callNews(update) : compactionNews(update);
       if (news !== null) return this.#onCompaction(news);
       if (this.#swallows(kind, update)) return;
+      if (isNewWork(update)) for (const report of this.#unread) report.heard = true;
       yield* this.#applyUpdate(kind, update);
     });
 
@@ -1632,13 +1663,17 @@ export class Session {
           this.#gone = true;
           return Effect.void;
         }
+        this.#settleSteered([]);
         return this.#finishTurn(result);
       }
+      this.#settleSteered(list(at(result.value, "_meta", "m4code", "unreadSteers")).flatMap((words) => text(words) ?? []));
       // The agent can answer a prompt while a background command or subagent still runs, then resume by itself: keep the
       // turn held (and the session working) until that settles. A steer waiting for this answer is sent now instead: the
       // hold could outlast the work.
       const done = (text(at(result.value, "stopReason")) ?? "end_turn") === "end_turn";
-      if (done && !isFollowUp(this.#queue[0]) && this.#adapter.protocol.worksUnprompted && this.#toolRunningFrom(turn.from)) {
+      // Nor is a subagent's report kept waiting for it.
+      const waits = isFollowUp(this.#queue[0]) || this.#queue.some((message) => this.#host.subagents.isReport(message));
+      if (done && !waits && this.#adapter.protocol.worksUnprompted && this.#toolRunningFrom(turn.from)) {
         turn.hold = { result: result.value, from: turn.from, heard: this.#now(), closed: false };
         return Effect.void;
       }
@@ -1829,7 +1864,7 @@ export class Session {
       host.usage.refreshAfterTurn(harness);
       this.#save();
       // Stop leaves unsent messages editable in the queue, including deferred steers.
-      if (was.cancelled && !steered && !was.moving && this.#queue.length > 0) setQueueStopped(host.db, id, true);
+      if (was.cancelled && !steered && !was.moving && this.#queue.length > 0) this.#stopQueue();
       if (was.cancelled && !steered) this.#request = null;
       // A queued message starts before the status is touched, so the session goes from one turn straight to the next
       // instead of reading idle, or finished, in between.
@@ -1985,7 +2020,7 @@ export class Session {
       if (!limited) this.#request = null;
       // An agent can answer a stop with an error too.
       const stopped = this.#interrupted && !was.moving;
-      if (stopped && this.#queue.length > 0) setQueueStopped(host.db, id, true);
+      if (stopped && this.#queue.length > 0) this.#stopQueue();
       this.#endRun(turn, "failed", null, [limited ? "usage_limit" : "error", why]);
       if (was.automatic) {
         if (!stopped) yield* this.#sendNext();
@@ -1997,7 +2032,8 @@ export class Session {
       // nobody else would ever send.
       const moves = !stopped && this.#leavesNext;
       const row = host.db.thread(id);
-      const followsUp = !stopped && row !== null && isFromParent(row, this.#queue[0]);
+      const next = this.#queue[0];
+      const followsUp = !stopped && row !== null && next !== undefined && (isFromParent(row, next) || host.subagents.isReport(next));
       if (!limited) {
         // The compaction notice already gives the reason.
         if (!was.compacted) this.#changed(this.#thread.notice(why, true));
@@ -2098,10 +2134,13 @@ export class Session {
    * Try to tell the agent something mid-turn that the user sees only as `notice`. False when the agent has no way to take
    * it without disturbing the turn, and the caller keeps it for the next prompt.
    */
-  readonly #deliverHidden = (words: string, notice: string | null) =>
+  readonly #deliverHidden = (words: string, notice: string | null, recall = false) =>
     Effect.gen({ self: this }, function* () {
-      if (!this.#canSteer || this.#agent.liveSteering !== "sessionSteering" || this.#turn === null) return false;
-      if (!(yield* this.#agent.inject([{ type: "text", text: words }], "5 seconds"))) return false;
+      // A turn held open, or compacting, or writing a hand-off has no one who would read it.
+      const turn = this.#turn;
+      if (!this.#canSteer || this.#agent.liveSteering !== "sessionSteering" || turn === null) return false;
+      if (turn.hold !== null || this.#compaction !== null || this.#brief !== null) return false;
+      if (!(yield* this.#agent.inject([{ type: "text", text: words }], "5 seconds", recall))) return false;
       this.#thread.expectEcho(words);
       if (notice !== null) this.#notice(notice);
       return true;

@@ -66,7 +66,7 @@ export class Reports {
   readonly #turns = new Map<string, Turn>();
   /** Where a report on its way to the parent stands, by message, while neither the queue nor a turn holds it: steered into
    * the running turn, or taken back before the parent's session got to it. */
-  readonly #moving = new Map<string, "live" | "retracted">();
+  readonly #moving = new Map<string, "live" | "read" | "retracted">();
 
   /** Reports the parent may not have read yet, from before the child was given more to do. */
   readonly #superseded = new Set<string>();
@@ -135,9 +135,16 @@ export class Reports {
     return this.#take(messageId) !== "retracted";
   }
 
-  /** Whether a report already reached the running turn. */
-  takeLive(messageId: string): boolean {
-    return this.#take(messageId) === "live";
+  /** The parent's agent took up a report steered into its turn. */
+  readLive(messageId: string): void {
+    if (this.#moving.get(messageId) === "live") this.#moving.set(messageId, "read");
+  }
+
+  /** Whether the parent's agent has a report already. One steered in that it may yet not read does not count. */
+  takeRead(messageId: string): boolean {
+    if (this.#moving.get(messageId) !== "read") return false;
+    this.#moving.delete(messageId);
+    return true;
   }
 
   /** Taken back before the parent's session got to it, which then drops it. */
@@ -150,7 +157,7 @@ export class Reports {
     this.#moving.set(messageId, to);
   }
 
-  #take(messageId: string): "live" | "retracted" | undefined {
+  #take(messageId: string): "live" | "read" | "retracted" | undefined {
     const state = this.#moving.get(messageId);
     this.#moving.delete(messageId);
     return state;

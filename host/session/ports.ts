@@ -143,6 +143,10 @@ export interface SubagentSupport {
   readonly beginLive: (messageId: string) => boolean;
   /** A report could not be steered in and goes to the queue. False when it was taken back meanwhile. */
   readonly notLive: (messageId: string) => boolean;
+  /** The agent took up a report that was steered into its turn. */
+  readonly readLive: (messageId: string) => void;
+  /** Whether a message is a subagent's report to this session. */
+  readonly isReport: (message: QueuedMessage) => boolean;
 }
 
 export interface GatheredReports {

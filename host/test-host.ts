@@ -87,6 +87,8 @@ export async function testHost(options: TestHostOptions = {}): Promise<TestHost>
       gatherReports: (message, queue) => ({ message, queue, taken: [] }),
       beginLive: () => true,
       notLive: () => true,
+      readLive: () => undefined,
+      isReport: () => false,
     },
     peers: { schedulePush: () => note("tell linked desktops"), recordChange: (path) => note(`changed ${path}`) },
     github: { observe: () => undefined, mentions: () => undefined, isViewed: () => false, defer: () => undefined, refresh: () => undefined },

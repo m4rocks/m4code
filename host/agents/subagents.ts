@@ -312,13 +312,13 @@ export class SubagentTools implements Subagents, SubagentSupport {
     }
   }
 
-  /** Take back a report on its way to `parent`, wherever it is. True when it already reached the turn that is running. */
+  /** Take back a report on its way to `parent`, wherever it is. True when its agent has read it already. */
   #retract(parent: string, messageId: string): boolean {
     const { db, sessions } = this.#host;
     const state = db.queuedState(messageId);
     // An earlier turn took it in: that one is sent, not cancelled.
     if (state !== null && state !== "queued") return false;
-    if (this.reports.takeLive(messageId)) return true;
+    if (this.reports.takeRead(messageId)) return true;
     if (state === null) this.reports.retract(messageId);
     // It comes after the report in the session's mailbox, so it also finds one queued since.
     if (!sessions.tellRunning(parent, { type: "removeQueued", id: messageId })) db.setQueued(messageId, "cancelled", null);
@@ -455,6 +455,15 @@ export class SubagentTools implements Subagents, SubagentSupport {
     return this.reports.notLive(messageId);
   }
 
+  /** The parent's agent took up the report that was steered into its turn. */
+  readLive(messageId: string): void {
+    this.reports.readLive(messageId);
+  }
+
+  isReport(message: QueuedMessage): boolean {
+    return message.id.startsWith(REPORT);
+  }
+
   /** A queued notice whose request was answered meanwhile. */
   isStaleNotice(message: QueuedMessage): boolean {
     if (!message.id.startsWith(BLOCKED) || message.origin?.kind !== "session") return false;
@@ -464,9 +473,8 @@ export class SubagentTools implements Subagents, SubagentSupport {
   /** Take every other report that waits into `message`, when it is one itself. Children that end during one turn of their
    * parent would otherwise each start a turn of their own after it. */
   gatherReports(message: QueuedMessage, queue: readonly QueuedMessage[]): GatheredReports {
-    const isReport = (waiting: QueuedMessage) => waiting.id.startsWith(REPORT);
-    if (!isReport(message)) return { message, queue, taken: [] };
-    const reports = queue.filter(isReport);
+    if (!this.isReport(message)) return { message, queue, taken: [] };
+    const reports = queue.filter((waiting) => this.isReport(waiting));
     const words = [message, ...reports]
       .map(({ id, text }) =>
         this.reports.isSuperseded(id) ? text.replace(NOTICE, `${NOTICE}Superseded by your later follow-up. `) : text,
@@ -474,7 +482,7 @@ export class SubagentTools implements Subagents, SubagentSupport {
       .join("\n\n");
     return {
       message: { ...message, text: words },
-      queue: queue.filter((waiting) => !isReport(waiting)),
+      queue: queue.filter((waiting) => !this.isReport(waiting)),
       taken: reports.map((report) => report.id),
     };
   }

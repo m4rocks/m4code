@@ -260,6 +260,8 @@ export function makeBench(adapter: Adapter, override: Partial<SessionHost> = {})
       gatherReports: (first, queue) => ({ message: first, queue, taken: [] }),
       beginLive: () => true,
       notLive: () => true,
+      readLive: () => undefined,
+      isReport: () => false,
     },
     usage: {
       recordRateLimit: (harness, kind, utilization, resetsAt) => void calls.push(`rate ${harness} ${kind} ${utilization} ${resetsAt}`),

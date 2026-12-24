@@ -59,6 +59,8 @@ export async function side(transport?: PeerTransport, cancels = false): Promise<
         gatherReports: (message, queue) => tools().gatherReports(message, queue),
         beginLive: (id) => tools().beginLive(id),
         notLive: (id) => tools().notLive(id),
+        readLive: (id) => tools().readLive(id),
+        isReport: (message) => tools().isReport(message),
       },
     },
   });

@@ -108,7 +108,7 @@ describe("what other agents have left", () => {
       extensions: {
         subagents: {
           silence: () => undefined, targets: () => ["antigravity", "codex", "opencode"], notifyBlocked: () => undefined, isStaleNotice: () => false,
-          gatherReports: (message, queue) => ({ message, queue, taken: [] }), beginLive: () => true, notLive: () => true,
+          gatherReports: (message, queue) => ({ message, queue, taken: [] }), beginLive: () => true, notLive: () => true, readLive: () => undefined, isReport: () => false,
         },
       },
     });

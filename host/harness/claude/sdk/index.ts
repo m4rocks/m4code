@@ -168,7 +168,7 @@ class StdioServer implements RpcBridge {
         return this.session(params).prompt(params.prompt);
 
       case "_session/steering":
-        return this.session(params).steer(params.prompt);
+        return this.session(params).steer(params.prompt, (params._meta as { steering?: { recallUnread?: unknown } } | undefined)?.steering?.recallUnread === true);
 
       case "session/cancel":
         await this.session(params).cancel();

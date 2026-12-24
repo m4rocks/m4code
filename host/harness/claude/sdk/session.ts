@@ -135,7 +135,12 @@ interface ActiveTurn {
   resolve: (result: Record<string, unknown>) => void;
   reject: (err: Error) => void;
   cancelled: boolean;
+  /** Recallable steers withdrawn before Claude read them. */
+  unread?: Promise<string[]>;
 }
+
+/** How long withdrawing unread steers may keep a turn from ending. */
+const RECALL_MS = 1500;
 
 interface StreamingTool {
   id: string;
@@ -200,6 +205,8 @@ export class ClaudeSession {
   private readonly backgroundToolIds = new Set<string>();
   /** Steer message uuids pushed into the active turn and not yet absorbed by Claude. */
   private readonly pendingSteers = new Set<string>();
+  /** Steers of the running turn the host wants back if Claude never reads them, uuid to text. */
+  private readonly recallable = new Map<string, string>();
   /** Assistant messageId active when the latest steer was queued; a newer messageId means Claude absorbed it. */
   private steeredAtMessageId: string | undefined;
   /** Top-level foreground tools that can be moved to the background so a steer is read sooner. */
@@ -694,6 +701,8 @@ export class ClaudeSession {
         const turn = this.activeTurn;
         this.activeTurn = null;
         this.resetTurnSteeringState();
+        const unread = [...((await turn?.unread) ?? []), ...(await this.recallUnread())];
+        const recalled = unread.length > 0 ? { _meta: { m4code: { unreadSteers: unread } } } : {};
 
         // Publish context usage before resolving `session/prompt` so `usage_update` lands inside the turn.
         await Promise.race([
@@ -703,7 +712,7 @@ export class ClaudeSession {
 
         if (!turn) break;
         if (turn.cancelled) {
-          turn.resolve({ stopReason: "cancelled" });
+          turn.resolve({ stopReason: "cancelled", ...recalled });
           break;
         }
         if (msg.is_error) {
@@ -718,6 +727,7 @@ export class ClaudeSession {
         const stopReason = msg.subtype === "error_max_turns" ? "max_turn_requests" : "end_turn";
         turn.resolve({
           stopReason,
+          ...recalled,
           usage: {
             inputTokens: rawInput + cachedRead + cachedWrite,
             cachedReadTokens: cachedRead,
@@ -981,7 +991,7 @@ export class ClaudeSession {
     return promise;
   }
 
-  async steer(acpPrompt: unknown): Promise<Record<string, unknown>> {
+  async steer(acpPrompt: unknown, recall = false): Promise<Record<string, unknown>> {
     if (!this.activeTurn) {
       throw new Error("No turn is running to steer.");
     }
@@ -1007,6 +1017,7 @@ export class ClaudeSession {
       ...(isPathPrompt ? { client_composed: true as const } : {}),
     };
     this.pendingSteers.add(uuid);
+    if (recall) this.recallable.set(uuid, firstText);
     this.steeredAtMessageId = this.currentMessageId;
     this.queue.push(userMessage);
     this.scheduleSteerBackgroundMoves();
@@ -1111,9 +1122,32 @@ export class ClaudeSession {
     }
   }
 
+  /**
+   * Withdraw the recallable steers still waiting in Claude's queue, and name them. One Claude already took, into this
+   * turn or the next, cannot be withdrawn, so the host does not send it again.
+   */
+  private async recallUnread(): Promise<string[]> {
+    const sent = [...this.recallable];
+    this.recallable.clear();
+    const runtime = this.queryRuntime as Query & { cancelAsyncMessage(uuid: string): Promise<boolean> };
+    const withdrawn = await Promise.all(
+      sent.map(([uuid, text]) =>
+        Promise.race([
+          runtime.cancelAsyncMessage(uuid).then((cancelled) => (cancelled ? text : null)),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), RECALL_MS)),
+        ]).catch(() => null),
+      ),
+    );
+    return withdrawn.filter((text) => text !== null);
+  }
+
   async cancel(): Promise<void> {
-    if (this.activeTurn) {
-      this.activeTurn.cancelled = true;
+    const turn = this.activeTurn;
+    if (turn) {
+      turn.cancelled = true;
+      // Before the interrupt, which leaves queued messages to run.
+      turn.unread = this.recallUnread();
+      await turn.unread;
     }
     this.resetTurnSteeringState();
     this.backgroundTasks.clear();

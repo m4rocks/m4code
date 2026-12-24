@@ -186,7 +186,7 @@ async function host() {
     extensions: {
       subagents: {
         silence: () => undefined, targets: () => ["opencode"], notifyBlocked: () => undefined, isStaleNotice: () => false,
-        gatherReports: (message, queue) => ({ message, queue, taken: [] }), beginLive: () => true, notLive: () => true,
+        gatherReports: (message, queue) => ({ message, queue, taken: [] }), beginLive: () => true, notLive: () => true, readLive: () => undefined, isReport: () => false,
       },
     },
   });

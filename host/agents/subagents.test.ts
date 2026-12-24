@@ -7,9 +7,9 @@ import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 import { Failure } from "../base/errors.ts";
-import type { PlayedAgent } from "../session/bench.ts";
+import { type PlayedAgent, testAdapter } from "../session/bench.ts";
 import { newMessage } from "../threads/create.ts";
-import { closeTestHosts, type TestHost, testHost } from "../test-host.ts";
+import { closeTestHosts, type TestHost, testHost, type TestHostOptions } from "../test-host.ts";
 import { HARNESSES } from "../store/wire.ts";
 import { effortRefusal, modelEffortRefusal, modelToRun } from "./models.ts";
 import { Reports, saidInLastTurn, saidSince } from "./reports.ts";
@@ -22,10 +22,11 @@ const WAIT = { timeout: 20_000, interval: 20 };
 const soon = () => Date.now() + 60_000;
 
 /** A test host whose subagent tools are the real ones, telling a parent of a blocked child at once. */
-async function setup(graceMs = 0) {
+async function setup(graceMs = 0, adapters: TestHostOptions["adapters"] = {}) {
   let made: SubagentTools | null = null;
   const tools = () => made!;
   const h = await testHost({
+    adapters,
     extensions: {
       subagents: {
         targets: (parent) => tools().targets(parent),
@@ -35,6 +36,8 @@ async function setup(graceMs = 0) {
         gatherReports: (message, queue) => tools().gatherReports(message, queue),
         beginLive: (id) => tools().beginLive(id),
         notLive: (id) => tools().notLive(id),
+        readLive: (id) => tools().readLive(id),
+        isReport: (message) => tools().isReport(message),
       },
     },
   });
@@ -310,7 +313,10 @@ test("a report reaches the parent once, whichever of wait and the watcher sees t
 test("a report steered into the running turn is not handed over again", () => {
   const reports = new Reports();
   expect(reports.beginLive("live")).toBe(true);
-  expect(reports.takeLive("live")).toBe(true);
+  // Accepted into the turn is not read yet.
+  expect(reports.takeRead("live")).toBe(false);
+  reports.readLive("live");
+  expect(reports.takeRead("live")).toBe(true);
   // Taken back while still on its way to the parent's session, which then neither steers nor queues it.
   reports.retract("on-its-way");
   expect(reports.beginLive("on-its-way")).toBe(false);
@@ -319,7 +325,7 @@ test("a report steered into the running turn is not handed over again", () => {
   // One the agent would not take mid-turn is queued.
   expect(reports.beginLive("refused")).toBe(true);
   expect(reports.notLive("refused")).toBe(true);
-  expect(reports.takeLive("refused")).toBe(false);
+  expect(reports.takeRead("refused")).toBe(false);
 });
 
 test("a report is everything the child said in its last turn", () => {
@@ -500,7 +506,13 @@ test("a wait takes back the report the watcher sent first, unless the parent's t
   expect(await call(parent, "wait_subagent", { id: child.id })).toBe("Found it.");
   expect(h.host.db.queued(parent.id)).toEqual([]);
 
-  expect(tools.beginLive(sent())).toBe(true);
+  const unread = sent();
+  expect(tools.beginLive(unread)).toBe(true);
+  expect(await call(parent, "wait_subagent", { id: child.id })).toBe("Found it.");
+
+  const read = sent();
+  expect(tools.beginLive(read)).toBe(true);
+  tools.readLive(read);
   expect(await call(parent, "wait_subagent", { id: child.id })).toBe(
     `${child.id}'s report already reached you during your turn (Idle).`,
   );
@@ -608,4 +620,178 @@ test("a failure report its parent reads after sending a follow-up says it was su
   lead.agent.prompts[0]!.answer({ stopReason: "end_turn" });
   await vi.waitFor(() => expect(lead.agent.prompts).toHaveLength(2), WAIT);
   expect(lead.agent.promptText(1)).toContain("[m4code notice] Superseded by your later follow-up. Subagent ");
+});
+
+// A report counts as delivered only once the parent's agent has taken it up: whatever happens to the turn it was steered
+// into, it reaches the parent once, and wakes it.
+
+const INJECTED = { outcome: "injected" };
+/** The codex parent as an agent that works unprompted, so a turn of it can be held open. */
+const holding = { codex: { protocol: testAdapter("codex", {}, { worksUnprompted: true }).protocol } };
+const promptsOf = (agent: PlayedAgent) => agent.prompts.map((_, n) => agent.promptText(n));
+const update = (agent: PlayedAgent, rest: object) => agent.emit({ type: "update", sessionId: "s1", update: rest });
+const toolRuns = (agent: PlayedAgent, id = "t1") =>
+  update(agent, { sessionUpdate: "tool_call", toolCallId: id, title: "Build", kind: "execute", status: "in_progress" });
+const endTurn = (agent: PlayedAgent, number = agent.prompts.length - 1, rest: object = {}) =>
+  agent.prompts[number]!.answer({ stopReason: "end_turn", ...rest });
+const noticed = (h: TestHost, id: string) =>
+  h.host.db.entries(id).flatMap((entry) => ("Notice" in entry ? [entry.Notice.text] : []));
+
+const promptSteered = (agent: PlayedAgent): string =>
+  (agent.steers[0]!.params as { prompt: { text: string }[] }).prompt[0]!.text;
+
+/** A parent in a turn, and a child of it that has just said "Found it." and ended. */
+async function reporting(adapters: TestHostOptions["adapters"] = {}) {
+  const test = await setup(0, adapters);
+  const lead = await busyParent(test.h);
+  const child = await test.spawn(lead.parent);
+  const report = async () => {
+    finish(child.agent, "Found it.");
+    await vi.waitFor(() => expect(lead.agent.steers).toHaveLength(1), WAIT);
+  };
+  /** The report starts a turn of its own, once. */
+  const wakes = async (agent: PlayedAgent = lead.agent, number = 1) => {
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(number + 1), WAIT);
+    expect(agent.promptText(number)).toContain("Found it.");
+    await settle();
+    expect(agent.prompts).toHaveLength(number + 1);
+  };
+  return { ...test, lead, child, report, wakes };
+}
+
+test("a report wakes a parent that is idle", async () => {
+  const { lead, child, wakes } = await reporting();
+  endTurn(lead.agent);
+  finish(child.agent, "Found it.");
+  await wakes();
+});
+
+test("a report steered into a turn that ends without reading it starts a turn", async () => {
+  const { lead, report, wakes } = await reporting();
+  await report();
+  lead.agent.steers[0]!.answer(INJECTED);
+  await settle();
+  endTurn(lead.agent);
+  await wakes();
+});
+
+test("an agent that says it never read a steered report is given it again, though it went on talking", async () => {
+  const { lead, report, wakes } = await reporting();
+  await report();
+  lead.agent.steers[0]!.answer(INJECTED);
+  await settle();
+  lead.agent.says("...and that is all.");
+  endTurn(lead.agent, 0, { _meta: { m4code: { unreadSteers: [promptSteered(lead.agent)] } } });
+  await wakes();
+});
+
+test("a report the agent took up is not sent again, and a wait says it was read", async () => {
+  const { h, call, lead, child, report } = await reporting();
+  await report();
+  lead.agent.steers[0]!.answer(INJECTED);
+  await settle();
+  toolRuns(lead.agent);
+  endTurn(lead.agent);
+  await settle();
+  expect(lead.agent.prompts).toHaveLength(1);
+  expect(queuedFor(h, lead.parent.id)).toEqual([]);
+  expect(await call(lead.parent, "wait_subagent", { id: child.id })).toContain("already reached you");
+});
+
+test("a wait returns a steered report the agent has not taken up, which is then not sent again", async () => {
+  const { call, lead, child, report } = await reporting();
+  await report();
+  lead.agent.steers[0]!.answer(INJECTED);
+  await settle();
+  expect(await call(lead.parent, "wait_subagent", { id: child.id })).toBe("Found it.");
+  endTurn(lead.agent);
+  await settle();
+  expect(lead.agent.prompts).toHaveLength(1);
+});
+
+test("a report does not go into a turn that is only held open", async () => {
+  const { h, lead, child, wakes } = await reporting(holding);
+  toolRuns(lead.agent);
+  endTurn(lead.agent);
+  await settle();
+  expect(h.host.db.thread(lead.parent.id)?.status).toBe("working");
+  finish(child.agent, "Found it.");
+  await wakes();
+  expect(lead.agent.steers).toEqual([]);
+});
+
+test("a report queued during a turn does not wait out its being held open", async () => {
+  const { h, lead, child, wakes } = await reporting({
+    codex: { protocol: testAdapter("codex", {}, { worksUnprompted: true, liveSteering: () => "followUp" }).protocol },
+  });
+  finish(child.agent, "Found it.");
+  await vi.waitFor(() => expect(queuedFor(h, lead.parent.id)).toHaveLength(1), WAIT);
+  toolRuns(lead.agent);
+  endTurn(lead.agent);
+  await wakes();
+});
+
+test("a report steered into a turn that fails starts another", async () => {
+  const { lead, report, wakes } = await reporting();
+  await report();
+  lead.agent.steers[0]!.answer(INJECTED);
+  await settle();
+  lead.agent.prompts[0]!.refuse("boom");
+  await wakes();
+});
+
+test("a report steered into an agent that exits reaches the one that takes over", async () => {
+  const { h, lead, report, wakes } = await reporting();
+  await report();
+  lead.agent.steers[0]!.answer(INJECTED);
+  await settle();
+  lead.agent.emit({ type: "processExited", code: 1, message: "bang" });
+  await vi.waitFor(() => expect(h.agents[2]?.prompts).toHaveLength(1), WAIT);
+  await wakes(h.agents[2]!, 0);
+});
+
+test("a queue the user stopped stays stopped, and says that a report waits", async () => {
+  const { h, lead, child } = await reporting();
+  h.host.sessions.deliver(lead.parent.id, newMessage("LATER"), false);
+  await vi.waitFor(() => expect(queuedFor(h, lead.parent.id)).toEqual(["LATER"]), WAIT);
+  h.host.sessions.tellRunning(lead.parent.id, { type: "interrupt" });
+  lead.agent.prompts[0]!.answer({ stopReason: "cancelled" });
+  await vi.waitFor(() => expect(h.host.db.thread(lead.parent.id)?.status).toBe("idle"), WAIT);
+  finish(child.agent, "Found it.");
+  await vi.waitFor(() => expect(queuedFor(h, lead.parent.id)).toHaveLength(2), WAIT);
+  await settle();
+  expect(lead.agent.prompts).toHaveLength(1);
+  expect(noticed(h, lead.parent.id)).toContain("A subagent's report is waiting in the stopped queue.");
+});
+
+test("a report the user's Stop kept from being read waits in the queue", async () => {
+  const { h, lead, report } = await reporting();
+  await report();
+  lead.agent.steers[0]!.answer(INJECTED);
+  await settle();
+  h.host.sessions.tellRunning(lead.parent.id, { type: "interrupt" });
+  lead.agent.prompts[0]!.answer({ stopReason: "cancelled" });
+  await vi.waitFor(() => expect(queuedFor(h, lead.parent.id)).toHaveLength(1), WAIT);
+  await settle();
+  expect(lead.agent.prompts).toHaveLength(1);
+  expect(noticed(h, lead.parent.id)).toContain("A subagent's report is waiting in the stopped queue.");
+});
+
+test("several children ending at once reach an idle parent once each", async () => {
+  const { h, spawn } = await setup();
+  const lead = await busyParent(h);
+  const children = [await spawn(lead.parent), await spawn(lead.parent), await spawn(lead.parent)];
+  endTurn(lead.agent);
+  children.forEach((child, n) => finish(child.agent, `Answer ${n}.`));
+  // The first starts a turn, which the others are steered into and which then ends without reading them.
+  await vi.waitFor(() => expect(lead.agent.prompts).toHaveLength(2), WAIT);
+  await settle();
+  for (const steer of lead.agent.steers) steer.answer(INJECTED);
+  await settle();
+  endTurn(lead.agent);
+  await settle();
+  if (lead.agent.prompts.length > 2) endTurn(lead.agent);
+  await settle();
+  const delivered = promptsOf(lead.agent).join("\n");
+  for (const n of [0, 1, 2]) expect(delivered.split(`Answer ${n}.`)).toHaveLength(2);
 });

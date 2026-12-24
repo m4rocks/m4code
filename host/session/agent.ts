@@ -431,12 +431,13 @@ export class Agent {
       return Effect.ignore(this.#request("renaming the session", method, { sessionId: this.live.sessionId, title }));
     });
 
-  /** Steer `prompt` into the running turn. Whether the agent took it within `patience`. */
-  readonly inject = (prompt: readonly object[], patience: "90 seconds" | "5 seconds"): Effect.Effect<boolean> =>
+  /** Steer `prompt` into the running turn. Whether the agent took it within `patience`. With `recall`, one it has not
+   * read when the turn ends is withdrawn and named in the prompt's answer, as `_meta.m4code.unreadSteers`. */
+  readonly inject = (prompt: readonly object[], patience: "90 seconds" | "5 seconds", recall = false): Effect.Effect<boolean> =>
     Effect.suspend(() => {
       if (this.live === null) return Effect.succeed(false);
       const { connection, sessionId } = this.live;
-      const params = { sessionId, prompt, _meta: { steering: { idleBehavior: "promptRequired" } } };
+      const params = { sessionId, prompt, _meta: { steering: { idleBehavior: "promptRequired", ...(recall ? { recallUnread: true } : {}) } } };
       return Effect.timeoutOption(connection.request("_session/steering", params), patience).pipe(
         Effect.map((answer) => Option.isSome(answer) && at(answer.value, "outcome") === "injected"),
         Effect.orElseSucceed(() => false),
