@@ -344,6 +344,8 @@ export class Session {
       });
       if (handed && (failed || stopping)) host.publishStoredState(id);
       yield* Deferred.succeed(ended, undefined);
+      // Whoever watches the row learns that nothing is left to run what waited for this session.
+      if (failed) host.publishRow(id);
       if (queueStopped(host.db, id)) return;
       const next = host.db.queued(id)[0];
       // An agent that cannot start does not keep a message meant for another one.

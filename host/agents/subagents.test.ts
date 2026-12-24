@@ -1,3 +1,5 @@
+import { join } from "node:path";
+
 import { Effect } from "effect";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
@@ -9,6 +11,7 @@ import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { Failure } from "../base/errors.ts";
 import { type PlayedAgent, testAdapter } from "../session/bench.ts";
 import { newMessage } from "../threads/create.ts";
+import { deleteThread } from "../threads/end.ts";
 import { closeTestHosts, type TestHost, testHost, type TestHostOptions } from "../test-host.ts";
 import { HARNESSES } from "../store/wire.ts";
 import { effortRefusal, modelEffortRefusal, modelToRun } from "./models.ts";
@@ -22,11 +25,12 @@ const WAIT = { timeout: 20_000, interval: 20 };
 const soon = () => Date.now() + 60_000;
 
 /** A test host whose subagent tools are the real ones, telling a parent of a blocked child at once. */
-async function setup(graceMs = 0, adapters: TestHostOptions["adapters"] = {}) {
+async function setup(graceMs = 0, adapters: TestHostOptions["adapters"] = {}, data?: string) {
   let made: SubagentTools | null = null;
   const tools = () => made!;
   const h = await testHost({
     adapters,
+    ...(data === undefined ? {} : { data }),
     extensions: {
       subagents: {
         targets: (parent) => tools().targets(parent),
@@ -794,4 +798,146 @@ test("several children ending at once reach an idle parent once each", async () 
   await settle();
   const delivered = promptsOf(lead.agent).join("\n");
   for (const n of [0, 1, 2]) expect(delivered.split(`Answer ${n}.`)).toHaveLength(2);
+});
+
+// A child is watched by what happens to it, however long that takes, and across a restart of the host.
+
+/** Lets `minutes` pass on a fake clock. */
+const pass = async (minutes: number) => {
+  await vi.advanceTimersByTimeAsync(minutes * 60_000);
+};
+const reportsTo = (agent: PlayedAgent) => promptsOf(agent).concat(steered(agent)).filter((words) => words.includes("reported back"));
+
+/** A parent with no turn running, and a child at work, all on a clock the test moves. */
+async function onFakeClock() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const test = await setup();
+  const parent = parentOf(test.h);
+  const said = test.call(parent, "spawn_subagent", { harness: "claude", prompt: "a long job" });
+  await pass(0.1);
+  const id = /^Started subagent (\S+) on/.exec(await said)![1]!;
+  await vi.waitFor(() => expect(test.h.agents[0]?.prompts).toHaveLength(1), WAIT);
+  const child = test.h.agents[0]!;
+  return { ...test, parent, id, child };
+}
+const reportOf = (h: TestHost) => h.agents.slice(1).flatMap(reportsTo);
+
+test("a child that runs for hours, and waits for an answer on the way, still reports", async () => {
+  try {
+    const { h, id, child } = await onFakeClock();
+    await pass(45);
+    ask(child);
+    await pass(90);
+    h.host.sessions.tellRunning(id, { type: "approve", requestId: h.host.live.state(id).pending[0]!.id, optionId: "opt-allow_once" });
+    await pass(45);
+    finish(child, "Done at last.");
+    await vi.waitFor(() => expect(reportOf(h)).toHaveLength(1), WAIT);
+    expect(reportOf(h)[0]).toContain("Done at last.");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a child stopped at a usage limit says so, and reports again once it is carried on and ends", async () => {
+  const { h, spawn } = await setup();
+  const parent = parentOf(h);
+  const child = await spawn(parent);
+  child.agent.prompts[0]!.refuse("You've hit your 5-hour limit.");
+  await vi.waitFor(() => expect(h.agents).toHaveLength(2), WAIT);
+  await vi.waitFor(() => expect(h.agents[1]!.prompts).toHaveLength(1), WAIT);
+  h.agents[1]!.prompts[0]!.answer({ stopReason: "end_turn" });
+  expect(h.agents[1]!.promptText(0)).toContain("ran out of usage");
+  h.host.sessions.deliver(child.id, newMessage("continue"), false);
+  await vi.waitFor(() => expect(child.agent.prompts).toHaveLength(2), WAIT);
+  finish(child.agent, "Finished after the reset.");
+  await vi.waitFor(() => expect(h.agents[1]!.prompts).toHaveLength(2), WAIT);
+  expect(h.agents[1]!.promptText(1)).toContain("Finished after the reset.");
+});
+
+test("a child of a closed parent, or one that is deleted, is watched no more", async () => {
+  const { h, spawn } = await setup();
+  const [closed, kept] = [parentOf(h), parentOf(h)];
+  const first = await spawn(closed);
+  const second = await spawn(kept);
+  h.host.db.setStamp(closed.id, "closed", Date.now());
+  h.host.live.publishRow(closed.id);
+  expect(await Effect.runPromise(deleteThread(h.host, second.id)).then(() => "deleted")).toBe("deleted");
+  finish(first.agent, "Too late.");
+  await settle();
+  expect(reportsSent(h)).toEqual([]);
+  expect(h.host.db.threadMeta(first.id)["owedReport"]).toBeUndefined();
+});
+
+/** The host stops, gracefully or not, and another starts on the same data. */
+async function restart(data: string) {
+  const next = await setup(0, {}, data);
+  next.tools.resume();
+  return next;
+}
+const dataOf = (h: TestHost) => join(h.folder, "data");
+const delivered = (h: TestHost) => h.agents.flatMap(reportsTo);
+
+test("a report that had not been read when the host died is delivered once after it restarts", async () => {
+  const test = await reporting();
+  await test.report();
+  test.lead.agent.steers[0]!.answer(INJECTED);
+  await settle();
+  const next = await restart(dataOf(test.h));
+  await vi.waitFor(() => expect(delivered(next.h)).toHaveLength(1), WAIT);
+  expect(delivered(next.h)[0]).toContain("Found it.");
+  next.h.agents[0]!.says("Noted.");
+  next.h.agents[0]!.prompts[0]!.answer({ stopReason: "end_turn" });
+  await settle();
+  const third = await restart(dataOf(test.h));
+  await settle();
+  expect(delivered(third.h)).toEqual([]);
+});
+
+test("a report the parent read, or one already in its queue, is not sent again after a restart", async () => {
+  const test = await reporting();
+  await test.report();
+  test.lead.agent.steers[0]!.answer(INJECTED);
+  await settle();
+  toolRuns(test.lead.agent);
+  endTurn(test.lead.agent);
+  await settle();
+  const next = await restart(dataOf(test.h));
+  await settle();
+  expect(delivered(next.h)).toEqual([]);
+});
+
+test.each(["died", "was quit"])("a child still working when the host %s is reported as cut off", async (how) => {
+  const test = await setup();
+  const parent = parentOf(test.h);
+  const child = await test.spawn(parent);
+  child.agent.says("Half way.");
+  await settle();
+  if (how === "was quit") {
+    await Effect.runPromise(test.h.host.sessions.stopAll(5_000));
+    await settle();
+    expect(reportsSent(test.h)).toEqual([]);
+  }
+  const next = await restart(dataOf(test.h));
+  await vi.waitFor(() => expect(delivered(next.h)).toHaveLength(1), WAIT);
+  expect(delivered(next.h)[0]).toContain("The host stopped before it finished.");
+  expect(delivered(next.h)[0]).toContain("Half way.");
+  await settle();
+  expect(delivered(next.h)).toHaveLength(1);
+});
+
+test("a child whose queued follow-up runs after a restart is reported once, when that ends", async () => {
+  const test = await setup();
+  const { child } = await followUp(test);
+  child.agent.says("Half way.");
+  await settle();
+  const next = await setup(0, {}, dataOf(test.h));
+  // As the host does at startup, for every queue the user did not stop.
+  next.h.host.sessions.start(child.id);
+  next.tools.resume();
+  await vi.waitFor(() => expect(next.h.agents[0]?.prompts).toHaveLength(1), WAIT);
+  await settle();
+  expect(delivered(next.h)).toEqual([]);
+  finish(next.h.agents[0]!, "Followed up.");
+  await vi.waitFor(() => expect(delivered(next.h)).toHaveLength(1), WAIT);
+  expect(delivered(next.h)[0]).toContain("Followed up.");
 });

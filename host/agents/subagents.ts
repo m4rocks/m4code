@@ -12,7 +12,7 @@ import { at, count, text } from "../base/json.ts";
 import { OneShot } from "../base/one-shot.ts";
 import { firstChars } from "../base/text.ts";
 import { v7 } from "../base/uuid.ts";
-import { isBusy, isFromParent } from "../core/sessions.ts";
+import { HOST_STOPPED, isBusy, isFromParent } from "../core/sessions.ts";
 import { subagentRefusal } from "../harness/capabilities.ts";
 import { subagentNotice } from "../harness/thread/entry.ts";
 import type { Host, Subagents } from "../host.ts";
@@ -32,8 +32,10 @@ import { failedBefore, lastSaid, Reports, saidInLastTurn, saidSince, type Turn }
  */
 
 const POLL_MS = 500;
-/** How long a child's turn is watched: one that never ends must not report hours later. */
-const PATIENCE_MS = 30 * 60 * 1000;
+/** How long after a child's turn ends its report goes out: a wait on the child returns it instead, so that goes first. */
+const SETTLE_MS = 1_000;
+/** A child's metadata: the report its parent is owed, kept so that a host started later still delivers it. */
+const OWED = "owedReport";
 /** How long a child may take to start its turn before its silence counts as the end of it. */
 const START_PATIENCE_MS = 60_000;
 /** How long the user has to answer a child's request themselves before its parent hears about it. */
@@ -50,6 +52,31 @@ const REPORT = "report:";
 const BLOCKED = "blocked:";
 
 type Answer = Effect.Effect<string, Failure>;
+
+interface Owed {
+  /** The turn's `at` and `from`, as `Turn` has them. */
+  readonly at: number;
+  readonly from: number;
+  /** The id of the message the report went to the parent as, once it did. */
+  readonly report?: string;
+  /** The parent has it; kept only for a child at a usage limit, which may yet carry on. */
+  readonly delivered?: boolean;
+}
+
+/** A child whose next report is watched for, by what happens to it. */
+interface Watch {
+  /** Null while a child at a usage limit has not carried on. */
+  turn: Turn | null;
+  /** It was seen at work: from the start of its turn, and only its own. */
+  began: boolean;
+  /** It was starting or at work at all. */
+  ran: boolean;
+  busy: boolean;
+  /** A look at whether it is over is on its way. */
+  due: boolean;
+}
+
+const childOf = (reportId: string): string => reportId.slice(REPORT.length, reportId.lastIndexOf(":"));
 
 /** A status as the tools print it. */
 const shown = (status: ThreadStatus): string => status.charAt(0).toUpperCase() + status.slice(1);
@@ -73,10 +100,19 @@ export class SubagentTools implements Subagents, SubagentSupport {
   readonly reports = new Reports();
   /** Requests a wait already returned to the parent, so the notice that comes later is not sent as well. */
   readonly #returned = new Set<string>();
+  readonly #watching = new Map<string, Watch>();
 
   constructor(host: Host, graceMs = BLOCKED_GRACE_MS) {
     this.#host = host;
     this.#graceMs = graceMs;
+    host.events.subscribe(({ event }) => {
+      if (event.type === "thread") this.#changed(event.thread);
+      else if (event.type === "state") this.#look(event.threadId);
+      else if (event.type === "threadRemoved") {
+        this.#watching.delete(event.id);
+        this.reports.forget(event.id);
+      }
+    });
   }
 
   /** The agents a session on `parent` may start subagents on: enabled, switched on, and allowed across agents. */
@@ -261,6 +297,7 @@ export class SubagentTools implements Subagents, SubagentSupport {
       }
       // The watcher may have seen the turn end first and sent the report. This call returns it, so that one is taken back.
       const sent = this.reports.takeForWait(child.id, turn);
+      if (this.reports.current(child.id) === turn) this.#paid(child.id);
       if (sent !== null && this.#retract(asking, sent))
         return `${child.id}'s report already reached you during your turn (${shown(latest.status)}).`;
       return this.outcome(latest, turn);
@@ -307,6 +344,8 @@ export class SubagentTools implements Subagents, SubagentSupport {
   silence(threadIds: readonly string[]): void {
     for (const id of threadIds) {
       const sent = this.reports.silence(id);
+      this.#watching.delete(id);
+      this.#paid(id, true);
       const parent = this.#host.db.thread(id)?.parentId ?? null;
       if (sent !== null && parent !== null) this.#retract(parent, sent);
     }
@@ -327,24 +366,144 @@ export class SubagentTools implements Subagents, SubagentSupport {
 
   /** Report the work of `id` to its parent once the turn that follows entry `at` ends, from entry `from` on. */
   #watch(id: string, at: number, from: number = at): void {
-    const { db, fork, sessions } = this.#host;
-    const turn = this.reports.watch(id, at, from);
-    fork(
-      Effect.gen({ self: this }, function* () {
-        if (!(yield* this.#turnEnded(id, at, PATIENCE_MS, false))) return;
-        // A wait on this child returns the report instead, so that one goes first.
-        yield* Effect.sleep(POLL_MS * 2);
-        const child = db.thread(id);
-        if (child === null || child.parentId === null) return;
-        const parent = child.parentId;
-        const message: QueuedMessage = { ...newMessage(this.reportPrompt(child, turn)), id: REPORT + v7() };
-        // The card in the timeline shows a finished child already; a failure gets a line of its own.
-        const failed = child.status === "failed" ? "failed" : child.status === "limited" ? "ran out of usage" : null;
-        const notice = failed === null ? null : `Subagent ${child.title} ${failed}.`;
-        // It joins the parent's running turn while it is news: kept for later, it would interrupt work that has moved on.
-        this.reports.handOff(id, turn, message.id, () => sessions.tell(parent, { type: "reportLive", message, notice }));
-      }),
+    const status = this.#host.db.thread(id)?.status ?? "stopped";
+    const busy = isBusy(status);
+    const began = status === "working" || status === "needsYou";
+    this.#watching.set(id, { turn: this.reports.watch(id, at, from), began, ran: busy, busy, due: false });
+    this.#owe(id, { at, from });
+    this.#look(id);
+  }
+
+  /** A row changed. */
+  #changed({ id, status, closedAt }: ThreadSummary): void {
+    // Closing a session stops everything under it.
+    if (closedAt !== null && this.#watching.size > 0) {
+      const under = [...this.#watching.keys()].filter((child) => this.#host.db.thread(child)?.parentId === id);
+      if (under.length > 0) this.#host.fork(Effect.andThen(Effect.yieldNow, Effect.sync(() => this.silence(under))));
+    }
+    const watch = this.#watching.get(id);
+    if (watch === undefined) return;
+    const busy = isBusy(status);
+    if (this.#host.sessions.closing) {
+      // The host's own end cuts it off: said on the row, for the next host to report.
+      if (watch.busy && !busy) this.#host.db.setStatus(id, "stopped", HOST_STOPPED, false);
+      watch.busy = busy;
+      return;
+    }
+    watch.busy = busy;
+    watch.ran ||= busy;
+    const works = status === "working" || status === "needsYou";
+    // A child carried on after a usage limit starts a turn that is owed a report like any other.
+    if (watch.turn === null && works) {
+      const length = this.#host.db.entries(id).length;
+      watch.turn = this.reports.watch(id, length);
+      this.#owe(id, { at: length, from: length });
+    }
+    watch.began ||= works;
+    this.#look(id);
+  }
+
+  /** Whether a watched child is over, and if so report it after a moment. */
+  #look(id: string): void {
+    const watch = this.#watching.get(id);
+    if (watch === undefined || watch.due || watch.turn === null || this.#host.sessions.closing) return;
+    if (isBusy(this.#host.db.thread(id)?.status ?? "stopped")) return;
+    watch.due = true;
+    this.#host.fork(
+      Effect.andThen(
+        Effect.sleep(SETTLE_MS),
+        Effect.sync(() => {
+          watch.due = false;
+          const { turn } = watch;
+          if (turn === null || this.#watching.get(id) !== watch || this.#host.sessions.closing) return;
+          if (this.#over(id, turn.at, watch)) this.#report(id, turn);
+        }),
+      ),
     );
+  }
+
+  /**
+   * Whether the turn that began at entry `at` is over. A message just sent may not have started its turn yet, so an idle
+   * child counts only once it was seen at work, or answered.
+   */
+  #over(id: string, at: number, seen: { readonly began: boolean; readonly ran: boolean }): boolean {
+    const { db } = this.#host;
+    const status = db.thread(id)?.status ?? null;
+    if (status === null) return true;
+    // A child that failed with its parent's follow-up still to send, as its session restarts for it, is not done.
+    if (isBusy(status) || (status === "failed" && this.#willFollowUp(id))) return false;
+    if (status === "limited" || status === "failed" || seen.began || (status === "stopped" && seen.ran)) return true;
+    return db
+      .entries(id)
+      .slice(at)
+      .some((entry) => "Agent" in entry || "Notice" in entry);
+  }
+
+  /** Send the parent the report of a turn that is over, unless a wait had it. */
+  #report(id: string, turn: Turn): void {
+    const { db, sessions } = this.#host;
+    this.#watching.delete(id);
+    const child = db.thread(id);
+    const parent = child === null || child.parentId === null ? null : db.thread(child.parentId);
+    if (child === null || parent === null || parent.closedAt !== null) return this.#paid(id, true);
+    const message: QueuedMessage = { ...newMessage(this.reportPrompt(child, turn)), id: `${REPORT}${id}:${v7()}` };
+    // The card in the timeline shows a finished child already; a failure gets a line of its own.
+    const failed = child.status === "failed" ? "failed" : child.status === "limited" ? "ran out of usage" : null;
+    const notice = failed === null ? null : `Subagent ${child.title} ${failed}.`;
+    // It joins the parent's running turn while it is news: kept for later, it would interrupt work that has moved on.
+    this.reports.handOff(id, turn, message.id, () => {
+      this.#owe(id, { at: turn.at, from: turn.from, report: message.id });
+      sessions.tell(parent.id, { type: "reportLive", message, notice });
+    });
+    if (child.status === "limited") this.#watching.set(id, { turn: null, began: false, ran: false, busy: false, due: false });
+  }
+
+  #owed(id: string): Owed | null {
+    const owed = this.#host.db.threadMeta(id)[OWED];
+    const [at_, from] = [count(at(owed, "at")), count(at(owed, "from"))];
+    if (at_ === null || from === null) return null;
+    const report = text(at(owed, "report"));
+    return { at: at_, from, ...(report === null ? {} : { report }), ...(at(owed, "delivered") === true ? { delivered: true } : {}) };
+  }
+
+  #owe(id: string, owed: Owed | null): void {
+    this.#host.db.updateThreadMeta(id, (meta) => {
+      if (owed === null) delete meta[OWED];
+      else meta[OWED] = owed;
+    });
+  }
+
+  /** The parent has the child's report, or with `done` never will. */
+  #paid(id: string, done = false): void {
+    const owed = this.#owed(id);
+    if (owed === null) return;
+    const limited = !done && this.#host.db.thread(id)?.status === "limited";
+    this.#owe(id, limited ? { ...owed, delivered: true } : null);
+  }
+
+  /** Deliver what a host before this one still owed: reports nobody has, also of children its end cut off. */
+  resume(): void {
+    const { db, sessions } = this.#host;
+    for (const child of db.threads()) {
+      const owed = child.parentId === null ? null : this.#owed(child.id);
+      if (owed === null || child.parentId === null) continue;
+      const parent = db.thread(child.parentId);
+      if (parent === null || parent.closedAt !== null || child.closedAt !== null) {
+        this.#owe(child.id, null);
+        continue;
+      }
+      // A follow-up still queued for it runs now, as every queued message does at startup: its report comes after.
+      if (sessions.running(child.id) !== null && db.queued(child.id).length > 0) {
+        this.#watch(child.id, owed.at, owed.from);
+        continue;
+      }
+      // A message in the parent's queue, sent or waiting, is safe there.
+      const stored = owed.report === undefined ? null : db.queuedState(owed.report);
+      const arrived = owed.delivered === true || stored !== null;
+      if (!arrived) this.#report(child.id, this.reports.watch(child.id, owed.at, owed.from));
+      else if (child.status === "limited") this.#watching.set(child.id, { turn: null, began: false, ran: false, busy: false, due: false });
+      else this.#owe(child.id, null);
+    }
   }
 
   /** Whether the turn that began at entry `since` of any session ended within `patienceMs`. */
@@ -368,17 +527,8 @@ export class SubagentTools implements Subagents, SubagentSupport {
         // Not `starting`: a session is idle for a moment between its agent's start and its first message.
         began ||= status === "working" || status === "needsYou";
         // A child that failed with its parent's follow-up still to send, as its session restarts for it, is not done.
-        if (!isBusy(status) && !(status === "failed" && this.#willFollowUp(id))) {
-          const settled = status === "limited" || status === "failed" || began || waited >= START_PATIENCE_MS;
-          if (
-            settled ||
-            db
-              .entries(id)
-              .slice(since)
-              .some((entry) => "Agent" in entry || "Notice" in entry)
-          )
-            return true;
-        }
+        // A child that never starts counts as over once it had the time to.
+        if (this.#over(id, since, { began: began || (waited >= START_PATIENCE_MS && !isBusy(status)), ran: false })) return true;
         if (waited >= patienceMs) return false;
         yield* Effect.sleep(Math.min(POLL_MS, patienceMs - waited));
       }
@@ -404,6 +554,9 @@ export class SubagentTools implements Subagents, SubagentSupport {
     // A report that took over an unsent one covers both answers, not only the last.
     const said = from === at ? saidInLastTurn(entries, from) : saidSince(entries, from);
     const reason = child.statusReason?.trim() || null;
+    if (child.status === "stopped" && reason === HOST_STOPPED) {
+      return said === null ? "The host stopped before it finished." : `The host stopped before it finished. Partial output:\n\n${said}`;
+    }
     if (child.status === "limited") {
       const why = reason ?? "Usage limit reached.";
       return said === null
@@ -458,6 +611,7 @@ export class SubagentTools implements Subagents, SubagentSupport {
   /** The parent's agent took up the report that was steered into its turn. */
   readLive(messageId: string): void {
     this.reports.readLive(messageId);
+    if (messageId.startsWith(REPORT)) this.#paid(childOf(messageId));
   }
 
   isReport(message: QueuedMessage): boolean {

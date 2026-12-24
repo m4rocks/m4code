@@ -117,6 +117,11 @@ export class Reports {
     return sent;
   }
 
+  /** The child is gone. */
+  forget(child: string): void {
+    this.#turns.delete(child);
+  }
+
   /** Nobody waits for this child any more. The message with its report, if it was sent. */
   silence(child: string): string | null {
     const turn = this.#turns.get(child);

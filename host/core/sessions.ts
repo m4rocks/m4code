@@ -19,6 +19,9 @@ const WARM_FOR = "10 minutes";
 
 export const UPDATE_BUSY = "Finish active sessions, clear queued messages and close terminals before updating.";
 
+/** Why a session whose turn the host's own end cut off says it stopped. */
+export const HOST_STOPPED = "The host stopped during the last turn. Send a message to continue.";
+
 /** A turn is running, waits on the user, or is about to start. */
 export const isBusy = (status: ThreadStatus): boolean => status === "working" || status === "starting" || status === "needsYou";
 
@@ -35,6 +38,7 @@ export interface SessionsNeeds {
 export class Sessions {
   readonly #needs: SessionsNeeds;
   readonly #running = new Map<string, SessionHandle>();
+  #closing = false;
 
   constructor(needs: SessionsNeeds) {
     this.#needs = needs;
@@ -147,9 +151,17 @@ export class Sessions {
     });
   }
 
+  /** Whether the host is on its way out: what ends from here on is picked up by the next one. */
+  get closing(): boolean {
+    return this.#closing;
+  }
+
   /** Stop every session, so a host on its way out leaves rows that say what happened. */
   stopAll(total: number): Effect.Effect<boolean> {
-    return Effect.suspend(() => this.stop(this.ids, total));
+    return Effect.suspend(() => {
+      this.#closing = true;
+      return this.stop(this.ids, total);
+    });
   }
 }
 

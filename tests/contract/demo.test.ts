@@ -346,3 +346,19 @@ describe("the host demo across restarts", () => {
     expect(existsSync(join(host.data, "state.sqlite"))).toBe(true);
   });
 });
+
+test("a subagent cut off by the host dying is reported to its parent once the next host is up", async () => {
+  const host = await Host.start();
+  let client = await host.connect();
+  const parent = await client.chat(host.work);
+  await spawnSubagents(host, parent.id, ["slow please"]);
+  await eventually("the child at work", () => host.sent("slow please") > 0);
+  await host.kill();
+  await host.boot();
+  await eventually("the report", () => host.sent("The host stopped before it finished.") === 1, 30_000);
+  client = await host.connect();
+  await host.kill();
+  await host.boot();
+  await new Promise((done) => setTimeout(done, 3_000));
+  expect(host.sent("The host stopped before it finished.")).toBe(1);
+});

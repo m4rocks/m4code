@@ -16,7 +16,7 @@ import { LiveSessions } from "./core/live.ts";
 import { Notifier } from "./core/notify.ts";
 import { PeerBook } from "./core/peer-book.ts";
 import { Presence } from "./core/presence.ts";
-import { isBusy, newThread, Sessions } from "./core/sessions.ts";
+import { HOST_STOPPED, isBusy, newThread, Sessions } from "./core/sessions.ts";
 import { migrateScoutSetting, SettingsService } from "./core/settings.ts";
 import { Titles } from "./core/titles.ts";
 import type { Adapter } from "./harness/adapter.ts";
@@ -297,7 +297,7 @@ export function recover(db: Db): void {
   for (const thread of db.threads()) if (isBusy(thread.status)) settleNotices(db, thread.id);
   for (const [run, threadId] of db.interruptedRuns()) {
     db.endRun(run, "interrupted", null, ["host_stopped", "The host stopped during this turn."]);
-    db.setStatus(threadId, "stopped", "The host stopped during the last turn. Send a message to continue.", false);
+    db.setStatus(threadId, "stopped", HOST_STOPPED, false);
   }
   for (const thread of db.threads()) {
     if (isBusy(thread.status) || thread.status === "idle") db.setStatus(thread.id, "stopped", null, false);

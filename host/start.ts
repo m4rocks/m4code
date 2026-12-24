@@ -195,6 +195,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       let worktrees: ReturnType<typeof createWorktrees> | null = null;
       let architecture: ReturnType<typeof createArchitecture> | null = null;
       let bridge: ReturnType<typeof createBridge> | null = null;
+      let children: SubagentTools | null = null;
       // Language-server code is loaded on first use; the blocks below fill these in when built.
       let pool: LspPool | null = null;
       let languageServers: LanguageServers | null = null;
@@ -225,6 +226,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
             sendCleanup: (id, prompt) => host.sessions.deliver(id, newMessage(prompt, { origin: { kind: "githubCleanup" } }), false),
           });
           const subagents = new SubagentTools(host);
+          children = subagents;
           const maps = createArchitecture(host);
           const tools = createBridge(host, {
             subagents,
@@ -510,6 +512,8 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       for (const thread of host.db.threads()) {
         if (!queueStopped(host.db, thread.id) && host.db.queued(thread.id).length > 0) host.sessions.start(thread.id);
       }
+      // And the reports that host still owed, after what was queued is on its way.
+      children!.resume();
       keepAwake(host.settings.current.wake_lock, true);
       // Point the sign-in entry at this program again, in case the app moved since it was registered.
       if (host.settings.current.start_on_login) {

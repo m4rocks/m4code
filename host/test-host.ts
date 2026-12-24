@@ -42,13 +42,16 @@ export interface TestHostOptions {
   readonly outside?: Partial<Outside>;
   readonly extensions?: Partial<Extensions>;
   readonly needs?: Partial<HostMethodsNeeds>;
+  /** Another test host's data folder, to start on what it left. */
+  readonly data?: string;
 }
 
 const open = new Set<TestHost>();
 
 /** Close every host a test made. */
 export async function closeTestHosts(): Promise<void> {
-  for (const host of open) await host.close();
+  // Newest first: one started on another's data lets go of it before that one's folder is removed.
+  for (const host of [...open].reverse()) await host.close();
 }
 
 export async function testHost(options: TestHostOptions = {}): Promise<TestHost> {
@@ -58,7 +61,7 @@ export async function testHost(options: TestHostOptions = {}): Promise<TestHost>
   const note = (words: string) => void asked.push(words);
   const agents: PlayedAgent[] = [];
   const outside: Outside = {
-    data: join(folder, "data"),
+    data: options.data ?? join(folder, "data"),
     hostName: "test host",
     machine: () => "desktop",
     fork: (effect) => void Effect.runFork(Effect.catchCause(effect, (cause) => Effect.logError("a background job broke", cause))),
