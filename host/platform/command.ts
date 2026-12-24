@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { type ChildProcess, type SpawnOptions, spawn } from "node:child_process";
 import { extname } from "node:path";
+import { appendFileSync } from "node:fs";
 
 import { Effect, type Scope } from "effect";
 
@@ -154,6 +155,7 @@ export const startScoped = (
 export const run = (program: string, args: readonly string[], options: RunOptions = {}): Effect.Effect<Output, Failure> =>
   Effect.scoped(
     Effect.gen(function* () {
+      const t0 = Date.now();
       const child = yield* startScoped(program, args, {
         ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
         env: childEnv(options.env),
@@ -162,6 +164,25 @@ export const run = (program: string, args: readonly string[], options: RunOption
       return yield* Effect.callback<Output, Failure>((resume) => {
         const out: Buffer[] = [];
         const err: Buffer[] = [];
+        const file = process.env["M4CODE_TRACE"];
+        if (file) {
+          const name = `${program.split(/[\\/]/).pop()} ${args.slice(0, 3).join(" ").slice(0, 60)}`;
+          const marks = [`spawned ${Date.now() - t0}`];
+          const mark = (what: string) => marks.push(`${what} ${Date.now() - t0}`);
+          child.stdout?.once("data", () => mark("out"));
+          child.stderr?.once("data", () => mark("err"));
+          child.once("exit", () => mark("exit"));
+          const slow = setTimeout(() => {
+            const list = spawn("powershell.exe", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | ? { $_.Name -match 'gh|git|node|conhost|MsMpEng|cred|ssh' } | % { '{0} {1} {2} cpu={3} {4}' -f $_.ProcessId,$_.ParentProcessId,$_.Name,(($_.KernelModeTime+$_.UserModeTime)/1e7),$_.CommandLine }"], { windowsHide: true });
+            let text = "";
+            list.stdout.on("data", (d) => (text += d));
+            list.on("close", () => appendFileSync(file, `SLOW pid ${child.pid} ${name} ${marks.join(", ")} now ${Date.now() - t0}\n${text.split("\n").map((l) => l.slice(0, 220)).join("\n")}\n`));
+          }, 8_000);
+          child.once("close", () => {
+            clearTimeout(slow);
+            appendFileSync(file, `run ${name} pid ${child.pid} ${marks.join(", ")}, close ${Date.now() - t0}\n`);
+          });
+        }
         child.stdout?.on("data", (chunk: Buffer) => out.push(chunk));
         child.stderr?.on("data", (chunk: Buffer) => err.push(chunk));
         child.once("error", (error) => resume(Effect.fail(failure(error.message, error))));

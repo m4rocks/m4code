@@ -126,6 +126,7 @@ export function hostEnv(folders: Folders, extra: Record<string, string> = {}): R
     GIT_COMMITTER_NAME: "Contract",
     GIT_COMMITTER_EMAIL: "contract@example.invalid",
     M4CODE_DATA_DIR: folders.data,
+    ...(process.env.M4CODE_TRACE ? { M4CODE_TRACE: process.env.M4CODE_TRACE } : {}),
     // One for every test host. In each new data folder a host run from source, as here, would compile hundreds of
     // modules again, and writing those out blocks it for about 2 s just as its first client connects. The bundled host
     // a user runs has few enough files to take under 0.1 s.
