@@ -21,7 +21,7 @@ const host = `http://127.0.0.1:${hostPort()}`;
  */
 function buildConstants(): Record<string, string> {
   const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
-  const names = ["M4CODE_RELEASE", "M4CODE_FLAVOR", "M4CODE_UPDATE_ENDPOINT", "M4CODE_UPDATE_KEY"];
+  const names = ["M4CODE_RELEASE", "M4CODE_VERSION", "M4CODE_FLAVOR", "M4CODE_UPDATE_ENDPOINT", "M4CODE_UPDATE_KEY"];
   return Object.fromEntries(names.map((name) => [`process.env.${name}`, JSON.stringify(env[name] ?? "")]));
 }
 
@@ -222,7 +222,7 @@ export default defineConfig({
       {
         // The host and the desktop shell: plain Node, real files and processes.
         extends: true,
-        test: { name: "host", environment: "node", include: ["host/**/*.test.ts", "electron/**/*.test.ts", "scripts/**/*.test.ts"] },
+        test: { name: "host", environment: "node", include: ["host/**/*.test.ts", "electron/**/*.test.ts", "build/**/*.test.ts", "scripts/**/*.test.ts"] },
       },
       {
         // What only a real browser can show: layout, scrolling and focus.

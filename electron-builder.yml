@@ -39,7 +39,7 @@ nsis:
   include: build/installer.nsh
 mac:
   # The folder only: `build/package.mjs` signs it ad hoc and packs it as the updaters expect it.
-  target: [{ target: dir, arch: [arm64] }]
+  target: [{ target: dir, arch: [arm64, x64] }]
   icon: build/icons/icon.icns
   category: public.app-category.developer-tools
   minimumSystemVersion: "12.0"
