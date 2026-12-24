@@ -35,6 +35,8 @@ interface Child {
   background: boolean;
   /** The conversation it runs in, for an agent whose subagents report back later. */
   conversation: string | null;
+  /** The message that sets it running again has its card already. */
+  noted: boolean;
 }
 
 const isWorking = (status: ThreadStatus) => status === "starting" || status === "working";
@@ -153,9 +155,16 @@ export class NativeChildren {
     host.db.insertThread(row);
     host.publishNew(row);
     changed(thread.subagentNotice(`Spawned subagent ${row.title} (${adapter.name}).`, row.id));
-    const child: Child = { threadId: row.id, thread: new Thread(), owed: new Owed(), status: "working", background: false, conversation: null };
+    const child: Child = { threadId: row.id, thread: new Thread(), owed: new Owed(), status: "working", background: false, conversation: null, noted: false };
     this.#children.set(key, child);
     return child;
+  }
+
+  /** The card for a subagent sent a new message: resumed when it had finished, messaged while it works. */
+  #note(child: Child, what: "Resumed" | "Messaged"): void {
+    const { host, adapter, thread, changed } = this.#parent;
+    const title = host.db.thread(child.threadId)?.title ?? "Subagent";
+    changed(thread.subagentNotice(`${what} subagent ${title} (${adapter.name}).`, child.threadId));
   }
 
   #push(child: Child, entry: Entry): void {
@@ -170,6 +179,12 @@ export class NativeChildren {
   /** Show a child's status on its row, which stops saying what it is at once it stops working. */
   #show(child: Child, status: ThreadStatus, reason: string | null): void {
     const { host } = this.#parent;
+    // One that had finished and runs again was resumed, however the agent did it.
+    const finished = !isWorking(child.status) && child.status !== "needsYou";
+    if (finished && isWorking(status)) {
+      if (!child.noted) this.#note(child, "Resumed");
+      child.noted = false;
+    }
     child.status = status;
     host.db.setStatus(child.threadId, status, reason, false);
     if (!isWorking(status)) host.setCurrentStep(child.threadId, null);
@@ -233,7 +248,15 @@ export class NativeChildren {
     if (at(update, "senderSessionId") === key || (recipient !== null && recipient !== key)) return;
     const said = list(at(update, "content")).flatMap((block) => (at(block, "type") === "text" ? [text(at(block, "text")) ?? ""] : []));
     const prompt = said.join("\n").trim();
-    if (prompt !== "") this.#push(child, { User: prompt });
+    if (prompt === "") return;
+    // The first is what started it, which has its card.
+    if (child.thread.entries.length > 0) {
+      const working = isWorking(child.status) || child.status === "needsYou";
+      this.#note(child, working ? "Messaged" : "Resumed");
+      child.noted = !working;
+      this.#parent.schedule();
+    }
+    this.#push(child, { User: prompt });
   }
 
   /** A standard ACP `subagent_update`, sent on the parent's session or another child's. */

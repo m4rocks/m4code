@@ -120,7 +120,7 @@ export class SubagentTools implements Subagents, SubagentSupport {
 
   #spawn(asking: string, args: unknown): Answer {
     return Effect.gen({ self: this }, function* () {
-      const { adapter, db, harnesses, sessions } = this.#host;
+      const { adapter, db, harnesses } = this.#host;
       const settings = this.#host.settings.current;
       const parent = db.thread(asking);
       if (parent === null) return yield* failure("m4code doesn't know this session.");
@@ -155,13 +155,18 @@ export class SubagentTools implements Subagents, SubagentSupport {
         anywhere: true,
       }).pipe(Effect.mapError((error) => failure(error.message)));
       const { name } = adapter(harness);
-      const notice = `Spawned subagent ${child.title} (${name}).`;
-      if (!sessions.tellRunning(parent.id, { type: "subagentNotice", text: notice, threadId: child.id })) {
-        this.#host.live.appendEntries(parent.id, [subagentNotice(notice, child.id)]);
-      }
+      this.#note(parent.id, "Spawned", child);
       this.#watch(child.id, 0);
       return `Started subagent ${child.id} on ${name}. Its report arrives automatically when its turn ends.`;
     });
+  }
+
+  /** The line the parent's conversation gets for a subagent it started or sent a message to, drawn as its card. */
+  #note(parent: string, what: "Spawned" | "Resumed" | "Messaged", child: ThreadSummary): void {
+    const words = `${what} subagent ${child.title} (${this.#host.adapter(child.harness).name}).`;
+    if (!this.#host.sessions.tellRunning(parent, { type: "subagentNotice", text: words, threadId: child.id })) {
+      this.#host.live.appendEntries(parent, [subagentNotice(words, child.id)]);
+    }
   }
 
   #list(asking: string): string {
@@ -202,6 +207,8 @@ export class SubagentTools implements Subagents, SubagentSupport {
         db.setStatus(target.id, "starting", null, false);
         this.#host.live.publishRow(target.id);
       }
+      // Before the delivery, so the card is in place when the run it stands for starts.
+      this.#note(asking, busy ? "Messaged" : "Resumed", target);
       sessions.deliver(target.id, message, false);
       this.#watch(target.id, length, owed ?? length);
       return busy
@@ -227,6 +234,7 @@ export class SubagentTools implements Subagents, SubagentSupport {
       if (Option.isNone(answer))
         return yield* failure("Timed out waiting for the child. Check its current request before retrying.");
       if (answer.value !== true) return yield* stale;
+      if (target.parentId !== null) this.#note(target.parentId, "Messaged", target);
       this.#watch(target.id, since);
       return `Declined the request and sent guidance to ${target.id}. Its report arrives as a message when its turn ends.`;
     });

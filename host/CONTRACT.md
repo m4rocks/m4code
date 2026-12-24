@@ -164,3 +164,8 @@ HTTP besides `/ws`:
 - `POST /attachments` with the file as the raw body, headers `Content-Type` and `X-File-Name` → `Attachment` JSON. Auth as above.
 - `GET /attachments/<id>` → the bytes, with the file name form-encoded in `X-File-Name`.
 - `GET /files/image?path=<path>` → an image file under a guarded host path, with `Content-Type` and `Content-Security-Policy: sandbox`.
+
+**Subagent lines.** A session's conversation gets a `Notice` entry with the child's `threadId` for every start and every
+new message of a subagent, m4code's and an agent's own alike: `Spawned subagent <title> (<agent>).`,
+`Resumed subagent <title> (<agent>).` for one that had finished, and `Messaged subagent <title> (<agent>).` for one still
+working. Clients draw each as a card. A client that does not know a wording shows the line as it is.

@@ -224,6 +224,25 @@ test("a message to a finished child starts a turn whose report is that turn's al
   expect(await waiting).toBe("Tests pass.");
 });
 
+test("every start and every new message leaves a line in the parent, resumed or messaged by what the child was at", async () => {
+  const { h, call, spawn } = await setup();
+  const parent = parentOf(h);
+  const child = await spawn(parent);
+  await call(parent, "send_subagent_message", { id: child.id, prompt: "also the tests" });
+  child.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+  await vi.waitFor(() => expect(child.agent.prompts).toHaveLength(2), WAIT);
+  finish(child.agent, "Done.");
+  await vi.waitFor(() => expect(reportsSent(h)).toHaveLength(1), WAIT);
+  await call(parent, "send_subagent_message", { id: child.id, prompt: "once more" });
+  const name = child.thread().title;
+  const lines = h.host.db.entries(parent.id).flatMap((entry) => ("Notice" in entry ? [[entry.Notice.text, entry.Notice.threadId]] : []));
+  expect(lines).toEqual([
+    ["Spawned subagent New session (Claude Code).", child.id],
+    [`Messaged subagent ${name} (Claude Code).`, child.id],
+    [`Resumed subagent ${name} (Claude Code).`, child.id],
+  ]);
+});
+
 test("stopping answers once the whole tree has stopped, and keeps it from reporting", async () => {
   const { h, call, spawn, status } = await setup();
   const parent = parentOf(h);
