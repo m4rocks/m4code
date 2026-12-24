@@ -36,12 +36,9 @@ const COOKIE = "m4code_token";
 
 /** Where the desktop window's pages come from. */
 export const WINDOW_ORIGIN = "m4code-window://app";
-/** The window's origins, the Tauri app's and the Vite dev server's among them, which may use the cookie from elsewhere. */
+/** The window's origin and the Vite dev server's, which may use the cookie from elsewhere. */
 const WINDOW_ORIGINS: ReadonlySet<string> = new Set([
   WINDOW_ORIGIN,
-  "tauri://localhost",
-  "http://tauri.localhost",
-  "https://tauri.localhost",
   "http://localhost:1420",
   "http://127.0.0.1:1420",
 ]);

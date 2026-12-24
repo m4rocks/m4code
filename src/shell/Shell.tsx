@@ -341,7 +341,7 @@ export function Shell() {
               </>
             }
             rightTop={
-              <div data-tauri-drag-region className="flex min-h-[var(--panel-gap)] shrink-0 justify-end [&>div]:h-8"><WindowButtons /></div>
+              <div data-drag-region className="flex min-h-[var(--panel-gap)] shrink-0 justify-end [&>div]:h-8"><WindowButtons /></div>
             }
             left={<SessionsPanel />}
             rail={railShown ? <SessionRail /> : null}

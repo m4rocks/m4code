@@ -1,12 +1,12 @@
 /*
- * The Tauri app drags the window by an element marked `data-tauri-drag-region`, and only by the element itself, never by
- * what is inside it. Electron takes a whole box, so the children are taken back out.
+ * The Electron app drags the window by an element marked `data-drag-region`, and only by the element itself, never by
+ * what is inside it.
  */
-[data-tauri-drag-region] {
+[data-drag-region] {
   -webkit-app-region: drag;
 }
 
-[data-tauri-drag-region] > :not([data-tauri-drag-region]) {
+[data-drag-region] > :not([data-drag-region]) {
   -webkit-app-region: no-drag;
 }
 

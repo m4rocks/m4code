@@ -328,6 +328,9 @@ describe("who may call", () => {
     expect(from({ cookie })).toBe(deviceId);
     expect(from({ origin: "http://100.64.0.5:8734", cookie })).toBe(deviceId);
     expect(from({ origin: "m4code-window://app", cookie })).toBe(deviceId);
+    expect(from({ origin: "tauri://localhost", cookie })).toBe(403);
+    expect(from({ origin: "http://tauri.localhost", cookie })).toBe(403);
+    expect(from({ origin: "https://tauri.localhost", cookie })).toBe(403);
     expect(from({ origin: "https://evil.example", cookie })).toBe(403);
     expect(from({ origin: "null", cookie })).toBe(403);
     expect(from({})).toBe(401);

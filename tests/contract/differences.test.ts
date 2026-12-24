@@ -9,7 +9,7 @@ import { refuses, type Client, type Json } from "./lib/client.ts";
 import { gatedAgent, pictureAgent } from "./lib/agents.ts";
 import { HOST, type HostKind } from "./lib/env.ts";
 import { eventually, Host } from "./lib/host.ts";
-import { raw } from "./lib/http.ts";
+import { raw, upgrade } from "./lib/http.ts";
 
 /** Run the expectation written for the host under test. */
 const perHost = <T>(of: Record<HostKind, () => T>): T => of[HOST]();
@@ -124,6 +124,25 @@ describe("rewinding over an agent that ignores a stop", () => {
         expect(performance.now() - started).toBeLessThan(15_500);
         expect(readFileSync(file, "utf8").replace(/\r\n/g, "\n")).toBe("before the turn\n");
         await client.until("the cut", () => !client.entries[thread.id].some((e) => e.User === "be stubborn"));
+      },
+    });
+  });
+});
+
+describe("window origins", () => {
+  test("rust accepts Tauri's origins; node accepts Electron's window origin", async () => {
+    const host = await Host.start();
+    const cookie = { Cookie: `m4code_token=${host.token}` };
+    const ask = (origin: string) => upgrade(host.address, "/ws?protocol=2", { ...cookie, Origin: origin });
+    const tauri = ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"];
+    await perHost({
+      async rust() {
+        for (const origin of tauri) expect((await ask(origin)).status).toBe(101);
+        expect((await ask("m4code-window://app")).status).toBe(403);
+      },
+      async node() {
+        for (const origin of tauri) expect((await ask(origin)).status).toBe(403);
+        expect((await ask("m4code-window://app")).status).toBe(101);
       },
     });
   });

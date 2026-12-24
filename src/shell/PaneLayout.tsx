@@ -233,7 +233,7 @@ export function PaneLayout({
           {/* The session list runs the window's full height; the sheet beside it holds the top bar and everything under
               it. The gutter around the sheet is the window's edge, so it drags the window too. On the left it comes once
               the list has closed: sooner, the open session's row would part from the sheet while still in view. */}
-          <div data-tauri-drag-region className={cn("flex h-full min-h-0", !narrow && "py-[var(--panel-gap)]", !narrow && !showRight && "pr-[var(--panel-gap)]", !narrow && !showLeft && rail == null && "pl-[var(--panel-gap)] transition-[padding-left] delay-[180ms] duration-[80ms] motion-reduce:transition-none")}>
+          <div data-drag-region className={cn("flex h-full min-h-0", !narrow && "py-[var(--panel-gap)]", !narrow && !showRight && "pr-[var(--panel-gap)]", !narrow && !showLeft && rail == null && "pl-[var(--panel-gap)] transition-[padding-left] delay-[180ms] duration-[80ms] motion-reduce:transition-none")}>
             {rail == null ? null : <div className="-my-[var(--panel-gap)] flex min-h-0">{rail}</div>}
             <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col bg-background", !narrow && "overflow-hidden rounded-[var(--sheet-radius)]", showRight && "rounded-r-none")}>
             {top}
@@ -313,7 +313,7 @@ export function PaneLayout({
           className="min-w-0"
         >
           {/* The conversation's sheet runs on under the right column, so the two share one ground and one gutter. */}
-          <div inert={!showRight} data-tauri-drag-region className="h-full min-h-0 overflow-hidden py-[var(--panel-gap)] pr-[var(--panel-gap)]">
+          <div inert={!showRight} data-drag-region className="h-full min-h-0 overflow-hidden py-[var(--panel-gap)] pr-[var(--panel-gap)]">
             <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-r-[var(--sheet-radius)] bg-background">
               {rightTop}
               <div className="min-h-0 flex-1">{right}</div>

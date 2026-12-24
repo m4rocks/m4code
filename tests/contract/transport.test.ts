@@ -80,7 +80,7 @@ describe("origins", () => {
     expect((await ws(`?protocol=${PROTOCOL}`, { ...cookie(), Origin: host.http })).status).toBe(101);
   });
 
-  for (const origin of ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://localhost:1420", "http://127.0.0.1:1420"]) {
+  for (const origin of ["http://localhost:1420", "http://127.0.0.1:1420"]) {
     test(`a cookie from the window origin ${origin} is accepted`, async () => {
       expect((await ws(`?protocol=${PROTOCOL}`, { ...cookie(), Origin: origin })).status).toBe(101);
     });

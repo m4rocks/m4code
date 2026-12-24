@@ -106,7 +106,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
       {/* The list reaches the window's top edge, so its first row is where the window is dragged from, holding the
           search and Settings; on macOS it sits under the window buttons. */}
       <div
-        data-tauri-drag-region
+        data-drag-region
         className={cn("flex shrink-0 items-center gap-2 px-2 py-2", mac && "mt-7")}
       >
         {search}

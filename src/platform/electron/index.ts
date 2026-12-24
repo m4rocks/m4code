@@ -27,7 +27,4 @@ export const platform: Platform = {
     toggleMaximize: () => bridge.toggleMaximize(),
     close: () => bridge.close(),
   },
-  // Chromium hands every chord to the page first, so nothing has to be taken before it.
-  registerShortcuts: null,
-  onNativeShortcut: null,
 };

@@ -75,8 +75,6 @@ function fakePlatform(kind: PlatformKind): Platform {
     },
     pickFolder: null,
     window: null,
-    registerShortcuts: null,
-    onNativeShortcut: null,
   };
 }
 

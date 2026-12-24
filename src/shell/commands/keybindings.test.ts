@@ -1,25 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-const platformMock = vi.hoisted(() => ({
-  registerShortcuts: vi.fn(async (_combos: string[]) => {}),
-  handler:
-    null as ((key: { key: string; code: string; metaKey: boolean; shiftKey: boolean; altKey: boolean }) => void) | null,
-}));
-
-vi.mock("@/platform", () => ({
-  getPlatform: async () => ({
-    registerShortcuts: platformMock.registerShortcuts,
-    onNativeShortcut: (
-      handler: (key: { key: string; code: string; metaKey: boolean; shiftKey: boolean; altKey: boolean }) => void,
-    ) => {
-      platformMock.handler = handler;
-      return () => {
-        platformMock.handler = null;
-      };
-    },
-  }),
-}));
-
 import { registerCommand } from "./registry";
 import {
   APP_SHORTCUTS,
@@ -171,51 +151,5 @@ describe("installKeybindings", () => {
     window.dispatchEvent(press);
     expect(press.defaultPrevented).toBe(false);
     uninstall();
-  });
-});
-
-describe("native shortcut delivery", () => {
-  beforeEach(() => {
-    platformMock.registerShortcuts.mockClear();
-    platformMock.handler = null;
-  });
-
-  it("registers unconditional mod chords with the shell and keeps gated ones page-level", async () => {
-    onPlatform(MAC);
-    const offNative = registerCommand({ id: "test.native", title: "Native", shortcut: "mod+shift+p", run: vi.fn() });
-    const offGated = registerCommand({
-      id: "test.gated",
-      title: "Gated",
-      shortcut: "mod+f",
-      when: () => true,
-      run: vi.fn(),
-    });
-    const offSpace = registerCommand({ id: "test.space", title: "Space", shortcut: "mod+space", run: vi.fn() });
-    const uninstall = installKeybindings();
-
-    await vi.waitFor(() => expect(platformMock.registerShortcuts).toHaveBeenCalled());
-    const combos = platformMock.registerShortcuts.mock.calls.at(-1)?.[0] as string[];
-    expect(combos).toContain("mod+shift+p");
-    expect(combos).toContain("mod+ ");
-    expect(combos).not.toContain("mod+f");
-
-    uninstall();
-    offNative();
-    offGated();
-    offSpace();
-  });
-
-  it("replays a natively intercepted shortcut through the command listener", async () => {
-    onPlatform(MAC);
-    const run = vi.fn();
-    const off = registerCommand({ id: "test.native-j", title: "Native J", shortcut: "mod+j", run });
-    const uninstall = installKeybindings();
-
-    await vi.waitFor(() => expect(platformMock.handler).not.toBeNull());
-    platformMock.handler?.({ key: "j", code: "KeyJ", metaKey: true, shiftKey: false, altKey: false });
-    expect(run).toHaveBeenCalledTimes(1);
-
-    uninstall();
-    off();
   });
 });
