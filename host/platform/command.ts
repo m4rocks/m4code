@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { type ChildProcess, type SpawnOptions, spawn } from "node:child_process";
 import { extname } from "node:path";
 
@@ -73,6 +74,19 @@ export function start(program: string, args: readonly string[], options: SpawnOp
 }
 
 /** Ends a process and everything it started, now. Windows has no signal that reaches children, so `taskkill` walks them. */
+/** The signal is only on its way when `kill` returns, and callers say the programs have stopped. Bounded, for a system
+ * that never reaps them. */
+async function groupGone(pid: number): Promise<void> {
+  for (let tries = 0; tries < 200; tries++) {
+    try {
+      process.kill(-pid, 0);
+    } catch {
+      return;
+    }
+    await delay(10);
+  }
+}
+
 export function killTree(child: ChildProcess): Promise<void> {
   const pid = child.pid;
   if (pid === undefined || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
@@ -82,7 +96,7 @@ export function killTree(child: ChildProcess): Promise<void> {
     } catch {
       child.kill("SIGKILL");
     }
-    return Promise.resolve();
+    return groupGone(pid);
   }
   return new Promise((resolve) => {
     const kill = spawn("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true, stdio: "ignore" });
