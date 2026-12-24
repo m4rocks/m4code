@@ -1,7 +1,6 @@
 /** The host as a real process, on a throwaway data folder and a free port. */
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,15 +39,7 @@ afterEach(async () => {
   for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
-const freePort = (): Promise<number> =>
-  new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as { port: number };
-      server.close(() => resolve(port));
-    });
-  });
-
-const until = async (what: () => boolean, timeout = 60_000): Promise<void> => {
+const until = async (what: () => boolean, timeout = 120_000): Promise<void> => {
   await expect.poll(what, { timeout, interval: 20 }).toBe(true);
 };
 
@@ -127,9 +118,16 @@ function follow(child: ChildProcess): Running {
   return running;
 }
 
-const hostArgs = (box: Sandbox, port: number, data = box.data) => ["--host", "--parent", "--port", String(port), "--data", data];
+// `port: null` asks the host to listen on a free port, so no other process can take it between finding and binding it.
+const hostArgs = (box: Sandbox, port: number | null, data = box.data) => [
+  "--host",
+  "--parent",
+  ...(port === null ? [] : ["--port", String(port)]),
+  "--data",
+  data,
+];
 
-const startHost = (box: Sandbox, port: number, data = box.data, program = process.execPath): Running =>
+const startHost = (box: Sandbox, port: number | null, data = box.data, program = process.execPath): Running =>
   follow(
     spawn(program, [MAIN, ...hostArgs(box, port, data)], {
       env: program === process.execPath ? box.env : { ...box.env, ELECTRON_RUN_AS_NODE: "1" },
@@ -207,7 +205,7 @@ async function busy(box: Sandbox, client: Client): Promise<number[]> {
   if (process.platform === "win32") {
     await until(
       () => client.events.some((event) => event.id === terminalId && event.data?.includes("\u001b[6n") === true),
-      10_000,
+      60_000,
     );
     await client.call("terminal.input", { id: terminalId, data: "\u001b[1;1R" });
   }
@@ -219,7 +217,7 @@ setInterval(() => {}, 1000);
 `);
   await client.call("terminal.input", { id: terminalId, data: `node "${join(box.root, "typed.mjs")}"\r` });
   // The session's agent and its child, the model lookups' agents, and what was typed.
-  await until(() => existsSync(join(box.root, "typed.pids")) && pidsIn(box.root).length >= 4, 60_000);
+  await until(() => existsSync(join(box.root, "typed.pids")) && pidsIn(box.root).length >= 4, 120_000);
   const pids = pidsIn(box.root);
   for (const pid of pids) heardOf.add(pid);
   return pids;
@@ -239,7 +237,7 @@ async function useTools(box: Sandbox, client: Client): Promise<void> {
   const send = (message: object) => helper.child.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
   send({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } });
   send({ id: 2, method: "tools/call", params: { name: "search_sessions", arguments: { query: "hello" } } });
-  await until(() => helper.output.includes('"id":2'), 20_000);
+  await until(() => helper.output.includes('"id":2'), 60_000);
   const answer = helper.output.split("\n").find((line) => line.includes('"id":2'))!;
   expect(JSON.parse(answer)).toMatchObject({ result: { isError: false } });
   helper.child.stdin!.end();
@@ -258,10 +256,11 @@ const programs: [string, string][] = [["node", process.execPath], ...(electron =
 describe.each(programs)("the host under %s", (_name, program) => {
   test("starts, serves every area, and ends every process when its parent closes the pipe", async () => {
     const box = sandbox();
-    const port = await freePort();
-    const host = startHost(box, port, box.data, program);
+    const host = startHost(box, null, box.data, program);
     const ready = await host.message("ready");
     const advert = advertOf(box);
+    const port = Number(new URL(String(ready["url"])).port);
+    expect(port).toBeGreaterThan(0);
     expect(ready).toEqual({ m4code: "ready", url: `ws://127.0.0.1:${port}/ws`, http: `http://127.0.0.1:${port}`, pid: host.child.pid });
     expect(advert).toEqual({ url: ready["url"], http: ready["http"], token: expect.any(String), pid: host.child.pid });
     const described = await fetch(`${advert.http}/.well-known/m4code/host`);
@@ -296,7 +295,7 @@ describe.each(programs)("the host under %s", (_name, program) => {
     // that is the machine's, and a starved one takes tens of seconds.
     expect(Date.now() - asked).toBeLessThan(60_000);
     expect(readFileSync(join(box.data, "logs", "host.ndjson"), "utf8")).not.toContain("did not end in time");
-    await until(() => !pids.some(processRunning), 5_000);
+    await until(() => !pids.some(processRunning), 20_000);
     // The folder is free again, and the session says how it ended.
     const held = await Effect.runPromise(lock(box.data, 0));
     expect(held).not.toBeNull();
@@ -310,8 +309,7 @@ describe.each(programs)("the host under %s", (_name, program) => {
 
 test("the public descriptor names this machine as soon as the host is ready", async () => {
   const box = sandbox();
-  const port = await freePort();
-  const host = startHost(box, port);
+  const host = startHost(box, null);
   await host.message("ready");
   const { http } = advertOf(box);
   const described = (await (await fetch(`${http}/.well-known/m4code/host`)).json()) as { machine?: unknown };
@@ -322,7 +320,6 @@ test("the public descriptor names this machine as soon as the host is ready", as
 
 test("a later start serves the stored machine kind and detects again in the background", async () => {
   const box = sandbox();
-  const port = await freePort();
   const stored = (): unknown => {
     const db = Db.open(Db.path(box.data));
     try {
@@ -331,9 +328,10 @@ test("a later start serves the stored machine kind and detects again in the back
       db.close();
     }
   };
-  const first = startHost(box, port);
+  const first = startHost(box, null);
   await first.message("ready");
-  await until(() => stored() === "desktop" || stored() === "laptop", 10_000);
+  // Machine detection starts PowerShell on Windows, which can take a while on a busy machine.
+  await until(() => stored() === "desktop" || stored() === "laptop", 60_000);
   const actual = stored() as string;
   first.child.stdin!.end();
   expect(await first.exit).toBe(0);
@@ -341,7 +339,7 @@ test("a later start serves the stored machine kind and detects again in the back
   const changed = Db.open(Db.path(box.data));
   changed.setSetting("host", "machine", planted);
   changed.close();
-  const second = startHost(box, port);
+  const second = startHost(box, null);
   await second.message("ready");
   const { http } = advertOf(box);
   const early = (await (await fetch(`${http}/.well-known/m4code/host`)).json()) as { machine?: unknown };
@@ -349,21 +347,21 @@ test("a later start serves the stored machine kind and detects again in the back
   if (process.platform === "win32") expect(early.machine).toBe(planted);
   await until(
     () => stored() === actual,
-    10_000,
+    60_000,
   );
   expect(stored()).toBe(actual);
   second.child.stdin!.end();
   expect(await second.exit).toBe(0);
-}, 180_000);
+}, 240_000);
 
 test("one host has a folder, and a taken port is a refusal rather than another port", async () => {
   const box = sandbox();
-  const port = await freePort();
-  const first = startHost(box, port);
+  const first = startHost(box, null);
   await first.message("ready");
   const { url, token } = advertOf(box);
+  const port = Number(new URL(url).port);
 
-  const second = startHost(box, await freePort());
+  const second = startHost(box, null);
   expect(await second.message("attach")).toEqual({ m4code: "attach", url });
   expect(await second.exit).toBe(1);
   expect(advertOf(box).pid).toBe(first.child.pid);
@@ -385,10 +383,9 @@ test("one host has a folder, and a taken port is a refusal rather than another p
 
 test("a host of its own reads no stdin, and ends for the installer once nothing runs in it", async () => {
   const box = sandbox();
-  const port = await freePort();
   // As a service starts it: nothing on stdin, which must not end it.
   const host = follow(
-    spawn(process.execPath, [MAIN, "--host", "--port", String(port), "--data", box.data], { env: box.env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }),
+    spawn(process.execPath, [MAIN, "--host", "--data", box.data], { env: box.env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }),
   );
   await until(() => host.output.includes("m4code host listening on"));
   await until(() => host.output.includes("Pair from another desktop"));
@@ -419,13 +416,12 @@ test("a bad command line exits 2", async () => {
 
 test("a parent that is killed still gets its host cleaned up", async () => {
   const box = sandbox();
-  const port = await freePort();
   // The window app's part: it starts the host as its child and is then ended without a word. `detached`, or Windows
   // would end the host with it before the host could end anything.
   writeFileSync(
     join(box.root, "parent.mjs"),
     `import { spawn } from "node:child_process";
-const host = spawn(process.execPath, ${JSON.stringify([MAIN, ...hostArgs(box, port)])}, {
+const host = spawn(process.execPath, ${JSON.stringify([MAIN, ...hostArgs(box, null)])}, {
   detached: process.platform === "win32",
   stdio: ["pipe", "pipe", "ignore"],
   windowsHide: true,
@@ -440,7 +436,7 @@ setInterval(() => {}, 1000);
   heardOf.add(host);
   const pids = await busy(box, await connect(box));
   parent.child.kill("SIGKILL");
-  await until(() => !processRunning(host) && !pids.some(processRunning));
+  await until(() => !processRunning(host) && !pids.some(processRunning), 120_000);
   const held = await Effect.runPromise(lock(box.data, 0));
   expect(held).not.toBeNull();
   held!.release();

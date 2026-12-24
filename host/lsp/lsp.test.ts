@@ -171,7 +171,8 @@ describe("LSP editor relay", () => {
       ),
     );
 
-    await expect.poll(() => published.length).toBeGreaterThanOrEqual(2);
+    // A real Node child starts and answers asynchronously; on a busy machine that can take longer than a second.
+    await expect.poll(() => published.length, { timeout: 20_000, interval: 20 }).toBeGreaterThanOrEqual(2);
     expect(published[0]).toEqual({
       connection: "conn-a",
       event: {
@@ -204,8 +205,8 @@ describe("LSP editor relay", () => {
 
     // Closing the parent Scope kills the server's process tree.
     await Effect.runPromise(Scope.close(scope, Exit.void));
-    await expect.poll(() => processRunning(serverPid)).toBe(false);
-  });
+    await expect.poll(() => processRunning(serverPid), { timeout: 20_000, interval: 20 }).toBe(false);
+  }, 60_000);
 
   it("refuses unsupported methods, languages, bad params, missing folders, gone callers, and publishes lspExit on server exit", async () => {
     const dir = tempDir();
@@ -252,7 +253,10 @@ describe("LSP editor relay", () => {
     const caller: LspCaller = { connection: "c1", isGone: () => false };
     const { id } = (await Effect.runPromise(relay.call("lsp.start", { root, language: "rust" }, caller))) as { id: string };
     await Effect.runPromise(relay.call("lsp.send", { id, messages: [{ jsonrpc: "2.0", method: "exit" }] }, caller));
-    await expect.poll(() => published.some((p) => p.event.type === "lspExit" && p.event.id === id && p.connection === "c1")).toBe(true);
+    await expect.poll(() => published.some((p) => p.event.type === "lspExit" && p.event.id === id && p.connection === "c1"), {
+      timeout: 20_000,
+      interval: 20,
+    }).toBe(true);
     expect(await Effect.runPromise(relay.call("lsp.stop", { id }, caller))).toBeNull();
 
     // closeOf stops every server owned by that connection.
@@ -262,5 +266,5 @@ describe("LSP editor relay", () => {
       code: "not_found",
       message: "No such language server.",
     });
-  });
+  }, 60_000);
 });

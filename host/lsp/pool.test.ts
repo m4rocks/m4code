@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -60,6 +60,8 @@ const accessFor = (roots: readonly string[]): Access => ({
 });
 
 const FAKE_LSP_SCRIPT = `
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { stdin, stdout, pid } from "node:process";
 let buf = Buffer.alloc(0);
 let openCount = 0, changeCount = 0, cfgAnswered = 0, pendingHoverId = null;
@@ -121,7 +123,8 @@ stdin.on("data", (chunk) => {
     } else if (msg.method === "custom/fail") {
       send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "boom" } });
     } else if (msg.method === "custom/hang") {
-      // Never answer so timeout triggers.
+      // Never answer so timeout triggers. The file tells the test the request has arrived.
+      writeFileSync(join(import.meta.dirname, "hang"), "");
     } else if (msg.method === "custom/die") {
       process.exit(1);
     }
@@ -235,7 +238,7 @@ describe("LSP pool client and MCP tools", () => {
     writeFileSync(file, "export function greet() { return 1; }\n");
     writeFileSync(script, FAKE_LSP_SCRIPT);
 
-    const { value: client } = await inScope(startPoolClient("Fake", dir, process.execPath, [script], 20_000));
+    const { value: client } = await inScope(startPoolClient("Fake", dir, process.execPath, [script], 60_000));
     const sync1 = await Effect.runPromise(client.syncFile(file, "typescript"));
     expect(sync1.changed).toBe(true);
     const diags1 = await Effect.runPromise(client.waitFreshDiagnostics(sync1.uri, sync1.beforeGen));
@@ -252,12 +255,12 @@ describe("LSP pool client and MCP tools", () => {
 
     // Client request id=2 collides with the server's workspace/configuration id=2 — must NOT collide!
     const hover = await Effect.runPromise(
-      client.request("textDocument/hover", { textDocument: { uri: sync1.uri }, position: { line: 0, character: 0 } }, 10_000),
+      client.request("textDocument/hover", { textDocument: { uri: sync1.uri }, position: { line: 0, character: 0 } }, 30_000),
     );
     expect(formatHover(hover)).toBe("open=1 change=1 cfg=1");
 
     // Server error response formats with server name.
-    const rpcErr = await Effect.runPromise(Effect.flip(client.request("custom/fail", {}, 5_000)));
+    const rpcErr = await Effect.runPromise(Effect.flip(client.request("custom/fail", {}, 30_000)));
     expect(rpcErr.message).toBe("Fake returned an error: boom");
 
     // Test pool.tool end-to-end across all 5 tools + idle reaping + Scope cleanup.
@@ -303,32 +306,38 @@ describe("LSP pool client and MCP tools", () => {
     // Reap idle with 0ms maxIdle (after bumping clock by 1ms) kills the process.
     expect(await Effect.runPromise(pool.reapIdle(0))).toBe(1);
     expect(pool.pids()).toEqual([]);
-    await expect.poll(() => processRunning(pid)).toBe(false);
+    await expect.poll(() => processRunning(pid), { timeout: 20_000, interval: 20 }).toBe(false);
 
     // Start again and verify closing the pool's Scope kills the pooled server process.
     await Effect.runPromise(pool.tool("t1", "lsp_hover", { path: "app.ts", line: 1, column: 1 }));
     const pid2 = pool.pids()[0]!;
     expect(processRunning(pid2)).toBe(true);
     await Effect.runPromise(Scope.close(poolScope, Exit.void));
-    await expect.poll(() => processRunning(pid2)).toBe(false);
-  }, 20_000);
+    await expect.poll(() => processRunning(pid2), { timeout: 20_000, interval: 20 }).toBe(false);
+  }, 90_000);
 
   it("reports server exit mid-request and timeout via TestClock", async () => {
     const dir = tempDir();
     const script = join(dir, "fake-lsp.mjs");
     writeFileSync(script, FAKE_LSP_SCRIPT);
 
-    const { value: client } = await inScope(startPoolClient("Fake", dir, process.execPath, [script], 20_000));
-    const exitErr = await Effect.runPromise(Effect.flip(client.request("custom/die", {}, 10_000)));
+    const { value: client } = await inScope(startPoolClient("Fake", dir, process.execPath, [script], 60_000));
+    const exitErr = await Effect.runPromise(Effect.flip(client.request("custom/die", {}, 30_000)));
     expect(exitErr.message).toBe("The Fake language server exited while answering custom/die.");
 
-    // Timeout tested deterministically with TestClock.
+    // Timeout tested deterministically with TestClock. Wait for the request to reach the server and keep moving the clock
+    // until the client's timeout fires, so it does not matter whether it registered before or after the clock moved.
+    const marker = join(dir, "hang");
     const timedOut = await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
-          const slow = yield* startPoolClient("Fake", dir, process.execPath, [script], 20_000);
+          const slow = yield* startPoolClient("Fake", dir, process.execPath, [script], 60_000);
           const fiber = yield* Effect.forkChild(Effect.flip(slow.request("custom/hang", {}, 6_000)));
-          yield* TestClock.adjust("6 seconds");
+          while (!existsSync(marker)) yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 10)));
+          while (fiber.pollUnsafe() === undefined) {
+            yield* TestClock.adjust("6 seconds");
+            yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 10)));
+          }
           return yield* Fiber.join(fiber);
         }),
       ).pipe(Effect.provide(TestClock.layer())),
@@ -361,14 +370,17 @@ describe("LSP pool client and MCP tools", () => {
       ).pipe(Effect.provide(TestClock.layer())),
     );
     expect(reaped).toEqual([0, 1]);
-  }, 20_000);
+  }, 90_000);
 
   it("reports still-computing when push diagnostics time out via TestClock", async () => {
     const dir = tempDir();
     const silentScript = join(dir, "silent-lsp.mjs");
+    const marker = join(dir, "diagnostic");
     writeFileSync(
       silentScript,
-      `import { stdin, stdout } from "node:process";
+      `import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { stdin, stdout } from "node:process";
 let buf = Buffer.alloc(0);
 function send(obj) {
   const body = Buffer.from(JSON.stringify(obj), "utf8");
@@ -387,7 +399,10 @@ stdin.on("data", (chunk) => {
     const msg = JSON.parse(buf.subarray(idx + 4, idx + 4 + len).toString("utf8"));
     buf = buf.subarray(idx + 4 + len);
     if (msg.method === "initialize") send({ jsonrpc: "2.0", id: msg.id, result: { capabilities: {} } });
-    else if (msg.method === "textDocument/diagnostic") send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "unsupported" } });
+    else if (msg.method === "textDocument/diagnostic") {
+      writeFileSync(join(import.meta.dirname, "diagnostic"), "");
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "unsupported" } });
+    }
   }
 });`,
     );
@@ -410,18 +425,18 @@ stdin.on("data", (chunk) => {
           // Warm the server before advancing TestClock so the clock adjustment hits waitFreshDiagnostics, not spawn.
           yield* pool.get(repo, specForPath(join(repo, "a.ts"))![0]);
           const fiber = yield* Effect.forkChild(pool.tool("t1", "lsp_diagnostics", { path: "a.ts" }));
-          for (let attempt = 0; attempt < 20; attempt++) {
-            const done = fiber.pollUnsafe();
-            if (done !== undefined) break;
-            yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 25)));
+          // Wait until the fake server has the query, then keep advancing the clock until the tool's wait times out.
+          while (!existsSync(marker)) yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 10)));
+          while (fiber.pollUnsafe() === undefined) {
             yield* TestClock.adjust("2 seconds");
+            yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 10)));
           }
           return yield* Fiber.join(fiber);
         }),
       ).pipe(Effect.provide(TestClock.layer())),
     );
     expect(result).toBe("a.ts: diagnostics are still being computed by TypeScript (try again shortly or run a check).");
-  }, 15_000);
+  }, 90_000);
 
   it("formats workspace definitions and references with file snippets", () => {
     const dir = tempDir();

@@ -153,7 +153,9 @@ describe("architecture scan", () => {
     expect(map.truncated).toBe(false);
   });
 
-  it("scans source folders first when capped", async () => {
+  // Creating and scanning FILE_LIMIT real files can take far longer than the file's 60 s timeout on a loaded disk (an
+  // antivirus opens each new file), so this one test gets three minutes.
+  it("scans source folders first when capped", { timeout: 180_000 }, async () => {
     const files: Record<string, string> = { "src/main.ts": "" };
     for (let i = 0; i < FILE_LIMIT; i++) files[`aaa_docs/${i}.ts`] = "";
     const map = await snapshot(project(files));

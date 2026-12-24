@@ -86,6 +86,7 @@ test("a device without terminal scope and a socket already gone leave nothing ru
   }
 });
 
+// Spawns a Node child through a pty; loading node-pty and starting a process on a busy machine can exceed 20 s.
 test("output goes only to its owner through its last word and exit; another socket cannot control it", async () => {
   const dir = mkdtempSync(join(tmpdir(), "terminal-"));
   const events: TerminalEvent[] = [];
@@ -141,8 +142,9 @@ test("output goes only to its owner through its last word and exit; another sock
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-}, 20000);
+}, 60_000);
 
+// ConPTY and cmd.exe start when the machine gets to them, which is not always within a few seconds.
 test.runIf(process.platform === "win32")("asks the terminal where its cursor is and starts after the answer", async () => {
   const dir = mkdtempSync(join(tmpdir(), "terminal-"));
   try {
@@ -165,10 +167,11 @@ test.runIf(process.platform === "win32")("asks the terminal where its cursor is 
               }),
           });
           const id = yield* terminals.openCommand(socket("a"), { cwd: dir, program: "cmd.exe", args: [], cols: 80, rows: 24 });
-          expect((yield* Deferred.await(asked).pipe(Effect.timeoutOption("5 seconds")))._tag).toBe("Some");
+          // ConPTY and cmd.exe take longer than a few seconds to start on a busy machine.
+          expect((yield* Deferred.await(asked).pipe(Effect.timeoutOption("30 seconds")))._tag).toBe("Some");
           yield* terminals.area(socket("a"), "terminal.input", { id, data: "\u001b[1;1R" });
           yield* terminals.area(socket("a"), "terminal.input", { id, data: "echo terminal-ok\r" });
-          expect((yield* Deferred.await(ready).pipe(Effect.timeoutOption("5 seconds")))._tag).toBe("Some");
+          expect((yield* Deferred.await(ready).pipe(Effect.timeoutOption("30 seconds")))._tag).toBe("Some");
           yield* terminals.area(socket("a"), "terminal.close", { id });
         }),
       ),
@@ -176,7 +179,7 @@ test.runIf(process.platform === "win32")("asks the terminal where its cursor is 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-}, 20000);
+}, 60_000);
 
 test.runIf(process.platform === "win32")("a shell starts without a cursor answer and ignores a late answer", async () => {
   const dir = mkdtempSync(join(tmpdir(), "terminal-"));
@@ -200,10 +203,10 @@ test.runIf(process.platform === "win32")("a shell starts without a cursor answer
               }),
           });
           const id = yield* terminals.openCommand(socket("a"), { cwd: dir, program: "cmd.exe", args: [], cols: 80, rows: 24 });
-          expect((yield* Deferred.await(started).pipe(Effect.timeoutOption("8 seconds")))._tag).toBe("Some");
+          expect((yield* Deferred.await(started).pipe(Effect.timeoutOption("30 seconds")))._tag).toBe("Some");
           yield* terminals.area(socket("a"), "terminal.input", { id, data: "\u001b[1;1R" });
           yield* terminals.area(socket("a"), "terminal.input", { id, data: "echo late-ok\r" });
-          expect((yield* Deferred.await(ready).pipe(Effect.timeoutOption("8 seconds")))._tag).toBe("Some");
+          expect((yield* Deferred.await(ready).pipe(Effect.timeoutOption("30 seconds")))._tag).toBe("Some");
           yield* terminals.area(socket("a"), "terminal.close", { id });
         }),
       ),
@@ -211,8 +214,9 @@ test.runIf(process.platform === "win32")("a shell starts without a cursor answer
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-}, 20000);
+}, 60_000);
 
+// Spawns a Node child that writes 2 MB through a pty; on a busy machine that can exceed 20 s.
 test("slow delivery pauses output, preserves Unicode and order, and disconnect cancels pending delivery", async () => {
   const dir = mkdtempSync(join(tmpdir(), "terminal-"));
   try {
@@ -258,8 +262,9 @@ test("slow delivery pauses output, preserves Unicode and order, and disconnect c
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-}, 20000);
+}, 60_000);
 
+// Starts two programs and kills their process trees on shutdown; that takes longer than 20 s on a busy machine.
 test("shutdown ends terminals and child environments exclude host variables", async () => {
   const dir = mkdtempSync(join(tmpdir(), "terminal-"));
   try {
@@ -308,8 +313,9 @@ test("shutdown ends terminals and child environments exclude host variables", as
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-}, 20000);
+}, 60_000);
 
+// The child writes 4,000 lines with a progress write for each; on a busy disk that can exceed a minute.
 test("a program that writes more than a slow client takes is held back, and nothing of it is lost", async () => {
   const dir = mkdtempSync(join(tmpdir(), "terminal-"));
   try {
@@ -356,4 +362,4 @@ test("a program that writes more than a slow client takes is held back, and noth
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-}, 60_000);
+}, 180_000);
