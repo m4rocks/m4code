@@ -1,7 +1,7 @@
 name: ci
 
-# No Rust toolchain, no protocol drift check (src/protocol/*.ts is edited by hand), and no macOS runner: the TypeScript
-# host and client are checked on Linux and Windows only.
+# No Rust toolchain, no protocol drift check (src/protocol/*.ts is edited by hand), and no macOS runner. Linux is not
+# a supported system: its job stands in for macOS, which shares its paths, processes and signals.
 on:
   push:
     branches: [main]

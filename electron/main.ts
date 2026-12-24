@@ -19,7 +19,7 @@ import { menuTemplate } from "./menu.ts";
 import { backupDatabase, Moved, storageScript, tauriWindowState } from "./migrate.ts";
 import { allowsPermission, isExternal, originOf } from "./security.ts";
 import { readTauriStorage, removeStorageCopy } from "./storage-import.ts";
-import { createTray, trayVisible } from "./tray.ts";
+import { createTray } from "./tray.ts";
 import { updateFeed } from "./update/config.ts";
 import { bundleOf, installMac } from "./update/install-mac.ts";
 import { targetsFor } from "./update/manifest.ts";
@@ -201,17 +201,8 @@ async function desktop(): Promise<void> {
   const onClose = () => {
     // Another process owns the sessions, so this window holds nothing worth keeping.
     if (attached()) return app.quit();
-    if (!state.closeToTray) return app.quit();
-    if (trayVisible()) return window!.window.hide();
-    void dialog
-      .showMessageBox(window!.window, {
-        title: "Close m4code",
-        message: "Keep m4code running in the background so sessions continue? Open m4code again to bring the window back.",
-        buttons: ["Keep running", "Quit"],
-        cancelId: 0,
-        noLink: true,
-      })
-      .then(({ response }) => (response === 0 ? window!.window.hide() : app.quit()));
+    if (state.closeToTray) window!.window.hide();
+    else app.quit();
   };
 
   if (devUrl === undefined) {
@@ -368,7 +359,7 @@ async function desktop(): Promise<void> {
   }
   // Without a tray icon to open it from, a hidden window could only be reached by launching m4code again.
   if (hidden) await Promise.race([heard, new Promise((done) => setTimeout(done, 5_000))]);
-  if (!hidden || !trayVisible() || (!attached() && !state.closeToTray)) main.once("ready-to-show", show);
+  if (!hidden || (!attached() && !state.closeToTray)) main.once("ready-to-show", show);
   await main.loadURL(devUrl ?? `${origin}/`);
 }
 

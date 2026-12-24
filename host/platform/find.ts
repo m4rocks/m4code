@@ -103,7 +103,7 @@ export const pathFromShell = (shell: string, script: string, waitMs: number): Ef
   );
 
 /** `SHELL` when a desktop launch set it, otherwise the platform's usual login shell. */
-const loginShell = (): string => process.env["SHELL"] || (process.platform === "darwin" ? "/bin/zsh" : "/bin/bash");
+const loginShell = (): string => process.env["SHELL"] || "/bin/zsh";
 
 const READ_REGISTRY =
   "[Console]::OutputEncoding=[Text.Encoding]::UTF8; foreach ($scope in 'Machine','User') " +

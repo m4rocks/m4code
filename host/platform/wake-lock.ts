@@ -21,9 +21,7 @@ const WINDOWS_SCRIPT =
 /** The program that holds the lock. Each ends by itself when the host does. */
 export function wakeCommand(platform: NodeJS.Platform, pid: number): { program: string; args: string[] } {
   if (platform === "win32") return { program: powershell, args: powershellArgs(WINDOWS_SCRIPT) };
-  if (platform === "darwin") return { program: "caffeinate", args: ["-i", "-w", String(pid)] };
-  // `cat` ends when its input, a pipe from the host, closes.
-  return { program: "systemd-inhibit", args: ["--what=idle", "--who=m4code", "--why=m4code host is running", "--mode=block", "cat"] };
+  return { program: "caffeinate", args: ["-i", "-w", String(pid)] };
 }
 
 /** Never fails: a machine that cannot hold a wake lock is logged and runs without one. */

@@ -4,7 +4,7 @@
  *
  *   node build/package.mjs [--spike] [--dir] [--mac] [--version 0.0.1]
  *
- * A Mac build is for Apple Silicon only. Linux has no package: the terminal module ships no build for it.
+ * A Mac build is for Apple Silicon only. Linux is not supported.
  *
  * `--spike` builds "m4code Spike" (rocks.m4.code.spike, m4code-spike://) for trials beside an installed m4code. It
  * takes a test update feed from `M4CODE_UPDATE_ENDPOINT` and `M4CODE_UPDATE_KEY`, which a release ignores.

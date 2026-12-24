@@ -17,7 +17,7 @@ export interface PlatformWindow {
 }
 
 export type PlatformKind = "desktop" | "browser" | "mobile";
-export type PlatformName = "macos" | "windows" | "linux" | "web";
+export type PlatformName = "macos" | "windows" | "web";
 
 export interface Platform {
   kind: PlatformKind;

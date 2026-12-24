@@ -27,14 +27,8 @@ export function ownCommand(): { program: string; args: string[]; env: Record<str
   };
 }
 
-/**
- * The desktop program, which autostart registers. On Linux that is the AppImage itself rather than the copy it mounted,
- * which is gone after the next boot.
- */
-export function appProgram(): string {
-  const image = process.platform === "linux" ? process.env["APPIMAGE"] : undefined;
-  return image || withoutDeletedMark(process.execPath);
-}
+/** The desktop program, which autostart registers. */
+export const appProgram = (): string => withoutDeletedMark(process.execPath);
 
 /** Starts a program fully detached, without flashing a console window. */
 export const spawnDetached = (program: string, args: readonly string[]): Effect.Effect<void, Failure> =>

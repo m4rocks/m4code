@@ -1,4 +1,4 @@
-/** The menu bar: macOS gets a standard app menu; Windows and Linux have none. */
+/** The menu bar: macOS gets a standard app menu; Windows has none. */
 import type { MenuItemConstructorOptions } from "electron";
 
 export function menuTemplate(platform: NodeJS.Platform, name: string, dev: boolean): MenuItemConstructorOptions[] | null {

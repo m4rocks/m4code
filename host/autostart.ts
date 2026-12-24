@@ -1,7 +1,7 @@
 /** Registers the tray app at sign-in, separately for dev and release builds. */
 import { rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import { Effect } from "effect";
 
@@ -39,18 +39,6 @@ export function appLaunch(script: string = process.argv[1] ?? "", program: strin
   throw failure("Only the desktop app can start at sign-in.");
 }
 
-/** Quotes the program path for the desktop entry, refusing special characters. Throws a `Failure`. */
-export function execQuote(exe: string): string {
-  if (/["`$\\%]/.test(exe)) {
-    throw failure(`m4code cannot register itself from ${exe}: move it to a folder without quotes, $, % or \\ in its path.`);
-  }
-  return `"${exe}"`;
-}
-
-/** An XDG autostart entry, which every desktop that follows the spec starts at sign-in. */
-export const desktopEntry = ({ program, args }: Launch): string =>
-  `[Desktop Entry]\nType=Application\nName=${NAME}\nExec=${[program, ...args].map(execQuote).join(" ")} ${HIDDEN_FLAG}\nIcon=m4code\nX-GNOME-Autostart-enabled=true\n`;
-
 const xml = (value: string): string => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
 /** A LaunchAgent launchd loads at the next sign-in. */
@@ -83,23 +71,13 @@ export const windowsLogin = (on: Launch | null, key: string = RUN_KEY): Effect.E
     yield* checked(["delete", key, "/v", NAME, "/f"]);
   });
 
-/** Writes the entry that runs `on`, or removes it for null. */
-function unixLogin(on: Launch | null): Effect.Effect<void, Failure> {
+/** Writes the LaunchAgent that runs `on`, or removes it for null. */
+function macLogin(on: Launch | null): Effect.Effect<void, Failure> {
   return attempt(() => {
-    let path: string;
-    let content: (app: Launch) => string;
-    if (process.platform === "darwin") {
-      const label = DEV ? "rocks.m4.code.dev" : "rocks.m4.code";
-      path = join(homedir(), "Library", "LaunchAgents", `${label}.plist`);
-      // It is not loaded now: `RunAtLoad` would start a second app.
-      content = (app: Launch) => launchAgent(label, app);
-    } else {
-      const xdg = process.env["XDG_CONFIG_HOME"];
-      const config = xdg !== undefined && isAbsolute(xdg) ? xdg : join(homedir(), ".config");
-      path = join(config, "autostart", `${DEV ? "m4code-dev" : "m4code"}.desktop`);
-      content = desktopEntry;
-    }
-    if (on !== null) writeAtomic(path, content(on));
+    const label = DEV ? "rocks.m4.code.dev" : "rocks.m4.code";
+    const path = join(homedir(), "Library", "LaunchAgents", `${label}.plist`);
+    // It is not loaded now: `RunAtLoad` would start a second app.
+    if (on !== null) writeAtomic(path, launchAgent(label, on));
     else rmSync(path, { force: true });
   }).pipe(Effect.mapError((error) => failure((error.cause as { message?: string })?.message ?? error.message, error)));
 }
@@ -112,5 +90,5 @@ export const set = (on: boolean): Effect.Effect<void, Failure> =>
     }
     // Removing needs no program, so a host that could not register one still can.
     const app = on ? yield* Effect.try({ try: () => appLaunch(), catch: (error) => error as Failure }) : null;
-    yield* process.platform === "win32" ? windowsLogin(app) : unixLogin(app);
+    yield* process.platform === "win32" ? windowsLogin(app) : macLogin(app);
   });

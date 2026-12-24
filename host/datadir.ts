@@ -4,7 +4,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmS
 import { readdir, stat, unlink } from "node:fs/promises";
 import { connect } from "node:net";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { Clock, Effect } from "effect";
@@ -36,7 +36,6 @@ export function appDataDir(): string {
 /**
  * - Windows: `%LOCALAPPDATA%\m4rocks\<m4code|m4code Dev>\data\v1`
  * - macOS: `~/Library/Application Support/<m4code|m4code-Dev>/v1`
- * - Linux: `$XDG_DATA_HOME/<m4code|m4codedev>/v1` (default `~/.local/share/...`)
  *
  * Changing this path without migrating orphans every existing user's `state.sqlite`.
  */
@@ -48,10 +47,7 @@ export function defaultDataDirFor(dev: boolean): string {
   if (process.platform === "win32") {
     return join(process.env["LOCALAPPDATA"] || join(home, "AppData", "Local"), "m4rocks", app, "data", "v1");
   }
-  if (process.platform === "darwin") return join(home, "Library", "Application Support", app.replaceAll(" ", "-"), "v1");
-  const xdg = process.env["XDG_DATA_HOME"];
-  const base = xdg !== undefined && isAbsolute(xdg) ? xdg : join(home, ".local", "share");
-  return join(base, app.toLowerCase().replaceAll(" ", ""), "v1");
+  return join(home, "Library", "Application Support", app.replaceAll(" ", "-"), "v1");
 }
 
 export const safeFileStem = (id: string): string => Array.from(id).map((c) => (/^[A-Za-z0-9_-]$/.test(c) ? c : "_")).join("");

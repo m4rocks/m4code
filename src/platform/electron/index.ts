@@ -6,10 +6,7 @@ import "./window.css";
 const bridge = (window as unknown as Record<typeof BRIDGE_NAME, DesktopBridge>)[BRIDGE_NAME];
 
 function platformName(): PlatformName {
-  const agent = navigator.userAgent;
-  if (/Mac|iPhone|iPad/.test(agent)) return "macos";
-  if (/Win/.test(agent)) return "windows";
-  return "linux";
+  return /Mac/.test(navigator.userAgent) ? "macos" : "windows";
 }
 
 /** The desktop window under Electron: everything native goes through the preload's bridge. */

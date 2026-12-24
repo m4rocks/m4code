@@ -11,7 +11,7 @@ import { expandEnv, openInEditor } from "./editor.ts";
 import { ensureLoginPath, findExecutable, pathBetweenMarkers, pathFromShell, rebuiltPath, reloadPath, which } from "./find.ts";
 import { gitBranch } from "./git-branch.ts";
 import { linkDir, removeDirLink } from "./links.ts";
-import { chassisKind, hostName, machineKind } from "./machine.ts";
+import { hostName, machineKind } from "./machine.ts";
 import { cleanPath, isSameOrUnder, joinPaths, normalize, pathKey, splitPaths } from "./paths.ts";
 import { appProgram, ownCommand, processRunning, spawnDetached, withoutDeletedMark } from "./process.ts";
 import { defaultShell, prepareChildEnv } from "./shell.ts";
@@ -172,7 +172,6 @@ describe("the machine", () => {
   it("has a name and a kind", { timeout: 30_000 }, async () => {
     expect(await Effect.runPromise(hostName)).toBeTruthy();
     expect(["laptop", "desktop"]).toContain(await Effect.runPromise(machineKind));
-    expect([chassisKind("10\n"), chassisKind("3"), chassisKind("")]).toEqual(["laptop", "desktop", "desktop"]);
   });
 
   /** The first line the lock's program prints, which says the lock is held. */

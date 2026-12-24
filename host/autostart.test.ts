@@ -4,19 +4,10 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 
-import { appLaunch, desktopEntry, execQuote, isSpike, launchAgent, set, windowsLogin } from "./autostart.ts";
+import { appLaunch, isSpike, launchAgent, set, windowsLogin } from "./autostart.ts";
 import { run } from "./platform/command.ts";
 
 describe("autostart", () => {
-  it("quotes the program path and refuses special characters", () => {
-    expect(execQuote("/opt/m4 code/m4code")).toBe('"/opt/m4 code/m4code"');
-    for (const bad of ["/opt/$HOME/m4code", "/opt/100%/m4code", '/a"b', "/a`b", "/a\\b"]) {
-      expect(() => execQuote(bad)).toThrow(
-        `m4code cannot register itself from ${bad}: move it to a folder without quotes, $, % or \\ in its path.`,
-      );
-    }
-  });
-
   it("gives Electron the app when it is not packaged, and never registers it alone", () => {
     const packaged = join("opt", "resources", "app.asar", "out", "host.mjs");
     expect(appLaunch(packaged, "/opt/m4code")).toEqual({ program: "/opt/m4code", args: [] });
@@ -25,12 +16,8 @@ describe("autostart", () => {
   });
 
   it("writes the entries the Rust app wrote", () => {
-    expect(desktopEntry({ program: "/opt/m4code", args: [] })).toBe(
-      '[Desktop Entry]\nType=Application\nName=m4code Dev\nExec="/opt/m4code" --hidden\nIcon=m4code\nX-GNOME-Autostart-enabled=true\n',
-    );
     expect(launchAgent("rocks.m4.code", { program: "/A&B/<m>", args: [] })).toContain("<array><string>/A&amp;B/&lt;m&gt;</string><string>--hidden</string></array>");
     const dev = { program: "/e/electron", args: ["/my repo/out/main.mjs"] };
-    expect(desktopEntry(dev)).toContain('Exec="/e/electron" "/my repo/out/main.mjs" --hidden\n');
     expect(launchAgent("x", dev)).toContain("<string>/e/electron</string><string>/my repo/out/main.mjs</string><string>--hidden</string>");
   });
 

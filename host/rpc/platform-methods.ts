@@ -142,8 +142,7 @@ export const platformMethods =
           }));
           const path = yield* folder(host, asked.path);
           if (method === "platform.reveal") {
-            const program =
-              process.platform === "win32" ? "explorer.exe" : process.platform === "darwin" ? "/usr/bin/open" : "xdg-open";
+            const program = process.platform === "win32" ? "explorer.exe" : "/usr/bin/open";
             yield* spawnDetached(program, [path]).pipe(
               Effect.mapError((error) => refuse("failed", `Could not open the folder: ${error.message}`)),
             );

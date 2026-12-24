@@ -240,7 +240,7 @@ export function createMaintenance(needs: MaintenanceNeeds) {
     const { installer } = adapter;
     if (installer === "claude") return ["https://registry.npmjs.org/@anthropic-ai%2fclaude-code/latest", ["version"]];
     if (installer === "antigravity") {
-      const os = WINDOWS ? "windows" : process.platform === "darwin" ? "darwin" : "linux";
+      const os = WINDOWS ? "windows" : "darwin";
       const arch = process.arch === "arm64" ? "arm64" : "amd64";
       return [`https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/${os}_${arch}.json`, ["version"]];
     }

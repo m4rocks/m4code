@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { identityOf, registersScheme } from "./identity.ts";
 import { menuTemplate } from "./menu.ts";
 import { RecoveryBudget } from "./recovery.ts";
-import { lettering, trayTooltip, trayVisible } from "./tray.ts";
+import { lettering, trayTooltip } from "./tray.ts";
 import { ENDPOINT, PUBLIC_KEY, updateFeed } from "./update/config.ts";
 
 vi.mock("electron", () => ({}));
@@ -52,9 +52,6 @@ describe("recovery", () => {
 describe("tray and menu", () => {
   it("counts the running sessions", () => {
     expect([0, 1, 3].map((n) => trayTooltip("m4code", n))).toEqual(["m4code", "m4code: 1 session running", "m4code: 3 sessions running"]);
-    expect(trayVisible("linux", "GNOME")).toBe(false);
-    expect(trayVisible("linux", "KDE")).toBe(true);
-    expect(trayVisible("win32", "GNOME")).toBe(true);
   });
 
   it("keeps only the white lettering of the tile", () => {

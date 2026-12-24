@@ -3,15 +3,11 @@ import { join } from "node:path";
 
 import { app, Menu, type MenuItemConstructorOptions, nativeImage, Tray } from "electron";
 
-/** Stock GNOME hides tray icons, so closing the window there must ask instead of silently hiding. */
-export const trayVisible = (platform: NodeJS.Platform = process.platform, desktop = process.env["XDG_CURRENT_DESKTOP"]): boolean =>
-  platform !== "linux" || desktop !== "GNOME";
-
 export const trayTooltip = (name: string, working: number): string =>
   working === 0 ? name : working === 1 ? `${name}: 1 session running` : `${name}: ${working} sessions running`;
 
 /**
- * The white lettering of the dark tile as a mask, which macOS and Linux tint to match the bar. `pixels` are four bytes
+ * The white lettering of the dark tile as a mask, which macOS tints to match the bar. `pixels` are four bytes
  * each with alpha last and a grey lettering colour, so which of the first three is which does not matter.
  */
 export function lettering(pixels: Uint8Array): Buffer {
@@ -46,7 +42,7 @@ export function createTray(needs: TrayNeeds): (visible: boolean, working: number
     { label: "Quit", click: () => app.quit() },
   ];
   return (visible, working) => {
-    if (!visible || !trayVisible()) {
+    if (!visible) {
       tray?.destroy();
       tray = null;
       return;

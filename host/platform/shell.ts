@@ -38,7 +38,7 @@ export interface ShellCommand {
 export const defaultShell = (custom: string | null): Effect.Effect<ShellCommand> =>
   Effect.gen(function* () {
     if (process.platform !== "win32") {
-      return { program: (custom ?? process.env["SHELL"]) || (process.platform === "darwin" ? "/bin/zsh" : "/bin/bash"), args: ["-l"] };
+      return { program: (custom ?? process.env["SHELL"]) || "/bin/zsh", args: ["-l"] };
     }
     if (custom !== null && custom !== "") return { program: custom, args: [] };
     // PowerShell first, as Windows Terminal and VS Code do: cmd.exe has no colors, no completion menu and no syntax

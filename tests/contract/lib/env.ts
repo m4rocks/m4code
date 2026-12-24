@@ -108,7 +108,7 @@ export function hostEnv(folders: Folders, extra: Record<string, string> = {}): R
     APPDATA: join(home, "AppData", "Roaming"),
     LOCALAPPDATA: join(home, "AppData", "Local"),
     XDG_CONFIG_HOME: join(home, ".config"),
-    XDG_DATA_HOME: join(home, ".local", "share"),
+    ...(windows ? {} : { SHELL: "/bin/bash" }),
     CLAUDE_CONFIG_DIR: join(home, ".claude"),
     CODEX_HOME: join(home, ".codex"),
     GH_CONFIG_DIR: join(home, ".gh"),
