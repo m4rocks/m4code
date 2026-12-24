@@ -52,13 +52,33 @@ export function defaultDataDirFor(dev: boolean): string {
 
 export const safeFileStem = (id: string): string => Array.from(id).map((c) => (/^[A-Za-z0-9_-]$/.test(c) ? c : "_")).join("");
 
+/** How long a rename waits for readers of the file it replaces to close it. */
+const REPLACE_PATIENCE_MS = 2_000;
+
+/**
+ * Renames `temporary` over `path`. Windows refuses while anyone has `path` open, as an antivirus or whoever waits for
+ * `host.json` does for a moment, so there it is tried again until they let go.
+ */
+export function replaceFile(temporary: string, path: string): void {
+  const deadline = Date.now() + REPLACE_PATIENCE_MS;
+  for (;;) {
+    try {
+      return renameSync(temporary, path);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "";
+      if (process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(code) || Date.now() > deadline) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
+  }
+}
+
 /** Replaces `path` with `text` so a reader never sees half of it. Throws what the file system threw. */
 export function writeAtomic(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
   writeFileSync(tmp, text);
   try {
-    renameSync(tmp, path);
+    replaceFile(tmp, path);
   } catch (error) {
     rmSync(tmp, { force: true });
     throw error;

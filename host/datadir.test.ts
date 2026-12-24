@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
+import { writeAdvert } from "./core/advert.ts";
 import { advertisedHostRuns, DEV, defaultDataDirFor, lock, prune, safeFileStem, writeAtomic } from "./datadir.ts";
 
 const root = mkdtempSync(join(tmpdir(), "m4code datadir "));
@@ -37,6 +38,27 @@ setInterval(() => {}, 1000);`,
   const gone = new Promise<void>((resolve) => child.once("exit", () => resolve()));
   return { child, said, gone };
 }
+
+describe("replacing a file that another program is reading", () => {
+  it.each([
+    ["the advert", (path: string) => writeAdvert(path, { url: "ws://h/ws", http: "http://h", token: "t", pid: 1 })],
+    ["any other file", (path: string) => writeAtomic(path, "{}")],
+  ])("goes through for %s", async (_, write) => {
+    const path = join(folder(), "host.json");
+    write(path);
+    // Windows refuses to rename over a file for as long as someone has it open.
+    const reader = spawn(process.execPath, ["-e", `const fs = require("node:fs");
+console.log("reading");
+for (;;) try { fs.readFileSync(process.argv[1]); } catch {}`, path], { stdio: ["ignore", "pipe", "inherit"] });
+    try {
+      await new Promise((resolve) => reader.stdout.once("data", resolve));
+      for (let i = 0; i < 50; i++) write(path);
+    } finally {
+      reader.kill("SIGKILL");
+      await new Promise((resolve) => reader.once("close", resolve));
+    }
+  });
+});
 
 describe("the folder lock", () => {
   it("keeps a second host out until the first lets go", async () => {

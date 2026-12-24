@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 import { at, text } from "../base/json.ts";
+import { replaceFile } from "../datadir.ts";
 
 /** Where a running host says how to reach it, for a second app on the same data folder. */
 export const advertPath = (data: string): string => join(data, "host.json");
@@ -26,7 +27,7 @@ export function writeAdvert(path: string, advert: Advert): void {
     } finally {
       closeSync(file);
     }
-    renameSync(temporary, path);
+    replaceFile(temporary, path);
   } catch (error) {
     rmSync(temporary, { force: true });
     throw error;
