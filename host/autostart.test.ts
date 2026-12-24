@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 
 import { Effect } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 
-import { desktopEntry, execQuote, launchAgent, windowsLogin } from "./autostart.ts";
+import { appLaunch, desktopEntry, execQuote, launchAgent, windowsLogin } from "./autostart.ts";
 import { run } from "./platform/command.ts";
 
 describe("autostart", () => {
@@ -16,11 +17,21 @@ describe("autostart", () => {
     }
   });
 
+  it("gives Electron the app when it is not packaged, and never registers it alone", () => {
+    const packaged = join("opt", "resources", "app.asar", "out", "host.mjs");
+    expect(appLaunch(packaged, "/opt/m4code")).toEqual({ program: "/opt/m4code", args: [] });
+    expect(appLaunch(join("repo", "out", "host.mjs"), "electron")).toEqual({ program: "electron", args: [join("repo", "out", "main.mjs")] });
+    for (const script of [join("repo", "host", "main.ts"), ""]) expect(() => appLaunch(script, "electron")).toThrow("Only the desktop app");
+  });
+
   it("writes the entries the Rust app wrote", () => {
-    expect(desktopEntry("/opt/m4code")).toBe(
+    expect(desktopEntry({ program: "/opt/m4code", args: [] })).toBe(
       '[Desktop Entry]\nType=Application\nName=m4code Dev\nExec="/opt/m4code" --hidden\nIcon=m4code\nX-GNOME-Autostart-enabled=true\n',
     );
-    expect(launchAgent("rocks.m4.code", "/A&B/<m>")).toContain("<array><string>/A&amp;B/&lt;m&gt;</string><string>--hidden</string></array>");
+    expect(launchAgent("rocks.m4.code", { program: "/A&B/<m>", args: [] })).toContain("<array><string>/A&amp;B/&lt;m&gt;</string><string>--hidden</string></array>");
+    const dev = { program: "/e/electron", args: ["/my repo/out/main.mjs"] };
+    expect(desktopEntry(dev)).toContain('Exec="/e/electron" "/my repo/out/main.mjs" --hidden\n');
+    expect(launchAgent("x", dev)).toContain("<string>/e/electron</string><string>/my repo/out/main.mjs</string><string>--hidden</string>");
   });
 
   it("adds and removes the Run value, under a scratch key", { timeout: 30_000 }, async () => {
@@ -29,14 +40,14 @@ describe("autostart", () => {
     const reg = `${process.env["SystemRoot"]}\\System32\\reg.exe`;
     const query = () => Effect.runPromise(run(reg, ["query", key, "/v", "m4code Dev"]));
     try {
-      await Effect.runPromise(windowsLogin(false, "x", key));
+      await Effect.runPromise(windowsLogin(null, key));
       const exe = "C:\\Program Files\\A & B é\\m4code.exe";
-      await Effect.runPromise(windowsLogin(true, exe, key));
+      await Effect.runPromise(windowsLogin({ program: exe, args: ["C:\\my repo\\out\\main.mjs"] }, key));
       const value = (await query()).stdout.toString("latin1");
       expect(value).toContain("REG_SZ");
       expect(value).toContain('"C:\\Program Files\\A & B ');
-      expect(value).toContain('m4code.exe" --hidden');
-      await Effect.runPromise(windowsLogin(false, exe, key));
+      expect(value).toContain('m4code.exe" "C:\\my repo\\out\\main.mjs" --hidden');
+      await Effect.runPromise(windowsLogin(null, key));
       expect((await query()).code).not.toBe(0);
     } finally {
       await Effect.runPromise(run(reg, ["delete", key, "/f"]));
