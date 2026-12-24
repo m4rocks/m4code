@@ -16,6 +16,12 @@ export const HIDDEN_FLAG = "--hidden";
 const NAME = DEV ? "m4code Dev" : "m4code";
 const RUN_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
+/**
+ * A spike is a trial beside a real install: its data and identity are its own, and it never changes the machine's
+ * sign-in entries.
+ */
+export const isSpike = (flavor: string | undefined = process.env["M4CODE_FLAVOR"]): boolean => flavor === "spike";
+
 /** What a sign-in entry runs, before the hidden flag. */
 export interface Launch {
   readonly program: string;
@@ -100,6 +106,10 @@ function unixLogin(on: Launch | null): Effect.Effect<void, Failure> {
 
 export const set = (on: boolean): Effect.Effect<void, Failure> =>
   Effect.gen(function* () {
+    if (isSpike()) {
+      if (on) return yield* Effect.fail(failure("The spike build does not register itself at sign-in."));
+      return;
+    }
     // Removing needs no program, so a host that could not register one still can.
     const app = on ? yield* Effect.try({ try: () => appLaunch(), catch: (error) => error as Failure }) : null;
     yield* process.platform === "win32" ? windowsLogin(app) : unixLogin(app);

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 
-import { appLaunch, desktopEntry, execQuote, launchAgent, windowsLogin } from "./autostart.ts";
+import { appLaunch, desktopEntry, execQuote, isSpike, launchAgent, set, windowsLogin } from "./autostart.ts";
 import { run } from "./platform/command.ts";
 
 describe("autostart", () => {
@@ -32,6 +32,22 @@ describe("autostart", () => {
     const dev = { program: "/e/electron", args: ["/my repo/out/main.mjs"] };
     expect(desktopEntry(dev)).toContain('Exec="/e/electron" "/my repo/out/main.mjs" --hidden\n');
     expect(launchAgent("x", dev)).toContain("<string>/e/electron</string><string>/my repo/out/main.mjs</string><string>--hidden</string>");
+  });
+
+  it("never lets a spike change the machine's sign-in entries", async () => {
+    expect(isSpike("spike")).toBe(true);
+    expect(isSpike("")).toBe(false);
+    expect(isSpike(undefined)).toBe(false);
+    // The host runs with the build's flavor, so prove the guard itself holds for a spike.
+    const previous = process.env["M4CODE_FLAVOR"];
+    process.env["M4CODE_FLAVOR"] = "spike";
+    try {
+      await expect(Effect.runPromise(set(true))).rejects.toThrow("The spike build does not register itself at sign-in.");
+      await expect(Effect.runPromise(set(false))).resolves.toBeUndefined();
+    } finally {
+      if (previous === undefined) delete process.env["M4CODE_FLAVOR"];
+      else process.env["M4CODE_FLAVOR"] = previous;
+    }
   });
 
   it("adds and removes the Run value, under a scratch key", { timeout: 30_000 }, async () => {
