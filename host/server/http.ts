@@ -240,9 +240,12 @@ class HostServer {
       case "/ws":
         this.#admit(request);
         throw new Refused(400, "This address takes WebSocket connections only.");
-      case "/files/image":
+      case "/files/image": {
+        // Required query field: a missing path is refused before auth, as the Rust query extractor does.
+        if (searchParams.getAll("path").length !== 1) throw new Refused(400, "Failed to deserialize query string: missing field `path`");
         this.#allow(request, token, "read");
         return this.#sendImage(response, searchParams.get("path") ?? "");
+      }
       case "/desktop-update":
         return this.#endForUpdate(request, response);
       case "/attachments":
@@ -274,7 +277,13 @@ class HostServer {
   async #endForUpdate(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const { origin, cookie } = request.headers;
     const local = isLoopback((request.socket.remoteAddress ?? "").replace(/^::ffff:/, ""));
-    if (!local || origin !== undefined || cookie !== undefined || identify(this.#needs.auth, request, null).identity.device !== null) {
+    let identity: Identity | null = null;
+    try {
+      identity = identify(this.#needs.auth, request, null).identity;
+    } catch {
+      // No token, a wrong one or a refused origin: all are forbidden here, never distinguished.
+    }
+    if (!local || origin !== undefined || cookie !== undefined || identity === null || identity.device !== null) {
       throw new Refused(403, "");
     }
     if (this.#needs.endForUpdate === null) throw new Refused(404, "");

@@ -440,6 +440,12 @@ describe("files over HTTP", () => {
     expect(readdirSync(join(folder, "blobs"))).toEqual([]);
   });
 
+  it("an image without a path is a bad request before auth", async () => {
+    const { http, auth } = await host();
+    expect((await fetch(`${http}/files/image`)).status).toBe(400);
+    expect((await fetch(`${http}/files/image?token=${auth.bootstrap}`)).status).toBe(400);
+  });
+
   it("an image is sent sandboxed, and nothing else is", async () => {
     const { http, auth } = await host();
     const get = (path: string) => fetch(`${http}/files/image?path=${encodeURIComponent(path)}&token=${auth.bootstrap}`);
@@ -483,6 +489,8 @@ describe("ending the host for an update", () => {
     expect(await ask(bearer(pairDevice().token))).toBe(403);
     expect(await ask({ ...bearer(auth.bootstrap), Origin: "m4code-window://app" })).toBe(403);
     expect(await ask({ ...bearer(auth.bootstrap), Cookie: "a=b" })).toBe(403);
+    expect(await ask({})).toBe(403);
+    expect(await ask(bearer("wrong"))).toBe(403);
     expect(await ask(bearer(auth.bootstrap))).toBe(409);
     busy = false;
     expect([await ask(bearer(auth.bootstrap)), ended]).toEqual([204, 1]);
