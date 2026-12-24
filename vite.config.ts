@@ -7,7 +7,7 @@ import tailwindcss from "@tailwindcss/vite";
 // every `@/` import fails to resolve.
 const root = decodeURIComponent(new URL(".", import.meta.url).pathname);
 
-/** The host's HTTP port, when `vp run dev` runs beside a `cargo run` host. */
+/** The host's HTTP port, when `vp run dev` runs beside a `node host/main.ts --host` host. */
 function hostPort(): string {
   const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
   return proc?.env?.M4CODE_HOST_PORT ?? "8734";
@@ -37,8 +37,8 @@ const desktop = {
 };
 
 export default defineConfig({
-  // The ESLint setup, carried over to Oxlint: the recommended TypeScript rules, the React compiler's rules, and Tauri
-  // kept behind src/platform. `scripts/` is host-side Node and `src/protocol` is generated, so neither is linted.
+  // The ESLint setup, carried over to Oxlint: the recommended TypeScript rules and the React compiler's rules.
+  // `scripts/` is host-side Node and `src/protocol` is hand-edited wire types, so neither is linted.
   lint: {
     plugins: ["oxc", "typescript", "unicorn"],
     categories: {
@@ -47,7 +47,7 @@ export default defineConfig({
     env: {
       builtin: true,
     },
-    ignorePatterns: ["dist", "node_modules", "src-tauri", "scripts", "src/protocol", "host/lsp/typescript-language-server.mjs", "host/harness/claude/helper.mjs"],
+    ignorePatterns: ["dist", "node_modules", "scripts", "src/protocol", "host/lsp/typescript-language-server.mjs", "host/harness/claude/helper.mjs"],
     rules: {
       "no-array-constructor": "error",
       "no-unused-expressions": "error",
@@ -107,18 +107,6 @@ export default defineConfig({
       {
         files: ["**/*.{ts,tsx}"],
         rules: {
-          "no-restricted-imports": [
-            "error",
-            {
-              patterns: [
-                {
-                  group: ["@tauri-apps/*", "@tauri-apps/*/*"],
-                  message:
-                    "Import Tauri only from src/platform/tauri/. The rest of the app goes through src/platform.",
-                },
-              ],
-            },
-          ],
           "react/rules-of-hooks": "error",
           "react/exhaustive-deps": "warn",
           "react/static-components": "error",
@@ -144,12 +132,6 @@ export default defineConfig({
           "typescript/no-implied-eval": "off",
         },
       },
-      {
-        files: ["src/platform/tauri/**/*.ts"],
-        rules: {
-          "no-restricted-imports": "off",
-        },
-      },
     ],
     options: {
       typeAware: true,
@@ -172,12 +154,12 @@ export default defineConfig({
     },
   },
   clearScreen: false,
-  envPrefix: ["VITE_", "TAURI_ENV_"],
+  envPrefix: ["VITE_"],
   server: {
     port: 1420,
     strictPort: true,
-    // Rust's build output and the bundle are not the client's source; watching them exhausts the inotify budget.
-    watch: { ignored: ["**/src-tauri/target/**", "**/target/**", "**/dist/**"] },
+    // The bundle is not the client's source; watching it exhausts the inotify budget.
+    watch: { ignored: ["**/dist/**"] },
     proxy: {
       "/ws": { target: host, ws: true },
       "/attachments": { target: host },
@@ -215,7 +197,7 @@ export default defineConfig({
           environment: "happy-dom",
           // One DOM per worker with a fresh module graph per file: a quarter of the time `forks` takes.
           pool: "vmThreads",
-          include: ["src/**/*.test.ts", "src/**/*.test.tsx", "src-tauri/src/harness/claude/sdk/**/*.test.ts"],
+          include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
           exclude: ["src/**/*.browser.test.tsx"],
         },
       },

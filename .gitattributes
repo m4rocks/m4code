@@ -1,2 +1,2 @@
-# ts-rs writes LF; keep generated protocol files LF on Windows so `just protocol` does not dirty git status.
+# Keep the hand-edited protocol types LF on Windows.
 src/protocol/**/*.ts text eol=lf

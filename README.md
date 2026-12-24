@@ -17,7 +17,7 @@
 
 ---
 
-m4code runs coding-agent sessions around the CLIs you already use, over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP). A Rust host owns the sessions; the window is a [Tauri](https://tauri.app) app with a React interface that talks to the host over one WebSocket. Because the host owns the sessions, closing the window does not stop them, and a browser on another device you pair can watch and drive the same sessions.
+m4code runs coding-agent sessions around the CLIs you already use, over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP). A TypeScript host owns the sessions; the window is an [Electron](https://www.electronjs.org) app with a React interface that talks to the host over one WebSocket. Because the host owns the sessions, closing the window does not stop them, and a browser on another device you pair can watch and drive the same sessions.
 
 Version 1.0 is a rewrite of the earlier GPUI app and is in alpha. It installs next to the old app under a new identity, and it can import the old app's projects and sessions.
 
@@ -126,21 +126,23 @@ On a phone, tap **Review** or a changed file to open the diff over the conversat
 
 ## Development
 
-Prerequisites: stable Rust, Node.js (version in `.node-version`), the [Vite+](https://viteplus.dev) CLI `vp` (`curl -fsSL https://vite.plus | bash`), [just](https://just.systems), and on Linux the WebKitGTK development packages Tauri needs. `vp` installs the web dependencies with the pnpm version pinned in `package.json`, and the scripts in `scripts/` run on plain `node`.
+Prerequisites: Node.js (version in `.node-version`), the [Vite+](https://viteplus.dev) CLI `vp` (`curl -fsSL https://vite.plus | bash`), and [just](https://just.systems). `vp` installs the dependencies with the pnpm version pinned in `package.json`, and the scripts in `scripts/` run on plain `node`.
 
 ```sh
-just setup    # install the web dependencies
+just setup    # install the dependencies
 just dev      # the desktop app with live reload, as "m4code Dev"
-just appimage # a release AppImage of this checkout, in src-tauri/target/release/bundle/appimage/
 just host     # the host alone; `just web` serves the interface against it
 just check    # everything CI checks
 ```
 
 | Path | Contents |
 | --- | --- |
-| `src-tauri/` | The Rust host, the desktop shell, and the agent adapters |
-| `src/` | The React interface |
+| `host/` | The TypeScript host: sessions, agent adapters, store, MCP server, and the contract in `host/CONTRACT.md` |
+| `electron/` | The Electron desktop shell |
+| `src/` | The React interface (the web client) |
+| `tests/` | Black-box contract tests and the fake ACP agent they drive |
+| `build/` | Packaging scripts and build resources (app icons and installer hook) |
 
 See [AGENTS.md](AGENTS.md) for the code layout and conventions, and `host/CONTRACT.md` for the host's API. `just dev` runs as "m4code Dev", with its own identifier, data folder and `m4code-dev://` link scheme, so it runs alongside an installed m4code without taking over its window, sessions or links. App and standalone-host startup ignore an inherited `M4CODE_DATA_DIR`, so launching development from an agent in the installed app cannot attach to its host. Use `--data <folder>` to explicitly choose another app or host data folder; child helpers still inherit their owning host. That lets you work on m4code from an installed copy of it.
 
-To release, bump `version` in `src-tauri/Cargo.toml` and push a matching `vX.Y.Z` tag. CI publishes a GitHub release with installers for all three systems and the signed update feed that installed copies poll, and deploys the web client to Vercel production. Pushes to `main` no longer deploy production on their own. The workflow needs the secrets `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, `VERCEL_TOKEN`, `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID`.
+To release, bump `version` in `package.json` and push a matching `vX.Y.Z` tag. CI publishes Windows and macOS installers with the signed update feed that installed copies poll, and deploys the web client to Vercel production. Pushes to `main` do not deploy production on their own. The workflow needs the secrets `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, `VERCEL_TOKEN`, `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID`.

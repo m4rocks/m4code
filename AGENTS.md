@@ -1,35 +1,39 @@
 # AGENTS.md
 
 m4code is a desktop app for running coding agents (Claude Code, Codex, OpenCode and Antigravity) through the user's own
-CLIs. A Rust **host** owns the sessions and talks to each agent over ACP. A React **client** talks to the host over a
-single WebSocket, using JSON-RPC 2.0. The Tauri window runs the host in the same process. `m4code --host` runs the host
-alone, for a browser or a paired device. The repository is `m4rocks/m4code`, and `README.md` describes what users see.
+CLIs. A TypeScript **host** (`host/`, run by Node) owns the sessions and talks to each agent over ACP. A React **client**
+(`src/`) talks to the host over a single WebSocket, using JSON-RPC 2.0. The Electron window (`electron/`) starts the host
+as a child process. `node host/main.ts --host` runs the host alone, for a browser or a paired device. The repository is
+`m4rocks/m4code`, and `README.md` describes what users see.
 
 ## Where things live
 
-**`src-tauri/`** is one crate: the library `m4code_lib` plus the binaries `m4code` and `fake-agent`.
+**`host/`** is the TypeScript host, run by Node (`.ts` imports throughout, Effect where it helps). `main.ts` is the entry
+point: `--host` serves; `--parent` is how a desktop app drives it over stdin/stdout; `--selfcheck`, `--version`,
+`--acp --read-only-hook` and `--mcp-title` are the small modes other programs call.
 
-- `host/`: the server.
-  - `session.rs`: one actor per thread.
-  - `rpc.rs`: routes JSON-RPC calls. `CONTRACT.md` lists every method.
-  - `server.rs`: HTTP and WebSocket.
-  - `auth.rs`: tokens and pairing.
-  - `peers.rs`: links between desktops.
-  - `usage.rs`: usage limits.
-  - `bridge.rs`: sessions that ask other sessions.
-  - `fresh.rs`: continuing in a fresh session.
-  - `workers/`: the other method areas: files, git, harnesses, jobs, the GitHub pane.
-- `harness/`: the harness-agnostic core and one adapter per harness.
-  - `thread.rs`: turns ACP updates into conversation entries.
-  - `runner/`: drives a session.
-  - `claude/`, `codex/`, `antigravity/`, `opencode.rs`: the adapters.
-  - `claude/sdk/`: the TypeScript source of the Node helper Claude runs through, on `@anthropic-ai/claude-agent-sdk`.
-    `just claude-sdk` bundles it into `claude/helper.mjs`, which the binary embeds; commit both.
-- `protocol/`: the wire types. ts-rs exports them to `src/protocol/*.ts`, and the exported files are committed.
-- `store/db.rs`: SQLite. Migrations are a list of `("NNNN_name", sql)` pairs, applied in order.
-- `mcp/`: the MCP server that m4code gives its agents.
-- `shell/`: the Tauri window, tray and native dialogs. It is the only module that sees Tauri, behind the default `gui` feature.
-- `bin/fake_agent.rs`: a scripted ACP agent for tests and demos.
+- `CONTRACT.md`: every JSON-RPC method, parameter and wire format between host and client.
+- `server/`: HTTP and WebSocket; `auth.ts` holds tokens and pairing.
+- `rpc/`: routes JSON-RPC calls to the method areas below.
+- `session/` (one actor per thread), `core/` (holds, live state, settings effects), `threads/` (create/resume/worktrees,
+  fresh-session continuation), `agents/` (subagents), `bridge/` (sessions that ask other sessions), `jobs.ts`.
+- `harness/`: the harness-agnostic core and one adapter per harness (`claude/`, `codex/`, `antigravity/`, `opencode/`,
+  `vibe/`). `thread/`: turns ACP updates into conversation entries. `runner` behaviour lives in `session/`.
+  - `harness/claude/sdk/`: the TypeScript source of the Node helper Claude runs through, on `@anthropic-ai/claude-agent-sdk`.
+    `just claude-sdk` bundles it into `host/harness/claude/helper.mjs`, which ships beside the host; commit both.
+- `store/`: SQLite (`db.ts`). Migrations are a list of `("NNNN_name", sql)` pairs in `migrations.ts`, applied in order.
+  `settings.ts` is the `Settings` shape the host stores and sends.
+- `mcp/`: the MCP server that m4code gives its agents; `texts.ts` holds the instruction texts, `tool-names.ts` the tool groups.
+- `peers/`: links between desktops, and what syncs across them (`SHARED_SETTINGS`, `SHARED_THREADS` in `sync.ts`).
+- `files/`, `git/`, `github/`, `lsp/`, `terminals/`, `skills/`, `checks/`, `insight/`, `usage/`, `architecture/`: the other
+  method areas the RPC routes to (files and search, git and worktrees, the GitHub pane, language servers, PTYs, skills,
+  check-output distilling, advisor/insight, usage limits, the architecture map).
+- `platform/`: the OS glue the host itself needs (shells, finding executables, commands).
+- `base/`: small shared pieces (JSON, text, uuid, errors, version).
+
+**`electron/`** is the desktop shell: it starts the host as a child process, loads the client in a window, owns the tray,
+window controls, native dialogs and notifications, takes over an existing Tauri install, and checks for, downloads and
+installs updates. `electron-builder.yml` packages it (build resources, including `build/icons/`, are in `build/`).
 
 **`src/`** is the web client.
 
@@ -62,26 +66,33 @@ alone, for a browser or a paired device. The repository is `m4rocks/m4code`, and
 - `components/`: components that several features share. `hooks/`: hooks that several features share. `lib/`: plain
   helpers.
 - `platform/`: what differs between the desktop window and a browser tab.
-- `protocol/`: generated. Never edit it by hand.
+- `protocol/`: the protocol types, edited by hand and shared by the host and the client. When a wire shape changes, change the type here and the host code that produces or reads it together. There is no generator and no drift check.
 
 **Other folders:**
 
 - `scripts/`:
-  - `rpc.ts`: the host demo.
-  - `module-edges.ts`: the Rust layering rules.
+  - `host-edges.ts`: the host import/layering rules (`node scripts/host-edges.ts`).
+  - `bench-host.ts`: host startup and streaming benchmark.
+  - `spawn-helper.mjs`: the postinstall step that makes node-pty's macOS spawn helper executable.
+- `tests/`:
+  - `contract/`: black-box tests driving a real host and the fake agent over the wire (`vp test run --config tests/contract/vitest.config.ts`).
+  - `fake-agent/`: the scripted ACP agent those tests (and local host demos) run against.
+- `build/`: packaging scripts (`dev.mjs`, `package.mjs`, `release.mjs`, `takeover.mjs`, `test-feed.mjs`) and
+  electron-builder build resources: `icons/` (the app icons) and `installer.nsh`.
 
 ## Commands
 
 `just` lists every recipe.
 
-- `just setup`: installs the web dependencies.
-- `just dev`: runs the desktop app with live reload.
-- `just host` plus `just web`: run the host alone and the client in a browser.
+- `just setup`: installs the dependencies (`vp install --frozen-lockfile`).
+- `just dev`: runs the desktop app with live reload (`vp run desktop`, which runs the Vite dev server and points Electron at it as "m4code Dev").
+- `just host` plus `just web`: run the host alone (`node host/main.ts --host`) and the client in a browser (`vp run dev`).
+- `just build`: an unpackaged desktop build in `release/` (`node build/package.mjs --dir`).
 - `just check`: runs everything CI runs.
-  - Rust: clippy with `-D warnings` and the tests, both without the `gui` feature.
-  - Web: lint (Oxlint, which checks the types too) and the tests (Vitest through Vite+).
-  - The protocol drift check, the host demo and the module-edge rules.
-- `just protocol`: regenerates `src/protocol/` after any change to a type in `src-tauri/src/protocol/`.
+  - Lint: `vp lint .` (Oxlint, which checks the types too).
+  - Tests: `vp test run` (the unit, host and browser projects in `vite.config.ts`) and the contract suite (`just contract`).
+  - `node scripts/host-edges.ts`: the host import rules.
+- There is no protocol generator, no `just protocol` and no drift check: `src/protocol/*.ts` is edited by hand (see above).
 - The web client's tooling runs through the Vite+ CLI, which drives pnpm. `vp dev`, `vp test` and `vp build` are Vite+'s
   own commands, so the package scripts run as `vp run dev`, `vp run test` and `vp run build`. The scripts in `scripts/`
   run on plain `node`.
@@ -90,29 +101,30 @@ alone, for a browser or a paired device. The repository is `m4rocks/m4code`, and
 
 ### Building alongside a running dev app
 
-- If the user has `just dev` running, build in a separate target with `CARGO_TARGET_DIR=<temp dir>`. Building into
-  `src-tauri/target` fights the running app over its binary.
-- A debug build is its own app beside an installed m4code (`datadir::DEV`): its own name, identifier, link scheme and
-  data folder, tailnet port 8735 instead of 8734 (for its listener and `tailscale serve`), and " (dev)" after its
-  device name. Keep anything else machine-wide apart the same way.
-- The headless build and the GUI build share `src-tauri/target/debug/m4code`. Whichever was built last is the one that runs.
-- `scripts/rpc.ts` expects its binaries in `src-tauri/target/debug`.
+- If the user has `just dev` running, a second desktop build fights it over the window and its data folder. The dev build
+  is its own app beside an installed m4code: name "m4code Dev", app id `rocks.m4.code.dev`, link scheme `m4code-dev`,
+  host data folder under `m4code Dev`, tailnet port 8735 instead of 8734, and " (dev)" after its device name.
+  Chromium's files live in `<appData>/rocks.m4.code.dev/window`, out of the host's data folder. Keep anything else
+  machine-wide apart the same way.
+- The contract tests under `tests/contract/` start their own hosts on throwaway ports and data folders, with the fake
+  agent, so they never touch a running app's host.
 
 ### Running a host to try something
 
 - Run it against the fake agent, with its own data folder:
-  `M4CODE_ACP_SERVER=<fake-agent> m4code --host --port <port> --data <temp dir>`.
+  `M4CODE_ACP_SERVER="node <repo>/tests/fake-agent/fake-agent.ts" node host/main.ts --host --port <port> --data <temp dir>`.
+  The value is split on spaces, so the checkout path must hold no spaces. The contract tests set this up the same way
+  in `tests/contract/lib/env.ts`.
 - Never point a dev host at the real data folder.
 - The host writes its address and token to `host.json` in the data folder; it does not print the token.
 - A new token is issued every time the host starts.
 - To point the Vite client at it: `M4CODE_HOST_PORT=<port> vp dev --port <other port>`.
 
-### Rust
+### Host
 
-- Tagged protocol enums need `rename_all_fields = "camelCase"` as well as `rename_all`. Without it, their fields go out
-  in snake_case.
-- Never edit an existing migration; append a new one.
-- A NUL byte in any `.rs` file fails a source test. Write `'\0'` instead.
+- `src/protocol/*.ts` is edited by hand, shared by the host and the client. There is no generator: change the type and both sides together, or the wire shapes drift.
+- Never edit an existing migration in `host/store/migrations.ts`; append a new one. They run once, in order, inside the transaction that records them.
+- String counts that must match the wire use code points (`[...text]`) and UTF-8 bytes (`Buffer.byteLength`), not UTF-16 length, where it matters.
 
 ### Web client
 
@@ -121,7 +133,9 @@ alone, for a browser or a paired device. The repository is `m4rocks/m4code`, and
   adjust it during render instead.
 - Tests import from `vite-plus/test`, not `vitest`; the lint rule `vite-plus/prefer-vite-plus-imports` holds it.
 - A test that depends on layout, scrolling or focus is a `*.browser.test.tsx` and runs in Chromium. The others run in
-  happy-dom, which gives every element a size of zero.
+  happy-dom, which gives every element a size of zero. Host, Electron, build and script tests (`host/**/*.test.ts`,
+  `electron/**/*.test.ts`, `build/**/*.test.ts`, `scripts/**/*.test.ts`) run in plain Node (the `host` project in
+  `vite.config.ts`): real files and processes, no DOM.
 - Pressable things get a finger-sized target on small and touch screens from one rule in `theme.css`
   (`--touch-target`). Rely on that rule rather than adding mobile sizes per component. Opt an element out with
   `data-touch="off"`.

@@ -6,7 +6,7 @@ import { versionRefusal } from "../base/protocol.ts";
 import * as d from "../store/decode.ts";
 import { clientKind, harness, permission, threadStatus } from "../store/wire.ts";
 
-// These host-to-host envelopes are not exported by ts-rs; their contained public types are generated protocol types.
+// These host-to-host envelopes are not protocol types; their contained public types come from the shared protocol.
 export interface SettingEntry {
   readonly value: unknown;
   readonly updatedAt: number;
