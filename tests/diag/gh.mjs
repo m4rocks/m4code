@@ -43,7 +43,7 @@ console.log("ps cim, fresh, system modules only", await psRun(CIM, { PSModulePat
 console.log("ps cim, fresh, real LOCALAPPDATA", await psRun(CIM, { LOCALAPPDATA: process.env.LOCALAPPDATA }));
 console.log("ps cim, fresh, real USERPROFILE and APPDATA", await psRun(CIM, { LOCALAPPDATA: process.env.LOCALAPPDATA, APPDATA: process.env.APPDATA, USERPROFILE: process.env.USERPROFILE, HOME: process.env.USERPROFILE }));
 
-for (const [label, extra] of [["fresh profiles", {}], ["system modules only", { PSModulePath: system }]]) {
+for (const [label, extra] of Object.entries({ "fresh profiles": {}, "system modules only": { PSModulePath: system } })) {
   const busy = Array.from({ length: 6 }, () => psRun(CIM, extra));
   await new Promise((r) => setTimeout(r, 3000));
   await ghRuns(`beside 6 PowerShells, ${label}`, 6);
