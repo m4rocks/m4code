@@ -9,7 +9,7 @@ import type { GithubState } from "@/protocol/GithubState";
 
 import { repo, sh, tempDir } from "../git/test-repo.ts";
 import { newCall } from "../harness/thread/entry.ts";
-import { writeAttachment } from "../mcp/files.ts";
+import { start } from "../platform/command.ts";
 import { testProgram } from "../platform/test-program.ts";
 import { closeTestHosts, type TestHost, testHost } from "../test-host.ts";
 import { setClosed } from "../threads/end.ts";
@@ -357,16 +357,33 @@ test("a partial attachment write is not read early, and concurrent writes are no
   renameSync(join(dir, "t-1.abc.tmp"), join(dir, "t-1.abc.jsonl"));
   await Effect.runPromise(g.drain);
   expect(h.host.db.linkedSessions("t-2")).toEqual(["t-1"]);
-  // Every concurrent writer gets its own file, and draining while they write sees each one.
+  // A child process writes attachment files while the host drains, so the writes and drains really overlap.
   const total = 100;
-  let seen = 0;
-  for (let n = 0; n < total; n++) {
-    const from = `s${n}`;
-    h.add({ id: from });
-    writeAttachment(h.host.data, from, { link: "t-2" });
-    await Effect.runPromise(g.drain);
-    seen = h.host.db.linkedSessions("t-2").length - 1;
-  }
-  expect(seen).toBe(total);
+  for (let n = 0; n < total; n++) h.add({ id: `s${n}` });
+  const writer = join(tempDir(), "write-attachments.cjs");
+  writeFileSync(
+    writer,
+    `const fs = require("node:fs");
+const path = require("node:path");
+const [dir, target, total] = process.argv.slice(2);
+for (let n = 0; n < Number(total); n++) {
+  const name = path.join(dir, "s" + n + "." + process.pid + "-" + n + ".tmp");
+  fs.writeFileSync(name, JSON.stringify({ link: target }) + "\\n");
+  fs.renameSync(name, name.slice(0, -4) + ".jsonl");
+}
+`,
+  );
+  const child = start(process.execPath, [writer, dir, "t-2", String(total)], { stdio: "ignore" });
+  const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+  let done = false;
+  void exited.then(() => {
+    done = true;
+  });
+  while (!done) await Effect.runPromise(g.drain);
+  expect(await exited).toBe(0);
+  await Effect.runPromise(g.drain);
+  expect(h.host.db.linkedSessions("t-2").filter((id) => id.startsWith("s")).sort()).toEqual(
+    Array.from({ length: total }, (_, n) => `s${n}`).sort(),
+  );
   expect(readdirSync(dir)).toEqual([]);
 }, 30_000);
