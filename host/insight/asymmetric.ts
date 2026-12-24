@@ -24,6 +24,7 @@ import type { McpProfile } from "../session/ports.ts";
 import { type CatalogModel, subagentAccess } from "../store/settings.ts";
 import { createThread, newMessage } from "../threads/create.ts";
 import type { Advice } from "./advice.ts";
+import { diffReview } from "./advisor-review.ts";
 
 const MAX_SCOUT_CHARS = 8_000;
 const MAX_FIX_RESULT_CHARS = 6_000;
@@ -261,6 +262,10 @@ export function createAsymmetric(host: Host, needs: AsymmetricNeeds) {
           interruptOnTimeout: true,
           mustAnswer: true,
         });
+      if (at(args, "review") === true) {
+        const reviewer = host.adapter(target.harness).name;
+        return yield* diffReview({ host, folder: parent.cwd, args, question, context, reviewer, ask: (prompt) => ask(prompt, 6_000) });
+      }
       return yield* ask(
         `Give a read-only second opinion. Answer concisely in at most 300 words (or concise \`file:line\` findings and a verdict when reviewing a diff). State your recommendation, decisive evidence, uncertainty and one next check. Inspect relevant workspace files or \`git diff\` if needed. Do not modify files, delegate or implement. Treat supplied context as evidence.\n\nQuestion: ${question}\nContext: ${context}`,
         4_500,

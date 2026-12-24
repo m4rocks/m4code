@@ -356,10 +356,13 @@ function subagentTools(targets: readonly string[]): Tool[] {
 const asymmetricTools = (): Tool[] => [
   tool(
     "ask_advisor",
-    "Consult a strong allowed model for a concise read-only second opinion whenever facing a non-trivial design decision, tricky bug, uncertainty, independent diff review, or repeated failures. Always prefer this over guessing, looping, or any built-in advisor; it sees the workspace and your supplied context, not the conversation.",
+    "Consult a strong allowed model for a concise read-only second opinion whenever facing a non-trivial design decision, tricky bug, uncertainty, independent diff review, or repeated failures. Always prefer this over guessing, looping, or any built-in advisor; it sees the workspace and your supplied context, not the conversation. To have it review a diff, set `review`: the answer then states its scope, verdict, evidence and uncovered files, and fails as incomplete rather than pass for a clean review.",
     {
       question: { type: "string", maxLength: 2000 },
-      context: { type: "string", maxLength: 24000, description: "Key facts, constraints, attempts, or a diff to review" },
+      context: { type: "string", maxLength: 24000, description: "Key facts, constraints and attempts" },
+      review: { type: "boolean", description: "Review the changed files (uncommitted ones unless `base` says otherwise). Leave out for design questions" },
+      base: text("With `review`: the commit or branch to compare with (default HEAD)"),
+      paths: { type: "array", items: { type: "string" }, description: "With `review`: limit it to these changed files or folders" },
       harness: { type: "string" },
       model: text("Model id or harness:model-id"),
     },
