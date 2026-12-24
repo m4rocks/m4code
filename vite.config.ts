@@ -33,6 +33,8 @@ const desktop = {
   clean: false,
   dts: false,
   define: buildConstants(),
+  // Drop dead and redundant syntax and whitespace without renaming identifiers, so stack traces still name the code.
+  minify: { compress: { keepNames: { function: true, class: true } }, mangle: false, codegen: true },
   deps: { neverBundle: ["node-pty", "electron"], alwaysBundle: [/^(?!node-pty|electron)/] },
 };
 
