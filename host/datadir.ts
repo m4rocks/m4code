@@ -15,9 +15,11 @@ import { processRunning } from "./platform/process.ts";
 /**
  * A debug build is its own app beside an installed m4code: its own data folder, tailnet port and device name, so
  * running it never takes over what the installed one has. The build replaces `process.env.M4CODE_RELEASE` with `"1"`
- * for a release.
+ * for a release and `process.env.M4CODE_FLAVOR` with `"spike"` for a spike; a packaged spike is not a debug build.
  */
-export const DEV: boolean = process.env.M4CODE_RELEASE !== "1";
+export const isDevBuild = (release: string | undefined, flavor: string | undefined): boolean =>
+  release !== "1" && flavor !== "spike";
+export const DEV: boolean = isDevBuild(process.env.M4CODE_RELEASE, process.env.M4CODE_FLAVOR);
 
 export function dataDir(): string {
   return process.env["M4CODE_DATA_DIR"] ?? appDataDir();

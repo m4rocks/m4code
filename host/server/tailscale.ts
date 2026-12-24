@@ -12,9 +12,29 @@ import { findExecutable, which } from "../platform/find.ts";
 /**
  * The port the host takes on the tailnet, and serves HTTPS on through `tailscale serve`, so other machines and hosted web
  * clients have a stable address. A dev build has its own: the serve setting is the machine's, so sharing the port would
- * point the installed app's address at the dev host.
+ * point the installed app's address at the dev host. A packaged spike is a packaged build, not a debug build, so it
+ * uses the release port like the Rust host's release binary does.
  */
-export const TAILNET_PORT = DEV ? 8735 : 8734;
+export const tailnetPort = (dev: boolean): number => (dev ? 8735 : 8734);
+export const TAILNET_PORT = tailnetPort(DEV);
+
+/**
+ * The same two rules as the Rust host's `start`: a loopback host puts a listener on the tailnet while
+ * `tailscale_serve` is on, regardless of `M4CODE_ACP_SERVER`; `tailscale serve` is skipped whenever
+ * `M4CODE_ACP_SERVER` is set (even empty or pointing at a missing program), so fake-agent demos never repoint the
+ * machine's tailnet address.
+ */
+export const exposesOnTailnet = (loopback: boolean, tailscaleServe: boolean): boolean => loopback && tailscaleServe;
+export const servesTailnetHttps = (env: Readonly<Record<string, string | undefined>>): boolean =>
+  env["M4CODE_ACP_SERVER"] === undefined;
+export const tailnetPlan = (
+  loopback: boolean,
+  tailscaleServe: boolean,
+  env: Readonly<Record<string, string | undefined>>,
+): { readonly listen: boolean; readonly https: boolean } => {
+  const listen = exposesOnTailnet(loopback, tailscaleServe);
+  return { listen, https: listen && servesTailnetHttps(env) };
+};
 
 /** Whether Tailscale is there, connected, and what it calls this machine. */
 export interface TailscaleInfo {
