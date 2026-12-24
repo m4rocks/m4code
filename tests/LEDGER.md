@@ -556,7 +556,7 @@ or would change the machine:
 | store/settings.rs | `one_unreadable_key_keeps_every_other_setting_and_its_saved_value` | one unreadable key keeps every other setting and its saved value | contract: settings: a saved key this build cannot read costs no other setting, and stays as it was |
 | store/settings.rs | `uninitialized_harnesses_offer_no_fallback_models` | uninitialized harnesses offer no fallback models | unit: host/store/settings.test.ts:166: offer no models for a harness that has reported none, and only the ticked ones |
 | store/settings.rs | `legacy_visual_feature_in_tools_off_is_ignored` | legacy visual feature in tools off is ignored | contract: settings: tools the MCP server no longer has are dropped from the list |
-| ts_export.rs | `export_protocol` | ts-rs writes the client's protocol types | not applicable: it checks the ts-rs export of Rust types, which the TypeScript port does not have |
+| ts_export.rs | `export_protocol` | export_protocol | not applicable: it checked exporting the Rust protocol types to TypeScript, which the TypeScript port does not have |
 
 ## Count
 
