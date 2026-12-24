@@ -57,9 +57,10 @@ function permissionLine({ kind, permission }: Action): string {
 const textOf = (action: Action): string =>
   [action.detail, permissionLine(action), ...(action.message === null ? [] : [`\nMessage:\n${action.message}`])].join("\n");
 
+export const DISMISSED = "The question was closed before the user answered, so nothing was done.";
 const REFUSALS: Readonly<Record<Exclude<Verdict, "allowed">, string>> = {
   declined: "The user declined, so nothing was done. Do not retry it or work around it.",
-  dismissed: "The question was closed before the user answered, so nothing was done.",
+  dismissed: DISMISSED,
   timedOut: "The user did not answer in time, so nothing was done.",
   cancelled: "The request was cancelled, so nothing was done.",
 };

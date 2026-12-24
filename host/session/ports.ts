@@ -224,4 +224,6 @@ export interface WorkspaceSupport {
   /** The content block for an attachment: an image inline, anything else as a link to the file. */
   readonly attachment: (attachmentId: string, threadId: string) => Effect.Effect<object | null>;
   readonly cancelChecks: (threadId: string) => void;
+  /** Whether a tool call of the session went on after it answered, and its result is still to come. */
+  readonly worksInBackground?: (threadId: string) => boolean;
 }

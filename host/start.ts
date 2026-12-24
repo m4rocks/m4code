@@ -255,6 +255,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
               mainCheckout: (folder) => Effect.map(detect(folder), (git) => (git === null ? null : mainCheckout(git))),
               isSameFolder: (a, b) => pathKey(a) === pathKey(b),
               cancelChecks: tools.cancelChecks,
+              worksInBackground: tools.worksInBackground,
             },
             canAdvise: tools.canAdvise,
             syncSkills: (extra) => skillSync(extra),

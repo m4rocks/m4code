@@ -1886,6 +1886,8 @@ export class Session {
     const [host, id] = [this.#host, this.#id];
     if (this.#request === null || this.#request.folder !== this.#folder || this.#gone) return false;
     if (this.#queue.length > 0 || !this.#questions.isEmpty || host.queue.held(id) || !this.#reviews()) return false;
+    // Its result will wake the agent, which would end the review: the turn that reads it gets one.
+    if (host.workspace.worksInBackground?.(id) === true) return false;
     return !host.db.threads().some((other) => other.parentId === id && !other.side && BUSY.includes(other.status));
   }
 

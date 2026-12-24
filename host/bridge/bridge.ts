@@ -12,8 +12,8 @@ import type { SubagentTools } from "../agents/subagents.ts";
 import type { Architecture } from "../architecture/architecture.ts";
 import { type Failure, failure } from "../base/errors.ts";
 import { at, count, isObject, text } from "../base/json.ts";
-import { backgroundChecks } from "../checks/background.ts";
-import { Checks } from "../checks/checks.ts";
+import { firstChars } from "../base/text.ts";
+import { Checks, runCheck } from "../checks/checks.ts";
 import type { Host } from "../host.ts";
 import type { Advice } from "../insight/advice.ts";
 import { createAsymmetric } from "../insight/asymmetric.ts";
@@ -28,6 +28,7 @@ import { parseProfile } from "../session/ports.ts";
 import { HARNESSES } from "../store/wire.ts";
 import type { WorktreeService } from "../threads/worktrees.ts";
 import type { Usage } from "../usage/usage.ts";
+import { backgroundCalls, stoppable } from "./background.ts";
 import { ALREADY_ALLOWED, type Gate, gateFor } from "./consent.ts";
 import { managing } from "./manage.ts";
 import { questions } from "./questions.ts";
@@ -55,10 +56,23 @@ export interface Bridge {
   /** `POST /peer-bridge`. */
   readonly peerHttp: (caller: Identity, body: unknown) => Effect.Effect<PeerAnswer>;
   readonly cancelChecks: (sessionId: string) => void;
+  /** Whether a call of this session went on after it answered, and its result is still to come. */
+  readonly worksInBackground: (sessionId: string) => boolean;
   readonly canAdvise: (thread: ThreadSummary) => boolean;
   /** One call of a session's agent. */
   readonly handle: (request: BridgeRequest) => Effect.Effect<string, Failure>;
 }
+
+/** The tools a call of which can outlast an agent's patience, and whether it may be cut off while it runs: the others
+ * are changing something once allowed, so a stop only takes their question back. */
+const LONG_TOOLS: ReadonlyMap<string, "stoppable" | "once allowed"> = new Map([
+  ...ASYMMETRIC_TOOLS.map((tool) => [tool, "stoppable"] as const),
+  ["send_session_message", "stoppable"],
+  ...[...GATED_TOOLS].filter((tool) => tool !== "send_session_message").map((tool) => [tool, "once allowed"] as const),
+]);
+
+/** Arguments in one order, so that a retry that only reorders them is known. */
+const sorted = (args: unknown): unknown => (isObject(args) ? Object.entries(args).sort(([a], [b]) => (a < b ? -1 : 1)) : args);
 
 /** For the calls that reach no other session, which never ask their gate. */
 const NOT_GATED: Gate = () => Effect.die("this call has no gate");
@@ -74,8 +88,9 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
   const asymmetric = createAsymmetric(host, { advice: needs.advice, targets: (parent) => needs.subagents.targets(parent) });
   const checks = new Checks();
   const reviewed = (thread: ThreadSummary) => needs.advice.reviewChoice(thread.id) !== null;
-  const checkNeeds = { ...ask.approval, lasting: ask.lastingApproval, canFix: asymmetric.canFix, canAdvise: asymmetric.canAdvise, reviewed };
-  const background = backgroundChecks(host, checkNeeds, checks);
+  const checkNeeds = { ...ask.approval, canFix: asymmetric.canFix, canAdvise: asymmetric.canAdvise, reviewed };
+  const lastingNeeds = { ...checkNeeds, ...ask.lastingApproval };
+  const background = backgroundCalls(host, checks);
 
   /**
    * A worker's profile limits it here too, not only in the server that lists its tools: a request is a file, which
@@ -133,6 +148,48 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
     return Effect.fail(failure(`m4code has no answer for ${tool}.`));
   };
 
+  /** `run_check`, which goes on in the background for an agent that would cancel it. */
+  const check = (asking: string, request: BridgeRequest): Effect.Effect<string, Failure> => {
+    const windowMs = background.window(asking);
+    if (windowMs === null) {
+      const stop = checks.begin(asking, request.id);
+      // The check answers a little before its deadline, as every tool does.
+      return runCheck(host, checkNeeds, asking, request.args, request.deadline * 1000 - 2_000, stop).pipe(
+        Effect.ensuring(Effect.sync(() => checks.end(request.id))),
+      );
+    }
+    // A worker's parent hears from it when its turn ends, so a later message would be lost.
+    const worker = parseProfile(host.db.threadMeta(asking)["mcpProfile"]) !== "main";
+    return background.run(
+      {
+        session: asking,
+        id: request.id,
+        key: ["run_check", ...["command", "cwd", "runner", "timeout_seconds"].map((name) => at(request.args, name))],
+        label: `run_check \`${firstChars(String(at(request.args, "command")), 240)}\``,
+        ...(worker ? { callAgain: "Still running. Call run_check again with the same arguments to wait for it." } : {}),
+        work: (stop, deadline) => runCheck(host, worker ? checkNeeds : lastingNeeds, asking, request.args, deadline, stop),
+      },
+      windowMs,
+    );
+  };
+
+  /** Any other long call of an agent that would cancel it. */
+  const longCall = (asking: string, request: BridgeRequest, windowMs: number, how: "stoppable" | "once allowed") =>
+    background.run(
+      {
+        session: asking,
+        id: request.id,
+        key: [request.tool, sorted(request.args)],
+        label: request.tool,
+        work: (stop, deadline) => {
+          const gate = gateFor(host, { approvals: ask.lastingApproval, asking, stop, deadline });
+          const work = answer(asking, { ...request, deadline: Math.floor(deadline / 1000) }, gate);
+          return how === "stoppable" ? stoppable(stop, work) : work;
+        },
+      },
+      windowMs,
+    );
+
   /**
    * Starts one call. What has to be on record before anything can stop it (a question, a check) happens now, and the rest
    * is the effect it answers with.
@@ -142,7 +199,17 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
     const no = refused(asking, request.tool);
     if (no !== null) return Effect.fail(no);
     if (request.tool === "ask_user") return ask.askUser(asking, request.args, request.deadline * 1000, request.id);
-    if (request.tool === "run_check") return background.run(asking, request);
+    if (request.tool === "run_check") return check(asking, request);
+    const windowMs = background.window(asking);
+    if (windowMs !== null) {
+      const how = LONG_TOOLS.get(request.tool);
+      if (how !== undefined) return longCall(asking, request, windowMs, how);
+      // The child's report arrives by itself, so a wait only has to end in time. Two seconds are for `timeLeft`.
+      if (request.tool === "wait_subagent") {
+        const deadline = Math.ceil((Date.now() + windowMs) / 1000) + 2;
+        return Effect.suspend(() => answer(asking, { ...request, deadline }, NOT_GATED));
+      }
+    }
     if (!GATED_TOOLS.has(request.tool)) return Effect.suspend(() => answer(asking, request, NOT_GATED));
     // On record now, like a check, so that nothing that stops it can come before there is something to stop.
     const stop = checks.begin(asking, request.id);
@@ -246,6 +313,7 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
   return {
     start,
     cancelChecks: (sessionId) => checks.cancel(sessionId),
+    worksInBackground: background.worksFor,
     canAdvise: asymmetric.canAdvise,
     handle: begin,
     peerHttp: (caller, body) => {
