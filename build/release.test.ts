@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -26,10 +26,11 @@ function throwawayKey(name: string): { publicKey: string; env: NodeJS.ProcessEnv
   };
 }
 
-function pack(file: string, top = "m4code.app"): void {
+function pack(file: string, top = "m4code.app", hardLink = false): void {
   const source = join(folder, "pack");
   mkdirSync(join(source, top, "Contents/MacOS"), { recursive: true });
   writeFileSync(join(source, top, "Contents/MacOS/m4code"), file);
+  if (hardLink) linkSync(join(source, top, "Contents/MacOS/m4code"), join(source, top, "Contents/MacOS/again"));
   expect(spawnSync("tar", ["-czf", join("..", file), top], { cwd: source }).status).toBe(0);
   rmSync(source, { recursive: true });
 }
@@ -130,6 +131,8 @@ describe("the release", () => {
     const arm = `m4code_${version}_aarch64.app.tar.gz`;
     pack(arm, "other.app");
     expect(() => release()).toThrow("holds no m4code.app");
+    pack(arm, "m4code.app", true);
+    expect(() => release()).toThrow("holds a hard link");
     rmSync(join(folder, arm));
     expect(() => release()).toThrow(`Not packaged: ${arm}`);
   }, 60_000);

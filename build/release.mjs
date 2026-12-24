@@ -33,9 +33,9 @@ function checkArchive(path) {
   const listed = spawnSync("tar", ["-tzvf", basename(path)], { cwd: dirname(path), encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (listed.status !== 0) throw new Error(`${path} is not a readable .tar.gz.`);
   const lines = listed.stdout.split(/\r?\n/).filter((line) => line !== "");
-  if (!lines.some((line) => line.endsWith(" m4code.app/Contents/MacOS/m4code"))) throw new Error(`${path} holds no m4code.app.`);
   // Tauri's updater unpacks entry by entry, where a hard link's target is not where it says.
   if (lines.some((line) => line.includes(" link to "))) throw new Error(`${path} holds a hard link.`);
+  if (!lines.some((line) => line.endsWith(" m4code.app/Contents/MacOS/m4code"))) throw new Error(`${path} holds no m4code.app.`);
 }
 
 /** `tauri signer sign`, which reads the key and its password from the environment. */
