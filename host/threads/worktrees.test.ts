@@ -1,11 +1,12 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { Effect } from "effect";
-import { afterEach, expect, test } from "vite-plus/test";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 
 import { commitAll, repo, write } from "../git/test-repo.ts";
 import { closeTestHosts, testHost } from "../test-host.ts";
+import { newMessage } from "./create.ts";
 import { createWorktrees } from "./worktrees.ts";
 
 afterEach(closeTestHosts);
@@ -71,4 +72,45 @@ test("closing keeps a merged worktree whose ignored files exist nowhere else", a
   rmSync(join(moved.folder, ".env.local"));
   await Effect.runPromise(trees.removeIfMerged(thread.id));
   expect(existsSync(moved.folder)).toBe(false);
+});
+
+test("an agent whose own tools moved it on starts again once the folder it was started in is gone", async () => {
+  const folders: { main: string } = { main: "" };
+  const h = await testHost({
+    adapters: { claude: { worktree: { canResume: () => Effect.succeed(true), followed: () => Effect.succeed(folders.main) } } },
+    extensions: {
+      workspace: {
+        checkpoint: () => Effect.succeed(null),
+        mainCheckout: () => Effect.succeed(folders.main),
+        isSameFolder: (a, b) => a === b,
+        cancelChecks: () => undefined,
+      },
+    },
+  });
+  folders.main = join(h.folder, "main");
+  const started = join(h.folder, "wt");
+  for (const folder of [folders.main, started]) mkdirSync(folder);
+  const thread = h.add({ cwd: started, worktree: started });
+  const say = async (words: string, agent: number, prompt = 0) => {
+    h.host.sessions.deliver(thread.id, newMessage(words), false);
+    await vi.waitFor(() => expect(h.agents[agent]?.prompts).toHaveLength(prompt + 1), { timeout: 20_000 });
+    return h.agents[agent]!;
+  };
+  const first = await say("leave the worktree", 0);
+  first.emit({
+    type: "update",
+    sessionId: "s1",
+    update: { sessionUpdate: "tool_call", toolCallId: "t", title: "ExitWorktree", kind: "other", status: "completed" },
+  });
+  first.prompts[0]!.answer({ stopReason: "end_turn" });
+  await vi.waitFor(() => expect(h.host.db.thread(thread.id)).toMatchObject({ cwd: folders.main, status: "idle" }), { timeout: 20_000 });
+  // While it stands, the process carries on where it is.
+  (await say("carry on", 0, 1)).prompts[1]!.answer({ stopReason: "end_turn" });
+  await vi.waitFor(() => expect(h.host.db.thread(thread.id)?.status).toBe("idle"), { timeout: 20_000 });
+  rmSync(started, { recursive: true });
+  const second = await say("run the tests", 1);
+  expect(first.terminated).toBe(true);
+  expect(second.others.find((asked) => asked.method === "session/load")?.params).toMatchObject({ cwd: folders.main });
+  expect(second.promptText(0)).toContain("run the tests");
+  second.prompts[0]!.answer({ stopReason: "end_turn" });
 });

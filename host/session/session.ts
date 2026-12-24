@@ -24,6 +24,7 @@ import { permissionOutcome } from "../harness/acp/messages.ts";
 import type { Adapter } from "../harness/adapter.ts";
 import { allows } from "../harness/capabilities.ts";
 import { cacheMinutes, callNews, type CompactionNews, compactionNews, MIN_IDLE_TOKENS } from "../harness/compaction.ts";
+import { isFolder } from "../git/repository.ts";
 import { usageLimitMessage } from "../harness/limits/message.ts";
 import type { PaceNudge } from "../harness/limits/pace.ts";
 import { RunwayTracker } from "../harness/limits/runway.ts";
@@ -1163,6 +1164,14 @@ export class Session {
       if (this.#turn !== null || this.#gone || (this.#brief === null && host.queue.held(id)) || agent.live === null) return;
       const next = this.#queue[0];
       if (next === undefined) return;
+      // An agent whose own tools moved the session stays in the folder it was started in, and its commands fail once that
+      // one is removed: end it, and the next session sends the message from where the conversation is now.
+      const home = agent.startedIn;
+      if (this.#brief === null && home !== null && home !== this.#folder && !isFolder(home)) {
+        this.#notice("The folder the agent was started in is gone, so m4code started it again here.");
+        this.#finished = true;
+        return;
+      }
       setQueueStopped(host.db, id, false);
       if (this.#brief === null && next.handoff !== undefined) {
         // It stays in the queue until the session it moves to takes it.

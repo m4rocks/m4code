@@ -59,6 +59,8 @@ export class Agent {
   /** Closes started before a rewind replaced the connection, which `end` still waits for. */
   readonly #previousCloses: Effect.Effect<void>[] = [];
   connection: Connection | null = null;
+  /** The folder its process was started in, which it keeps wherever its own tools take the session. */
+  startedIn: string | null = null;
   sessionId: string | null;
   /** Options and permissions the agent would not take, in words. */
   configErrors: string[] = [];
@@ -219,7 +221,8 @@ export class Agent {
       if (this.#closing !== null) this.#previousCloses.push(this.#closing);
       this.#scope = scope;
       this.#closing = null;
-      const connection = yield* this.#owner.host.launch.connect({ ...how, cwd: this.#owner.folder() }, (event) => {
+      this.startedIn = this.#owner.folder();
+      const connection = yield* this.#owner.host.launch.connect({ ...how, cwd: this.startedIn }, (event) => {
         // News of an agent that was replaced is nobody's.
         if (this.#scope === scope) this.#owner.post({ event });
       }).pipe(Scope.provide(scope));
