@@ -55,7 +55,7 @@ export function createTray(needs: TrayNeeds): (visible: boolean, working: number
       const made = new Tray(trayImage(needs.icons));
       const menu = Menu.buildFromTemplate(items);
       made.setContextMenu(menu);
-      // Tauri's tray opens its menu on either button; Windows gives Electron's only the right one.
+      // Windows gives Electron's tray only a right-click menu, so a click opens the same menu.
       if (process.platform === "win32") made.on("click", () => made.popUpContextMenu());
       tray = made;
     }

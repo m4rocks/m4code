@@ -1,6 +1,6 @@
 /**
- * The window's pages: the built client served from `m4code-window://app`, with the content security policy the Tauri
- * app had. Nothing else is reachable through the scheme.
+ * The window's pages: the built client served from `m4code-window://app`, with the app's content security policy.
+ * Nothing else is reachable through the scheme.
  */
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
