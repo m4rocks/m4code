@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vite-plus/test";
@@ -189,6 +189,19 @@ describe("review", () => {
     await run(await commit(reviewed));
     expect(await sh(work, "show", "HEAD:a.txt")).toBe(read(file));
     expect(await porcelain(work)).toBe("A  other.txt\n");
+  });
+
+  it("shows a change of the same size made in the second the index was written", async () => {
+    const root = await repo();
+    await sh(root, "config", "core.trustctime", "false");
+    const second = new Date("2026-01-01T00:00:00Z");
+    write(root, { "a.txt": "1\n" });
+    utimesSync(join(root, "a.txt"), second, second);
+    await commitAll(root, "base");
+    utimesSync(join(root, ".git", "index"), second, second);
+    write(root, { "a.txt": "2\n" });
+    utimesSync(join(root, "a.txt"), second, second);
+    expect(await run(reviewDiff(root, null))).toMatchObject([{ path: "a.txt", old: "1\n", new: "2\n" }]);
   });
 
   it("lists both staged and untracked files of an unborn repository", async () => {

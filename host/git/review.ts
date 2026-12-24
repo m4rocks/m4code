@@ -1,5 +1,5 @@
 /** The review of what a commit would hold, and the check that a commit still matches what was reviewed. */
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -66,10 +66,17 @@ export const reviewDiff = (tree: string, only: string | null): Effect.Effect<Fil
       }
       const index = join(temp, "index");
       yield* Effect.tryPromise({
-        try: () =>
-          copyFile(source, index).catch((error: NodeJS.ErrnoException) => {
-            if (error.code !== "ENOENT") throw error;
-          }),
+        try: async () => {
+          try {
+            const { atime, mtime } = await stat(source);
+            await copyFile(source, index);
+            // Git reads a file again when it changed in the same second as the index was written. A copy that looks newer
+            // would hide such a change.
+            await utimes(index, atime, mtime);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          }
+        },
         catch: (error) => failure(`Could not copy the Git index: ${messageOf(error)}`, error),
       });
       // Read existing objects from the repository, but discard all blobs created during the preview.
