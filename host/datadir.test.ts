@@ -174,11 +174,9 @@ describe("files", () => {
       const local = process.env["LOCALAPPDATA"]!;
       expect(release).toBe(join(local, "m4rocks", "m4code", "data", "v1"));
       expect(dev).toBe(join(local, "m4rocks", "m4code Dev", "data", "v1"));
-    } else if (process.platform === "darwin") {
+    } else {
       const support = join(homedir(), "Library", "Application Support");
       expect([release, dev]).toEqual([join(support, "m4code", "v1"), join(support, "m4code-Dev", "v1")]);
-    } else {
-      expect(release.endsWith(join("m4code", "v1")) && dev.endsWith(join("m4codedev", "v1"))).toBe(true);
     }
   });
 
