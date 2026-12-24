@@ -52,21 +52,23 @@ export function defaultDataDirFor(dev: boolean): string {
 
 export const safeFileStem = (id: string): string => Array.from(id).map((c) => (/^[A-Za-z0-9_-]$/.test(c) ? c : "_")).join("");
 
-/** How long a rename waits for readers of the file it replaces to close it. */
-const REPLACE_PATIENCE_MS = 2_000;
+/**
+ * How many times a rename over a file someone holds is tried, 5 ms apart (about two seconds on an idle machine). Counting
+ * attempts rather than a wall-clock deadline keeps a busy machine that deschedules this process from giving up early.
+ */
+const REPLACE_ATTEMPTS = 400;
 
 /**
  * Renames `temporary` over `path`. Windows refuses while anyone has `path` open, as an antivirus or whoever waits for
  * `host.json` does for a moment, so there it is tried again until they let go.
  */
 export function replaceFile(temporary: string, path: string): void {
-  const deadline = Date.now() + REPLACE_PATIENCE_MS;
-  for (;;) {
+  for (let attempt = 0; ; attempt++) {
     try {
       return renameSync(temporary, path);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code ?? "";
-      if (process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(code) || Date.now() > deadline) throw error;
+      if (process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(code) || attempt >= REPLACE_ATTEMPTS) throw error;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
     }
   }
@@ -189,7 +191,8 @@ export async function advertisedHostRuns(dir: string): Promise<boolean> {
       socket.destroy();
       resolve(running);
     };
-    socket.setTimeout(1000, () => answer(false));
+    // A loopback connect can take more than a second while a busy machine starves the event loop.
+    socket.setTimeout(4_000, () => answer(false));
     socket.once("connect", () => answer(true));
     socket.once("error", () => answer(false));
   });

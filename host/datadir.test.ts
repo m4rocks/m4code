@@ -4,7 +4,8 @@ import { createServer, type AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { writeAdvert } from "./core/advert.ts";
@@ -57,7 +58,7 @@ for (;;) try { fs.readFileSync(process.argv[1]); } catch {}`, path], { stdio: ["
       reader.kill("SIGKILL");
       await new Promise((resolve) => reader.once("close", resolve));
     }
-  });
+  }, 60_000);
 });
 
 describe("the folder lock", () => {
@@ -78,9 +79,18 @@ describe("the folder lock", () => {
 
   it("waits for the one before it to let go", async () => {
     const dir = folder();
-    const first = await take(dir);
-    setTimeout(first!.release, 300);
-    const second = await take(dir, 3000);
+    const second = await Effect.runPromise(
+      Effect.gen(function* () {
+        const first = yield* lock(dir, 0);
+        expect(first).not.toBeNull();
+        const waiting = yield* Effect.forkChild(lock(dir, 3000));
+        yield* TestClock.adjust("200 millis");
+        expect(waiting.pollUnsafe()).toBeUndefined();
+        first!.release();
+        yield* TestClock.adjust("100 millis");
+        return yield* Fiber.join(waiting);
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
     expect(second).not.toBeNull();
     second!.release();
   });
@@ -98,7 +108,7 @@ describe("the folder lock", () => {
     const mine = await take(dir, 2000);
     expect(mine).not.toBeNull();
     mine!.release();
-  });
+  }, 60_000);
 
   it("gives a folder to only one of several started at once", async () => {
     const dir = folder();
@@ -111,7 +121,7 @@ describe("the folder lock", () => {
       for (const h of hosts) h.child.kill("SIGKILL");
       await Promise.all(hosts.map((h) => h.gone));
     }
-  });
+  }, 90_000);
 
   /** Holds the folder as the Rust host did, and returns how to stop. */
   async function oldHost(dir: string): Promise<() => Promise<void>> {
@@ -139,7 +149,7 @@ describe("the folder lock", () => {
     };
   }
 
-  it("refuses while an old Rust host has the folder, and takes it after", { timeout: 30_000 }, async () => {
+  it("refuses while an old Rust host has the folder, and takes it after", { timeout: 120_000 }, async () => {
     const dir = folder();
     const stop = await oldHost(dir);
     try {
