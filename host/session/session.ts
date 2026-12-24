@@ -16,7 +16,7 @@ import { at, count, list, text } from "../base/json.ts";
 import type { OneShot } from "../base/one-shot.ts";
 import { firstChars } from "../base/text.ts";
 import { v7 as uuidv7 } from "../base/uuid.ts";
-import { isSubagent } from "../core/sessions.ts";
+import { isFromParent, isSubagent } from "../core/sessions.ts";
 import { type AgentEvent, sessionOf } from "../harness/acp/connection.ts";
 import { cancel, decline, parseElicitation } from "../harness/acp/elicitation.ts";
 import { authenticationRequired } from "../harness/acp/errors.ts";
@@ -1784,20 +1784,22 @@ export class Session {
         return;
       }
       const title = host.db.thread(id)?.title ?? "";
-      // What is next in the queue may be for another agent, which has no such trouble.
+      // What is next in the queue may be for another agent, which has no such trouble, or be a parent's follow-up, which
+      // nobody else would ever send.
       const moves = !stopped && this.#leavesNext;
+      const row = host.db.thread(id);
+      const followsUp = !stopped && row !== null && isFromParent(row, this.#queue[0]);
       if (!limited) {
         // The compaction notice already gives the reason.
         if (!was.compacted) this.#changed(this.#thread.notice(why, true));
         this.#setStatus("failed", why);
         host.notify(id, title, why, "failed");
-        if (moves) yield* this.#sendNext();
+        if (moves || followsUp) yield* this.#sendNext();
         return;
       }
       // The strip above the composer shows the limit; the transcript only loses the agent's words for it.
       this.#changed(this.#thread.entries.length);
       this.#setStatus("limited", why);
-      const row = host.db.thread(id);
       const resumes = !moves && host.settings().limit_policy.kind === "autoResume" && row !== null && !isSubagent(row);
       host.notify(id, title, resumes ? `${why.trim()} The turn carries on by itself once the usage window resets.` : why, "limited");
       if (moves) yield* this.#sendNext();

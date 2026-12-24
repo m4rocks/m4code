@@ -505,3 +505,88 @@ test("no blocked notice follows for a request a wait returned, or one the user a
   expect(h.host.db.queued(parent.id)).toEqual([]);
   expect(tools.isStaleNotice(newMessage("unrelated"))).toBe(false);
 });
+
+const busyParent = async (h: TestHost) => {
+  const parent = parentOf(h, { harness: "codex" });
+  h.host.sessions.deliver(parent.id, newMessage("go"), false);
+  await vi.waitFor(() => expect(h.agents[0]?.prompts).toHaveLength(1), WAIT);
+  return { parent, agent: h.agents[0]! };
+};
+/** Longer than the watcher takes to see a turn end and send its report. */
+const settle = () => new Promise((done) => setTimeout(done, 2_500));
+const queuedFor = (h: TestHost, id: string) => h.host.db.queued(id).map((message) => message.text);
+const steered = (agent: PlayedAgent) => agent.steers.map((steer) => JSON.stringify(steer.params));
+/** A follow-up to a child that is still at its first task. */
+const followUp = async (test: Awaited<ReturnType<typeof setup>>) => {
+  const lead = await busyParent(test.h);
+  const child = await test.spawn(lead.parent);
+  expect(await test.call(lead.parent, "send_subagent_message", { id: child.id, prompt: "FOLLOWUP" })).toMatch(/^Queued for /);
+  await vi.waitFor(() => expect(queuedFor(test.h, child.id)).toEqual(["FOLLOWUP"]), WAIT);
+  return { lead, child };
+};
+
+test("a follow-up to a busy child runs once after its turn, also when the parent's own turn ended", async () => {
+  const test = await setup();
+  const { lead, child } = await followUp(test);
+  lead.agent.prompts[0]!.answer({ stopReason: "end_turn" });
+  finish(child.agent, "one", 0);
+  await vi.waitFor(() => expect(child.agent.prompts).toHaveLength(2), WAIT);
+  finish(child.agent, "two", 1);
+  await vi.waitFor(() => expect(reportsSent(test.h)).toHaveLength(1), WAIT);
+  await settle();
+  expect(reportsSent(test.h)[0]).toContain("one\n\ntwo");
+  expect([child.agent.prompts.length, reportsSent(test.h).length]).toEqual([2, 1]);
+});
+
+test("a child's failed turn does not strand its parent's follow-up, and the one report names the failure", async () => {
+  const test = await setup();
+  const { lead, child } = await followUp(test);
+  child.agent.prompts[0]!.refuse("boom");
+  await vi.waitFor(() => expect(child.agent.prompts).toHaveLength(2), WAIT);
+  finish(child.agent, "Fixed.", 1);
+  await vi.waitFor(() => expect(steered(lead.agent)).toHaveLength(1), WAIT);
+  expect(steered(lead.agent)[0]).toContain("reported back:\\n\\nAn earlier attempt failed: boom\\n\\nFixed.");
+});
+
+test("a child whose agent is slow to close after exiting still runs the follow-up before it reports", async () => {
+  const test = await setup();
+  const lead = await busyParent(test.h);
+  test.h.onConnect = (agent) => void Object.assign(agent.connection, { terminate: Effect.sleep(3_000) });
+  const child = await test.spawn(lead.parent);
+  test.h.onConnect = () => undefined;
+  await test.call(lead.parent, "send_subagent_message", { id: child.id, prompt: "FOLLOWUP" });
+  await vi.waitFor(() => expect(queuedFor(test.h, child.id)).toEqual(["FOLLOWUP"]), WAIT);
+  child.agent.emit({ type: "processExited", code: 1, message: "bang" });
+  await vi.waitFor(() => expect(test.h.agents[2]?.prompts).toHaveLength(1), WAIT);
+  expect(steered(lead.agent)).toEqual([]);
+  finish(test.h.agents[2]!, "Fixed.", 0);
+  await vi.waitFor(() => expect(steered(lead.agent)).toHaveLength(1), WAIT);
+  expect(steered(lead.agent)[0]).toContain("An earlier attempt failed: The agent exited (code 1). bang\\n\\nFixed.");
+});
+
+test("retrying a failed child waits for the new attempt, and its failure reaches the parent too", async () => {
+  const { h, call, spawn } = await setup();
+  const parent = parentOf(h);
+  const child = await spawn(parent);
+  child.agent.emit({ type: "processExited", code: 1, message: "bang" });
+  await vi.waitFor(() => expect(reportsSent(h)).toHaveLength(1), WAIT);
+  h.onConnect = (agent) =>
+    void Object.assign(agent.replies, { "session/load": new Error("gone"), "session/new": new Error("no start") });
+  await call(parent, "send_subagent_message", { id: child.id, prompt: "again" });
+  expect(await call(parent, "wait_subagent", { id: child.id, timeout_seconds: 10 })).toContain("no start");
+});
+
+test("a failure report its parent reads after sending a follow-up says it was superseded", async () => {
+  const { h, call, spawn } = await setup();
+  const lead = await busyParent(h);
+  const child = await spawn(lead.parent);
+  child.agent.prompts[0]!.refuse("boom");
+  // The parent's agent does not take the report mid-turn, so it waits.
+  await vi.waitFor(() => expect(lead.agent.steers).toHaveLength(1), WAIT);
+  lead.agent.steers[0]!.answer({});
+  await vi.waitFor(() => expect(queuedFor(h, lead.parent.id)).toHaveLength(1), WAIT);
+  await call(lead.parent, "send_subagent_message", { id: child.id, prompt: "again" });
+  lead.agent.prompts[0]!.answer({ stopReason: "end_turn" });
+  await vi.waitFor(() => expect(lead.agent.prompts).toHaveLength(2), WAIT);
+  expect(lead.agent.promptText(1)).toContain("[m4code notice] Superseded by your later follow-up. Subagent ");
+});

@@ -1,5 +1,6 @@
 import { Effect, Option } from "effect";
 
+import type { Entry } from "@/protocol/Entry";
 import type { Harness } from "@/protocol/Harness";
 import type { PendingRequest } from "@/protocol/PendingRequest";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
@@ -11,18 +12,19 @@ import { at, count, text } from "../base/json.ts";
 import { OneShot } from "../base/one-shot.ts";
 import { firstChars } from "../base/text.ts";
 import { v7 } from "../base/uuid.ts";
-import { isBusy } from "../core/sessions.ts";
+import { isBusy, isFromParent } from "../core/sessions.ts";
 import { subagentRefusal } from "../harness/capabilities.ts";
 import { subagentNotice } from "../harness/thread/entry.ts";
 import type { Host, Subagents } from "../host.ts";
 import type { GatheredReports, SubagentSupport } from "../session/ports.ts";
+import { queueStopped } from "../session/queue-state.ts";
 import { enabledHarnessesList, subagentAccess } from "../store/settings.ts";
 import { HARNESSES } from "../store/wire.ts";
 import { createThread, newMessage } from "../threads/create.ts";
 import { treeOf } from "../threads/tree.ts";
 import { originOf, promptIn, timeLeft, word } from "./args.ts";
 import { effortRefusal, modelEffortRefusal, modelToRun } from "./models.ts";
-import { lastSaid, Reports, saidInLastTurn, saidSince, type Turn } from "./reports.ts";
+import { failedBefore, lastSaid, Reports, saidInLastTurn, saidSince, type Turn } from "./reports.ts";
 
 /**
  * m4code's subagent tools, answered for any agent. A subagent is a child session on the agent its parent picked, in the
@@ -41,6 +43,8 @@ const STOP_MS = 14_000;
 /** Requests remembered as already returned by a wait. */
 const MAX_RETURNED = 1_000;
 
+/** What m4code's own prompts start with. */
+const NOTICE = "[m4code notice] ";
 /** What the id of a report's message starts with. */
 const REPORT = "report:";
 const BLOCKED = "blocked:";
@@ -193,6 +197,11 @@ export class SubagentTools implements Subagents, SubagentSupport {
       const length = db.entries(target.id).length;
       // The new watch takes over from the one before, and with it whatever that one had not reported yet.
       const owed = this.reports.owedFrom(target.id);
+      // Otherwise the watch takes the last attempt's failure for the end of this one.
+      if (target.status === "failed" || target.status === "limited") {
+        db.setStatus(target.id, "starting", null, false);
+        this.#host.live.publishRow(target.id);
+      }
       sessions.deliver(target.id, message, false);
       this.#watch(target.id, length, owed ?? length);
       return busy
@@ -350,7 +359,8 @@ export class SubagentTools implements Subagents, SubagentSupport {
         if (orAsks && status === "needsYou" && live.state(id).pending.length > 0) return false;
         // Not `starting`: a session is idle for a moment between its agent's start and its first message.
         began ||= status === "working" || status === "needsYou";
-        if (!isBusy(status)) {
+        // A child that failed with its parent's follow-up still to send, as its session restarts for it, is not done.
+        if (!isBusy(status) && !(status === "failed" && this.#willFollowUp(id))) {
           const settled = status === "limited" || status === "failed" || began || waited >= START_PATIENCE_MS;
           if (
             settled ||
@@ -367,9 +377,22 @@ export class SubagentTools implements Subagents, SubagentSupport {
     });
   }
 
+  #willFollowUp(id: string): boolean {
+    const { db, sessions } = this.#host;
+    const child = db.thread(id);
+    return child !== null && sessions.running(id) !== null && !queueStopped(db, id) && isFromParent(child, db.queued(id)[0]);
+  }
+
   /** What came of a child's turn, in words. */
-  outcome(child: ThreadSummary, { at, from }: Pick<Turn, "at" | "from">): string {
+  outcome(child: ThreadSummary, turn: Pick<Turn, "at" | "from">): string {
     const entries = this.#host.db.entries(child.id);
+    // Only the last attempt shows in the child's status.
+    const earlier = failedBefore(entries, turn.from).map((why) => `An earlier attempt failed: ${why}\n\n`);
+    return earlier.join("") + this.#ending(child, entries, turn);
+  }
+
+  /** How the child's last turn ended. */
+  #ending(child: ThreadSummary, entries: readonly Entry[], { at, from }: Pick<Turn, "at" | "from">): string {
     // A report that took over an unsent one covers both answers, not only the last.
     const said = from === at ? saidInLastTurn(entries, from) : saidSince(entries, from);
     const reason = child.statusReason?.trim() || null;
@@ -436,7 +459,11 @@ export class SubagentTools implements Subagents, SubagentSupport {
     const isReport = (waiting: QueuedMessage) => waiting.id.startsWith(REPORT);
     if (!isReport(message)) return { message, queue, taken: [] };
     const reports = queue.filter(isReport);
-    const words = [message, ...reports].map((report) => report.text).join("\n\n");
+    const words = [message, ...reports]
+      .map(({ id, text }) =>
+        this.reports.isSuperseded(id) ? text.replace(NOTICE, `${NOTICE}Superseded by your later follow-up. `) : text,
+      )
+      .join("\n\n");
     return {
       message: { ...message, text: words },
       queue: queue.filter((waiting) => !isReport(waiting)),

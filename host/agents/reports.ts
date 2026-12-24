@@ -32,6 +32,13 @@ export function saidSince(entries: readonly Entry[], since: number): string | nu
   return answers.map(joined).filter(Boolean).join("\n\n") || null;
 }
 
+/** Why each turn since entry `since` failed that another prompt followed. */
+export function failedBefore(entries: readonly Entry[], since: number): string[] {
+  const tail = entries.slice(since);
+  const followed = tail.findLastIndex((entry) => "User" in entry);
+  return tail.slice(0, Math.max(followed, 0)).flatMap((entry) => ("Notice" in entry && entry.Notice.error ? [entry.Notice.text] : []));
+}
+
 /** The last thing a session said, for a glance at how far it is. */
 export function lastSaid(entries: readonly Entry[]): string | null {
   const last = lastTurn(entries, 0).findLast((entry) => "Agent" in entry && entry.Agent.trim() !== "");
@@ -61,10 +68,23 @@ export class Reports {
    * the running turn, or taken back before the parent's session got to it. */
   readonly #moving = new Map<string, "live" | "retracted">();
 
+  /** Reports the parent may not have read yet, from before the child was given more to do. */
+  readonly #superseded = new Set<string>();
+
   watch(child: string, at: number, from: number = at): Turn {
+    const before = this.#turns.get(child)?.sent;
+    if (before) {
+      if (this.#superseded.size >= MAX_KEPT) this.#superseded.clear();
+      this.#superseded.add(before);
+    }
     const turn: Turn = { at, from, claimed: false, sent: null };
     this.#turns.set(child, turn);
     return turn;
+  }
+
+  /** Whether the child was sent something more after the report in this message. */
+  isSuperseded(messageId: string): boolean {
+    return this.#superseded.has(messageId);
   }
 
   /** The child's latest work, watched or not. */
