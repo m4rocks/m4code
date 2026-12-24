@@ -73,7 +73,6 @@ export function start(program: string, args: readonly string[], options: SpawnOp
   });
 }
 
-/** Ends a process and everything it started, now. Windows has no signal that reaches children, so `taskkill` walks them. */
 /** The signal is only on its way when `kill` returns, and callers say the programs have stopped. Bounded, for a system
  * that never reaps them. */
 async function groupGone(pid: number): Promise<void> {
@@ -87,6 +86,7 @@ async function groupGone(pid: number): Promise<void> {
   }
 }
 
+/** Ends a process and everything it started, now. Windows has no signal that reaches children, so `taskkill` walks them. */
 export function killTree(child: ChildProcess): Promise<void> {
   const pid = child.pid;
   if (pid === undefined || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
