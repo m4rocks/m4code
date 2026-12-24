@@ -151,6 +151,9 @@ export const startScoped = (
     (child) => (child.exitCode === null && child.signalCode === null ? Effect.promise(() => killTree(child)) : Effect.void),
   );
 
+/** How long after a program has ended its output is still read. */
+const DRAIN_MS = 1_000;
+
 /** Runs a program to its end and keeps what it printed. An exit code is an answer, not a failure; interrupting ends it. */
 export const run = (program: string, args: readonly string[], options: RunOptions = {}): Effect.Effect<Output, Failure> =>
   Effect.scoped(
@@ -186,9 +189,17 @@ export const run = (program: string, args: readonly string[], options: RunOption
         child.stdout?.on("data", (chunk: Buffer) => out.push(chunk));
         child.stderr?.on("data", (chunk: Buffer) => err.push(chunk));
         child.once("error", (error) => resume(Effect.fail(failure(error.message, error))));
-        child.once("close", (code) =>
-          resume(Effect.succeed({ code, stdout: Buffer.concat(out), stderr: Buffer.concat(err).toString("utf8") })),
-        );
+        let drain: NodeJS.Timeout | undefined;
+        const ended = (code: number | null) => {
+          clearTimeout(drain);
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          resume(Effect.succeed({ code, stdout: Buffer.concat(out), stderr: Buffer.concat(err).toString("utf8") }));
+        };
+        child.once("close", ended);
+        // "close" waits until nothing holds the pipes, and a background process the program left behind may hold them
+        // for ever. `setImmediate` lets a loop that was busy read what is there before they are let go.
+        child.once("exit", (code) => (drain = setTimeout(() => setImmediate(ended, code), DRAIN_MS)));
         if (options.input !== undefined) {
           // A program may exit without reading its input; its exit code says what happened.
           child.stdin?.on("error", () => undefined);

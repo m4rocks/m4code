@@ -34,6 +34,21 @@ describe("run", () => {
     expect(result.stdout.toString()).toBe("héllo");
   });
 
+  it("answers when the program ends, though something it left running still holds its output", async () => {
+    const pid = join(folder, "left");
+    // What is left behind ends by itself, so a failing run leaves nothing.
+    const script = `const c = require("child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: ["ignore", "inherit", "inherit"], detached: true });
+      c.unref(); require("fs").writeFileSync(${JSON.stringify(pid)}, String(c.pid)); process.stdout.write("done");`;
+    try {
+      const result = await Effect.runPromise(run(node, ["-e", script]));
+      expect([result.code, result.stdout.toString()]).toEqual([0, "done"]);
+      // What a program leaves running on purpose, as a browser it opened, is let be.
+      expect(alive(Number(readFileSync(pid, "utf8")))).toBe(true);
+    } finally {
+      process.kill(Number(readFileSync(pid, "utf8")), "SIGKILL");
+    }
+  });
+
   it("says why a program did not start", async () => {
     const error = await Effect.runPromise(Effect.flip(run(join(folder, "missing"), [])));
     expect(error.message).toContain("ENOENT");
