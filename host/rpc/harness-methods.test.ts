@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { Deferred, Effect, Fiber } from "effect";
@@ -52,7 +52,7 @@ if (args === "auth status") {
 } else if (args === "--version") {
   process.stdout.write(read("version", "v2.3.4 (Claude Code)"));
   process.exitCode = Number(read("version.code", "0"));
-} else if (args === "root -g") process.stdout.write(path.join(here, "node_modules"));
+} else if (args === "root -g") process.stdout.write(read("npm-root", path.join(here, "node_modules")));
 `;
 
 interface Opened extends Opening {
@@ -75,6 +75,11 @@ async function setup(
   // On Windows npm's commands sit in the folder that holds `node_modules`.
   mkdirSync(join(folder, "node_modules", "fake-cli"), { recursive: true });
   writeFileSync(join(folder, "node_modules", "fake-cli", "package.json"), "{}");
+  // Elsewhere they are links into the package.
+  if (process.platform !== "win32") {
+    renameSync(exe, join(folder, "node_modules", "fake-cli", "claude"));
+    symlinkSync(join(folder, "node_modules", "fake-cli", "claude"), exe);
+  }
   const state = { installed: options.installed ?? true, executable: exe, looks: 0 };
   const locate = () => Effect.sync(() => (state.installed ? state.executable : null));
   const real = adapterOf("claude");
@@ -586,3 +591,12 @@ test("rechecking answers what was found just now", async () => {
   expect(found.find((info) => info.harness === "claude")?.problem).toBe("claude is gone");
   expect(s.h.events.some((event) => event.type === "harnesses")).toBe(true);
 }, 60_000);
+
+test.runIf(process.platform !== "win32")("npm's own CLI is still recognized when npm's prefix is reached through a link", async () => {
+  const s = await setup();
+  const alias = join(tempDir(), "prefix");
+  symlinkSync(s.folder, alias);
+  s.say("npm-root", join(alias, "node_modules"));
+  expect((await config(s.call)).setup.installCommand).toBe("npm install -g fake-cli");
+  expect(await s.call("harness.install", { harness: "claude" })).toMatchObject({ command: "npm install -g fake-cli" });
+});

@@ -221,7 +221,8 @@ export function createMaintenance(needs: MaintenanceNeeds) {
       // On Windows the global commands sit beside `node_modules`; elsewhere they link into the package.
       if (WINDOWS) return samePath(dirname(root.stdout), dir) && isFile(join(packaged, "package.json"));
       try {
-        return realpathSync(executable).startsWith(packaged + sep);
+        // Both sides resolved: the prefix npm reports may itself be reached through a link.
+        return realpathSync(executable).startsWith(realpathSync(packaged) + sep);
       } catch {
         return false;
       }
