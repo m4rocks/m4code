@@ -3,7 +3,6 @@ import { Deferred, Effect } from "effect";
 import { SessionHandle, type SessionMailbox } from "./handle.ts";
 import { Mailbox } from "./mailbox.ts";
 import type { SessionHost } from "./ports.ts";
-import { Session } from "./session.ts";
 
 /**
  * Start a thread's session. `ahead` starts the agent before there is anything to send it: the session goes on reading as
@@ -14,7 +13,11 @@ export function startSession(host: SessionHost, threadId: string, ahead: boolean
   const ended = Deferred.makeUnsafe<void>();
   // A bug in a session ends that session, not the host, and never leaves someone waiting for its end.
   host.fork(
-    Session.run(host, threadId, mailbox, ended, ahead).pipe(
+    Effect.gen(function* () {
+      // Session and agent code is the largest part of the host and is not needed until a thread starts.
+      const { Session } = yield* Effect.promise(() => import("./session.ts"));
+      return yield* Session.run(host, threadId, mailbox, ended, ahead);
+    }).pipe(
       Effect.catchCause((cause) => Effect.logError("a session broke", { thread: threadId }, cause)),
       Effect.ensuring(
         Effect.suspend(() => {
