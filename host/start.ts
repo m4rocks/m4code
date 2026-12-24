@@ -4,7 +4,7 @@
  */
 import { mkdirSync } from "node:fs";
 
-import { Duration, Effect, Exit, FiberSet, Scope, Semaphore } from "effect";
+import { Duration, Effect, Exit, FiberSet, Option, Scope, Semaphore } from "effect";
 
 import type { MachineKind } from "@/protocol/MachineKind";
 
@@ -64,6 +64,8 @@ const LOCK_PATIENCE_MS = 500;
 const STOP_SESSIONS_MS = 5_000;
 /** How often a loopback host looks for Tailscale again until it is on the tailnet. */
 const TAILNET_RETRY = "15 seconds";
+/** How long the very first start waits for machine detection before assuming a desktop. */
+const MACHINE_WAIT = "3 seconds";
 /** How often idle language servers are ended. */
 const LSP_REAP = "1 minute";
 
@@ -130,8 +132,8 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       const named = process.env["M4CODE_HOST_NAME"];
       // A dev build says so in its name, so the devices list and linked desktops tell it from the installed app.
       const name = named !== undefined && named.trim() !== "" ? named : `${yield* hostName}${DEV ? " (dev)" : ""}`;
-      // Resolved before the host serves, so the first hello and the public descriptor never lack a machine.
-      const machine: MachineKind = yield* machineKind;
+      // Served at once from the last detection; the first start waits a little, see below.
+      let machine: MachineKind = "desktop";
 
       let listening: Address | null = null;
       let remote: Address | null = null;
@@ -260,6 +262,22 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       const github = attached!;
       const maps = architecture!;
       const tools = bridge!;
+      // Machine detection asks PowerShell on Windows: a later start serves the stored kind and detects again in the
+      // background. Only the first start, with nothing stored, waits for it, and only for a few seconds.
+      const storedMachine = host.db.setting("host", "machine");
+      if (storedMachine === "laptop" || storedMachine === "desktop") {
+        machine = storedMachine;
+      } else {
+        machine = Option.getOrElse(yield* Effect.timeoutOption(machineKind, MACHINE_WAIT), () => "desktop");
+        host.db.setSetting("host", "machine", machine);
+      }
+      const rememberMachine = (kind: MachineKind): Effect.Effect<void> =>
+        Effect.sync(() => {
+          if (kind === machine) return;
+          machine = kind;
+          host.db.setSetting("host", "machine", kind);
+          peers.schedulePush();
+        });
       pool = yield* Scope.provide(
         createLspPool({
           access: host.folders,
@@ -453,6 +471,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       yield* Scope.provide(Effect.forkScoped(usage.poll), services);
       yield* Scope.provide(peers.start, services);
       yield* Scope.provide(tools.start, services);
+      fork(machineKind.pipe(Effect.flatMap(rememberMachine)));
       yield* Scope.provide(Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep(LSP_REAP), servers.reapIdle(IDLE_TTL_MS)))), services);
 
       host.harnesses.refresh();

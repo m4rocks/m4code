@@ -320,6 +320,41 @@ test("the public descriptor names this machine as soon as the host is ready", as
   expect(await host.exit).toBe(0);
 }, 180_000);
 
+test("a later start serves the stored machine kind and detects again in the background", async () => {
+  const box = sandbox();
+  const port = await freePort();
+  const stored = (): unknown => {
+    const db = Db.open(Db.path(box.data));
+    try {
+      return db.setting("host", "machine");
+    } finally {
+      db.close();
+    }
+  };
+  const first = startHost(box, port);
+  await first.message("ready");
+  await until(() => stored() === "desktop" || stored() === "laptop", 10_000);
+  const actual = stored() as string;
+  first.child.stdin!.end();
+  expect(await first.exit).toBe(0);
+  const planted = actual === "desktop" ? "laptop" : "desktop";
+  const changed = Db.open(Db.path(box.data));
+  changed.setSetting("host", "machine", planted);
+  changed.close();
+  const second = startHost(box, port);
+  await second.message("ready");
+  const { http } = advertOf(box);
+  const early = (await (await fetch(`${http}/.well-known/m4code/host`)).json()) as { machine?: unknown };
+  expect(early.machine).toBe(planted);
+  await until(
+    () => stored() === actual,
+    10_000,
+  );
+  expect(stored()).toBe(actual);
+  second.child.stdin!.end();
+  expect(await second.exit).toBe(0);
+}, 180_000);
+
 test("one host has a folder, and a taken port is a refusal rather than another port", async () => {
   const box = sandbox();
   const port = await freePort();
