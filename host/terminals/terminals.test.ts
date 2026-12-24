@@ -178,6 +178,41 @@ test.runIf(process.platform === "win32")("asks the terminal where its cursor is 
   }
 }, 20000);
 
+test.runIf(process.platform === "win32")("a shell starts without a cursor answer and ignores a late answer", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "terminal-"));
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const started = yield* Deferred.make<void>();
+          const ready = yield* Deferred.make<void>();
+          let output = "";
+          const terminals = yield* createTerminals({
+            allows: () => true,
+            shell: () => "cmd.exe",
+            env: () => ({ ...process.env, HOME: dir, USERPROFILE: dir }),
+            publish: (event) =>
+              Effect.gen(function* () {
+                if (event.type !== "terminal") return;
+                output += event.data;
+                if (output.includes("Microsoft Windows")) yield* Deferred.succeed(started, undefined);
+                if (output.includes("late-ok")) yield* Deferred.succeed(ready, undefined);
+              }),
+          });
+          const id = yield* terminals.openCommand(socket("a"), { cwd: dir, program: "cmd.exe", args: [], cols: 80, rows: 24 });
+          expect((yield* Deferred.await(started).pipe(Effect.timeoutOption("8 seconds")))._tag).toBe("Some");
+          yield* terminals.area(socket("a"), "terminal.input", { id, data: "\u001b[1;1R" });
+          yield* terminals.area(socket("a"), "terminal.input", { id, data: "echo late-ok\r" });
+          expect((yield* Deferred.await(ready).pipe(Effect.timeoutOption("8 seconds")))._tag).toBe("Some");
+          yield* terminals.area(socket("a"), "terminal.close", { id });
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 20000);
+
 test("slow delivery pauses output, preserves Unicode and order, and disconnect cancels pending delivery", async () => {
   const dir = mkdtempSync(join(tmpdir(), "terminal-"));
   try {
