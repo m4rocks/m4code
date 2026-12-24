@@ -60,8 +60,8 @@ const detect: Effect.Effect<MachineKind> = Effect.gen(function* () {
 
 let detected: Promise<MachineKind> | null = null;
 
-/** Whether this computer is a laptop or a desktop. Asked once; it takes a while on Windows, so callers should use a
- * stored kind when there is one and keep any first-start wait short. */
+/** Whether this computer is a laptop or a desktop. Asked once; it takes a while on Windows, so callers serve the
+ * stored kind (or a default) and update it when this answers. */
 export const machineKind: Effect.Effect<MachineKind> = Effect.suspend(() => {
   detected ??= Effect.runPromise(detect);
   const asking = detected;
