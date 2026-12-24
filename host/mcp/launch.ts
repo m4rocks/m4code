@@ -8,7 +8,6 @@ import type { Harness } from "@/protocol/Harness";
 import type { SubagentTools } from "../agents/subagents.ts";
 import type { Architecture } from "../architecture/architecture.ts";
 import type { Host } from "../host.ts";
-import { hasAvailableServer } from "../lsp/pool.ts";
 import { ownCommand } from "../platform/process.ts";
 import type { LaunchSupport } from "../session/ports.ts";
 import { toolsOff } from "./features.ts";
@@ -27,6 +26,7 @@ export const createMcp = (host: Host, needs: McpNeeds): McpSupport => ({
   // Hides what could do nothing in this session, to keep the prompt lean.
   toolsOff: ({ thread, folder }) =>
     Effect.gen(function* () {
+      const { hasAvailableServer } = yield* Effect.promise(() => import("../lsp/pool.ts"));
       const settings = host.settings.current;
       const off = toolsOff(settings.m4code_tools_off, host.adapter(thread.harness).mcpOff);
       const alone = host.db.peers().length === 0 && host.peerBook.discovered.length === 0;

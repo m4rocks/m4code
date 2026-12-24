@@ -30,8 +30,8 @@ import { agentEnv } from "./harness/subagents.ts";
 import { complete } from "./harness/text-generation.ts";
 import type { Host } from "./host.ts";
 import { jobs, resumeAtReset } from "./jobs.ts";
-import { createLanguageServers } from "./lsp/lsp.ts";
-import { createLspPool, IDLE_TTL_MS, type LspPool } from "./lsp/pool.ts";
+import type { LanguageServers } from "./lsp/lsp.ts";
+import type { LspPool } from "./lsp/pool.ts";
 import { createMcp } from "./mcp/launch.ts";
 import { createPeers, transport } from "./peers/peers.ts";
 import { createReplication } from "./peers/replication.ts";
@@ -195,8 +195,9 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       let worktrees: ReturnType<typeof createWorktrees> | null = null;
       let architecture: ReturnType<typeof createArchitecture> | null = null;
       let bridge: ReturnType<typeof createBridge> | null = null;
-      // Made once the host stands, and asked for only when an agent uses a language server.
+      // Language-server code is loaded on first use; the blocks below fill these in when built.
       let pool: LspPool | null = null;
+      let languageServers: LanguageServers | null = null;
 
       const composed = yield* Scope.provide(
         compose(outside, ({ host, observations, advice, usage }): Extensions => {
@@ -229,7 +230,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
             subagents,
             worktrees: trees,
             architecture: maps,
-            lsp: { tool: (...asked) => pool!.tool(...asked) },
+            lsp: { tool: (...asked) => Effect.flatMap(poolReady!, (ready) => ready.tool(...asked)) },
             advice,
             usage,
             transport,
@@ -279,16 +280,37 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
           host.db.setSetting("host", "machine", kind);
           if (changed) peers.schedulePush();
         });
-      pool = yield* Scope.provide(
-        createLspPool({
-          access: host.folders,
-          dataDir: data,
-          projects: () => host.db.projects(),
-          thread: (id) => host.db.thread(id),
-        }),
-        services,
+      const poolReady = yield* Effect.cached(
+        Scope.provide(
+          Effect.gen(function* () {
+            const { createLspPool } = yield* Effect.promise(() => import("./lsp/pool.ts"));
+            const made = yield* createLspPool({
+              access: host.folders,
+              dataDir: data,
+              projects: () => host.db.projects(),
+              thread: (id) => host.db.thread(id),
+            });
+            pool = made;
+            return made;
+          }),
+          services,
+        ),
       );
-      const servers = pool;
+      const languageReady = yield* Effect.cached(
+        Scope.provide(
+          Effect.gen(function* () {
+            const { createLanguageServers } = yield* Effect.promise(() => import("./lsp/lsp.ts"));
+            const made = yield* createLanguageServers({
+              access: host.folders,
+              dataDir: data,
+              publisher: { publishTo: (event, connection) => host.events.publishTo(event, connection) },
+            });
+            languageServers = made;
+            return made;
+          }),
+          services,
+        ),
+      );
       // Sessions say how they ended while there is still a store to say it in.
       const stopSessions = host.sessions.stopAll(STOP_SESSIONS_MS);
 
@@ -301,14 +323,6 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
         services,
       );
       terminals = opened;
-      const languageServers = yield* Scope.provide(
-        createLanguageServers({
-          access: host.folders,
-          dataDir: data,
-          publisher: { publishTo: (event, connection) => host.events.publishTo(event, connection) },
-        }),
-        services,
-      );
 
       // The installer's host registers nothing but itself: a plain Node would start no app at sign-in.
       const autostart = (on: boolean): Effect.Effect<void, Failure> =>
@@ -356,7 +370,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
         ],
         ["skills", skills!.area],
         ["terminal", opened.area],
-        ["lsp", (client, method, params) => languageServers.call(method, params, client)],
+        ["lsp", (client, method, params) => Effect.flatMap(languageReady, (servers) => servers.call(method, params, client))],
       ]);
 
       const server: ServerNeeds = {
@@ -372,7 +386,10 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
           Effect.suspend(() => {
             host.presence.disconnect(connection);
             host.presence.clearViewing(connection);
-            return Effect.andThen(opened.closeOf(connection), languageServers.closeOf(connection));
+            return Effect.andThen(
+              opened.closeOf(connection),
+              Effect.suspend(() => (languageServers === null ? Effect.void : languageServers.closeOf(connection))),
+            );
           }),
         revocations: devicesEpoch,
         paired: peers.paired,
@@ -474,7 +491,13 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       yield* Scope.provide(peers.start, services);
       yield* Scope.provide(tools.start, services);
       forkAfterReturn(machineKind.pipe(Effect.flatMap(rememberMachine)));
-      yield* Scope.provide(Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep(LSP_REAP), servers.reapIdle(IDLE_TTL_MS)))), services);
+      const reapIdle = Effect.suspend(() => {
+        if (pool === null) return Effect.succeed(0);
+        return Effect.promise(() => import("./lsp/pool.ts")).pipe(
+          Effect.flatMap(({ IDLE_TTL_MS }) => pool!.reapIdle(IDLE_TTL_MS)),
+        );
+      });
+      yield* Scope.provide(Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep(LSP_REAP), reapIdle))), services);
 
       forkAfterReturn(
         Effect.sync(() => {
