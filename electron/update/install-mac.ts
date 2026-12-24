@@ -5,10 +5,21 @@
  */
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { access, chmod, lstat, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import * as nodeFs from "node:fs/promises";
+import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
 import { promisify } from "node:util";
+
+import { log } from "../../host/logging.ts";
+
+const { access, chmod, lstat, mkdtemp, readdir, rename, writeFile } = nodeFs;
+
+/** Electron's `fs` reads an `.asar` as a folder, so removing an app with it fails. Its `original-fs` does not; plain
+ * Node, where the tests run, has only the one. */
+const { rm } = process.versions["electron"]
+  ? (createRequire(import.meta.url)("original-fs") as { promises: typeof nodeFs }).promises
+  : nodeFs;
 
 export type Run = (program: string, args: readonly string[]) => Promise<string>;
 
@@ -123,6 +134,11 @@ export async function installMac(archive: Buffer, target: string, execute: Run =
     }
     throw error;
   } finally {
-    if (!keep) await rm(work, { recursive: true, force: true }).catch(() => undefined);
+    if (!keep) {
+      // The update itself is over either way, so this does not fail it.
+      await rm(work, { recursive: true, force: true }).catch((error: unknown) =>
+        log("WARN", "could not remove the update's folder", { folder: work, why: String(error) }),
+      );
+    }
   }
 }
