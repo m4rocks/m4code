@@ -487,6 +487,96 @@ test("opening a harness page refreshes its models in the background, at most onc
   );
 }, 60_000);
 
+test("a changed sign-in refreshes models within the page minute", async () => {
+  let probes = 0;
+  const s = await setup({
+    probe: () =>
+      Effect.sync(() => {
+        probes++;
+        return { models: [{ efforts: null, id: `m${probes}`, name: `M${probes}` }], modes: [] };
+      }),
+  });
+  const other = testProgram(s.folder, "claude2", CLI);
+  s.say("status.json", '{"loggedIn":false}');
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const page = () => s.area(s.client, "harness.config", { harness: "claude" });
+      yield* page();
+      yield* Effect.promise(() =>
+        vi.waitFor(() => expect(s.h.host.settings.current.claude_models.map((model) => model.id)).toEqual(["m1"]), {
+          timeout: 20_000,
+        }),
+      );
+      s.say("status.json", '{"loggedIn":true}');
+      s.state.executable = other;
+      yield* page();
+      yield* Effect.promise(() => vi.waitFor(() => expect(probes).toBe(2), { timeout: 20_000 }));
+      yield* Effect.promise(() =>
+        vi.waitFor(() => expect(s.h.host.settings.current.claude_models.map((model) => model.id)).toEqual(["m2"]), {
+          timeout: 20_000,
+        }),
+      );
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+}, 60_000);
+
+test("a changed sign-in during a lookup runs one more lookup after it", async () => {
+  const gates = [Deferred.makeUnsafe<HarnessCatalog>(), Deferred.makeUnsafe<HarnessCatalog>()];
+  let probes = 0;
+  let running = 0;
+  let most = 0;
+  const s = await setup({
+    probe: () =>
+      Effect.suspend(() => {
+        const gate = gates[Math.min(probes, gates.length - 1)]!;
+        probes++;
+        running++;
+        most = Math.max(most, running);
+        return Deferred.await(gate);
+      }).pipe(Effect.ensuring(Effect.sync(() => running--))),
+  });
+  const other = testProgram(s.folder, "claude2", CLI);
+  s.say("status.json", '{"loggedIn":false}');
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const page = () => s.area(s.client, "harness.config", { harness: "claude" });
+      yield* page();
+      yield* Effect.promise(() => vi.waitFor(() => expect(probes).toBe(1), { timeout: 20_000 }));
+      s.say("status.json", '{"loggedIn":true}');
+      s.state.executable = other;
+      yield* page();
+      yield* Effect.promise(() => new Promise((done) => setImmediate(done)));
+      expect([probes, most]).toEqual([1, 1]);
+      yield* Deferred.succeed(gates[0]!, { models: [{ efforts: null, id: "old", name: "Old" }], modes: [] });
+      yield* Effect.promise(() => vi.waitFor(() => expect(probes).toBe(2), { timeout: 20_000 }));
+      yield* Deferred.succeed(gates[1]!, { models: [{ efforts: null, id: "new", name: "New" }], modes: [] });
+      yield* Effect.promise(() =>
+        vi.waitFor(() => expect(s.h.host.settings.current.claude_models.map((model) => model.id)).toEqual(["new"]), {
+          timeout: 20_000,
+        }),
+      );
+      expect(most).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+}, 60_000);
+
+test("opening the page of a turned-off agent does not ask its program for models", async () => {
+  let probes = 0;
+  const s = await setup({
+    probe: () =>
+      Effect.sync(() => {
+        probes++;
+        return { models: [{ efforts: null, id: "fresh", name: "Fresh" }], modes: [] };
+      }),
+  });
+  expect(s.h.host.settings.set([["enabled_harnesses", ["codex"]]], false)).toBe(null);
+  s.say("status.json", '{"loggedIn":false}');
+  expect(await config(s.call)).toMatchObject({ enabled: false });
+  await new Promise((done) => setImmediate(done));
+  expect(probes).toBe(0);
+  expect(s.h.host.settings.current.claude_models).toEqual([]);
+}, 60_000);
+
 test("rechecking answers what was found just now", async () => {
   const s = await setup();
   const failing = s.h.host.adapter("claude") as { server: Adapter["server"] };

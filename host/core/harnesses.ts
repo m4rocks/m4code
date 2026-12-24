@@ -26,8 +26,8 @@ const EFFORTS: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"];
  * boot does not leave an agent without models until the user checks again. */
 const RETRIES = 4;
 const FIRST_RETRY_MS = 15_000;
-/** Page views and sign-in changes refresh an agent's models at most this often. */
-const TRIGGER_COOLDOWN_MS = 60_000;
+/** Page views refresh an agent's models at most this often. */
+const PAGE_COOLDOWN_MS = 60_000;
 
 export interface HarnessesNeeds {
   readonly adapters: readonly Adapter[];
@@ -50,8 +50,10 @@ export class Harnesses {
   readonly #lookupErrors = new Map<Harness, string>();
   /** Agents with a retry already waiting. */
   readonly #retrying = new Set<Harness>();
-  /** When a page view or sign-in change last started a lookup for an agent. */
-  readonly #triggered = new Map<Harness, number>();
+  /** When a page view last started a lookup for an agent. */
+  readonly #pageTriggered = new Map<Harness, number>();
+  /** Agents whose sign-in changed while a lookup was already running. */
+  readonly #againAfterLookup = new Set<Harness>();
 
   constructor(needs: HarnessesNeeds) {
     this.#needs = needs;
@@ -136,18 +138,32 @@ export class Harnesses {
     for (const harness of enabledHarnessesList(this.#needs.settings.current)) this.refreshModelsOf(harness);
   }
 
-  /**
-   * Ask for an agent's models when its page is opened or its sign-in changes, without holding up the caller and at most
-   * once a minute. A lookup already running is never joined by another.
-   */
+  #enabled(harness: Harness): boolean {
+    return enabledHarnessesList(this.#needs.settings.current).includes(harness);
+  }
+
+  /** Ask for an agent's models when its page is opened, in the background, at most once a minute. */
   refreshModelsIfStale(harness: Harness): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
       const now = yield* Clock.currentTimeMillis;
       const adapter = this.#needs.adapters.find((known) => known.harness === harness);
-      if (adapter === undefined || this.#probing.has(harness)) return;
-      const last = this.#triggered.get(harness);
-      if (last !== undefined && now - last < TRIGGER_COOLDOWN_MS) return;
-      this.#triggered.set(harness, now);
+      if (adapter === undefined || !this.#enabled(harness) || this.#probing.has(harness)) return;
+      const last = this.#pageTriggered.get(harness);
+      if (last !== undefined && now - last < PAGE_COOLDOWN_MS) return;
+      this.#pageTriggered.set(harness, now);
+      this.refreshModelsOf(harness);
+    });
+  }
+
+  /** Ask for an agent's models after its sign-in changed, even within a page's minute. A lookup still running gets one
+   * more started after it, since it may have asked with the old sign-in. */
+  refreshModelsOnAuthChange(harness: Harness): Effect.Effect<void> {
+    return Effect.sync(() => {
+      if (!this.#enabled(harness)) return;
+      if (this.#probing.has(harness)) {
+        this.#againAfterLookup.add(harness);
+        return;
+      }
       this.refreshModelsOf(harness);
     });
   }
@@ -158,12 +174,17 @@ export class Harnesses {
     this.#probing.add(harness);
     this.#needs.fork(
       this.#needs.probe(adapter).pipe(
-        Effect.ensuring(Effect.sync(() => void this.#probing.delete(harness))),
         Effect.matchEffect({
           onSuccess: (catalog) => this.#found(harness, catalog),
           onFailure: (error) => this.#notFound(harness, error, attempt),
         }),
         Effect.andThen(this.refreshed),
+        Effect.ensuring(
+          Effect.sync(() => {
+            this.#probing.delete(harness);
+            if (this.#againAfterLookup.delete(harness) && this.#enabled(harness)) this.refreshModelsOf(harness);
+          }),
+        ),
       ),
     );
   }

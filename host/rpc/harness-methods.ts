@@ -26,7 +26,7 @@ const asBad = (error: Failure): RpcError => refuse("bad_request", error.message)
 export const harnessMethods = (host: Host, needs: HarnessNeeds): Area => {
   const maintenance = createMaintenance({
     ...needs,
-    onAuthChanged: (harness) => host.harnesses.refreshModelsIfStale(harness),
+    onAuthChanged: (harness) => host.harnesses.refreshModelsOnAuthChange(harness),
   });
 
   const problemOf = (harness: Harness) =>
