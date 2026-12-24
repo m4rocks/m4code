@@ -1,4 +1,4 @@
-import { type Duration, Effect, Exit, Option, Scope } from "effect";
+import { Deferred, type Duration, Effect, Exit, Option, Scope } from "effect";
 
 import type { Permission } from "@/protocol/Permission";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
@@ -25,6 +25,8 @@ export type AgentNews =
 const REQUEST_LIMIT = "90 seconds";
 /** A model or effort change has to answer promptly: the next message waits behind it. */
 const OPTION_LIMIT = "10 seconds";
+/** How long a caller waits for a closing agent's process tree to be gone. */
+const END_LIMIT = "10 seconds";
 
 /**
  * Whether a session that could not apply its requested options fails its start: bounded workers and delegated children
@@ -52,8 +54,10 @@ export interface AgentOwner {
 export class Agent {
   readonly #owner: AgentOwner;
   #scope: Scope.Closeable | null = null;
-  /** Closing the current connection, so a caller that waits shares the work. */
+  /** The close of the current connection, run once and awaited by every caller. */
   #closing: Effect.Effect<void> | null = null;
+  /** Closes started before a rewind replaced the connection, which `end` still waits for. */
+  readonly #previousCloses: Effect.Effect<void>[] = [];
   connection: Connection | null = null;
   sessionId: string | null;
   /** Options and permissions the agent would not take, in words. */
@@ -88,7 +92,15 @@ export class Agent {
     const scope = this.#scope;
     this.#scope = null;
     this.connection = null;
-    this.#closing = scope === null ? Effect.void : Scope.close(scope, Exit.void);
+    if (scope === null) {
+      this.#closing = Effect.void;
+      return this.#closing;
+    }
+    // Start the close once on the host's runtime, so interrupting a session cannot stop it halfway, and let every
+    // waiter share that same run.
+    const done = Deferred.makeUnsafe<void>();
+    this.#owner.host.fork(Scope.close(scope, Exit.void).pipe(Effect.ensuring(Deferred.succeed(done, undefined))));
+    this.#closing = Effect.timeoutOption(Deferred.await(done), END_LIMIT).pipe(Effect.asVoid);
     return this.#closing;
   }
 
@@ -99,7 +111,7 @@ export class Agent {
 
   /** End the agent and answer once its process tree is gone. */
   end(): Effect.Effect<void> {
-    return this.#close();
+    return Effect.all([...this.#previousCloses, this.#close()], { concurrency: "unbounded" }).pipe(Effect.asVoid);
   }
 
   #request(step: string, method: string, params: unknown, patience: Duration.Input = REQUEST_LIMIT): Effect.Effect<unknown, RequestError> {
@@ -189,6 +201,7 @@ export class Agent {
   readonly #connect = (how: { program: string; args: readonly string[]; env: NodeJS.ProcessEnv }) =>
     Effect.gen({ self: this }, function* () {
       const scope = yield* Scope.make();
+      if (this.#closing !== null) this.#previousCloses.push(this.#closing);
       this.#scope = scope;
       this.#closing = null;
       const connection = yield* this.#owner.host.launch.connect({ ...how, cwd: this.#owner.folder() }, (event) => {

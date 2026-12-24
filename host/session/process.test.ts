@@ -9,6 +9,7 @@ import { launch } from "../harness/acp/connection.ts";
 import { testProgram } from "../platform/test-program.ts";
 import { processRunning } from "../platform/process.ts";
 import { closeTestHosts, testHost } from "../test-host.ts";
+import { queueStopped } from "./queue-state.ts";
 
 const SCRIPT = `
 const fs = require("node:fs");
@@ -30,6 +31,7 @@ const modelSession = {
   }],
 };
 process.stdin.setEncoding("utf8");
+process.stdin.on("end", () => mark("eof"));
 process.stdin.on("data", (chunk) => {
   buf += chunk;
   for (;;) {
@@ -58,7 +60,12 @@ process.stdin.on("data", (chunk) => {
       send({ jsonrpc: "2.0", id: msg.id, result: modelSession });
     } else if (msg.method === "session/prompt") {
       mark("prompt");
+      fs.appendFileSync(path.join(dir, "prompts.log"), JSON.stringify(msg.params) + "\\n");
       if (mode === "cancel") continue;
+      if (mode === "ended") {
+        send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "_m4code/session_ended" } } });
+        continue;
+      }
       send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
     } else {
       send({ jsonrpc: "2.0", id: msg.id, result: {} });
@@ -71,7 +78,7 @@ afterEach(closeTestHosts);
 
 const waitForFile = (path: string) => vi.waitFor(() => expect(existsSync(path)).toBe(true), { timeout: 20_000 });
 
-async function started(mode: "start" | "option" | "cancel") {
+async function started(mode: "start" | "option" | "cancel" | "ended" | "stubborn") {
   const folder = tempDir();
   const exe = testProgram(folder, "fake-agent", SCRIPT);
   const h = await testHost({
@@ -131,4 +138,34 @@ test("closing a session ends an agent and its child process tree when a cancel h
   await waitForFile(join(folder, "cancel"));
   expect([processRunning(known.agent), processRunning(known.child)]).toEqual([true, true]);
   await closeAndWait(h, thread.id, known);
+}, 30_000);
+
+test("closing a session waits for the process tree when the agent was already terminating", async () => {
+  const { h, folder, thread, pids } = await started("ended");
+  await h.call(h.client(), "message.send", { threadId: thread.id, text: "hello", attachments: [], steer: false });
+  await waitForFile(join(folder, "prompt"));
+  // The agent reported its own end, so terminate() already started closing it; it ignores EOF and stays alive.
+  await waitForFile(join(folder, "eof"));
+  const known = pids();
+  expect([processRunning(known.agent), processRunning(known.child)]).toEqual([true, true]);
+  await closeAndWait(h, thread.id, known);
+}, 30_000);
+
+test("a message sent after closing while the agent is still stopping goes on", async () => {
+  const { h, folder, thread, pids } = await started("stubborn");
+  await h.call(h.client(), "threads.warm", { id: thread.id });
+  await waitForFile(join(folder, "ready"));
+  const known = pids();
+  expect(await h.call(h.client(), "threads.triage", { id: thread.id, action: "close" })).toBeNull();
+  // The closing agent ignores EOF, so the session is still stopping once its input has ended.
+  await waitForFile(join(folder, "eof"));
+  expect(h.host.sessions.running(thread.id)).not.toBeNull();
+  await h.call(h.client(), "message.send", { threadId: thread.id, text: "after close", attachments: [], steer: false });
+  const log = join(folder, "prompts.log");
+  await vi.waitFor(() => expect(existsSync(log) && readFileSync(log, "utf8").includes("after close")).toBe(true), {
+    timeout: 20_000,
+  });
+  await vi.waitFor(() => expect(processRunning(known.agent)).toBe(false), { timeout: 20_000 });
+  expect(queueStopped(h.host.db, thread.id)).toBe(false);
+  expect(h.host.db.queued(thread.id)).toEqual([]);
 }, 30_000);

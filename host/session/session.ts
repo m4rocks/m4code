@@ -296,7 +296,7 @@ export class Session {
       const stopped = (reason: string | null) =>
         Effect.gen({ self: this }, function* () {
           yield* Fiber.interrupt(opening);
-          for (const command of early) this.#keep(command);
+          for (const command of early) this.#keep(command, this.#closed());
           return { outcome: "stopped" as const, stopReason: reason, ahead };
         });
       for (;;) {
@@ -330,7 +330,7 @@ export class Session {
       }
       const { why } = yield* Fiber.join(opening);
       if (why !== null) {
-        for (const command of early) this.#keep(command);
+        for (const command of early) this.#keep(command, this.#closed());
         if (ahead) yield* Effect.logInfo("could not start the agent ahead of a message", { thread: id, why });
         else this.#fail(why);
         // A failed session reads no commands, so nothing would ever lift a hold on its queue.
@@ -448,25 +448,34 @@ export class Session {
       yield* ending;
     });
 
-  /** Keep what was still waiting when the session stopped. Whether a message was among it. */
+  /** Whether the thread has been closed. */
+  #closed(): boolean {
+    const row = this.#host.db.thread(this.#id);
+    return row !== null && row.closedAt !== null;
+  }
+
+  /**
+   * Keep what was still waiting when the session stopped. Whether a message was among it. A message sent after the stop
+   * is the user's word to go on, so it lifts a stopped queue and the next session sends it.
+   */
   #drainCommands(): boolean {
     let handed = false;
-    for (let command = this.#mailbox.takeCommand(); command !== undefined; command = this.#mailbox.takeCommand()) handed = this.#keep(command) || handed;
+    for (let command = this.#mailbox.takeCommand(); command !== undefined; command = this.#mailbox.takeCommand()) handed = this.#keep(command, false) || handed;
     return handed;
   }
 
   /**
    * Keep what a command this session will not run asked of the queue: a message sent at the moment of a stop belongs in
-   * the store's queue, where the next session picks it up. Whether it was a message.
+   * the store's queue, where the next session picks it up. `stopped` keeps it waiting until the user sends again, for a
+   * message that was already waiting when the session was closed. Whether it was a message.
    */
-  #keep(command: SessionCommand): boolean {
+  #keep(command: SessionCommand, stopped: boolean): boolean {
     const [host, id] = [this.#host, this.#id];
     switch (command.type) {
       case "send":
         if (command.message.origin?.kind === "githubCleanup") return false;
         host.db.enqueue(id, command.message);
-        // A message kept while the session closes stays put until the user sends again.
-        setQueueStopped(host.db, id, host.db.thread(id)?.closedAt !== null);
+        setQueueStopped(host.db, id, stopped);
         return true;
       case "reportLive":
         if (!host.subagents.notLive(command.message.id)) return false;
