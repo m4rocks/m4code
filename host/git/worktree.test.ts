@@ -167,7 +167,7 @@ describe("worktrees", () => {
     expect(worktree.nameTaken(store, main)("calm-fox")).toBe(true);
     expect(worktree.nameTaken(store, main)("unused")).toBe(false);
     const found = await run(worktree.stored(store));
-    expect(found.filter((s) => s.mainCheckout === main).map((s) => s.folder)).toContain(made);
+    expect(found.filter((s) => s.mainCheckout !== null && pathKey(s.mainCheckout) === pathKey(main)).map((s) => s.folder)).toContain(made);
   });
 
   it("checks names and picks free ones", () => {
