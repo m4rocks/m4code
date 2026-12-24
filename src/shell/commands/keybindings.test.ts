@@ -7,7 +7,9 @@ import {
   formatShortcut,
   installKeybindings,
   isMac,
+  keyOfCode,
   matchesCombo,
+  parseCombo,
 } from "./keybindings";
 
 const MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15";
@@ -109,6 +111,32 @@ describe("the keys a focused shell keeps", () => {
     // Command chords are the app's; Control chords are still the shell's.
     expect(appTakesKeyFromTerminal(key({ key: "j", code: "KeyJ", ctrlKey: true }))).toBe(false);
     expect(appTakesKeyFromTerminal(key({ key: "j", code: "KeyJ", metaKey: true }))).toBe(true);
+  });
+});
+
+describe("combo and key names", () => {
+  it("spells the combos the client registers", () => {
+    expect(parseCombo("mod+j")).toEqual({ key: "j", mod: true, shift: false, alt: false });
+    expect(parseCombo("mod+shift+p")).toEqual({ key: "p", mod: true, shift: true, alt: false });
+    expect(parseCombo("mod+alt+b")).toEqual({ key: "b", mod: true, shift: false, alt: true });
+    expect(parseCombo("mod+alt+arrowdown")).toEqual({ key: "arrowdown", mod: true, shift: false, alt: true });
+    expect(parseCombo("mod+,")).toEqual({ key: ",", mod: true, shift: false, alt: false });
+  });
+
+  it("names typed keys by their code", () => {
+    expect(keyOfCode("KeyJ")).toBe("j");
+    expect(keyOfCode("Digit1")).toBe("1");
+    expect(keyOfCode("Comma")).toBe(",");
+    expect(keyOfCode("!")).toBeNull();
+    expect(keyOfCode("jj")).toBeNull();
+  });
+
+  it("names special keys by their code", () => {
+    expect(keyOfCode("ArrowDown")).toBe("arrowdown");
+    expect(keyOfCode("Enter")).toBe("enter");
+    for (const n of [8, 9, 10, 11, 12]) expect(keyOfCode(`F${n}`)).toBe(`f${n}`);
+    expect(keyOfCode("")).toBeNull();
+    expect(keyOfCode("SomeKey")).toBeNull();
   });
 });
 

@@ -1,11 +1,11 @@
 # Test ledger: Rust host to TypeScript host
 
-One row for every `#[test]` / `#[tokio::test]` in `src-tauri/src`. A row says `contract:` only where a black-box test
+One row for every `#[test]` / `#[tokio::test]` in the deleted Rust reference (see `host/PORTING.md`). A row says `contract:` only where a black-box test
 in `tests/contract` would fail if that rule broke. Everything else needs a unit test once the TypeScript module exists.
 
 | Total | contract | unit: needed (PENDING + MISSING) |
 | --- | --- | --- |
-| 493 | 103 | 4 |
+| 493 | 103 | 0 |
 
 ## Running the suite
 
@@ -14,10 +14,10 @@ vp test run --config tests/contract/vitest.config.ts                    # contra
 vp test run --config tests/contract/vitest.config.ts tests/contract     # contract suite only
 ```
 
-- `M4CODE_HOST_BIN`: the host under test, a program or a JSON array such as `["node","host/main.ts"]`. Default:
-  `D:\m4code-ref\bin\m4code.exe`.
-- `M4CODE_FAKE_AGENT=ts` runs the hosts against `tests/fake-agent/fake-agent.ts` instead of the Rust binary
-  (`M4CODE_FAKE_AGENT_BIN`).
+- `M4CODE_HOST`: `node` (default, the TypeScript host) or `rust` (the reference).
+- `M4CODE_HOST_BIN`: the Rust host, a program or a JSON array such as `["node","host/main.ts"]`. Required for `rust`.
+- `M4CODE_FAKE_AGENT`: `ts` (default) or `rust`.
+- `M4CODE_FAKE_AGENT_BIN`: the Rust fake agent. Required for `rust`; the parity suite is skipped without it.
 
 ## Where the reference differs from CONTRACT.md
 
@@ -516,10 +516,10 @@ or would change the machine:
 | platform.rs | `a_shells_path_is_found_between_the_markers` | a shells path is found between the markers | unit: host/platform/platform.test.ts:45: find the shell; host/platform/platform.test.ts:112: read a login shell |
 | platform.rs | `directory_links_can_be_removed_with_live_or_missing_targets` | directory links can be removed with live or missing targets | unit: host/platform/platform.test.ts:225: are removed with live or missing targets, leaving the target alone |
 | platform.rs | `containment_ignores_separator_style_and_trailing_slash` | containment ignores separator style and trailing slash | unit: host/platform/platform.test.ts:53: compare containment whatever the separators and trailing slash |
-| shell/mod.rs | `recovery_budget_caps_burst_and_resets_after_window` | recovery budget caps burst and resets after window | PENDING |
-| shell/mod.rs | `combos_are_spelled_the_way_the_client_registers_them` | combos are spelled the way the client registers them | PENDING |
-| shell/mod.rs | `typed_keys_name_their_code` | typed keys name their code | PENDING |
-| shell/mod.rs | `special_keys_are_named_by_key_code` | special keys are named by key code | PENDING |
+| shell/mod.rs | `recovery_budget_caps_burst_and_resets_after_window` | recovery budget caps burst and resets after window | unit: electron/shell.test.ts:36: allows three in a minute, waiting longer each time, and again once the minute has passed |
+| shell/mod.rs | `combos_are_spelled_the_way_the_client_registers_them` | combos are spelled the way the client registers them | unit: src/shell/commands/keybindings.test.ts:118: spells the combos the client registers |
+| shell/mod.rs | `typed_keys_name_their_code` | typed keys name their code | unit: src/shell/commands/keybindings.test.ts:126: names typed keys by their code |
+| shell/mod.rs | `special_keys_are_named_by_key_code` | special keys are named by key code | unit: src/shell/commands/keybindings.test.ts:134: names special keys by their code |
 | skills/mod.rs | `valid_names_and_sources_reject_traversal` | valid names and sources reject traversal | unit: host/skills/skills.test.ts:118: valid names and sources reject traversal |
 | skills/mod.rs | `sync_links_only_active_harnesses_and_never_touches_user_folders` | sync links only active harnesses and never touches user folders | unit: host/skills/skills.test.ts:207: sync links only active harnesses and never touches user folders |
 | skills/mod.rs | `antigravity_uses_real_copied_dirs_and_migrates_legacy_links` | antigravity uses real copied dirs and migrates legacy links | unit: host/skills/skills.test.ts:245: antigravity uses real copied dirs and migrates legacy links |
@@ -563,9 +563,9 @@ or would change the machine:
 | Result | Rows |
 | --- | --- |
 | Mapped to a contract test (`contract:`, already in the ledger) | 103 |
-| Mapped to a unit test in host/** or tests/** (`unit:`) | 384 |
+| Mapped to a unit test in host/**, electron/** or src/** (`unit:`) | 388 |
 | Not applicable, with the reason in its row | 2 |
-| PENDING (shell) | 4 |
+| PENDING (shell) | 0 |
 | MISSING (no new test checks the same rule) | 0 |
 | Total | 493 |
 
