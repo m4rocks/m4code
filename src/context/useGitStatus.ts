@@ -74,7 +74,10 @@ export function useGitStatus(
     return () => {
       cancelled = true;
     };
-  }, [cwd, key, activeHostId, nonce, connectionStatus, hostReady]);
+  // `envStatus` is in the dependencies too: a cached session can render for its real host id before `host.hello` rekeys
+  // the connection, and the address only changes from missing to `open` after the failed call. Watching the raw status
+  // makes the reader try again instead of keeping "the host is not connected" forever.
+  }, [cwd, key, activeHostId, nonce, connectionStatus, envStatus, hostReady]);
 
   useEffect(() => {
     if (cwd === null) return;

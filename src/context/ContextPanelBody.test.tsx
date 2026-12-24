@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
@@ -183,6 +183,34 @@ describe("ContextPanelBody", () => {
     expect(screen.queryByText("Subagents")).toBeNull();
     expect(screen.queryByText("Context")).toBeNull();
         expect(screen.queryByText("Changes")).toBeNull();
+  });
+
+  it("reads changes again once the host of a cached session is connected", async () => {
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({
+      threads: { t1: thread({ cwd: "/work/cached" }) },
+      details: { t1: { entries: [], state: state() } },
+      environments: {},
+      primaryHostId: "env-1",
+      threadHosts: { t1: "env-1" },
+    });
+    host.gitStatus.mockRejectedValueOnce(new Error("cannot call git.status: the host is not connected"));
+    host.gitStatus.mockResolvedValueOnce({
+      branch: "main",
+      upstream: "origin/main",
+      ahead: 0,
+      behind: 0,
+      files: [{ path: "a.ts", status: " M", added: 1, removed: 0 }],
+    } as never);
+    draw();
+    await waitFor(() => expect(host.gitStatus).toHaveBeenCalledWith("/work/cached", "env-1"));
+    act(() => {
+      useAppStore.setState({
+        environments: { "env-1": { id: "env-1", name: "This computer", status: "open", isLocal: true } as never },
+      });
+    });
+    await waitFor(() => expect(host.gitStatus).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByText("1 other change here")).toBeTruthy());
   });
 
   it("commits only this session's files when others changed the folder too", async () => {
