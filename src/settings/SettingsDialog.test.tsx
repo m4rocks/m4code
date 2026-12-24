@@ -287,4 +287,37 @@ describe("SettingsDialog", () => {
     expect(setSpy).toHaveBeenCalledWith("scout_model", null, undefined);
     expect(trigger.textContent).toContain("Automatic");
   });
+
+  it("keeps Completion review off until Automatic or a model is chosen, and can turn it off again", async () => {
+    const setSpy = vi.spyOn(api, "setSettings").mockResolvedValue(null);
+    useAppStore.setState({
+      settings: {},
+      harnesses: [harness({ harness: "codex", name: "Codex", models: [{ id: "gpt-5.4", name: "GPT-5.4", efforts: ["medium"] }] })],
+    });
+
+    renderDialog();
+    runCommand("settings.open");
+    await screen.findByRole("heading", { name: "General" });
+    fireEvent.click(screen.getAllByRole("button", { name: "Sessions" })[0] as HTMLElement);
+
+    const trigger = screen.getByRole("button", { name: "Completion review model" });
+    const off = () => screen.queryByRole("button", { name: "Turn completion review off" });
+    expect(trigger.textContent).toContain("None");
+    expect(off()).toBeNull();
+
+    fireEvent.click(trigger);
+    const options = await screen.findAllByRole("option");
+    expect(options.slice(0, 2).map((option) => option.textContent)).toEqual(["None", "Automatic"]);
+    fireEvent.click(options[1] as HTMLElement);
+    expect(setSpy).toHaveBeenCalledWith("review_model", null, undefined);
+    expect(trigger.textContent).toContain("Automatic");
+
+    fireEvent.click(await screen.findByText("GPT-5.4"));
+    expect(setSpy).toHaveBeenCalledWith("review_model", { harness: "codex", id: "gpt-5.4" }, undefined);
+
+    fireEvent.keyDown(screen.getByPlaceholderText("Search models"), { key: "Escape" });
+    fireEvent.click(off() as HTMLElement);
+    expect(setSpy).toHaveBeenCalledWith("review_model", "none", undefined);
+    expect(trigger.textContent).toContain("None");
+  });
 });

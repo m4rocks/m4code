@@ -7,7 +7,7 @@ import type { NoticeEvent } from "@/protocol/NoticeEvent";
  * present; text patterns cover plain host notices (stops, handoffs, compactions, fresh sessions, rate limits).
  */
 
-export type NoticeKindKey = "error" | "handoff" | "compaction" | "fresh" | "limit" | "stopped" | "subagent" | "info";
+export type NoticeKindKey = "error" | "handoff" | "compaction" | "fresh" | "limit" | "stopped" | "subagent" | "review" | "info";
 
 interface Notice {
   text: string;
@@ -29,6 +29,8 @@ const KIND_BY_TEXT: readonly [NoticeKindKey, RegExp][] = [
 
 export function classifyNotice({ text, error, event }: Notice): { kind: NoticeKindKey; active: boolean } {
   const trimmed = text.trim();
+  // A review's words are the reviewer's, which may speak of limits or errors in the code.
+  if (event?.kind === "Review") return { kind: "review", active: event.active };
   // The host reports a usage limit as a failed turn, so the limit check comes before the generic error.
   if (LIMIT_RE.test(trimmed)) return { kind: "limit", active: false };
   if (error) return { kind: "error", active: false };

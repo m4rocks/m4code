@@ -26,6 +26,7 @@ export const SETTINGS_INDEX: readonly { page: PageId; label: string; words?: str
   { page: "sessions", label: "Architecture", words: "map model" },
   { page: "sessions", label: "Advisor", words: "second opinion model" },
   { page: "sessions", label: "Context scout", words: "search model" },
+  { page: "sessions", label: "Completion review", words: "advisor diff check model" },
 ];
 
 export interface SettingMatch {

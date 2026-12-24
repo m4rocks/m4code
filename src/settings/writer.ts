@@ -23,6 +23,7 @@ const SHARED_SETTING_PATHS = new Set<string>([
   "architecture_model",
   "advisor_model",
   "scout_model",
+  "review_model",
   "auto_compact",
   "idle_compact",
   "auto_compact_k",
