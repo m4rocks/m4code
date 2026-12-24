@@ -16,3 +16,12 @@ contextBridge.exposeInMainWorld(
     ]),
   ),
 );
+
+// Chromium's own `window.close()` destroys the window without the `close` event, past the tray and the running
+// sessions, so the page's call takes the same way as the window's button.
+contextBridge.executeInMainWorld({
+  func: (name: string) => {
+    window.close = () => void (window as unknown as Record<string, { close: () => Promise<void> }>)[name]!.close();
+  },
+  args: [BRIDGE_NAME],
+});
