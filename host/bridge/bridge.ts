@@ -18,7 +18,7 @@ import type { Advice } from "../insight/advice.ts";
 import { createAsymmetric } from "../insight/asymmetric.ts";
 import type { LspPool } from "../lsp/pool.ts";
 import { profileAllows } from "../mcp/features.ts";
-import { type Answer, answerRequest, type BridgeRequest, CANCEL, DETACH_ASK, takeRequests } from "../mcp/files.ts";
+import { type Answer, answerRequest, type BridgeRequest, CANCEL, DETACH_ASK, GATED_TOOLS, takeRequests } from "../mcp/files.ts";
 import { ASYMMETRIC_TOOLS, LSP_TOOLS, SUBAGENT_TOOLS } from "../mcp/tool-names.ts";
 import type { PeerTransport } from "../peers/peers.ts";
 import type { Identity } from "../server/auth.ts";
@@ -27,6 +27,7 @@ import { parseProfile } from "../session/ports.ts";
 import { HARNESSES } from "../store/wire.ts";
 import type { WorktreeService } from "../threads/worktrees.ts";
 import type { Usage } from "../usage/usage.ts";
+import { ALREADY_ALLOWED, type Gate, gateFor } from "./consent.ts";
 import { managing } from "./manage.ts";
 import { questions } from "./questions.ts";
 import { forwarder } from "./routing.ts";
@@ -58,6 +59,9 @@ export interface Bridge {
   readonly handle: (request: BridgeRequest) => Effect.Effect<string, Failure>;
 }
 
+/** For the calls that reach no other session, which never ask their gate. */
+const NOT_GATED: Gate = () => Effect.die("this call has no gate");
+
 /** The session a request came from: `code:<session id>`. */
 const requester = (from: string): string => from.slice(from.indexOf(":") + 1);
 
@@ -80,7 +84,7 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
     return profileAllows(profile, tool) ? null : failure(`This session may not use ${tool}.`);
   };
 
-  const answer = (asking: string, request: BridgeRequest): Effect.Effect<string, Failure> => {
+  const answer = (asking: string, request: BridgeRequest, gate: Gate): Effect.Effect<string, Failure> => {
     const { tool, args } = request;
     const deadline = request.deadline * 1000;
     switch (tool) {
@@ -97,15 +101,15 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
       case "list_models":
         return read.models(asking, args);
       case "set_model":
-        return manage.setModel(asking, args);
+        return manage.setModel(asking, args, gate);
       case "start_code_session":
-        return manage.start(asking, args);
+        return manage.start(asking, args, gate);
       case "send_session_message":
-        return manage.send(asking, args, deadline);
+        return manage.send(asking, args, deadline, gate);
       case "set_session_device":
-        return manage.move(asking, args);
+        return manage.move(asking, args, gate);
       case "close_session":
-        return manage.close(asking, args);
+        return manage.close(asking, args, gate);
       case "list_worktrees":
         return needs.worktrees.describe(asking).pipe(Effect.mapError((error) => failure(error.message)));
       case "switch_worktree": {
@@ -142,7 +146,12 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
         Effect.ensuring(Effect.sync(() => checks.end(request.id))),
       );
     }
-    return Effect.suspend(() => answer(asking, request));
+    if (!GATED_TOOLS.has(request.tool)) return Effect.suspend(() => answer(asking, request, NOT_GATED));
+    // On record now, like a check, so that nothing that stops it can come before there is something to stop.
+    const stop = checks.begin(asking, request.id);
+    // Refused a little before the deadline, so that the refusal is still read.
+    const gate = gateFor(host, { approvals: ask.approval, asking, stop, deadline: request.deadline * 1000 - 2_000 });
+    return Effect.suspend(() => answer(asking, request, gate)).pipe(Effect.ensuring(Effect.sync(() => checks.end(request.id))));
   };
 
   /** Word from a helper that stopped waiting for a call. */
@@ -220,13 +229,13 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
       case "list_models":
         return read.modelLines("");
       case "start_code_session":
-        return manage.startLocal("", origin, from, args);
+        return manage.startLocal("", origin, from, args, ALREADY_ALLOWED);
       case "send_session_message":
-        return manage.sendLocal("", origin, from, args, deadline);
+        return manage.sendLocal("", origin, from, args, deadline, ALREADY_ALLOWED);
       case "set_model":
-        return manage.setModelLocal("", args);
+        return manage.setModelLocal("", args, ALREADY_ALLOWED);
       case "close_session":
-        return manage.closeLocal(args);
+        return manage.closeLocal(args, ALREADY_ALLOWED);
       case "export_session":
         return manage.exportLocal(args);
       case "receive_session":

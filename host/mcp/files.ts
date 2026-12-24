@@ -21,6 +21,14 @@ export const DETACH_ASK = "ask_user_detach";
 /** Filed when its client gives up on a call the host already has (`args.id` names it), for work that would otherwise go on
  * with nobody to read it. */
 export const CANCEL = "cancel_request";
+/** Tools that reach other sessions, which may wait for the user's OK first. */
+export const GATED_TOOLS: ReadonlySet<string> = new Set([
+  "start_code_session",
+  "send_session_message",
+  "set_model",
+  "set_session_device",
+  "close_session",
+]);
 /** What the model reads when `ask_user` stopped waiting before the user answered. */
 export const DETACHED_ASK =
   "The user hasn't answered yet. The question stays open in m4code, and their answer will reach you as their next message. Don't ask again; end your turn or go on with work that doesn't need the answer.";
@@ -85,7 +93,8 @@ export async function askHost(
   // Takes the request back, or, once the host has it, says that nobody waits for it any more. A question it already shows
   // stays open, and its answer then comes as a message; a command it runs is stopped.
   const giveUp = async () => {
-    const word = tool === "ask_user" ? DETACH_ASK : tool === "run_check" ? CANCEL : null;
+    // A check that runs, and a question whether to do something, must not go on for a caller that is gone.
+    const word = tool === "ask_user" ? DETACH_ASK : tool === "run_check" || GATED_TOOLS.has(tool) ? CANCEL : null;
     const takenBack = await unlink(file(data, "req", id)).then(
       () => true,
       () => false,

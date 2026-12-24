@@ -158,7 +158,7 @@ HTTP besides `/ws`:
 - `POST /peer-code` (orchestrate bearer auth) → `PeerInvite`. Issues a fresh pairing code for this host to an already-linked peer.
 - `POST /peer-invite` (orchestrate bearer auth) with `{ "hostId", "hops" }` → `PeerInvite`. Transitive peer invite relay (up to 3 hops).
 - `POST /peer-unlink` (orchestrate bearer auth) with `{ "environmentId" }` → `{ "ok": true }`. Revokes the caller's token, and removes the peer link when that token is the one the link gave the caller.
-- `POST /peer-bridge` (orchestrate bearer auth) with `{ "tool", "args", "origin"?, "fromHarness"?, "fromHost"?, "deadline"? }` → `{ "ok": boolean, "text": string }`. Runs a cross-session MCP bridge action on a linked peer host (listing, searching, reading, starting, messaging, model switching, closing, or transferring a session across devices).
+- `POST /peer-bridge` (orchestrate bearer auth) with `{ "tool", "args", "origin"?, "fromHarness"?, "fromHost"?, "deadline"? }` → `{ "ok": boolean, "text": string }`. Runs a cross-session MCP bridge action on a linked peer host (listing, searching, reading, starting, messaging, model switching, closing, or transferring a session across devices). The receiving host does not ask anyone: a sender whose session is Read Only asks its own user before it forwards a call that starts, writes to or runs a session.
 - `POST /attachments` with the file as the raw body, headers `Content-Type` and `X-File-Name` → `Attachment` JSON. Auth as above.
 - `GET /attachments/<id>` → the bytes, with the file name form-encoded in `X-File-Name`.
 - `GET /files/image?path=<path>` → an image file under a guarded host path, with `Content-Type` and `Content-Security-Policy: sandbox`.

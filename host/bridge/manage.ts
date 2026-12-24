@@ -9,6 +9,7 @@ import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import type { Harness } from "@/protocol/Harness";
 import type { Permission } from "@/protocol/Permission";
 import type { PeerSummary } from "@/protocol/PeerSummary";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 import { timeLeft, word, MAX_PROMPT } from "../agents/args.ts";
 import { effortRefusal, findModel } from "../agents/models.ts";
@@ -29,6 +30,7 @@ import { entry, harness as harnessName, permission } from "../store/wire.ts";
 import { createThread, newMessage, storeThread } from "../threads/create.ts";
 import { setClosed, turnEnds } from "../threads/end.ts";
 import { handoff, setOptions } from "../threads/move.ts";
+import type { Gate } from "./consent.ts";
 import { type Forward, originOf, PEER_PATIENCE_MS, targetOf } from "./routing.ts";
 import { pathLabel, statusLabel, UNKNOWN_ID } from "./sessions.ts";
 
@@ -85,6 +87,9 @@ const checkEffort = (effort: string | null): Effect.Effect<void, Failure> =>
     return refused === null ? Effect.void : Effect.fail(refused);
   });
 
+/** The name a question gives a session on this desktop, and where it works. */
+const named = (thread: ThreadSummary) => `the session “${thread.title}” (id ${thread.id}) in ${thread.cwd}`;
+
 export interface ManagingNeeds {
   readonly forward: Forward;
   readonly peers: () => readonly PeerSummary[];
@@ -101,7 +106,7 @@ export function managing(host: Host, needs: ManagingNeeds) {
 
   // ---- models ------------------------------------------------------------------------------------------------------
 
-  const setModelLocal = (asking: string, args: unknown): Effect.Effect<string, Failure> =>
+  const setModelLocal = (asking: string, args: unknown, gate: Gate): Effect.Effect<string, Failure> =>
     Effect.gen(function* () {
       const targetId = word(args, "id") ?? asking;
       const self = asking !== "" && targetId === asking;
@@ -122,11 +127,24 @@ export function managing(host: Host, needs: ManagingNeeds) {
           ? `Switched to ${model.name} from the next request. The system prompt may still name the previous model; ignore that.`
           : `Switched “${thread.title}” (id ${thread.id}) to ${model.name}.`;
       }
-      // Another agent: after the running turn when this session asks for itself or the other is busy, else at once, so
-      // the caller hears whether it worked.
       const agent = host.adapter(model.harness).name;
+      // Moving another session to another agent runs it. Moving this one changes nothing about what it may do.
+      if (!self) {
+        yield* gate(() => {
+          const now = host.db.thread(targetId) ?? thread;
+          return {
+            kind: "handoff",
+            permission: now.permission,
+            headline: "hand another session over to another agent",
+            detail: `Hand ${named(now)} over from ${host.adapter(now.harness).name} to ${model.name} (${agent}).`,
+            message: null,
+          };
+        });
+      }
+      // After the running turn when this session asks for itself or the other is busy, else at once, so the caller hears
+      // whether it worked.
       const move = handoff(host, targetId, { harness: model.harness, model: model.id, effort });
-      if (!self && !isBusy(thread.status)) {
+      if (!self && !isBusy(host.db.thread(targetId)?.status ?? "stopped")) {
         yield* move.pipe(Effect.mapError((error) => failure(error.message)));
         return `Handed “${thread.title}” (id ${thread.id}) over to ${model.name} (${agent}).`;
       }
@@ -143,11 +161,22 @@ export function managing(host: Host, needs: ManagingNeeds) {
         : `“${thread.title}” (id ${thread.id}) is busy; m4code will hand it over to ${model.name} (${agent}) as soon as its current turn ends.`;
     });
 
-  const setModel = (asking: string, args: unknown) =>
+  const setModel = (asking: string, args: unknown, gate: Gate) =>
     Effect.gen(function* () {
       const targetId = word(args, "id") ?? asking;
       const peer = yield* targetOf(host, targetId, word(args, "device"));
-      if (peer === null) return yield* setModelLocal(asking, args);
+      if (peer === null) return yield* setModelLocal(asking, args, gate);
+      const model = word(args, "model");
+      // A new model there may hand the session over to another agent, which only that desktop can tell.
+      if (model !== null) {
+        yield* gate(() => ({
+          kind: "handoff",
+          permission: "unknown",
+          headline: "switch the model of a session on another computer",
+          detail: `Switch the session with id ${targetId} on ${peer.hostName} to ${model}.`,
+          message: null,
+        }));
+      }
       const { device: _, ...rest } = (args ?? {}) as Record<string, unknown>;
       return yield* needs.forward(peer, "set_model", { ...rest, id: targetId }, asking);
     });
@@ -184,7 +213,7 @@ export function managing(host: Host, needs: ManagingNeeds) {
     });
 
   /** `from`: the agent that asked, which may not reach every other one. */
-  const startLocal = (asking: string, origin: EntryOrigin | null, from: Harness | null, args: unknown) =>
+  const startLocal = (asking: string, origin: EntryOrigin | null, from: Harness | null, args: unknown, gate: Gate) =>
     Effect.gen(function* () {
       const settings = host.settings.current;
       const wanted = word(args, "folder");
@@ -213,6 +242,13 @@ export function managing(host: Host, needs: ManagingNeeds) {
       }
       const effort = word(args, "effort");
       yield* checkEffort(effort);
+      yield* gate(() => ({
+        kind: "start",
+        permission: host.settings.current.new_session.permission_mode,
+        headline: "start a new session",
+        detail: `Start a ${host.adapter(harness).name} session in ${path}${chosen === null ? "" : ` with ${chosen.name}`}.`,
+        message: prompt,
+      }));
       const thread = yield* createThread(host, {
         cwd: path,
         harness,
@@ -226,12 +262,20 @@ export function managing(host: Host, needs: ManagingNeeds) {
       return `Started “${thread.title}” (id ${thread.id}) in ${path}.`;
     });
 
-  const start = (asking: string, args: unknown) =>
+  const start = (asking: string, args: unknown, gate: Gate) =>
     Effect.gen(function* () {
       const peer = yield* resolveDevice(host, word(args, "device"));
       if (peer === null) {
-        return yield* startLocal(asking, originOf(host, asking), host.db.thread(asking)?.harness ?? null, args);
+        return yield* startLocal(asking, originOf(host, asking), host.db.thread(asking)?.harness ?? null, args, gate);
       }
+      const model = word(args, "model");
+      yield* gate(() => ({
+        kind: "start",
+        permission: "unknown",
+        headline: "start a new session on another computer",
+        detail: `Start a session on ${peer.hostName} in “${word(args, "folder") ?? ""}”${model === null ? "" : ` with ${model}`}.`,
+        message: word(args, "prompt"),
+      }));
       const reply = yield* needs.forward(peer, "start_code_session", args, asking);
       return `${reply} (on device ${peer.hostName})`;
     });
@@ -267,7 +311,14 @@ export function managing(host: Host, needs: ManagingNeeds) {
     return Math.max(Math.min(asked, leftSeconds), 1) * 1000;
   };
 
-  const sendLocal = (asking: string, origin: EntryOrigin | null, from: Harness | null, args: unknown, deadline: number) =>
+  const sendLocal = (
+    asking: string,
+    origin: EntryOrigin | null,
+    from: Harness | null,
+    args: unknown,
+    deadline: number,
+    gate: Gate,
+  ) =>
     Effect.gen(function* () {
       const id = word(args, "id");
       if (id === null) return yield* failure(NO_MESSAGE_ID);
@@ -284,12 +335,23 @@ export function managing(host: Host, needs: ManagingNeeds) {
       if (target.native) return yield* failure("That session is managed natively by its harness and cannot receive messages.");
       const refused = from === null ? null : crossingRefusal(host.settings.current, from, target.harness);
       if (refused !== null) return yield* failure(refused);
-      const busy = isBusy(target.status);
       const steer = at(args, "steer") === true && !words.startsWith("/");
       const adapter = host.adapter(target.harness);
-      if (busy && steer && decideSteer(adapter, false) === "refuse") {
+      if (isBusy(target.status) && steer && decideSteer(adapter, false) === "refuse") {
         return yield* failure(adapter.steeringReason ?? "This harness does not support steering a running turn.");
       }
+      yield* gate(() => {
+        const now = host.db.thread(id) ?? target;
+        return {
+          kind: "message",
+          permission: now.permission,
+          headline: "send a message to another session",
+          detail: `Send a message to ${named(now)}${steer ? ", steering it into a running turn" : ""}.`,
+          message: words,
+        };
+      });
+      // Read after the question, which may have been open for a while.
+      const busy = isBusy(host.db.thread(id)?.status ?? "stopped");
       const since = host.db.entries(id).length;
       const message = newMessage(words, origin === null ? {} : { origin });
       const wait = at(args, "wait") === true;
@@ -323,14 +385,22 @@ export function managing(host: Host, needs: ManagingNeeds) {
       return answered(saidInLastTurn(host.db.entries(id), since));
     });
 
-  const send = (asking: string, args: unknown, deadline: number) =>
+  const send = (asking: string, args: unknown, deadline: number, gate: Gate) =>
     Effect.gen(function* () {
       const id = word(args, "id");
       if (id === null) return yield* failure(NO_MESSAGE_ID);
       const peer = yield* targetOf(host, id, word(args, "device"));
       if (peer === null) {
-        return yield* sendLocal(asking, originOf(host, asking), host.db.thread(asking)?.harness ?? null, args, deadline);
+        return yield* sendLocal(asking, originOf(host, asking), host.db.thread(asking)?.harness ?? null, args, deadline, gate);
       }
+      const steered = at(args, "steer") === true ? ", steering it into a running turn" : "";
+      yield* gate(() => ({
+        kind: "message",
+        permission: "unknown",
+        headline: "send a message to a session on another computer",
+        detail: `Send a message to the session with id ${id} on ${peer.hostName}${steered}.`,
+        message: word(args, "message"),
+      }));
       const left = Math.floor((deadline - Date.now()) / 1000) - 2;
       const patience = at(args, "wait") === true ? patienceMs(args, left < 0 ? 15 : left) + 5_000 : PEER_PATIENCE_MS;
       return yield* needs.forward(peer, "send_session_message", args, asking, {
@@ -351,29 +421,52 @@ export function managing(host: Host, needs: ManagingNeeds) {
       }),
     );
 
-  const closeLocal = (args: unknown): Effect.Effect<string, Failure> =>
-    Effect.suspend(() => {
+  const closeLocal = (args: unknown, gate: Gate): Effect.Effect<string, Failure> =>
+    Effect.gen(function* () {
       const id = word(args, "id");
-      if (id === null) return Effect.fail(failure(NO_CLOSE_ID));
+      if (id === null) return yield* failure(NO_CLOSE_ID);
       const closed = at(args, "closed") !== false;
       const thread = host.db.thread(id);
-      if (thread === null) return Effect.fail(failure("No session has that id."));
+      if (thread === null) return yield* failure("No session has that id.");
+      if (!closed) {
+        yield* gate(() => {
+          const now = host.db.thread(id) ?? thread;
+          return {
+            kind: "reopen",
+            permission: now.permission,
+            headline: "reopen another session",
+            detail: `Reopen ${named(now)}.`,
+            message: null,
+          };
+        });
+      }
       const refused = setClosed(host, id, closed);
-      if (refused !== null) return Effect.fail(failure(refused.message));
-      return Effect.succeed(`${closed ? "Closed" : "Reopened"} “${thread.title}” (id ${thread.id}).`);
+      if (refused !== null) return yield* failure(refused.message);
+      return `${closed ? "Closed" : "Reopened"} “${thread.title}” (id ${thread.id}).`;
     });
 
-  const close = (asking: string, args: unknown) =>
+  const close = (asking: string, args: unknown, gate: Gate) =>
     Effect.gen(function* () {
       const id = word(args, "id");
       if (id === null) return yield* failure(NO_CLOSE_ID);
       const peer = yield* targetOf(host, id, word(args, "device"));
-      if (peer !== null) return yield* needs.forward(peer, "close_session", args, asking);
+      if (peer !== null) {
+        if (at(args, "closed") === false) {
+          yield* gate(() => ({
+            kind: "reopen",
+            permission: "unknown",
+            headline: "reopen a session on another computer",
+            detail: `Reopen the session with id ${id} on ${peer.hostName}.`,
+            message: null,
+          }));
+        }
+        return yield* needs.forward(peer, "close_session", args, asking);
+      }
       if (id === asking && at(args, "closed") !== false) {
         closeAfterTurn(id);
         return "This session closes when your turn ends. End it now: reply in one line and make no more tool calls.";
       }
-      return yield* closeLocal(args);
+      return yield* closeLocal(args, gate);
     });
 
   // ---- moving between devices --------------------------------------------------------------------------------------
@@ -459,7 +552,7 @@ export function managing(host: Host, needs: ManagingNeeds) {
       return JSON.stringify({ id: created.id, title: transfer.title, folder: path });
     });
 
-  const move = (asking: string, args: unknown) =>
+  const move = (asking: string, args: unknown, gate: Gate) =>
     Effect.gen(function* () {
       const destinationName = word(args, "device");
       if (destinationName === null) return yield* failure("Name the target device in `device` (from list_devices).");
@@ -473,15 +566,32 @@ export function managing(host: Host, needs: ManagingNeeds) {
       // Another session's turn keeps writing to its history after the export: the move would leave its last words behind
       // in the closed copy. Its own session may move, since it ends its turn right after.
       const movingSelf = source === null && asking !== "" && targetId === asking;
-      const status =
-        source === null
-          ? host.db.thread(targetId)?.status
-          : host.peerBook.threadsOf(source.hostId).find((t) => t.id === targetId)?.status;
+      const moving = () =>
+        source === null ? host.db.thread(targetId) : host.peerBook.threadsOf(source.hostId).find((t) => t.id === targetId);
+      const status = moving()?.status;
       if (!movingSelf && status !== undefined && isBusy(status)) {
         return yield* failure(
           `Session ${targetId} is busy (${statusLabel(status)}). Move it once its turn ends, so nothing it is still writing is left behind.`,
         );
       }
+      yield* gate(() => {
+        const thread = moving();
+        const from = source?.hostName ?? host.hostName;
+        const to = destination?.hostName ?? host.hostName;
+        const title = thread === undefined || thread === null ? "the session" : `the session “${thread.title}”`;
+        const chosen = (["folder", "model", "effort"] as const).flatMap((key) => {
+          const value = word(args, key);
+          return value === null ? [] : [`${key} ${value}`];
+        });
+        return {
+          kind: "move",
+          // It keeps the permission it has, and what another computer makes of that cannot be told from this one.
+          permission: source === null && destination === null ? (thread?.permission ?? null) : "unknown",
+          headline: "move a session to another computer",
+          detail: `Move ${title} (id ${targetId}) from ${from} to ${to}${chosen.length === 0 ? "" : ` with ${chosen.join(", ")}`}.`,
+          message: word(args, "prompt"),
+        };
+      });
       // Export without changing the source, import, and only then close the old copy.
       const exported =
         source === null

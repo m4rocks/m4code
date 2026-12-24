@@ -394,7 +394,7 @@ export function PendingRequestCard({
                 return (
                   <div key={field.field} className="flex flex-col gap-[6px]">
                     {repeatsTitle(field.title) ? null : (
-                      <span className="text-[13px] font-medium text-muted-foreground">{field.title}</span>
+                      <span className="text-[13px] font-medium whitespace-pre-wrap text-muted-foreground select-text">{field.title}</span>
                     )}
                     {field.options.map((option, index) => (
                       <OptionRow
@@ -444,7 +444,7 @@ export function PendingRequestCard({
               {plainFields.map((field) => (
                 <div key={field.field} className="flex flex-col gap-[4px]">
                   {repeatsTitle(field.title) ? null : (
-                    <span className="text-[13px] font-medium text-muted-foreground">{field.title}</span>
+                    <span className="text-[13px] font-medium whitespace-pre-wrap text-muted-foreground select-text">{field.title}</span>
                   )}
                   <FieldControl
                     field={field}

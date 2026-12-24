@@ -11,6 +11,7 @@ import {
   CANCEL,
   DETACH_ASK,
   DETACHED_ASK,
+  GATED_TOOLS,
   PATIENCE_MS,
   takeRequests,
 } from "./files.ts";
@@ -98,4 +99,23 @@ test("patience running out reads as a question left open for ask_user alone", as
   });
   expect(existsSync(join(data, "bridge", "req"))).toBe(true);
   expect(readdirSync(join(data, "bridge", "req"))).toEqual([]);
+});
+
+test("every tool that may wait for the user's OK says when its caller gives up", async () => {
+  for (const tool of GATED_TOOLS) {
+    const data = tempDir();
+    const gaveUp = new AbortController();
+    const asked = askHost(data, "code:c1", tool, {}, gaveUp.signal);
+    const request = await next(data);
+    gaveUp.abort();
+    expect(await next(data), tool).toMatchObject({ tool: CANCEL, args: { id: request.id } });
+    await asked;
+  }
+  expect([...GATED_TOOLS].sort((x, y) => x.localeCompare(y))).toEqual([
+    "close_session",
+    "send_session_message",
+    "set_model",
+    "set_session_device",
+    "start_code_session",
+  ]);
 });

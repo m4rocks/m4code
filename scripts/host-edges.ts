@@ -47,7 +47,9 @@ export function violations(file: string, source: string, root: string): string[]
       const parts = relative(host, target).split(sep);
       const targetFolder = parts[0] ?? "";
       const assembles = ["main.ts", "start.ts", "compose.ts", "test-host.ts"];
-      if (parts.length === 1 && assembles.includes(targetFolder) && !assembles.includes(origin ?? "")) rule = "only the entry points assemble the host";
+      // A shared test kit (`test-*.ts`) builds its hosts from the test host, as the tests that use it would.
+      const kit = /(^|[\\/])test-[\w-]+\.ts$/.test(file) && targetFolder === "test-host.ts";
+      if (parts.length === 1 && assembles.includes(targetFolder) && !assembles.includes(origin ?? "") && !kit) rule = "only the entry points assemble the host";
       for (const entry of rules) {
         if (origin === entry.folder && targetFolder !== origin && !targetFolder.startsWith("..") && (entry.forbidden.includes("*") || entry.forbidden.includes(targetFolder))) rule = entry.why;
       }

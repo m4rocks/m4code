@@ -1,4 +1,4 @@
-/** Questions m4code itself puts to the user in a session's chat: the `ask_user` tools and a check's approval. */
+/** Questions m4code itself puts to the user in a session's chat: the `ask_user` tools and its approvals. */
 import { Effect } from "effect";
 
 import type { PendingRequest } from "@/protocol/PendingRequest";
@@ -8,7 +8,7 @@ import { type Failure, failure } from "../base/errors.ts";
 import { at, list, text } from "../base/json.ts";
 import { OneShot } from "../base/one-shot.ts";
 import { v7 } from "../base/uuid.ts";
-import type { CheckNeeds } from "../checks/checks.ts";
+import type { Approvals } from "../checks/approval.ts";
 import type { Host } from "../host.ts";
 import { DETACHED_ASK } from "../mcp/files.ts";
 import type { Answers } from "../session/rules.ts";
@@ -87,8 +87,8 @@ export function questions(host: Host) {
       );
     });
 
-  /** How `run_check` asks before a command in a session that asks. Only an explicit "allow" runs it. */
-  const approval: Pick<CheckNeeds, "approve" | "withdraw" | "defer"> = {
+  /** How an approval is asked for, by `run_check` and before reaching another session. Only an explicit "allow" allows. */
+  const approval: Approvals = {
     approve: (session, question) =>
       Effect.suspend(() => {
         const reply = new OneShot<Answers>();

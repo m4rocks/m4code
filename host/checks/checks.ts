@@ -2,9 +2,8 @@ import { realpathSync, statSync } from "node:fs";
 import { mkdir, readdir, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 
-import { Clock, Deferred, Effect, Option } from "effect";
+import { Clock, Deferred, Effect } from "effect";
 
-import type { PendingRequest } from "@/protocol/PendingRequest";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 import { failure, type Failure } from "../base/errors.ts";
@@ -16,6 +15,7 @@ import type { Host } from "../host.ts";
 import { childEnv, killTree, startScoped } from "../platform/command.ts";
 import { loginPathEnv } from "../platform/find.ts";
 import { isSameOrUnder } from "../platform/paths.ts";
+import { type Approvals, approvalQuestion, awaitApproval } from "./approval.ts";
 import { distill } from "./distill.ts";
 
 export const CANCELLED = "The check was cancelled, and its command stopped.";
@@ -36,15 +36,9 @@ export class Checks {
       if (running.session === session && (id === null || id === key)) Effect.runSync(Deferred.succeed(running.stop, undefined));
   }
 }
-export interface CheckNeeds {
+export interface CheckNeeds extends Approvals {
   readonly canFix: (thread: ThreadSummary) => boolean;
   readonly canAdvise: (thread: ThreadSummary) => boolean;
-  /** Shows the question in the session and waits for the answer: whether it was allowed, or null when it was dismissed. */
-  readonly approve: (session: string, question: PendingRequest) => Effect.Effect<boolean | null, Failure>;
-  /** Takes the question away: the check it asked about is gone. */
-  readonly withdraw: (session: string, questionId: string) => void;
-  /** Leaves the question open for the user, though nobody waits for the answer any more. */
-  readonly defer: (session: string, questionId: string) => void;
 }
 export interface ShellResult {
   readonly code: number;
@@ -167,37 +161,12 @@ export const runCheck = (
       const remaining = Math.floor((deadline - (yield* Clock.currentTimeMillis)) / 1000);
       if (remaining <= 0) return yield* failure("Timed out before command approval could be answered.");
       const title = `Allow run_check in ${cwd}?\n\`${firstChars(command, 240)}\``;
-      const shown: PendingRequest = {
-        kind: "question",
-        id: v7(),
-        title,
-        fields: [
-          {
-            title,
-            field: "answer",
-            kind: "Choice",
-            options: [
-              { value: "allow", label: "Allow once", description: "Run this check command once and distill its output." },
-              { value: "decline", label: "Decline", description: "Do not run this command." },
-            ],
-            note: null,
-          },
-        ],
-      };
-      const stopped = Effect.andThen(Deferred.await(stop), Effect.fail(failure(CANCELLED)));
-      // Withdrawn once the race is settled: taking the question away answers it, which must not win.
-      const withdrawn = Effect.gen(function* () {
-        if (yield* Deferred.isDone(stop)) needs.withdraw(asking, shown.id);
-      });
-      const answer = yield* Effect.raceFirst(needs.approve(asking, shown).pipe(Effect.timeoutOption(remaining * 1000)), stopped).pipe(
-        Effect.tapError(() => withdrawn),
-      );
-      if (Option.isNone(answer)) {
-        needs.defer(asking, shown.id);
-        return yield* failure("Timed out waiting for command approval.");
-      }
-      if (answer.value === null) return yield* failure("The approval prompt closed before an answer arrived.");
-      if (!answer.value) return yield* failure("The user declined run_check for this command.");
+      const question = approvalQuestion(title, title, "Run this check command once and distill its output.", "Do not run this command.");
+      const verdict = yield* awaitApproval(needs, asking, question, stop, remaining * 1000);
+      if (verdict === "cancelled") return yield* failure(CANCELLED);
+      if (verdict === "timedOut") return yield* failure("Timed out waiting for command approval.");
+      if (verdict === "dismissed") return yield* failure("The approval prompt closed before an answer arrived.");
+      if (verdict === "declined") return yield* failure("The user declined run_check for this command.");
       if ((yield* resolveFolder(host, thread.cwd, optString(args, "cwd"))) !== cwd)
         return yield* failure("The folder changed while the command waited for approval. Run it again.");
     }

@@ -4,139 +4,18 @@ import { join } from "node:path";
 import { Effect, Fiber } from "effect";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
-import type { PeerSummary } from "@/protocol/PeerSummary";
-import type { PendingRequest } from "@/protocol/PendingRequest";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
-import { SubagentTools } from "../agents/subagents.ts";
-import { failure } from "../base/errors.ts";
 import { repo, sh, tempDir } from "../git/test-repo.ts";
-import { askHost, type BridgeRequest, DETACHED_ASK, takeRequests } from "../mcp/files.ts";
+import { askHost, DETACHED_ASK, takeRequests } from "../mcp/files.ts";
 import { allTools } from "../mcp/tools.ts";
-import { PeerRefusal, type PeerTransport } from "../peers/peers.ts";
-import { closeTestHosts, type TestHost, testHost } from "../test-host.ts";
-import { createWorktrees } from "../threads/worktrees.ts";
+import { closeTestHosts, type TestHost } from "../test-host.ts";
 import { turnEnds } from "../threads/end.ts";
 import { HARNESSES } from "../store/wire.ts";
-import { type Bridge, createBridge } from "./bridge.ts";
+import { answer, linked, pending, requestOf, side, started, WAIT } from "./test-side.ts";
 
 vi.setConfig({ testTimeout: 60_000 });
-const bridges = new Set<Bridge>();
-afterEach(async () => {
-  bridges.clear();
-  await closeTestHosts();
-});
-
-const WAIT = { timeout: 20_000, interval: 20 };
-
-interface Side {
-  readonly h: TestHost;
-  readonly bridge: Bridge;
-  /** Linked desktops as `peers.list` answers them. */
-  readonly peers: PeerSummary[];
-  /** What went to other desktops. */
-  readonly sent: { url: string; body: Record<string, unknown> }[];
-  /** A tool call of the session `asking`; answers its words, or rejects with the refusal. */
-  readonly tool: (asking: ThreadSummary | string, tool: string, args?: unknown, seconds?: number) => Promise<string>;
-  readonly refusal: (asking: ThreadSummary | string, tool: string, args?: unknown) => Promise<string>;
-}
-
-const requestOf = (asking: ThreadSummary | string, tool: string, args: unknown, seconds = 120): BridgeRequest => ({
-  id: `r-${Math.random().toString(36).slice(2)}`,
-  from: `code:${typeof asking === "string" ? asking : asking.id}`,
-  tool,
-  args,
-  deadline: Math.floor(Date.now() / 1000) + seconds,
-});
-
-async function side(transport?: PeerTransport): Promise<Side> {
-  let subagents: SubagentTools | null = null;
-  const tools = () => subagents!;
-  const h = await testHost({
-    extensions: {
-      subagents: {
-        targets: (parent) => tools().targets(parent),
-        silence: (ids) => tools().silence(ids),
-        notifyBlocked: (child, request) => tools().notifyBlocked(child, request),
-        isStaleNotice: (message) => tools().isStaleNotice(message),
-        gatherReports: (message, queue) => tools().gatherReports(message, queue),
-        beginLive: (id) => tools().beginLive(id),
-        notLive: (id) => tools().notLive(id),
-      },
-    },
-  });
-  subagents = new SubagentTools(h.host);
-  const peers: PeerSummary[] = [];
-  const sent: Side["sent"] = [];
-  const bridge = createBridge(h.host, {
-    subagents,
-    worktrees: createWorktrees(h.host, { store: join(h.folder, "worktrees") }),
-    architecture: { tool: (_asking, name) => Effect.succeed(`${name} answered`) },
-    lsp: { tool: (_asking, name) => Effect.succeed(`${name} answered`) },
-    advice: h.advice,
-    usage: h.usage,
-    transport: {
-      request: (method, url, token, body, patience) => {
-        sent.push({ url, body: body as Record<string, unknown> });
-        return transport === undefined ? Effect.die("no desktop to ask") : transport.request(method, url, token, body, patience);
-      },
-    },
-    peers: () => peers,
-  });
-  const run = (asking: ThreadSummary | string, tool: string, args: unknown, seconds?: number) =>
-    bridge.handle(requestOf(asking, tool, args, seconds));
-  return {
-    h,
-    bridge,
-    peers,
-    sent,
-    tool: (asking, tool, args = {}, seconds) => Effect.runPromise(run(asking, tool, args, seconds)),
-    refusal: (asking, tool, args = {}) => Effect.runPromise(Effect.flip(run(asking, tool, args))).then((error) => error.message),
-  };
-}
-
-/** Two desktops, the first linked to the second, whose `/peer-bridge` answers it. */
-async function linked() {
-  let far: Side | null = null;
-  const transport: PeerTransport = {
-    request: (_method, url, _token, body) =>
-      Effect.flatMap(far!.bridge.peerHttp({ device: "desktop-a", scopes: ["orchestrate"] }, body), (answer) =>
-        answer.status === 200
-          ? Effect.succeed(answer.body)
-          : Effect.fail(failure(`Could not reach ${url}: refused`, new PeerRefusal("refused"))),
-      ),
-  };
-  const near = await side(transport);
-  far = await side();
-  const b = far;
-  const address = "http://studio";
-  near.h.host.db.upsertPeer({
-    hostId: b.h.host.environmentId,
-    hostName: "Studio Mac",
-    address,
-    token: "token",
-    returnDeviceId: null,
-    lastReachedAt: Date.now(),
-    lastError: null,
-  });
-  return { a: near, b };
-}
-
-const started = async (h: TestHost, rest: Partial<ThreadSummary> = {}) => {
-  const thread = h.add(rest);
-  const before = h.agents.length;
-  h.host.sessions.deliver(thread.id, { id: `m-${thread.id}`, text: "go", attachments: [], createdAt: 0 }, false);
-  await vi.waitFor(() => expect(h.agents[before]?.prompts).toHaveLength(1), WAIT);
-  return { thread, agent: h.agents[before]! };
-};
-const pending = async (h: TestHost, id: string): Promise<Extract<PendingRequest, { kind: "question" }>> =>
-  vi.waitFor(() => {
-    const [request] = h.host.live.state(id).pending;
-    expect(request?.kind).toBe("question");
-    return request as Extract<PendingRequest, { kind: "question" }>;
-  }, WAIT);
-const answer = (h: TestHost, id: string, requestId: string, words: string | readonly string[] | null) =>
-  h.host.sessions.tellRunning(id, { type: "answer", requestId, answers: words === null ? null : { answer: words } });
+afterEach(closeTestHosts);
 
 test("starting a session needs a folder m4code may use", async () => {
   const { h, tool, refusal } = await side();
