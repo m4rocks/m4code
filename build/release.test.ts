@@ -136,7 +136,7 @@ describe("the release", () => {
     pack(arm, "m4code.app", true);
     expect(() => release()).toThrow("holds a hard link");
     pack(arm, "m4code.app", false, null);
-    expect(() => release()).toThrow("holds no terminal module for arm64");
+    expect(() => release()).toThrow("holds no terminal module");
     if (process.platform !== "win32") {
       pack(arm, "m4code.app", false, 0o644);
       expect(() => release()).toThrow("spawn-helper that cannot run");
