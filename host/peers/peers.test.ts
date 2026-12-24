@@ -26,6 +26,45 @@ test("peer origins accept only tailscale and loopback", async () => {
     });
 });
 
+test("concurrent syncs announce a peer's status only once", async () => {
+  const h = await testHost();
+  const device = h.host.auth.mintDevice("A");
+  h.host.db.upsertPeer({
+    hostId: "A",
+    hostName: "A",
+    address: "http://127.0.0.1:1",
+    token: "secret",
+    returnDeviceId: device.deviceId,
+    lastReachedAt: Date.now() - 1000,
+    lastError: null,
+  });
+  let fail = true;
+  const transport: PeerTransport = {
+    request: () =>
+      Effect.sleep("20 millis").pipe(
+        Effect.andThen(fail ? Effect.fail(failure("Could not reach A")) : Effect.succeed({ protocolVersion: 2, fromEnvironmentId: "A", fromHostName: "A" })),
+      ),
+  };
+  const p = createPeers(h.host, {
+    lock: Effect.runSync(Semaphore.make(1)),
+    targets: [],
+    home: () => h.folder,
+    syncSkills: () => undefined,
+    transport,
+  });
+  const announced = () => h.events.filter((event) => event.type === "peers");
+  h.events.length = 0;
+  await Promise.all([Effect.runPromise(Effect.exit(p.syncPeer("A"))), Effect.runPromise(Effect.exit(p.syncPeer("A")))]);
+  expect(announced()).toHaveLength(1);
+  expect(p.list()[0]).toMatchObject({ reachable: false, lastError: "Could not reach A" });
+
+  h.events.length = 0;
+  fail = false;
+  await Promise.all([Effect.runPromise(p.syncPeer("A")), Effect.runPromise(p.syncPeer("A"))]);
+  expect(announced()).toHaveLength(1);
+  expect(p.list()[0]).toMatchObject({ reachable: true, lastError: null });
+});
+
 test("an unproven backlink cannot redirect or replace an existing link", async () => {
   const h = await testHost();
   const real = h.host.auth.mintDevice("real");

@@ -1,6 +1,6 @@
 import { isIP } from "node:net";
 
-import { Effect, Queue, type Scope } from "effect";
+import { Effect, Queue, Semaphore, type Scope } from "effect";
 
 import type { PeerInvite } from "@/protocol/PeerInvite";
 import type { PeerSummary } from "@/protocol/PeerSummary";
@@ -136,6 +136,16 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
   const now = needs.now ?? Date.now;
   const wake = Effect.runSync(Queue.sliding<void>(1));
   let started = false;
+  // One sync per peer at a time: concurrent pushes must not race their replies and announce the same status twice.
+  const syncLocks = new Map<string, Semaphore.Semaphore>();
+  const syncLock = (id: string): Semaphore.Semaphore => {
+    let lock = syncLocks.get(id);
+    if (lock === undefined) {
+      lock = Effect.runSync(Semaphore.make(1));
+      syncLocks.set(id, lock);
+    }
+    return lock;
+  };
   const decode = <A>(raw: unknown, from: d.Decoder<A>): Effect.Effect<A, Failure> =>
     Effect.try({ try: () => from(raw), catch: (e) => failure(messageOf(e), e) });
   const post = (address: string, route: string, token: string | null, body: unknown) =>
@@ -189,7 +199,7 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
   const revokeWindows = (peer: StoredPeer) => {
     for (const id of host.db.devicesOfPeer(`m4code Desktop (${peer.hostName})`, peer.hostId)) host.db.revokeDevice(id);
   };
-  const apply = (incoming: SyncPayload): Effect.Effect<boolean> =>
+  const apply = (incoming: SyncPayload, reachableBecame = false): Effect.Effect<boolean> =>
     Effect.gen(function* () {
       const sender = incoming.fromEnvironmentId;
       let peersChanged = false;
@@ -200,12 +210,19 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
             incoming.fromAddress === null
               ? null
               : yield* normalizePeerOrigin(incoming.fromAddress).pipe(Effect.orElseSucceed(() => null));
-          const updated = host.db.updatePeerStatus(
-            { ...peer, hostName: incoming.fromHostName || peer.hostName, lastReachedAt: now(), lastError: null },
-            address,
-          );
-          peersChanged ||=
-            updated && (peer.lastReachedAt === null || peer.lastError !== null || (address !== null && address !== peer.address));
+          const current = host.db.peer(sender);
+          if (current !== null) {
+            const updated = host.db.updatePeerStatus(
+              { ...current, hostName: incoming.fromHostName || current.hostName, lastReachedAt: now(), lastError: null },
+              address,
+            );
+            peersChanged ||=
+              updated &&
+              (current.lastReachedAt === null ||
+                current.lastError !== null ||
+                (address !== null && address !== current.address) ||
+                (incoming.fromHostName !== "" && incoming.fromHostName !== current.hostName));
+          }
         }
         peersChanged = host.peerBook.recordMachine(sender, incoming.fromMachine) || peersChanged;
         peersChanged = host.peerBook.recordClients(sender, incoming.devices) || peersChanged;
@@ -232,35 +249,43 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
         peersChanged = host.peerBook.pruneVia(sender, named) || peersChanged;
       }
       const changed = yield* shared.apply(incoming);
-      if (peersChanged) publish();
+      if (peersChanged || reachableBecame) publish();
       if (changed) host.fork(push(sender));
       return changed;
     });
   const syncPeer = (id: string): Effect.Effect<void, Failure> =>
-    Effect.gen(function* () {
-      const peer = host.db.peer(id);
-      if (peer === null) return yield* failure("Peer not found.");
-      const reply = yield* post(peer.address, "/sync/v2", peer.token, shared.build()).pipe(
-        Effect.flatMap((raw) => decode(raw, decodeSync)),
-        Effect.tapError((e) =>
-          Effect.sync(() => {
-            const kept = host.db.updatePeerStatus({ ...peer, lastError: e.message }, null);
-            // A desktop that stays away gives the same reason every 15 seconds: that is no news.
-            if (kept && peer.lastError !== e.message) publish();
-          }),
-        ),
-      );
-      if (
-        !host.db.updatePeerStatus(
-          { ...peer, hostName: reply.fromHostName || peer.hostName, lastReachedAt: now(), lastError: null },
-          null,
-        )
-      )
-        return yield* failure("The peer link changed during sync.");
-      if (!isReachable(peer)) publish();
-      yield* apply({ ...reply, fromEnvironmentId: id });
-      needs.pullReplicas?.(peer);
-    });
+    syncLock(id).withPermit(
+      Effect.suspend(() =>
+        Effect.gen(function* () {
+          const peer = host.db.peer(id);
+          if (peer === null) return yield* failure("Peer not found.");
+          const reply = yield* post(peer.address, "/sync/v2", peer.token, shared.build()).pipe(
+            Effect.flatMap((raw) => decode(raw, decodeSync)),
+            Effect.tapError((e) =>
+              Effect.sync(() => {
+                const before = host.db.peer(id);
+                if (before === null) return;
+                const kept = host.db.updatePeerStatus({ ...peer, lastError: e.message }, null);
+                // A desktop that stays away gives the same reason every 15 seconds: that is no news.
+                if (kept && before.lastError !== e.message) publish();
+              }),
+            ),
+          );
+          const before = host.db.peer(id);
+          const nowReached = now();
+          if (
+            !host.db.updatePeerStatus(
+              { ...peer, hostName: reply.fromHostName || peer.hostName, lastReachedAt: nowReached, lastError: null },
+              null,
+            )
+          )
+            return yield* failure("The peer link changed during sync.");
+          const becameReachable = before !== null && !isReachable(before);
+          yield* apply({ ...reply, fromEnvironmentId: id }, becameReachable);
+          needs.pullReplicas?.(peer);
+        }),
+      ),
+    );
   const push = (exclude: string | null): Effect.Effect<void> =>
     Effect.suspend(() =>
       Effect.forEach(
