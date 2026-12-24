@@ -94,7 +94,10 @@ export function makeFolders(root: string, home = false): Folders {
  */
 export function hostEnv(folders: Folders, extra: Record<string, string> = {}): Record<string, string> {
   const { home } = folders;
-  const kept = ["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "TEMP", "TMP", "TMPDIR", "OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "LANG"];
+  // `PSModuleAnalysisCachePath` is where GitHub's Windows runners keep PowerShell's index of their many modules. A host
+  // without it starts a PowerShell that reads every one of them again, for 11 to 30 s alone and for minutes beside the
+  // other hosts', which starves whatever else the suite runs.
+  const kept = ["PSModuleAnalysisCachePath", "SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "TEMP", "TMP", "TMPDIR", "OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "LANG"];
   const env: Record<string, string> = {};
   for (const key of kept) if (process.env[key] !== undefined) env[key] = process.env[key]!;
   const system = windows
