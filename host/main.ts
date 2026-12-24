@@ -60,7 +60,7 @@ if (argv.includes("--selfcheck")) {
 }
 
 async function runHost(): Promise<never> {
-  const [{ createInterface }, http, { Effect }, logging, { readOptions }, { prepareChildEnv }, { run }] = await Promise.all([
+  const [{ createInterface }, http, { Effect }, logging, { readOptions }, { prepareChildEnv }, { start: startProcess }] = await Promise.all([
     import("node:readline"),
     import("node:http"),
     import("./effect.ts"),
@@ -113,8 +113,16 @@ async function runHost(): Promise<never> {
         logging.log("WARN", "the host did not end in time");
         // Going alone would leave what agents and terminals started. Windows can end the host with all of it.
         if (process.platform !== "win32") return process.exit(1);
-        setTimeout(() => process.exit(1), 2_000);
-        void Effect.runPromise(run("taskkill", ["/T", "/F", "/PID", String(process.pid)])).catch(() => process.exit(1));
+        // Detached: the job-killing tree helper must outlive the host it is ending, and finish its walk.
+        let killer;
+        try {
+          killer = startProcess("taskkill", ["/T", "/F", "/PID", String(process.pid)], { detached: true, stdio: "ignore" });
+        } catch {
+          process.exit(1);
+          return;
+        }
+        killer.once("error", () => process.exit(1));
+        killer.once("close", () => process.exit(1));
       }, END_WITHIN_MS).unref();
       resolve();
     };
