@@ -11,6 +11,7 @@
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 const windows = process.platform === "win32";
@@ -125,6 +126,9 @@ export function hostEnv(folders: Folders, extra: Record<string, string> = {}): R
     GIT_COMMITTER_NAME: "Contract",
     GIT_COMMITTER_EMAIL: "contract@example.invalid",
     M4CODE_DATA_DIR: folders.data,
+    // One for every test host. In each new data folder a host would compile everything again, and writing that out
+    // blocks it for seconds (longer on a slow disk) just as its first client connects.
+    M4CODE_COMPILE_CACHE: join(tmpdir(), "m4code-contract-compile-cache"),
     M4CODE_HOST_NAME: "contract-host",
     M4CODE_ACP_SERVER: fakeAgent(),
     FAKE_AGENT_STATE: folders.fake,
