@@ -179,7 +179,8 @@ describe("git.diff", () => {
     for (const path of ["../x", "/etc/passwd", ""]) {
       await refuses(client.call("git.diff", { cwd, path }), "bad_request", /is not a path inside the folder\.$/);
     }
-    for (const path of ["./a.txt", "sub//x", "a\\b"]) {
+    // A backslash is part of a name anywhere but on Windows.
+    for (const path of ["./a.txt", "sub//x", ...(process.platform === "win32" ? ["a\\b"] : [])]) {
       await refuses(client.call("git.diff", { cwd, path, review: true }), "bad_request", "Use exact file paths relative to the checkout for a review.");
     }
   });
