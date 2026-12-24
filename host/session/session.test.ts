@@ -37,6 +37,35 @@ const MODEL_SESSION = {
   ],
 };
 
+const OLD_MODEL_SESSION = {
+  sessionId: "s1",
+  configOptions: [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      currentValue: "old",
+      options: [{ value: "old", name: "Old" }],
+    },
+  ],
+};
+
+const NEW_MODEL_SESSION = {
+  sessionId: "s1",
+  configOptions: [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      currentValue: "new",
+      options: [
+        { value: "old", name: "Old" },
+        { value: "new", name: "New" },
+      ],
+    },
+  ],
+};
+
 describe("a turn", () => {
   it("opens the agent, sends the message, streams the answer and ends", async () => {
     const b = bench();
@@ -303,6 +332,151 @@ describe("the user", () => {
     await Effect.runPromise(b.session(thread.id).stop());
     expect(b.status(thread.id)).toBe("stopped");
     expect(b.agent.terminated).toBe(true);
+  });
+
+  it("restarts an idle agent that lacks a newly available model and resumes the conversation", async () => {
+    const b = bench();
+    b.onConnect = (agent) => {
+      if (b.agents.length === 0) agent.replies["session/new"] = OLD_MODEL_SESSION;
+      else agent.replies["session/set_config_option"] = NEW_MODEL_SESSION;
+    };
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    b.agent.says("Hi");
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+    await b.settle();
+    expect(said(b.entries(thread.id))).toEqual([{ User: "hello" }, { Agent: "Hi" }]);
+    b.settings.claude_models = [{ id: "new", name: "New", efforts: null }];
+    b.db.setOptions(thread.id, "new", null, null);
+    b.session(thread.id).send({ type: "setOption", category: "model", value: "new" });
+    await b.settle();
+    await b.pass(250);
+    expect(b.agents).toHaveLength(2);
+    expect(b.agents[0]?.terminated).toBe(true);
+    const restarted = b.agents[1]!;
+    expect(restarted.others.map((asked) => asked.method)).toEqual(["initialize", "session/load", "session/set_config_option"]);
+    expect(restarted.others[1]?.params).toMatchObject({ sessionId: "s1" });
+    expect(restarted.others[2]?.params).toMatchObject({ configId: "model", value: "new" });
+    expect(b.db.thread(thread.id)?.model).toBe("new");
+    expect(said(b.entries(thread.id)).slice(0, 2)).toEqual([{ User: "hello" }, { Agent: "Hi" }]);
+    expect(said(b.entries(thread.id))).toContainEqual({
+      Notice: { text: "Switching to new needs a fresh Claude Code; restarting now.", error: false },
+    });
+  });
+
+  it("defers a model restart until the running turn ends and keeps the new choice pending", async () => {
+    const b = bench();
+    b.onConnect = (agent) => {
+      if (b.agents.length === 0) agent.replies["session/new"] = OLD_MODEL_SESSION;
+      else agent.replies["session/set_config_option"] = NEW_MODEL_SESSION;
+    };
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    b.settings.claude_models = [{ id: "new", name: "New", efforts: null }];
+    b.db.setOptions(thread.id, "new", null, null);
+    b.session(thread.id).send({ type: "setOption", category: "model", value: "new" });
+    await b.settle();
+    await b.pass(250);
+    expect(b.agents).toHaveLength(1);
+    expect(b.agents[0]?.terminated).toBe(false);
+    expect(b.db.thread(thread.id)?.model).toBe("new");
+    expect(said(b.entries(thread.id))).toContainEqual({
+      Notice: { text: "Switching to new needs a fresh Claude Code; it will restart when the current work ends.", error: false },
+    });
+    b.send(thread.id, "next");
+    await b.settle();
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+    await b.settle();
+    await b.pass(250);
+    expect(b.agents).toHaveLength(2);
+    expect(b.agents[0]?.terminated).toBe(true);
+    expect(b.agents[1]?.others.map((asked) => asked.method)).toContain("session/load");
+    expect(b.agents[1]?.promptText(0)).toMatch(/^next/);
+    expect(b.db.thread(thread.id)?.model).toBe("new");
+  });
+
+  it("cancels a pending model restart when the session is stopped", async () => {
+    const b = bench();
+    b.onConnect = (agent) => {
+      if (b.agents.length === 0) agent.replies["session/new"] = OLD_MODEL_SESSION;
+      else agent.replies["session/load"] = HANGS;
+    };
+    const thread = b.add();
+    const handle = b.session(thread.id);
+    await b.settle();
+    b.settings.claude_models = [{ id: "new", name: "New", efforts: null }];
+    b.db.setOptions(thread.id, "new", null, null);
+    handle.send({ type: "setOption", category: "model", value: "new" });
+    await b.settle();
+    expect(b.agents).toHaveLength(2);
+    expect(b.agents[1]?.terminated).toBe(false);
+    await Effect.runPromise(handle.stop());
+    expect(b.agents[1]?.terminated).toBe(true);
+    expect(b.status(thread.id)).toBe("stopped");
+    expect(b.db.thread(thread.id)?.model).toBe("old");
+    expect(said(b.entries(thread.id))).toContainEqual({
+      Notice: { text: "Switching to new was stopped.", error: false },
+    });
+  });
+
+  it("cancels a pending model restart when the user stops it", async () => {
+    const b = bench();
+    b.onConnect = (agent) => {
+      if (b.agents.length === 0) agent.replies["session/new"] = OLD_MODEL_SESSION;
+      else agent.replies["session/load"] = HANGS;
+    };
+    const thread = b.add();
+    const handle = b.session(thread.id);
+    await b.settle();
+    b.settings.claude_models = [{ id: "new", name: "New", efforts: null }];
+    b.db.setOptions(thread.id, "new", null, null);
+    handle.send({ type: "setOption", category: "model", value: "new" });
+    await b.settle();
+    expect(b.agents).toHaveLength(2);
+    handle.send({ type: "interrupt" });
+    await b.settle();
+    await Effect.runPromise(handle.stop());
+    expect(b.agents[1]?.terminated).toBe(true);
+    expect(b.status(thread.id)).toBe("stopped");
+    expect(b.db.thread(thread.id)?.model).toBe("old");
+    expect(said(b.entries(thread.id))).toContainEqual({
+      Notice: { text: "Switching to new was stopped.", error: false },
+    });
+  });
+
+  it("rolls back the model and says why when the new agent cannot resume the session", async () => {
+    const b = bench();
+    b.onConnect = (agent) => {
+      const index = b.agents.length;
+      if (index === 0) agent.replies["session/new"] = OLD_MODEL_SESSION;
+      else if (index === 1) agent.replies["session/load"] = new Error("the session is gone");
+    };
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+    await b.settle();
+    b.settings.claude_models = [{ id: "new", name: "New", efforts: null }];
+    b.db.setOptions(thread.id, "new", null, null);
+    b.session(thread.id).send({ type: "setOption", category: "model", value: "new" });
+    await b.settle();
+    await b.pass(250);
+    expect(b.agents).toHaveLength(3);
+    expect(b.agents[1]?.terminated).toBe(true);
+    expect(b.agents[2]?.others.map((asked) => asked.method)).toContain("session/load");
+    expect(b.agents[2]?.others.find((asked) => asked.method === "session/load")?.params).toMatchObject({ sessionId: "s1" });
+    expect(b.db.thread(thread.id)?.model).toBe("old");
+    expect(said(b.entries(thread.id)).at(-1)).toMatchObject({
+      Notice: {
+        text: "Model could not be set to new: Claude Code could not reopen the session: the session is gone",
+        error: true,
+      },
+    });
+    b.send(thread.id, "again");
+    await b.settle();
+    expect(b.agents[2]?.promptText(0)).toMatch(/^again/);
   });
 
   it("answers a permission request, which the agent then gets", async () => {

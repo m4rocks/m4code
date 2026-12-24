@@ -201,6 +201,17 @@ export const withThreads = <T extends Base>(Parent: T) =>
       );
     }
 
+    /** Puts the model and effort back as given, clearing either when null; `mode` null leaves permission as it is. */
+    setOptionsExact(id: string, model: string | null, effort: string | null, mode: Permission | null): void {
+      this.write(
+        "UPDATE threads SET model = ?2, effort = ?3, permission = COALESCE(?4, permission) WHERE id = ?1",
+        id,
+        model,
+        effort,
+        mode,
+      );
+    }
+
     /**
      * The harness a handoff moved the conversation to, with the model and effort for it: clearing them is the point,
      * so both are written as given.

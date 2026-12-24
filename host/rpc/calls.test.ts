@@ -287,6 +287,37 @@ describe("sending", () => {
     ).toBe(true);
   });
 
+  it("cancels a model restart when the thread is closed and restores the row", async () => {
+    const h = await testHost();
+    const oldSession = {
+      sessionId: "s1",
+      configOptions: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          currentValue: "old",
+          options: [{ value: "old", name: "Old" }],
+        },
+      ],
+    };
+    h.onConnect = (agent) => {
+      if (h.agents.length === 0) agent.replies["session/new"] = oldSession;
+      else agent.replies["session/load"] = HANGS;
+    };
+    const { id } = h.add();
+    await h.call(h.client(), "threads.warm", { id });
+    await expect.poll(() => h.agents[0]?.others.some((asked) => asked.method === "session/new")).toBe(true);
+    expect(h.host.settings.set([["claude_models", [{ id: "new", name: "New", efforts: null }]]], false)).toBeNull();
+    expect(await h.call(h.client(), "threads.setOption", { id, category: "model", value: "new" })).toBeNull();
+    await expect.poll(() => h.agents.length).toBe(2);
+    await expect.poll(() => h.agents[1]?.others.some((asked) => asked.method === "session/load")).toBe(true);
+    expect(await h.call(h.client(), "threads.triage", { id, action: "close" })).toBeNull();
+    await expect.poll(() => h.host.sessions.running(id), { timeout: 10_000 }).toBeNull();
+    expect(h.agents[1]?.terminated).toBe(true);
+    expect(h.host.db.thread(id)?.model).toBe("old");
+  });
+
   it("takes queued messages back and sends a chosen one first", async () => {
     const h = await testHost();
     const { id } = h.add();

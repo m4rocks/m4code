@@ -70,6 +70,8 @@ export class Agent {
   seedHistory: boolean;
   /** Options the agent takes through a one-off request rather than a session config option. */
   readonly #applied = new Map<string, string>();
+  /** Whether this agent advertised that it can reopen its stored session in a new process. */
+  #reopens = false;
   /**
    * The permission the user last picked. An agent's mode alone can't say Full Access where the mode it maps to is the
    * adapter's ordinary prompting one, so prompts are approved only on this.
@@ -127,14 +129,26 @@ export class Agent {
     );
   }
 
+  /** Whether a new process would know `value`: it is in the refreshed catalog but the running session has no such model
+   * choice, and this agent can reopen its stored session to pick it up. */
+  needsRestartForModel(value: string): boolean {
+    const { host, adapter, thread } = this.#owner;
+    if (this.connection === null || this.sessionId === null || !this.#reopens) return false;
+    const option = thread.option("model");
+    if (option === null || option.current === value) return false;
+    if (option.choices.some(([id]) => id === value)) return false;
+    return harnessModels(host.settings(), adapter.harness).some((model) => model.id === value);
+  }
+
   /** Start the agent and open the thread's session in it, with the options the thread asks for. */
-  readonly open = (summary: ThreadSummary): Effect.Effect<void, Failure> =>
+  readonly open = (summary: ThreadSummary, how: { readonly requireResume?: boolean } = {}): Effect.Effect<void, Failure> =>
     Effect.gen({ self: this }, function* () {
       const { host, id, adapter, thread } = this.#owner;
       const settings = host.settings();
       const profile = parseProfile(host.db.threadMeta(id)["mcpProfile"]);
       // Tests and the dev runner point every harness at one fake agent, which needs none of the harness's setup.
       const override = host.launch.overrideServer();
+      this.#reopens = false;
       const { plan, instructions } = yield* this.#plan(summary, settings, profile, override !== null);
 
       const options: [category: string, value: string][] = [];
@@ -154,7 +168,8 @@ export class Agent {
         Effect.mapError((error) => failure(`${adapter.name} didn't start: ${error.message}`)),
       );
       this.liveSteering = adapter.protocol.liveSteering(initialized);
-      const answer = yield* this.#openSession(initialized, plan, instructions, permission);
+      this.#reopens = reopenMethod(at(initialized, "agentCapabilities"), adapter.reopen) !== null;
+      const answer = yield* this.#openSession(initialized, plan, instructions, permission, how.requireResume === true);
       yield* this.#drain(false);
       thread.applySession(answer);
       this.#recordCatalog();
@@ -211,7 +226,13 @@ export class Agent {
       this.connection = connection;
     });
 
-  readonly #openSession = (initialized: unknown, plan: SessionPlan, instructions: string | null, permission: Permission | null) =>
+  readonly #openSession = (
+    initialized: unknown,
+    plan: SessionPlan,
+    instructions: string | null,
+    permission: Permission | null,
+    requireResume: boolean,
+  ) =>
     Effect.gen({ self: this }, function* () {
       const { adapter, folder, thread, id } = this.#owner;
       const capabilities = at(initialized, "agentCapabilities");
@@ -229,6 +250,7 @@ export class Agent {
       const reopened = yield* Effect.result(this.#request("opening the session", `session/${method}`, { ...params, sessionId: this.sessionId }));
       yield* this.#drain(true);
       if (reopened._tag === "Success") return reopened.success;
+      if (requireResume) return yield* failure(`${adapter.name} could not reopen the session: ${reopened.failure.message}`);
       // The harness lost the session (deleted, expired): start a fresh one and seed it with the transcript.
       yield* Effect.logWarning("reopen failed, starting fresh", { thread: id, why: reopened.failure.message });
       this.seedHistory = thread.entries.length > 0;

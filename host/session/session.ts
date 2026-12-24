@@ -120,6 +120,15 @@ interface Compaction {
 }
 
 type Outcome = { readonly value: unknown } | { readonly error: string; readonly limited: boolean };
+type RestartOutcome = { readonly type: "done" } | { readonly type: "failed" };
+
+/** A model change waiting for a fresh agent that knows the model. */
+interface PendingSwitch {
+  model: string;
+  effort: string | null;
+  readonly previousModel: string | null;
+  readonly previousEffort: string | null;
+}
 
 /** One session: it owns the agent and the conversation, takes commands from the host, and tells clients what changed. */
 export class Session {
@@ -129,7 +138,9 @@ export class Session {
   readonly #mailbox: SessionMailbox;
   readonly #now: () => number;
   readonly #thread = new Thread();
-  readonly #agent: Agent;
+  #agent: Agent;
+  /** A model the running agent does not know, to apply by restarting it when it is free. */
+  #pendingSwitch: PendingSwitch | null = null;
   readonly #children: NativeChildren;
   readonly #questions: Questions;
   readonly #prompting = new Prompting();
@@ -191,17 +202,7 @@ export class Session {
     this.#queue = host.db.queued(id);
     this.#checkpoints = host.db.checkpoints(id);
     this.#spans = host.db.turnSpans(id);
-    this.#agent = new Agent({
-      host,
-      id,
-      adapter: this.#adapter,
-      folder: () => this.#folder,
-      thread: this.#thread,
-      post: (news) => mailbox.news(news),
-      takeNews: () => mailbox.takeNews(),
-      handle: (event) => this.#onEvent(event),
-      publishState: () => this.#publishState(),
-    });
+    this.#agent = this.#newAgent();
     this.#questions = new Questions((request, reply) => this.#agent.connection?.respond(request, reply));
     this.#children = new NativeChildren({
       host,
@@ -211,6 +212,22 @@ export class Session {
       thread: this.#thread,
       changed: (index) => this.#changed(index),
       schedule: () => this.#schedulePublish(),
+    });
+  }
+
+  /** A fresh agent for this session, with no state carried over from one it replaces. */
+  #newAgent(): Agent {
+    const [host, id, adapter] = [this.#host, this.#id, this.#adapter];
+    return new Agent({
+      host,
+      id,
+      adapter,
+      folder: () => this.#folder,
+      thread: this.#thread,
+      post: (news) => this.#mailbox.news(news),
+      takeNews: () => this.#mailbox.takeNews(),
+      handle: (event) => this.#onEvent(event),
+      publishState: () => this.#publishState(),
     });
   }
 
@@ -372,6 +389,11 @@ export class Session {
   readonly #loop = () =>
     Effect.gen({ self: this }, function* () {
       for (;;) {
+        if (this.#pendingSwitch !== null && this.#canRestartNow) {
+          const outcome = yield* this.#restartForModel();
+          if (outcome !== null) return outcome;
+          continue;
+        }
         const next = this.#mailbox.take();
         if (next === undefined) {
           if (this.#stateStale) this.#publishState();
@@ -415,7 +437,7 @@ export class Session {
         yield* this.#nudgeUsage();
       }
       // Commands that wait go first, without using up the one-shot timer.
-      if (isDue(this.#idleDue) && !this.#mailbox.hasCommands) {
+      if (isDue(this.#idleDue) && !this.#mailbox.hasCommands && this.#pendingSwitch === null) {
         this.#idleDue = null;
         yield* this.#checkIdle();
       }
@@ -526,7 +548,7 @@ export class Session {
         case "setPermission":
           if (this.#agent.connection === null) return;
           yield* this.#unlessStopped(this.#agent.applyPermission(command.permission));
-          return this.#agent.syncRow();
+          return this.#syncRow();
         case "compact":
           return yield* this.#compact();
         case "removeQueued":
@@ -691,6 +713,29 @@ export class Session {
     Effect.gen({ self: this }, function* () {
       const agent = this.#agent;
       if (agent.connection === null) return;
+      if (this.#pendingSwitch !== null) {
+        if (category === "thought_level") {
+          this.#pendingSwitch = { ...this.#pendingSwitch, effort: value };
+          return;
+        }
+        if (agent.needsRestartForModel(value)) {
+          if (this.#pendingSwitch.model !== value) {
+            this.#pendingSwitch = { ...this.#pendingSwitch, model: value };
+            this.#announceSwitch();
+          }
+          return;
+        }
+        this.#pendingSwitch = null;
+      }
+      if (category === "model" && agent.needsRestartForModel(value)) {
+        const previousModel = agent.choice("model");
+        const previousEffort = agent.choice("thought_level");
+        const effort = this.#host.db.thread(this.#id)?.effort ?? previousEffort;
+        this.#pendingSwitch = { model: value, effort, previousModel, previousEffort };
+        this.#announceSwitch();
+        this.#syncRow();
+        return;
+      }
       if (category === "model" || category === "thought_level") {
         this.#idleDue = null;
         this.#setCacheDeadline(null);
@@ -702,7 +747,7 @@ export class Session {
       const failure = yield* agent.applyOption(category, value);
       if (failure !== null) {
         this.#notice(failure, true);
-        agent.syncRow();
+        this.#syncRow();
         return;
       }
       const offered = this.#thread.option("thought_level")?.choices ?? [];
@@ -710,7 +755,156 @@ export class Session {
         const effortFailure = yield* agent.applyOption("thought_level", effort);
         if (effortFailure !== null) this.#notice(effortFailure, true);
       }
-      agent.syncRow();
+      this.#syncRow();
+    });
+
+  get #canRestartNow(): boolean {
+    return (
+      this.#turn === null &&
+      this.#questions.isEmpty &&
+      this.#compaction === null &&
+      this.#brief === null &&
+      this.#worker === null &&
+      !this.#gone
+    );
+  }
+
+  #announceSwitch(): void {
+    const pending = this.#pendingSwitch;
+    if (pending === null) return;
+    const when = this.#canRestartNow ? "restarting now." : "it will restart when the current work ends.";
+    this.#notice(`Switching to ${pending.model} needs a fresh ${this.#adapter.name}; ${when}`);
+  }
+
+  /** Put the row back and forget a switch the user stopped before the replacement agent took over. */
+  #cancelSwitch(): void {
+    const pending = this.#pendingSwitch;
+    if (pending === null) return;
+    this.#pendingSwitch = null;
+    const [host, id] = [this.#host, this.#id];
+    host.db.setOptionsExact(id, pending.previousModel, pending.previousEffort, null);
+    host.publishRow(id);
+    this.#notice(`Switching to ${pending.model} was stopped.`);
+  }
+
+  readonly #restartForModel = (): Effect.Effect<{ stopping: boolean; reason: string | null } | null> =>
+    Effect.gen({ self: this }, function* () {
+      const pending = this.#pendingSwitch;
+      if (pending === null) return null;
+      const [host, id, mailbox] = [this.#host, this.#id, this.#mailbox];
+      let result: RestartOutcome | null = null;
+      const operation = yield* Effect.forkChild(
+        this.#performRestart(pending).pipe(
+          Effect.tap((outcome) =>
+            Effect.sync(() => {
+              result = outcome;
+              mailbox.wake();
+            }),
+          ),
+        ),
+      );
+      const early: SessionCommand[] = [];
+      for (;;) {
+        const command = mailbox.takeCommand();
+        if (command === undefined) {
+          if (result !== null) break;
+          yield* mailbox.waitForCommand(() => result !== null);
+          continue;
+        }
+        if (command.type === "stop") {
+          yield* Fiber.interrupt(operation);
+          yield* this.#agent.end();
+          this.#cancelSwitch();
+          for (const kept of early) this.#keep(kept, this.#closed());
+          return { stopping: true, reason: command.reason };
+        }
+        if (command.type === "interrupt") {
+          yield* Fiber.interrupt(operation);
+          yield* this.#agent.end();
+          this.#cancelSwitch();
+          for (const kept of early) this.#keep(kept, this.#closed());
+          if (host.db.queued(id).length > 0) setQueueStopped(host.db, id, true);
+          return { stopping: false, reason: null };
+        }
+        if (command.type === "stopIfIdle") {
+          command.reply.send(false);
+          continue;
+        }
+        early.push(command);
+      }
+      const outcome = yield* Fiber.join(operation);
+      if (outcome.type === "done") {
+        this.#setStatus("idle", null);
+        yield* this.#sendEarly(early);
+        return null;
+      }
+      for (const kept of early) this.#keep(kept, false);
+      if (host.db.queued(id).length > 0) setQueueStopped(host.db, id, true);
+      return { stopping: true, reason: null };
+    });
+
+  readonly #performRestart = (pending: PendingSwitch): Effect.Effect<RestartOutcome> =>
+    Effect.gen({ self: this }, function* () {
+      const [host, id] = [this.#host, this.#id];
+      this.#setStatus("starting", null);
+      yield* this.#agent.end();
+      const summary = host.db.thread(id);
+      if (summary === null) {
+        this.#pendingSwitch = null;
+        return { type: "failed" };
+      }
+      const target: ThreadSummary = { ...summary, model: pending.model, effort: pending.effort };
+      const next = this.#newAgent();
+      this.#agent = next;
+      const opened = yield* next.open(target, { requireResume: true }).pipe(
+        Effect.match({
+          onFailure: (error) => ({ ok: false as const, why: error.message }),
+          onSuccess: () => ({ ok: true as const, why: null }),
+        }),
+      );
+      let why: string | null = opened.why;
+      if (opened.ok && next.choice("model") !== pending.model) {
+        why = next.configErrors.at(-1) ?? `${this.#adapter.name} kept its own model`;
+      }
+      if (why === null) {
+        this.#pendingSwitch = null;
+        return { type: "done" };
+      }
+      yield* next.end();
+      return yield* this.#rollbackSwitch(pending, why);
+    });
+
+  /** The replacement could not resume with the model: bring the old model back and say why. */
+  readonly #rollbackSwitch = (pending: PendingSwitch, why: string): Effect.Effect<RestartOutcome> =>
+    Effect.gen({ self: this }, function* () {
+      const [host, id] = [this.#host, this.#id];
+      this.#pendingSwitch = null;
+      const fallback = this.#newAgent();
+      this.#agent = fallback;
+      const summary = host.db.thread(id);
+      let failed: string | null = null;
+      if (summary !== null) {
+        const old: ThreadSummary = { ...summary, model: pending.previousModel, effort: pending.previousEffort };
+        const restored = yield* fallback.open(old).pipe(
+          Effect.match({
+            onFailure: (error) => ({ ok: false as const, why: error.message }),
+            onSuccess: () => ({ ok: true as const, why: null }),
+          }),
+        );
+        if (!restored.ok) failed = restored.why;
+      }
+      host.db.setOptionsExact(id, pending.previousModel, pending.previousEffort, fallback.permission());
+      host.publishRow(id);
+      const prefix = `Model could not be set to ${pending.model}: `;
+      this.#notice(why.startsWith(prefix) ? why : `${prefix}${why}`, true);
+      if (summary === null) return { type: "failed" };
+      if (failed !== null) {
+        yield* fallback.end();
+        this.#fail(failed);
+        this.#finished = true;
+        return { type: "failed" };
+      }
+      return { type: "done" };
     });
 
   readonly #onBrief = (reply: OneShot<string>) =>
@@ -962,6 +1156,8 @@ export class Session {
   readonly #sendNext = (): Effect.Effect<void> =>
     Effect.gen({ self: this }, function* () {
       const [host, id, agent] = [this.#host, this.#id, this.#agent];
+      // A pending model switch restarts the agent first, so the next message meets the new model.
+      if (this.#pendingSwitch !== null) return;
       // The hold keeps the user's messages for the next agent; the brief that agent waits for goes ahead of it. With no
       // live agent the message stays queued rather than being marked sent into nothing.
       if (this.#turn !== null || this.#gone || (this.#brief === null && host.queue.held(id)) || agent.live === null) return;
@@ -1269,7 +1465,7 @@ export class Session {
         host.db.setContext(id, { used: thread.context[0], size: thread.context[1] });
         host.publishRow(id);
       }
-      if (kind === "current_mode_update" || kind === "config_option_update") this.#agent.syncRow();
+      if (kind === "current_mode_update" || kind === "config_option_update") this.#syncRow();
       if (kind === "available_commands_update") this.#agent.recordCommands();
     });
 
@@ -1792,6 +1988,18 @@ export class Session {
   #touchActivity(): void {
     if (this.#active) this.#host.db.touchActivity(this.#id, this.#now());
     this.#active = false;
+  }
+
+  /** Mirror the live agent onto the row, keeping a pending model and effort chosen for the replacement. */
+  #syncRow(): void {
+    const agent = this.#agent;
+    if (this.#pendingSwitch === null) {
+      agent.syncRow();
+      return;
+    }
+    const [host, id] = [this.#host, this.#id];
+    host.db.setOptions(id, null, null, agent.permission());
+    host.publishRow(id);
   }
 
   #state(): ThreadState {
