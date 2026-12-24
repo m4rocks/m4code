@@ -30,6 +30,17 @@ export async function findRelease(source: UpdateSource): Promise<Release | null>
   return newerRelease(await response.json(), source.current, source.targets, source.loopback);
 }
 
+/** The body's parts. A connection that breaks says so in words, not only in Chromium's error code. */
+async function* arriving(body: AsyncIterable<Uint8Array>, given: AbortSignal): AsyncGenerator<Uint8Array> {
+  try {
+    yield* body;
+  } catch (error) {
+    // Given up on purpose: the reason already says why.
+    if (given.aborted) throw error;
+    throw new Error(`The download was interrupted. Try again. (${error instanceof Error ? error.message : String(error)})`, { cause: error });
+  }
+}
+
 export async function downloadRelease(source: UpdateSource, release: Release): Promise<Downloaded> {
   const verifier = new Verifier(source.publicKey, release.signature);
   const controller = new AbortController();
@@ -41,7 +52,7 @@ export async function downloadRelease(source: UpdateSource, release: Release): P
     if (!response.ok || response.body === null) throw new Error(`The download failed: the server answered ${response.status}.`);
     const parts: Uint8Array[] = [];
     let size = 0;
-    for await (const part of response.body as AsyncIterable<Uint8Array>) {
+    for await (const part of arriving(response.body as AsyncIterable<Uint8Array>, controller.signal)) {
       clearTimeout(timer);
       timer = setTimeout(stalled, stallMs);
       size += part.length;

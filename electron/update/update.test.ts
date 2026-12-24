@@ -128,6 +128,12 @@ describe("download", () => {
     await expect(downloadRelease(source(serving([file.subarray(1)])), release)).rejects.toThrow("does not match");
   });
 
+  it("says in words that a download broke off, and keeps why", async () => {
+    const broken = async () =>
+      new Response(new ReadableStream({ pull: (controller) => controller.error(new Error("net::ERR_INCOMPLETE_CHUNKED_ENCODING")) }));
+    await expect(downloadRelease(source(broken), release)).rejects.toThrow("The download was interrupted. Try again. (net::ERR_INCOMPLETE_CHUNKED_ENCODING)");
+  });
+
   it("gives up on a download that stops arriving, but not on a slow one", async () => {
     await expect(downloadRelease(source(serving([file.subarray(0, 10)], true), 100), release)).rejects.toThrow("stopped arriving");
     const parts = [0, 1, 2, 3].map((i) => file.subarray((i * file.length) / 4, ((i + 1) * file.length) / 4));
