@@ -313,12 +313,14 @@ export function timelineItems(entries: ReadonlyArray<Entry>, input: FoldInput = 
   }
   close(from <= entries.length - 1);
 
-  for (const [run, block] of lines) {
-    if (run >= from) continue;
-    const spans = (input.spans ?? []).filter((span) => span.entryIndex === run && span.endedAt !== null);
-    if (spans.length > 0) block.durationMs = spans.reduce((sum, span) => sum + Math.max(0, span.endedAt! - span.startedAt), 0);
-    const stopped = parts.some((part) => part.run === run && part.kind === "row" && part.row.kind === "notice" && !part.row.error && part.row.text.trim() === "Stopped.");
-    if (stopped) block.ended = "stopped";
+  for (const span of input.spans ?? []) {
+    const block = span.entryIndex < from && span.endedAt !== null ? lines.get(span.entryIndex) : undefined;
+    if (block !== undefined) block.durationMs = (block.durationMs ?? 0) + Math.max(0, span.endedAt! - span.startedAt);
+  }
+  for (const part of parts) {
+    if (part.kind !== "row" || part.row.kind !== "notice" || part.row.error || part.row.text.trim() !== "Stopped.") continue;
+    const block = part.run < from ? lines.get(part.run) : undefined;
+    if (block !== undefined) block.ended = "stopped";
   }
   // The host keeps this on the session, not in the conversation, so only the last run can be known to have failed.
   const lastRun = parts.at(-1)?.run;

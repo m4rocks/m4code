@@ -402,14 +402,17 @@ export function ChatTimeline({
   }, [height, loaded, pinToEnd]);
 
   // A reader who scrolled up keeps the same line where it is when rows above it join, as they do when a run ends. Rows
-  // that only change size are the virtualizer's to correct.
+  // that only change size are the virtualizer's to correct. The view is held by the message being read, which stays:
+  // a work line takes in its neighbours, and a note goes into one.
   const anchors = useRef<{ key: unknown; offset: number }[]>([]);
   const shown = useRef(items);
   const hold = useCallback(() => {
     const scroller = scrollRef.current;
     if (scroller === null) return;
     const top = scroller.scrollTop;
-    anchors.current = virtualizer.getVirtualItems().filter((row) => row.end > top).slice(0, 8)
+    const rank = (item: TimelineItem | undefined) => (item?.kind === "activity" ? 2 : item?.kind === "row" && item.bare === true ? 1 : 0);
+    anchors.current = virtualizer.getVirtualItems().filter((row) => row.end > top && row.start < top + scroller.clientHeight)
+      .sort((a, b) => rank(shown.current[a.index]) - rank(shown.current[b.index]))
       .map((row) => ({ key: row.key, offset: row.start - top }));
   }, [virtualizer]);
   useLayoutEffect(() => {

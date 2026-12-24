@@ -1,5 +1,6 @@
 import { Brain, CircleAlert, CircleCheck, CircleStop, FileText, Gauge } from "lucide-react";
 import { memo } from "react";
+import { shallow } from "zustand/shallow";
 
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
@@ -129,6 +130,13 @@ export function Steps({ block, cwd, threadId, readOnly, harness, stepOpen, onTog
   );
 }
 
+// The blocks are built anew with every entry, so they are compared by what they hold.
+const sameBlock = ({ block: before, ...prev }: ActivityBlockProps, { block: after, ...next }: ActivityBlockProps) => {
+  const { steps: old, ...was } = before;
+  const { steps, ...is } = after;
+  return shallow(prev, next) && shallow(was, is) && old.length === steps.length && old.every((step, at) => shallow(step, steps[at]!));
+};
+
 export const ActivityBlock = memo(function ActivityBlock(props: ActivityBlockProps) {
   const { block, stepOpen, onToggle } = props;
   const { steps, expanded, ended } = block;
@@ -171,4 +179,4 @@ export const ActivityBlock = memo(function ActivityBlock(props: ActivityBlockPro
       </TraceCollapsibleContent>
     </TraceCollapsible>
   );
-});
+}, sameBlock);
