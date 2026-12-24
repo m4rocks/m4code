@@ -235,8 +235,9 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     });
   }
   const anchor = readOnly ? undefined : latestUserIndex;
-  // The sent bubble fades in once per turn: a row remounted by the virtualizer must not play it again.
-  const [animated, setAnimated] = useState<number | null>(null);
+  // The sent bubble fades in once per turn: a row remounted by the virtualizer must not play it again. One that was
+  // already sent when the conversation opened, as a new session's first message, is simply there.
+  const [animated, setAnimated] = useState<number | null>(turn.anchored ? turn.count : null);
 
   // A virtualizer correction can reach the end too. Only a user scroll or Jump to latest opts into following.
   const follow = useRef<"opening" | "sending" | "latest" | "idle">("opening");
