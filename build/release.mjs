@@ -36,6 +36,8 @@ function checkArchive(path) {
   // Tauri's updater unpacks entry by entry, where a hard link's target is not where it says.
   if (lines.some((line) => line.includes(" link to "))) throw new Error(`${path} holds a hard link.`);
   if (!lines.some((line) => line.endsWith(" m4code.app/Contents/MacOS/m4code"))) throw new Error(`${path} holds no m4code.app.`);
+  // Without its executable bit the app has no terminal. `scripts/spawn-helper.mjs` sets it after an install.
+  if (lines.some((line) => line.endsWith("/spawn-helper") && !line.startsWith("-rwx"))) throw new Error(`${path} holds a spawn-helper that cannot run.`);
 }
 
 /** `tauri signer sign`, which reads the key and its password from the environment. */

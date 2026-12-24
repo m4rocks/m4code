@@ -11,7 +11,7 @@
  * takes a test update feed from `M4CODE_UPDATE_ENDPOINT` and `M4CODE_UPDATE_KEY`, which a release ignores.
  */
 import { spawnSync } from "node:child_process";
-import { chmodSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -73,9 +73,6 @@ if (mac) {
   for (const arch of archs) {
     // electron-builder names the folder after the architecture, except for x64.
     const folder = join(output, arch === "x64" ? "mac" : `mac-${arch}`);
-    const helper = join(folder, app, `Contents/Resources/app.asar.unpacked/node_modules/node-pty/prebuilds/darwin-${arch}/spawn-helper`);
-    // Without it, or unable to run it, the app has no terminal.
-    chmodSync(helper, 0o755);
     // Ad hoc: enough to run and to be swapped in place; there is no developer certificate.
     run(process.platform === "darwin" ? `codesign --force --deep --sign - "${app}"` : `rcodesign sign "${app}"`, folder);
     const name = `m4code${values.spike ? "-spike" : ""}_${version}_${arch === "arm64" ? "aarch64" : "x64"}.app.tar.gz`;

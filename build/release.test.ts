@@ -26,10 +26,11 @@ function throwawayKey(name: string): { publicKey: string; env: NodeJS.ProcessEnv
   };
 }
 
-function pack(file: string, top = "m4code.app", hardLink = false): void {
+function pack(file: string, top = "m4code.app", hardLink = false, plainHelper = false): void {
   const source = join(folder, "pack");
   mkdirSync(join(source, top, "Contents/MacOS"), { recursive: true });
   writeFileSync(join(source, top, "Contents/MacOS/m4code"), file);
+  if (plainHelper) writeFileSync(join(source, top, "Contents/MacOS/spawn-helper"), "x", { mode: 0o644 });
   if (hardLink) linkSync(join(source, top, "Contents/MacOS/m4code"), join(source, top, "Contents/MacOS/again"));
   expect(spawnSync("tar", ["-czf", join("..", file), top], { cwd: source }).status).toBe(0);
   rmSync(source, { recursive: true });
@@ -133,6 +134,8 @@ describe("the release", () => {
     expect(() => release()).toThrow("holds no m4code.app");
     pack(arm, "m4code.app", true);
     expect(() => release()).toThrow("holds a hard link");
+    pack(arm, "m4code.app", false, true);
+    expect(() => release()).toThrow("spawn-helper that cannot run");
     rmSync(join(folder, arm));
     expect(() => release()).toThrow(`Not packaged: ${arm}`);
   }, 60_000);

@@ -116,7 +116,12 @@ check((await run(oldSetup, ["/S"])) === 0 && existsSync(oldApp), "beta.4 is inst
 
 // Let it write what an update has to keep.
 mkdirSync(project, { recursive: true });
-spawn(oldApp, [], { detached: true, stdio: "ignore", env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9222" } }).unref();
+// A hosted runner's processes are elevated, and WebView2 takes no extra arguments from an elevated app's environment or
+// its user's registry: only from this machine-wide policy. Left in place no longer than beta.4 runs.
+const POLICY = "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments";
+const policy = (...args) => spawnSync("reg", args, { stdio: "inherit" }).status === 0;
+check(policy("add", POLICY, "/v", "m4code.exe", "/t", "REG_SZ", "/d", "--remote-debugging-port=9222", "/f"), "WebView2 may be inspected");
+spawn(oldApp, [], { detached: true, stdio: "ignore" }).unref();
 await until("beta.4's host", () => call("host.hello"));
 await call("projects.add", { path: project });
 await call("settings.set", { path: "start_on_login", value: true });
@@ -129,6 +134,7 @@ await sleep(3_000);
 await browser.close().catch(() => undefined);
 spawnSync("taskkill", ["/im", "m4code.exe"]);
 await until("beta.4 to quit", () => running(oldApp).length === 0);
+check(policy("delete", POLICY, "/v", "m4code.exe", "/f"), "the policy is gone again");
 check(registry("HKCU\\Software\\Classes\\m4code\\shell\\open\\command", null).includes(oldApp), "beta.4 owns m4code://");
 check(registry("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "m4code").includes(oldApp), "beta.4 starts at sign-in");
 check(shortcuts().some(({ target }) => target.toLowerCase() === oldApp.toLowerCase()), "beta.4 has a shortcut");
