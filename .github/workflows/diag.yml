@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [1, 2, 3, 4]
+        runner: [1, 2]
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -24,13 +24,3 @@ jobs:
           cache: true
       - run: vp install --frozen-lockfile
       - run: node tests/diag/gh.mjs
-      - name: The GitHub tests, traced, three times
-        shell: bash
-        run: |
-          for i in 1 2 3; do
-            export M4CODE_TRACE="$RUNNER_TEMP/trace$i.log"
-            vp test run --config tests/contract/vitest.config.ts integrations git threads files --reporter=verbose | grep -aE "GitHub|Test Files|Duration|×" || true
-            echo "--- trace $i"
-            grep -a -A40 "^SLOW" "$M4CODE_TRACE" || true
-            grep -a "^run gh" "$M4CODE_TRACE" || true
-          done
