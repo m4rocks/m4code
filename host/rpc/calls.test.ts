@@ -451,6 +451,7 @@ describe("going on elsewhere", () => {
     const h = await testHost();
     let stored = 0;
     h.onConnect = () => void (stored = h.host.db.entries(h.host.db.threads().find((thread) => thread.title.endsWith("(cont.)"))?.id ?? "").length);
+    h.host.db.addProject(h.folder, "test", true);
     const source = h.add({ title: "Outline" });
     const tool = { ...newCall("1"), title: "Read a.ts", kind: "read" };
     h.host.db.saveEntries(source.id, [[0, { User: "[m4code notice] hidden" }], [1, { User: "Add an outline\nplease" }], [2, { Tool: tool }], [3, { Tool: tool }], [4, { Agent: "It is in." }]], 5);

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { git, gitSucceeds, readBlobs } from "./exec.ts";
 import { commitAll, refused, repo, run, tempDir, write } from "./test-repo.ts";
+import { withoutLoginShell } from "../platform/test-program.ts";
 
 const path = process.env["PATH"];
 afterEach(() => {
@@ -10,6 +11,7 @@ afterEach(() => {
 
 describe("exec", () => {
   it("says so when git is missing", async () => {
+    withoutLoginShell();
     process.env["PATH"] = tempDir();
     expect((await refused(git(".", ["status"]))).message).toBe("could not run git: program not found");
     expect(await run(gitSucceeds(".", ["status"]))).toBe(false);

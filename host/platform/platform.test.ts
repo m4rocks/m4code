@@ -244,8 +244,10 @@ describe("removing a directory link", () => {
   it("removes an empty folder, and refuses one with something in it", () => {
     const empty = join(root, "empty");
     mkdirSync(empty);
-    removeDirLink(empty);
-    expect(existsSync(empty)).toBe(false);
+    // A junction is a folder to Windows; elsewhere only a link is taken, never a folder.
+    if (process.platform === "win32") removeDirLink(empty);
+    else expect(() => removeDirLink(empty)).toThrow();
+    expect(existsSync(empty)).toBe(process.platform !== "win32");
     const full = join(root, "full");
     mkdirSync(full);
     writeFileSync(join(full, "x"), "");

@@ -11,6 +11,8 @@ import { gitMethods } from "./git-methods.ts";
 test("status diff commit branches switch and checkpoint refusals reach the real repository", async () => {
   const h = await testHost();
   try {
+    // The temp folder is inside home on Windows only; a project is allowed anywhere.
+    h.host.db.addProject(h.folder, "test", true);
     const cwd = await repo(join(h.folder, "repo"));
     write(cwd, { "a.txt": "a\n" });
     await commitAll(cwd, "first");

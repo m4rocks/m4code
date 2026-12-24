@@ -22,6 +22,7 @@ const needs = {
 
 test("read only cannot run; full access runs and saves log", async () => {
   const h = await testHost();
+  h.host.db.addProject(h.folder, "test", true);
   const t = h.add({ permission: "read-only" });
   const stop = Deferred.makeUnsafe<void>();
   expect(
@@ -83,6 +84,7 @@ test("a check cancelled before it begins starts nothing and ownership limits can
 
 test("consecutive failures tip advisor and reset on pass", async () => {
   const h = await testHost();
+  h.host.db.addProject(h.folder, "test", true);
   const t = h.add({ permission: "full-access" });
   const stop = Deferred.makeUnsafe<void>();
   const check = (command: string) => Effect.runPromise(runCheck(h.host, needs, t.id, { command }, Date.now() + 60_000, stop));

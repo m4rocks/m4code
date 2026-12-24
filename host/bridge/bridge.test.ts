@@ -359,7 +359,11 @@ test("a question nobody answered in time stays open, and its answer comes as a m
 });
 
 /** A session at `permission` whose turn runs, so that a question can be put to its user. */
-const checking = async (h: TestHost, permission: ThreadSummary["permission"]) => (await started(h, { permission })).thread;
+// A check runs only in an allowed folder, and the temp folder is inside home on Windows only.
+const checking = async (h: TestHost, permission: ThreadSummary["permission"]) => {
+  h.host.db.addProject(h.folder, "test", true);
+  return (await started(h, { permission })).thread;
+};
 const touch = (name: string) => (process.platform === "win32" ? `New-Item -ItemType File ${name} | Out-Null` : `touch ${name}`);
 
 test("run_check runs nothing in a read-only session and asks in one that asks: only Allow runs it", async () => {
@@ -417,6 +421,7 @@ test("cancelling a check takes its question away, and an approval out of time le
 
 test("the request folder is answered, and word of a caller giving up reaches the question and the check", async () => {
   const { h, bridge } = await side();
+  h.host.db.addProject(h.folder, "test", true);
   const { thread, agent } = await started(h, { permission: "auto" });
   await Effect.runPromise(
     Effect.scoped(

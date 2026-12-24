@@ -11,6 +11,7 @@ import { worktreeMethods } from "./worktree-methods.ts";
 afterEach(closeTestHosts);
 test("worktree calls list and inspect and refuse untrusted folders and parameters", async () => {
   const h = await testHost();
+  h.host.db.addProject(h.folder, "test", true);
   const cwd = await repo(join(h.folder, "repo"));
   write(cwd, { a: "a" });
   await commitAll(cwd, "first");

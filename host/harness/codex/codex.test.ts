@@ -9,6 +9,7 @@ import { defaultSettings } from "../../store/settings.ts";
 import { fakeProgram, scratch, scriptedAgent, throwawayHome } from "../test-kit.ts";
 import { codex, mcpConfig, rewriteUpdate } from "./adapter.ts";
 import { askAppServer, codexLimits, parseRpcResponse, readLoggedUsage } from "./limits.ts";
+import { withoutLoginShell } from "../../platform/test-program.ts";
 
 const folder = scratch("codex");
 throwawayHome(() => folder("home"));
@@ -125,6 +126,7 @@ describe("a Codex launch", () => {
   });
 
   it("uses codex-acp when it is installed, else npx", async () => {
+    withoutLoginShell();
     const bin = folder("bin");
     process.env["PATH"] = bin;
     expect(await run(codex.discover(null))).toBeNull();

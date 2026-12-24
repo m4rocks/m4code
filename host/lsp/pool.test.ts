@@ -43,7 +43,7 @@ afterEach(async () => {
 });
 
 function tempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "m4code-lsp-pool-"));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "m4code-lsp-pool-")));
   temps.push(dir);
   return dir;
 }

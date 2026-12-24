@@ -2,6 +2,12 @@
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+/** Makes a miss on `PATH` final: on macOS and Linux it is otherwise looked for in the login shell's `PATH`, where the
+ * machine's own programs are. Takes effect when called before the process first reads that `PATH`. */
+export function withoutLoginShell(): void {
+  process.env["SHELL"] = "/no-login-shell";
+}
+
 /** A program called `name` in `folder` that runs `script` (CommonJS) with the arguments it is given. */
 export function testProgram(folder: string, name: string, script: string): string {
   const code = join(folder, `${name}.cjs`);
