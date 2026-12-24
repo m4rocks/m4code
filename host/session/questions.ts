@@ -60,8 +60,9 @@ export class Questions {
    * by a later message stays open.
    */
   dismiss(): void {
-    const dropped = this.#waiting.filter((waiting) => waiting.asker.kind !== "message");
-    this.#waiting = this.#waiting.filter((waiting) => waiting.asker.kind === "message");
+    const outlives = ({ asker }: Waiting) => asker.kind === "message" || (asker.kind === "tool" && asker.lasting === true);
+    const dropped = this.#waiting.filter((waiting) => !outlives(waiting));
+    this.#waiting = this.#waiting.filter(outlives);
     for (const { asker, shown, acpId } of dropped) {
       if (asker.kind === "tool") asker.reply.drop();
       else this.#respond(acpId, shown.kind === "permission" ? permissionOutcome(null) : cancel());

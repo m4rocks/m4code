@@ -10,7 +10,7 @@ import type { Architecture } from "../architecture/architecture.ts";
 import type { Host } from "../host.ts";
 import { ownCommand } from "../platform/process.ts";
 import type { LaunchSupport } from "../session/ports.ts";
-import { toolsOff } from "./features.ts";
+import { SHORT_WAIT, toolsOff } from "./features.ts";
 import { promptGuidance, sessionInstructions } from "./instructions.ts";
 import { MCP_FLAG, PROFILE_ENV, RECORD_ENV, TARGETS_ENV, TOOLS_OFF_ENV, WORKSPACE_ENV } from "./server.ts";
 import { workspace } from "./workspace.ts";
@@ -28,7 +28,8 @@ export const createMcp = (host: Host, needs: McpNeeds): McpSupport => ({
     Effect.gen(function* () {
       const { hasAvailableServer } = yield* Effect.promise(() => import("../lsp/pool.ts"));
       const settings = host.settings.current;
-      const off = toolsOff(settings.m4code_tools_off, host.adapter(thread.harness).mcpOff);
+      const { mcpOff, toolTimeoutMs } = host.adapter(thread.harness);
+      const off = toolsOff(settings.m4code_tools_off, toolTimeoutMs === undefined ? mcpOff : [...mcpOff, SHORT_WAIT]);
       const alone = host.db.peers().length === 0 && host.peerBook.discovered.length === 0;
       const permission = thread.permission ?? settings.new_session.permission_mode ?? "auto";
       const useless: readonly (readonly [string, boolean])[] = [

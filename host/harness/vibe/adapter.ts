@@ -115,5 +115,7 @@ export const vibe: Adapter = {
   steeringAcceptsAttachments: true,
   steeringReason: null,
   mcpOff: [],
+  // Vibe's `tool_timeout_sec` default, which an MCP server passed over ACP cannot change.
+  toolTimeoutMs: 60_000,
   provider: PROVIDER,
 };

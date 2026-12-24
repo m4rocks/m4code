@@ -38,11 +38,19 @@ export const requestOf = (asking: ThreadSummary | string, tool: string, args: un
   deadline: Math.floor(Date.now() / 1000) + seconds,
 });
 
-export async function side(transport?: PeerTransport): Promise<Side> {
+/** `cancels`: a session that stops or is interrupted cancels its checks, as in the host. */
+export async function side(transport?: PeerTransport, cancels = false): Promise<Side> {
   let subagents: SubagentTools | null = null;
+  let made: Bridge | null = null;
   const tools = () => subagents!;
   const h = await testHost({
     extensions: {
+      workspace: {
+        checkpoint: () => Effect.succeed(null),
+        mainCheckout: () => Effect.succeed(null),
+        isSameFolder: (a, b) => a === b,
+        cancelChecks: (id) => (cancels ? made?.cancelChecks(id) : undefined),
+      },
       subagents: {
         targets: (parent) => tools().targets(parent),
         silence: (ids) => tools().silence(ids),
@@ -74,6 +82,7 @@ export async function side(transport?: PeerTransport): Promise<Side> {
     },
     peers: () => peers,
   });
+  made = bridge;
   const run = (asking: ThreadSummary | string, tool: string, args: unknown, seconds?: number) =>
     bridge.handle(requestOf(asking, tool, args, seconds));
   return {

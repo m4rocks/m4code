@@ -139,6 +139,8 @@ All types are in `src/protocol/*.ts` (hand-edited; shared by the host and the cl
 | `github.createIssue` | `{ cwd, repo?, title, body }` | `number`: the issue it opened |
 | `github.checkout` | `{ cwd, number }` (`gh pr checkout` in the folder) | `string`: the branch it left checked out |
 
+A message the host sends on its own says so in its `EntryOrigin`. `check` is the result of a `run_check` that went on after its call, for an agent that could not wait for it.
+
 Opening a folder needs the `orchestrate` scope unless the host already works in it: `threads.create` and
 `projects.add` take a folder that must exist and must not be a filesystem root, the home folder itself or a system
 folder, and a folder outside home becomes a trusted project.

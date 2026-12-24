@@ -41,10 +41,16 @@ function chosen(answers: Answers): string | Failure {
 
 export function questions(host: Host) {
   /** Puts `shown` to the user of a running session. */
-  const show = (session: string, shown: PendingRequest, reply: OneShot<Answers> | null, otherwise: readonly [string, string]) => {
+  const show = (
+    session: string,
+    shown: PendingRequest,
+    reply: OneShot<Answers> | null,
+    otherwise: readonly [string, string],
+    lasting = false,
+  ) => {
     const running = host.sessions.running(session);
     if (running === null) return failure(otherwise[0]);
-    const asker = reply === null ? ({ kind: "message" } as const) : ({ kind: "tool", reply } as const);
+    const asker = reply === null ? ({ kind: "message" } as const) : ({ kind: "tool", reply, lasting } as const);
     return running.send({ type: "ask", shown, asker }) ? running : failure(otherwise[1]);
   };
 
@@ -83,26 +89,28 @@ export function questions(host: Host) {
       const running = show(session, shown, null, [NOBODY, TOO_LATE]);
       if (running instanceof Error) return Effect.fail(running);
       return Effect.succeed(
-        "The question is showing in m4code. The user's answer will reach you as their next message, quoting the question; don't ask again.",
+        "The question is showing in m4code. The user's answer will reach you as their next message, quoting the question; don't ask again. Until then don't act on a guessed choice: do only work that doesn't need it, or end your turn.",
       );
     });
 
   /** How an approval is asked for, by `run_check` and before reaching another session. Only an explicit "allow" allows. */
-  const approval: Approvals = {
+  const approvals = (lasting: boolean): Approvals => ({
     approve: (session, question) =>
       Effect.suspend(() => {
         const reply = new OneShot<Answers>();
-        const running = show(session, question, reply, [
+        const refusals = [
           "This session is not running, so command approval cannot be requested.",
           "This session stopped before command approval could be requested.",
-        ]);
+        ] as const;
+        const running = show(session, question, reply, refusals, lasting);
         if (running instanceof Error) return Effect.fail(running);
         return Effect.map(reply.wait, (answers) => (answers === null ? null : at(answers, "answer") === "allow"));
       }),
     withdraw: (session, questionId) =>
       void host.sessions.tellRunning(session, { type: "answer", requestId: questionId, answers: null }),
     defer: (session, questionId) => void host.sessions.tellRunning(session, { type: "defer", requestId: questionId }),
-  };
+  });
 
-  return { askUser, askLater, approval };
+  // A check that outlasts its call asks on after the turn that started it has ended.
+  return { askUser, askLater, approval: approvals(false), lastingApproval: approvals(true) };
 }

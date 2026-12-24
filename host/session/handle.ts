@@ -17,7 +17,7 @@ export type Asker =
   /** The agent, over ACP. */
   | { readonly kind: "agent" }
   /** One of m4code's own tools, waiting on the answer (`ask_user`). A dismissal or an interrupt drops it. */
-  | { readonly kind: "tool"; readonly reply: OneShot<Answers> }
+  | { readonly kind: "tool"; readonly reply: OneShot<Answers>; readonly lasting?: boolean }
   /** Nobody waits: the answer reaches the agent as the user's next message (`ask_user_async`, or an `ask_user` that
    * stopped waiting). Such a question outlives the turn that asked it. */
   | { readonly kind: "message" };

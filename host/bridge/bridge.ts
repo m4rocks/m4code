@@ -12,7 +12,8 @@ import type { SubagentTools } from "../agents/subagents.ts";
 import type { Architecture } from "../architecture/architecture.ts";
 import { type Failure, failure } from "../base/errors.ts";
 import { at, count, isObject, text } from "../base/json.ts";
-import { Checks, runCheck } from "../checks/checks.ts";
+import { backgroundChecks } from "../checks/background.ts";
+import { Checks } from "../checks/checks.ts";
 import type { Host } from "../host.ts";
 import type { Advice } from "../insight/advice.ts";
 import { createAsymmetric } from "../insight/asymmetric.ts";
@@ -72,7 +73,8 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
   const ask = questions(host);
   const asymmetric = createAsymmetric(host, { advice: needs.advice, targets: (parent) => needs.subagents.targets(parent) });
   const checks = new Checks();
-  const checkNeeds = { ...ask.approval, canFix: asymmetric.canFix, canAdvise: asymmetric.canAdvise };
+  const checkNeeds = { ...ask.approval, lasting: ask.lastingApproval, canFix: asymmetric.canFix, canAdvise: asymmetric.canAdvise };
+  const background = backgroundChecks(host, checkNeeds, checks);
 
   /**
    * A worker's profile limits it here too, not only in the server that lists its tools: a request is a file, which
@@ -139,13 +141,7 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
     const no = refused(asking, request.tool);
     if (no !== null) return Effect.fail(no);
     if (request.tool === "ask_user") return ask.askUser(asking, request.args, request.deadline * 1000, request.id);
-    if (request.tool === "run_check") {
-      const stop = checks.begin(asking, request.id);
-      // The check answers a little before its deadline, as every tool does.
-      return runCheck(host, checkNeeds, asking, request.args, request.deadline * 1000 - 2_000, stop).pipe(
-        Effect.ensuring(Effect.sync(() => checks.end(request.id))),
-      );
-    }
+    if (request.tool === "run_check") return background.run(asking, request);
     if (!GATED_TOOLS.has(request.tool)) return Effect.suspend(() => answer(asking, request, NOT_GATED));
     // On record now, like a check, so that nothing that stops it can come before there is something to stop.
     const stop = checks.begin(asking, request.id);
@@ -189,6 +185,7 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
 
   const start = Effect.gen(function* () {
     const scope = yield* Effect.scope;
+    yield* Effect.addFinalizer(() => background.close);
     const pass = Effect.gen(function* () {
       const taken = yield* Effect.promise(() => takeRequests(host.data));
       // Word that a call was given up can be collected in the same scan as the call: the call goes first.

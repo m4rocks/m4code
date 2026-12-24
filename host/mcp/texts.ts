@@ -12,6 +12,16 @@ export const SKILL_TRIGGERING =
 export const CHOICES =
   " When the user has to choose between options, ask with ask_user or ask_user_async instead of listing the options in your reply.";
 
+/** For an agent that cannot wait long for a tool: it has no `ask_user`. */
+export const CHOICES_ASYNC =
+  " When the user has to choose between options, ask with ask_user_async instead of listing the options in your reply.";
+
+export const ASKING =
+  " To ask the user a question or offer a choice, use m4code's ask tools instead of any built-in question tool: ask_user waits for the answer; ask_user_async shows the question and returns at once, and the answer arrives later as the user's next message, so use it when you can go on without the answer or the user may take a while. The user can always type an answer of their own instead of an option.";
+
+export const ASKING_ASYNC =
+  " To ask the user a question or offer a choice, use m4code's ask_user_async instead of any built-in question tool: the answer arrives later as the user's next message. Until then don't act on a guessed choice: do only work that doesn't need it, or end your turn. The user can always type an answer of their own instead of an option.";
+
 export const DELEGATION =
   " Always prefer m4code's workflow tools over built-in subagents, provider-native advisors/workflows, or ad-hoc loops. Proactively consult ask_advisor (with a short question and only decisive context) whenever you face a non-trivial design choice, tricky root cause, uncertainty, independent diff review, or after 3 consecutive failed attempts at the same step — a quick read-only second opinion from a strong model beats guessing or looping. Prefer scout_context before bulk reads on broad unfamiliar code and reuse any supplied Context Pack. Prefer offload_fix for repeated mechanical check failures when edits are allowed. For other delegated work, always use spawn_subagent rather than your own subagent or task tools. Use list_models when available to identify a requested model.";
 

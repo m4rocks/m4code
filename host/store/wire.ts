@@ -34,7 +34,7 @@ export const threadStatus = d.variant<ThreadStatus>(["stopped", "starting", "idl
 export const githubState = d.variant<GithubState>(["open", "closed", "merged"]);
 export const clientKind = d.variant<ClientKind>(["desktop", "browser", "mobile"]);
 
-const ORIGINS = ["steer", "session", "answer", "worktree", "limitHandoff", "limitResume", "githubCleanup", "retry"] as const;
+const ORIGINS = ["steer", "session", "answer", "worktree", "limitHandoff", "limitResume", "githubCleanup", "retry", "check"] as const;
 
 export const entryOrigin: d.Decoder<EntryOrigin> = (value) => {
   const fields = d.object(value, "internally tagged enum EntryOrigin");

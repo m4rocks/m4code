@@ -23,6 +23,8 @@ import {
  * own swarm and workflow commands. An adapter turns it off for an agent whose terms point multi-agent work to those.
  */
 export const PREFER_OWN_TOOLS = "prefer_own_tools";
+/** Also an entry rather than a tool: the agent cancels a call it waits on too long, so it is not given `ask_user`. */
+export const SHORT_WAIT = "short_tool_wait";
 
 const GROUPS: readonly (readonly [group: string, tools: readonly string[]])[] = [
   ["ask_user", INTERACTIVE_TOOLS],
@@ -57,6 +59,7 @@ export function profileAllows(profile: McpProfile, tool: string): boolean {
 export const isAvailable = (off: readonly string[], profile: McpProfile, tool: string, hasTargets: boolean): boolean =>
   profileAllows(profile, tool) &&
   !isOff(off, tool) &&
+  !(tool === "ask_user" && off.includes(SHORT_WAIT)) &&
   (hasTargets || (tool !== "spawn_subagent" && !(ASYMMETRIC_TOOLS as readonly string[]).includes(tool)));
 
 /**

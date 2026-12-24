@@ -73,6 +73,8 @@ export interface Adapter {
   readonly steeringReason: string | null;
   /** Parts of m4code's MCP server its sessions and subagents never get. */
   readonly mcpOff: readonly string[];
+  /** How long the agent waits for one of m4code's tools before cancelling the call; absent when long enough for any. */
+  readonly toolTimeoutMs?: number;
   /** How this agent runs as a custom subagent; null for Claude, which hosts them. */
   readonly provider: Provider | null;
 }

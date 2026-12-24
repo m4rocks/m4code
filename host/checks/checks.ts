@@ -19,6 +19,7 @@ import { type Approvals, approvalQuestion, awaitApproval } from "./approval.ts";
 import { distill } from "./distill.ts";
 
 export const CANCELLED = "The check was cancelled, and its command stopped.";
+export const APPROVAL_CLOSED = "The approval prompt closed before an answer arrived.";
 const MAX_RAW_BYTES = 2 * 1024 * 1024;
 
 export class Checks {
@@ -165,7 +166,7 @@ export const runCheck = (
       const verdict = yield* awaitApproval(needs, asking, question, stop, remaining * 1000);
       if (verdict === "cancelled") return yield* failure(CANCELLED);
       if (verdict === "timedOut") return yield* failure("Timed out waiting for command approval.");
-      if (verdict === "dismissed") return yield* failure("The approval prompt closed before an answer arrived.");
+      if (verdict === "dismissed") return yield* failure(APPROVAL_CLOSED);
       if (verdict === "declined") return yield* failure("The user declined run_check for this command.");
       if ((yield* resolveFolder(host, thread.cwd, optString(args, "cwd"))) !== cwd)
         return yield* failure("The folder changed while the command waited for approval. Run it again.");
