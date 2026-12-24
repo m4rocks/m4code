@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,7 +6,7 @@ import { join } from "node:path";
 import { Effect, Fiber } from "effect";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import { childEnv, run } from "./command.ts";
+import { childEnv, killTree, run, start } from "./command.ts";
 
 const folder = mkdtempSync(join(tmpdir(), "m4code command "));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
@@ -49,6 +50,41 @@ describe("run", () => {
     expect(started.map(alive)).toEqual([true, true]);
     await Effect.runPromise(Fiber.interrupt(fiber));
     await expect.poll(() => started.map(alive), { timeout: 10_000 }).toEqual([false, false]);
+  });
+
+  it("ends a background program a command left behind after the command itself exited", async () => {
+    const pids = join(folder, "left-behind-pids");
+    // The background program detaches itself so it does not share the command's console or group; it must still
+    // belong to the command's job, so ending the command (even after it exited) ends it too.
+    const script = `const c = require("child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true, detached: process.platform === "win32" });
+      require("fs").writeFileSync(${JSON.stringify(pids)}, process.pid + " " + c.pid); setTimeout(() => process.exit(0), 100);`;
+    const result = await Effect.runPromise(run(node, ["-e", script]));
+    expect(result.code).toBe(0);
+    const { readFileSync, existsSync } = await import("node:fs");
+    await expect.poll(() => existsSync(pids), { timeout: 10_000 }).toBe(true);
+    const started = readFileSync(pids, "utf8").split(" ").map(Number);
+    await expect.poll(() => started.map(alive), { timeout: 10_000 }).toEqual([false, false]);
+  });
+
+  it("ends only what belongs to the command when it has already exited", async () => {
+    const pids = join(folder, "scoped-pids");
+    const script = `const c = require("child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true, detached: process.platform === "win32" });
+      require("fs").writeFileSync(${JSON.stringify(pids)}, process.pid + " " + c.pid); setTimeout(() => process.exit(0), 100);`;
+    const child = start(node, ["-e", script], { stdio: "ignore" });
+    expect(child.pid).toBeGreaterThan(0);
+    const unrelated = spawn(node, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
+    try {
+      await expect.poll(() => child.exitCode, { timeout: 10_000 }).not.toBeNull();
+      const { readFileSync, existsSync } = await import("node:fs");
+      await expect.poll(() => existsSync(pids), { timeout: 10_000 }).toBe(true);
+      const started = readFileSync(pids, "utf8").split(" ").map(Number);
+      expect(alive(unrelated.pid!)).toBe(true);
+      await killTree(child);
+      await expect.poll(() => started.map(alive), { timeout: 10_000 }).toEqual([false, false]);
+      expect(alive(unrelated.pid!)).toBe(true);
+    } finally {
+      if (alive(unrelated.pid!)) unrelated.kill("SIGKILL");
+    }
   });
 });
 

@@ -8,7 +8,7 @@ import { isAbsolute, relative, sep } from "node:path";
 import { Effect } from "effect";
 
 import { GIT_ENV, gitProgram } from "../git/exec.ts";
-import { childEnv, start } from "../platform/command.ts";
+import { childEnv, killTree, start } from "../platform/command.ts";
 
 /** Fields `-v -n -z` prints for each path: the rule's file, its line, the pattern, the path. */
 const FIELDS = 4;
@@ -107,9 +107,11 @@ export function ignoreRules(workdir: string): IgnoreRules {
       return answers;
     },
     async close() {
+      const child = running?.child;
       running?.child.stdin?.end();
       await running?.closed;
       running = null;
+      if (child !== undefined) await killTree(child);
     },
   };
 }
