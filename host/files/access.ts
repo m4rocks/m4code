@@ -1,5 +1,5 @@
 /** Which of the host's folders a client's path may name. */
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
@@ -20,6 +20,23 @@ export function canonical(path: string): string | null {
     return realpathSync.native(path);
   } catch {
     return null;
+  }
+}
+
+/** `asked`, from the root, with its links and `..` followed. A path that does not exist yet is resolved through the
+ * folder it would land in. Null when it has no such folder, or is a link that leads nowhere: writing through one creates
+ * its target, wherever that is. */
+export function landing(asked: string): string | null {
+  const found = canonical(asked);
+  if (found !== null) return found;
+  const parts = split(asked);
+  const folder = parts && canonical(parts[0]);
+  if (!parts || !folder) return null;
+  const path = join(folder, parts[1]);
+  try {
+    return lstatSync(path).isSymbolicLink() ? null : path;
+  } catch {
+    return path;
   }
 }
 
@@ -49,13 +66,11 @@ const noFolder = () => refuse("not_found", "That folder does not exist.");
  * used as another. */
 const resolved = (raw: string): Effect.Effect<string, RpcError> =>
   Effect.flatMap(absolute(raw), (asked) => {
-    const found = canonical(asked);
-    if (found !== null) return Effect.succeed(found);
-    // A file not written yet: the folder it would land in decides.
+    const path = landing(asked);
+    if (path !== null) return Effect.succeed(path);
     const parts = split(asked);
     if (!parts) return Effect.fail(notAPath(raw));
-    const folder = canonical(parts[0]);
-    return folder === null ? Effect.fail(noFolder()) : Effect.succeed(join(folder, parts[1]));
+    return canonical(parts[0]) === null ? Effect.fail(noFolder()) : Effect.fail(outside());
   });
 
 /** The host's guard, and the same guard against resolved roots, because the stored ones may be reached through a link

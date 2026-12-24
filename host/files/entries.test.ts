@@ -1,6 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { describe, expect, it } from "vite-plus/test";
 
@@ -141,10 +140,27 @@ describe("files", () => {
     expect(await code(guarded(access, file))).toBe("forbidden");
     expect(await code(entries.writeText(access, { path: file, text: "y" }))).toBe("forbidden");
     expect(readFileSync(file, "utf8")).toBe("x");
-    const escape = `${data}/../${outside.slice(tmpdir().length + 1)}/notes.txt`;
+    const escape = `${data}/../${basename(outside)}/notes.txt`;
     expect(await code(guarded(access, escape))).toBe("forbidden");
     expect(await code(guarded(access, ""))).toBe("bad_request");
     expect(await code(guarded(access, join(data, "no", "a")))).toBe("not_found");
+  });
+
+  it("opens a linked root under both names and refuses a link that leads out of it", async () => {
+    const real = tempDir();
+    const outside = tempDir();
+    const alias = join(tempDir(), "alias");
+    linkDir(real, alias);
+    write(real, { "a.txt": "x" });
+    // Stored by the name through the link, as `/tmp` or `/var` projects are on macOS.
+    const access: Access = { allows: () => false, roots: () => [alias] };
+    for (const name of [real, alias]) expect(await run(guarded(access, join(name, "a.txt")))).toBe(join(real, "a.txt"));
+    linkDir(outside, join(real, "out"));
+    expect(await code(guarded(access, join(alias, "out")))).toBe("forbidden");
+    expect(await code(guarded(access, join(real, "out", "new.txt")))).toBe("forbidden");
+    // A link to nothing yet: writing through it would make its target.
+    linkDir(join(outside, "later"), join(real, "dangling"));
+    expect(await code(guarded(access, join(real, "dangling")))).toBe("forbidden");
   });
 
   it("keeps a listing inside its project", async () => {

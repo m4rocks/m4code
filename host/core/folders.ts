@@ -1,11 +1,11 @@
 import { statSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 
 import { Effect } from "effect";
 
 import { refuse, type RpcError } from "../base/errors.ts";
 import { dataDir } from "../datadir.ts";
-import { type Access, canonical, home } from "../files/access.ts";
+import { type Access, canonical, home, landing } from "../files/access.ts";
 import { isSameOrUnder, pathKey } from "../platform/paths.ts";
 import type { Db } from "../store/db.ts";
 
@@ -55,12 +55,7 @@ export class Folders implements Access {
     if (path === "") return null;
     // On Unix `..` is left for the file system, which follows the links before it.
     const asked = process.platform === "win32" ? resolve(path) : path.startsWith("/") ? path : `${process.cwd()}/${path}`;
-    const real = canonical(asked);
-    if (real !== null) return real;
-    const name = basename(asked);
-    if (name === "" || name === "..") return null;
-    const folder = canonical(dirname(asked));
-    return folder === null ? null : join(folder, name);
+    return landing(asked);
   }
 
   roots(): readonly string[] {
