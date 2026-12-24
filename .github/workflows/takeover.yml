@@ -7,10 +7,15 @@ name: takeover
 on:
   workflow_dispatch:
   push:
-    branches: [main, electron-port]
+    branches: [main]
     paths: [.github/workflows/takeover.yml, build/**, electron/**, electron-builder.yml, package.json]
   pull_request:
     paths: [.github/workflows/takeover.yml, build/**, electron/**, electron-builder.yml, package.json]
+
+# A newer run of a branch replaces the older one. Each commit on main keeps its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
