@@ -1,4 +1,4 @@
-import { Brain, CircleAlert, CircleCheck, CircleStop, FileText, Gauge } from "lucide-react";
+import { Brain, CircleAlert, CircleCheck, FileText, Gauge } from "lucide-react";
 import { memo } from "react";
 import { shallow } from "zustand/shallow";
 
@@ -151,7 +151,7 @@ export const ActivityBlock = memo(function ActivityBlock(props: ActivityBlockPro
     ? steps.some((step) => step.kind === "thought") ? "Thought" : "Worked"
     : `${summary.charAt(0).toUpperCase()}${summary.slice(1)}`;
   const title = ended === "limited" ? "Stopped by the usage limit"
-    : ended !== null ? `${ended === "stopped" ? "Stopped" : "Failed"}${duration === null ? "" : ` after ${duration}`}`
+    : ended !== null ? `Failed${duration === null ? "" : ` after ${duration}`}`
     : duration === null ? counted : `Worked for ${duration}`;
   // A line on the way is secondary to the words around it.
   const quiet = duration === null && ended === null;
@@ -159,7 +159,7 @@ export const ActivityBlock = memo(function ActivityBlock(props: ActivityBlockPro
 
   const line = (
     <TraceLine>
-      <TraceIcon>{ended === "failed" ? <CircleAlert className="text-destructive" /> : ended === "limited" ? <Gauge className="text-warning" /> : ended === "stopped" ? <CircleStop /> : <CircleCheck />}</TraceIcon>
+      <TraceIcon>{ended === "failed" ? <CircleAlert className="text-destructive" /> : ended === "limited" ? <Gauge className="text-warning" /> : <CircleCheck />}</TraceIcon>
       <TraceTitle className={quiet ? "text-[13px] font-normal text-muted-foreground" : undefined}>{title}</TraceTitle>
       {quiet || summary === null ? null : <TraceDescription className="min-w-0 shrink truncate">{summary}</TraceDescription>}
       {failures > 0 ? <TraceDescription className="text-destructive">{`${failures} failed`}</TraceDescription> : null}

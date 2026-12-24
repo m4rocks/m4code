@@ -37,8 +37,8 @@ export interface ActivityBlockData {
   /** How long the run took, on its last work line; null elsewhere, and for runs the host never timed. */
   durationMs: number | null;
   expanded: boolean;
-  /** How the run ended when it did not finish: the user stopped it, a usage limit did, or an error. */
-  ended: "stopped" | "limited" | "failed" | null;
+  /** How the run ended when a usage limit or an error ended it. One the user stopped has a notice that says so. */
+  ended: "limited" | "failed" | null;
   /** The last step is a thought being written. */
   streaming: boolean;
 }
@@ -316,11 +316,6 @@ export function timelineItems(entries: ReadonlyArray<Entry>, input: FoldInput = 
   for (const span of input.spans ?? []) {
     const block = span.entryIndex < from && span.endedAt !== null ? lines.get(span.entryIndex) : undefined;
     if (block !== undefined) block.durationMs = (block.durationMs ?? 0) + Math.max(0, span.endedAt! - span.startedAt);
-  }
-  for (const part of parts) {
-    if (part.kind !== "row" || part.row.kind !== "notice" || part.row.error || part.row.text.trim() !== "Stopped.") continue;
-    const block = part.run < from ? lines.get(part.run) : undefined;
-    if (block !== undefined) block.ended = "stopped";
   }
   // The host keeps this on the session, not in the conversation, so only the last run can be known to have failed.
   const lastRun = parts.at(-1)?.run;

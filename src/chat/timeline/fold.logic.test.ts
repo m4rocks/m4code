@@ -264,7 +264,7 @@ describe("a conversation replayed as it arrives", () => {
       "user:Do it", "work(one)", "agent:Using the old lexer.", "user:No, the new one", "work(commentary two)",
       "agent:Which name should it get?", "work(ask commentary three) 2s", "agent:Renaming the rest.", "notice:Stopped.",
     ]);
-    expect(s.items().flatMap((item) => (item.kind === "activity" ? [item.block.ended] : []))).toEqual([null, null, "stopped"]);
+    expect(s.items().flatMap((item) => (item.kind === "activity" ? [item.block.ended] : []))).toEqual([null, null, null]);
     s.reloaded();
   });
 
