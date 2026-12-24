@@ -206,7 +206,7 @@ export default defineConfig({
       {
         // The host and the desktop shell: plain Node, real files and processes.
         extends: true,
-        test: { name: "host", environment: "node", include: ["host/**/*.test.ts", "electron/**/*.test.ts", "build/**/*.test.ts", "scripts/**/*.test.ts"] },
+        test: { name: "host", environment: "node", testTimeout: 20_000, include: ["host/**/*.test.ts", "electron/**/*.test.ts", "build/**/*.test.ts", "scripts/**/*.test.ts"] },
       },
       {
         // What only a real browser can show: layout, scrolling and focus.

@@ -193,7 +193,8 @@ export class Observations {
     });
     for (const id of gone) {
       const row = this.#one(id);
-      if (row !== null) this.add([{ ...row, rewound: true, updated: Date.now() }]);
+      // Newer than the row it replaces, also within the same millisecond, or the old copy would win.
+      if (row !== null) this.add([{ ...row, rewound: true, updated: Math.max(Date.now(), (count(row["updated"]) ?? count(row["at"]) ?? 0) + 1) }]);
     }
   }
 
