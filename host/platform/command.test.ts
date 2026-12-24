@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -61,6 +61,16 @@ describe.runIf(process.platform === "win32")("a batch file", () => {
     writeFileSync(batch, `@"${node}" "%~dp0show.js" %*\r\n`);
     const result = await Effect.runPromise(run(batch, args));
     expect(JSON.parse(result.stdout.toString())).toEqual(args);
+  });
+
+  it("passes plain words unquoted, keeps sensible arguments quoted, and reports a failed exit", async () => {
+    const batch = join(folder, "words.cmd");
+    writeFileSync(batch, `@echo off\r\necho %*>>"%~dp0words.log"\r\nif "%1"=="auth" if "%2"=="fail" exit /b 3\r\nexit /b 0\r\n`);
+    const log = join(folder, "words.log");
+    writeFileSync(log, "");
+    expect((await Effect.runPromise(run(batch, ["auth", "logout", "two words", "a&b", "100%"]))).code).toBe(0);
+    expect(readFileSync(log, "utf8").trim()).toBe('auth logout "two words" "a&b" "100%"');
+    expect((await Effect.runPromise(run(batch, ["auth", "fail"]))).code).toBe(3);
   });
 
   it("refuses an argument with a line break, which would start a second command", async () => {

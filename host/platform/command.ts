@@ -26,6 +26,8 @@ export function childEnv(extra: Readonly<Record<string, string | undefined>> = {
  */
 export function batchArgument(argument: string): string {
   if (/[\r\n\0]/.test(argument)) throw new Error("A batch file cannot take an argument with a line break.");
+  // Plain words reach the batch file as written, so `%1` and `%*` in it stay unquoted as with the Rust host.
+  if (/^[A-Za-z0-9_./\\:+-]+$/.test(argument)) return argument;
   let quoted = '"';
   let slashes = 0;
   for (const char of argument) {
