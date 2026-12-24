@@ -1,0 +1,84 @@
+name: takeover
+
+# Proves the packages before a release depends on them:
+# - on a clean Windows runner, that the new installer takes over from the published Tauri app (build/takeover.mjs);
+# - on Linux, that the Mac apps package, sign and pass the release's checks, with a throwaway key.
+# By hand, or when the packaging changes.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, electron-port]
+    paths: [.github/workflows/takeover.yml, build/**, electron/**, electron-builder.yml, package.json]
+  pull_request:
+    paths: [.github/workflows/takeover.yml, build/**, electron/**, electron-builder.yml, package.json]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          version: 1.10.0
+          node-version-file: .node-version
+          run-install: false
+          cache: true
+      - run: vp install --frozen-lockfile
+      # Newer than the release it replaces.
+      - run: node build/package.mjs --version 1.0.0-beta.99
+      - run: node build/takeover.mjs release/m4code_1.0.0-beta.99_x64-setup.exe 1.0.0-beta.99
+      - name: The app's logs
+        if: failure()
+        shell: bash
+        run: tail -n 100 "$LOCALAPPDATA"/m4rocks/m4code/data/v1/logs/*.ndjson || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: takeover-windows
+          path: release/*-setup.exe
+          retention-days: 3
+
+  mac:
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          version: 1.10.0
+          node-version-file: .node-version
+          run-install: false
+          cache: true
+      - name: rcodesign, which signs a Mac app without a Mac
+        run: |
+          url=https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
+          curl -fsSL "$url" -o "$RUNNER_TEMP/rcodesign.tar.gz"
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c
+          mkdir "$RUNNER_TEMP/rcodesign"
+          tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP/rcodesign" --strip-components=1
+          echo "$RUNNER_TEMP/rcodesign" >> "$GITHUB_PATH"
+      - run: vp install --frozen-lockfile
+      - run: node build/package.mjs --mac --version 1.0.0-beta.99
+      - uses: actions/download-artifact@v4
+        with:
+          name: takeover-windows
+          path: release
+      - name: The release's signing and checks, with a throwaway key
+        run: |
+          node node_modules/@tauri-apps/cli/tauri.js signer generate --ci --password rehearsal -w "$RUNNER_TEMP/key" > /dev/null
+          export TAURI_SIGNING_PRIVATE_KEY="$(cat "$RUNNER_TEMP/key")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=rehearsal
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { writeRelease } from "./build/release.mjs";
+            const publicKey = readFileSync(`${process.env.RUNNER_TEMP}/key.pub`, "utf8").trim();
+            console.log(writeRelease({ folder: "release", version: "1.0.0-beta.99", tag: "v1.0.0-beta.99", repository: process.env.GITHUB_REPOSITORY, publicKey }).platforms);
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: takeover-mac
+          path: release/*.app.tar.gz
+          retention-days: 3

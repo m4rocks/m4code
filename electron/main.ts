@@ -356,6 +356,8 @@ async function desktop(): Promise<void> {
       if (entries.length > 0) {
         await main.loadURL(`${origin}/__blank`);
         await main.webContents.executeJavaScript(storageScript(entries));
+        // Chromium writes it some seconds later, and a step marked done is never run again.
+        session.defaultSession.flushStorageData();
         logging.log("INFO", "took over the old app's web storage", { keys: entries.length });
       }
       moved.done("storage");
