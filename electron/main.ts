@@ -89,7 +89,7 @@ async function desktop(): Promise<void> {
   const moved = new Moved(userData);
   if (!moved.has("database")) {
     // Before the new host opens it. Without a copy there is no way back, so the app does not start without one.
-    const copy = backupDatabase(data);
+    const copy = await backupDatabase(data);
     if (copy !== null) logging.log("INFO", "kept a copy of the database", { copy });
     moved.done("database");
   }

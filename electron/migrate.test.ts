@@ -36,23 +36,35 @@ describe("Moved", () => {
 });
 
 describe("backupDatabase", () => {
-  it("copies what a running app has written, also what is only in the log, and never writes over a copy", () => {
+  it("copies what a running app has written, also what is only in the log, and never writes over a copy", async () => {
     const data = folder();
     const db = new DatabaseSync(join(data, "state.sqlite"));
     db.exec("PRAGMA journal_mode=WAL; CREATE TABLE t(x); INSERT INTO t VALUES (1)");
-    const copy = backupDatabase(data)!;
+    const copy = (await backupDatabase(data))!;
     expect(values(copy)).toEqual([1]);
     db.exec("INSERT INTO t VALUES (2)");
     db.close();
-    expect(backupDatabase(data)).toBe(copy);
+    expect(await backupDatabase(data)).toBe(copy);
     expect(values(copy)).toEqual([1]);
   });
 
-  it("has nothing to copy without a database, and fails on a broken one", () => {
+  it("still copies everything while a reader keeps the log from being emptied", async () => {
     const data = folder();
-    expect(backupDatabase(data)).toBeNull();
+    const db = new DatabaseSync(join(data, "state.sqlite"));
+    db.exec("PRAGMA journal_mode=WAL; CREATE TABLE t(x); INSERT INTO t VALUES (1)");
+    const reader = new DatabaseSync(join(data, "state.sqlite"));
+    reader.exec("BEGIN; SELECT * FROM t");
+    db.exec("INSERT INTO t VALUES (2)");
+    expect(values((await backupDatabase(data))!)).toEqual([1, 2]);
+    reader.close();
+    db.close();
+  }, 20_000);
+
+  it("has nothing to copy without a database, and fails on a broken one", async () => {
+    const data = folder();
+    expect(await backupDatabase(data)).toBeNull();
     writeFileSync(join(data, "state.sqlite"), "not a database, and long enough to be read as one ".repeat(20));
-    expect(() => backupDatabase(data)).toThrow();
+    await expect(backupDatabase(data)).rejects.toThrow();
     expect(existsSync(join(data, "backups", "state-before-electron.sqlite"))).toBe(false);
   });
 });

@@ -2,7 +2,8 @@
  * What an install of the Tauri app leaves behind that this one takes over, once each: the database (copied aside before
  * the new host first opens it), the window's place, and the web page's storage (paired hosts, tokens, the client ID).
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { copyFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -39,10 +40,10 @@ export class Moved {
 
 /**
  * Copy `<data>/state.sqlite` to `<data>/backups/` as it is now, write-ahead log included, even while the old app holds
- * it. An existing copy is never written over: it is the one from before this app touched the data. Throws when the copy
- * cannot be made, so the host is not started on data that has none. Returns the copy, or null without a database.
+ * it. An existing copy is never written over: it is the one from before this app touched the data. Rejects when the copy
+ * cannot be made, so the host is not started on data that has none. Answers the copy, or null without a database.
  */
-export function backupDatabase(data: string): string | null {
+export async function backupDatabase(data: string): Promise<string | null> {
   const source = join(data, "state.sqlite");
   if (!existsSync(source)) return null;
   const folder = join(data, "backups");
@@ -53,12 +54,20 @@ export function backupDatabase(data: string): string | null {
   rmSync(partial, { force: true });
   const db = new DatabaseSync(source);
   try {
-    db.exec("PRAGMA busy_timeout=5000");
-    db.prepare("VACUUM INTO ?").run(partial);
+    db.exec("PRAGMA busy_timeout=5000; PRAGMA wal_checkpoint(TRUNCATE); BEGIN IMMEDIATE");
+    // With writers locked out and an empty log, the file is the whole database, and copying it takes a quarter of the time
+    // SQLite needs to write it anew.
+    const log = statSync(`${source}-wal`, { throwIfNoEntry: false })?.size ?? 0;
+    if (log === 0) await copyFile(source, partial);
+    db.exec("ROLLBACK");
+    if (log !== 0) db.prepare("VACUUM INTO ?").run(partial);
+    renameSync(partial, copy);
+  } catch (error) {
+    rmSync(partial, { force: true });
+    throw error;
   } finally {
     db.close();
   }
-  renameSync(partial, copy);
   return copy;
 }
 
