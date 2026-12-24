@@ -52,6 +52,18 @@ describe("run", () => {
     await expect.poll(() => started.map(alive), { timeout: 10_000 }).toEqual([false, false]);
   });
 
+  it.runIf(process.platform === "win32")("never signals an exited child's PID again", async () => {
+    const child = spawn(node, ["-e", "setTimeout(() => process.exit(0), 50)"], { stdio: "ignore", windowsHide: true });
+    const unrelated = spawn(node, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
+    try {
+      await expect.poll(() => child.exitCode, { timeout: 10_000 }).not.toBeNull();
+      await killTree(child);
+      expect(alive(unrelated.pid!)).toBe(true);
+    } finally {
+      if (alive(unrelated.pid!)) unrelated.kill("SIGKILL");
+    }
+  });
+
   // Windows has no group to name, and the PID may be another program's by then.
   it.runIf(process.platform !== "win32")("ends what a program started also when it has exited itself, and nothing else", async () => {
     const pids = join(folder, "scoped-pids");
