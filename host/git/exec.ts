@@ -56,18 +56,21 @@ export const gitOutput = (cwd: string, args: readonly string[], options: GitOpti
     }).pipe(Effect.mapError((error) => failure(`could not run git: ${error.message}`, error))),
   );
 
+/** Why git failed, in its own words, or by how it ended when it said nothing, as a git that crashed does. */
+const failed = (args: readonly string[], out: Output, words: string): Failure =>
+  failure(`git ${commandName(args)} failed: ${words.trim() || `it said nothing and ended with ${out.code ?? "no exit code"}`}`);
+
 /** git's output, as text. */
 export const git = (cwd: string, args: readonly string[], options: GitOptions = {}): Effect.Effect<string, Failure> =>
   Effect.flatMap(gitOutput(cwd, args, options), (out) => {
     if (out.code === 0) return Effect.succeed(out.stdout.toString("utf8"));
-    const why = out.stderr.trim() === "" ? out.stdout.toString("utf8") : out.stderr;
-    return Effect.fail(failure(`git ${commandName(args)} failed: ${why.trim()}`));
+    return Effect.fail(failed(args, out, out.stderr.trim() === "" ? out.stdout.toString("utf8") : out.stderr));
   });
 
 /** git's output as the bytes it wrote. */
 export const gitBytes = (cwd: string, args: readonly string[], options: GitOptions = {}): Effect.Effect<Buffer, Failure> =>
   Effect.flatMap(gitOutput(cwd, args, options), (out) =>
-    out.code === 0 ? Effect.succeed(out.stdout) : Effect.fail(failure(`git ${commandName(args)} failed: ${out.stderr.trim()}`)),
+    out.code === 0 ? Effect.succeed(out.stdout) : Effect.fail(failed(args, out, out.stderr)),
   );
 
 /** Whether the command succeeded; false too when git cannot run. */
