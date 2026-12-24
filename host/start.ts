@@ -24,7 +24,7 @@ import { detect, mainCheckout } from "./git/info.ts";
 import { take } from "./git/snapshot.ts";
 import { createAttachedGithub } from "./github/attached.ts";
 import { ADAPTERS, overrideServer } from "./harness/registry.ts";
-import { launch } from "./harness/acp/connection.ts";
+import { beginForcedShutdown, launch } from "./harness/acp/connection.ts";
 import { alone, probe } from "./harness/probe.ts";
 import { agentEnv } from "./harness/subagents.ts";
 import { complete } from "./harness/text-generation.ts";
@@ -50,7 +50,7 @@ import { talkMethods, threadMethods } from "./rpc/session-methods.ts";
 import { createSkillMethods } from "./rpc/skill-methods.ts";
 import { worktreeMethods } from "./rpc/worktree-methods.ts";
 import { serve, type ServerNeeds } from "./server/http.ts";
-import { serveHttps, TAILNET_PORT, tailscaleInfo } from "./server/tailscale.ts";
+import { servesTailnetHttps, serveHttps, TAILNET_PORT, tailscaleInfo } from "./server/tailscale.ts";
 import { queueStopped } from "./session/queue-state.ts";
 import { devicesEpoch } from "./store/devices.ts";
 import { executablePath } from "./store/settings.ts";
@@ -445,9 +445,10 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
             if (!(listens && serves)) yield* Effect.sleep(TAILNET_RETRY);
           }
         });
-      // HTTPS Serve is skipped in fake-agent demos, so they never repoint the machine's tailnet address.
+      // The same rule as Rust: the listener follows loopback and tailscale_serve; HTTPS Serve is skipped whenever
+      // M4CODE_ACP_SERVER is set, so fake-agent demos never repoint the machine's tailnet address.
       if (isLoopback(address.ip) && host.settings.current.tailscale_serve) {
-        forkAfterReturn(exposeOnTailnet(process.env["M4CODE_ACP_SERVER"] === undefined));
+        forkAfterReturn(exposeOnTailnet(servesTailnetHttps(process.env)));
       }
 
       const url = `ws://${showAddress(address)}/ws`;
@@ -490,10 +491,16 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       if (host.settings.current.start_on_login) {
         fork(Effect.catch(autostart(true), (error) => Effect.logWarning("could not refresh the sign-in entry", { why: error.message })));
       }
-      const stop = stopSessions.pipe(
-        Effect.tap((stopped) => (stopped ? Effect.void : Effect.logWarning("a session did not stop in time"))),
-        Effect.andThen(close),
-      );
+      const stop = Effect.suspend(() => {
+        // Save each session first, then end its agent at once instead of waiting out the polite EOF grace for every
+        // program a turn left running. Every scope's connections and terminals see the countdown.
+        const release = beginForcedShutdown();
+        return stopSessions.pipe(
+          Effect.tap((stopped) => (stopped ? Effect.void : Effect.logWarning("a session did not stop in time"))),
+          Effect.andThen(close),
+          Effect.ensuring(Effect.sync(release)),
+        );
+      });
       return { kind: "started", host, address, stop } satisfies Started;
     });
 

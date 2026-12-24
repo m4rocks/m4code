@@ -60,6 +60,18 @@ const REASON_WAIT = "200 millis";
 /** How long an agent gets to stop by itself once its input closed. */
 const POLITE_WAIT = "3 seconds";
 
+/** While the host is ending, waiting that long for agents is not wanted: save first, then end every tree at once. */
+let forcedShutdowns = 0;
+export const beginForcedShutdown = (): (() => void) => {
+  forcedShutdowns++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    forcedShutdowns--;
+  };
+};
+
 /** Calls `line` with each line of `stream`. Split as bytes, and joined once per line: a long conversation replays as
  * lines of many megabytes. */
 function eachLine(stream: Readable, line: (bytes: Buffer) => void, end: () => void): void {
@@ -209,8 +221,10 @@ export const connect = (
           child.once("exit", done);
           return Effect.sync(() => child.off("exit", done));
         });
-        const left = yield* Effect.timeoutOption(Effect.interruptible(gone), POLITE_WAIT);
-        if (left._tag === "Some") return;
+        if (forcedShutdowns === 0) {
+          const left = yield* Effect.timeoutOption(Effect.interruptible(gone), POLITE_WAIT);
+          if (left._tag === "Some") return;
+        }
         yield* Effect.promise(() => killTree(child));
         yield* gone;
       }).pipe(Effect.uninterruptible),
