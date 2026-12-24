@@ -52,6 +52,8 @@ export interface AgentOwner {
 export class Agent {
   readonly #owner: AgentOwner;
   #scope: Scope.Closeable | null = null;
+  /** Closing the current connection, so a caller that waits shares the work. */
+  #closing: Effect.Effect<void> | null = null;
   connection: Connection | null = null;
   sessionId: string | null;
   /** Options and permissions the agent would not take, in words. */
@@ -81,12 +83,23 @@ export class Agent {
     return this.connection === null || this.sessionId === null ? null : { connection: this.connection, sessionId: this.sessionId };
   }
 
-  /** End the agent, without waiting for it to be gone. */
-  terminate(): void {
+  #close(): Effect.Effect<void> {
+    if (this.#closing !== null) return this.#closing;
     const scope = this.#scope;
     this.#scope = null;
     this.connection = null;
-    if (scope !== null) this.#owner.host.fork(Scope.close(scope, Exit.void));
+    this.#closing = scope === null ? Effect.void : Scope.close(scope, Exit.void);
+    return this.#closing;
+  }
+
+  /** End the agent, without waiting for it to be gone. */
+  terminate(): void {
+    this.#owner.host.fork(this.#close());
+  }
+
+  /** End the agent and answer once its process tree is gone. */
+  end(): Effect.Effect<void> {
+    return this.#close();
   }
 
   #request(step: string, method: string, params: unknown, patience: Duration.Input = REQUEST_LIMIT): Effect.Effect<unknown, RequestError> {
@@ -177,6 +190,7 @@ export class Agent {
     Effect.gen({ self: this }, function* () {
       const scope = yield* Scope.make();
       this.#scope = scope;
+      this.#closing = null;
       const connection = yield* this.#owner.host.launch.connect({ ...how, cwd: this.#owner.folder() }, (event) => {
         // News of an agent that was replaced is nobody's.
         if (this.#scope === scope) this.#owner.post({ event });

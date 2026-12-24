@@ -249,7 +249,7 @@ export class Session {
         stopping = end.stopping;
         stopReason = end.reason;
       }
-      this.#shutdown(stopReason);
+      yield* this.#shutdown(stopReason);
       this.#drainCommands();
       // A message handed over as the session stopped, or while its agent failed to start, waits in the store's queue:
       // show it there, beside any failure, where it can be edited or removed.
@@ -422,29 +422,31 @@ export class Session {
       if (isDue(this.#cacheDeadline) && this.#lastState?.cacheExpired !== true) this.#stateStale = true;
     });
 
-  #shutdown(reason: string | null): void {
-    const [host, id] = [this.#host, this.#id];
-    this.#endCompaction("the agent stopped.");
-    this.#idleDue = null;
-    this.#setCacheDeadline(null);
-    this.#interrupt();
-    this.#questions.clear();
-    // The agents its own agent started go with it; nobody else would ever say they ended.
-    this.#settleRunningTools(true);
-    this.#flushPublish();
-    this.#save();
-    this.#agent.terminate();
-    this.#worker?.drop();
-    this.#brief?.reply.drop();
-    const turn = this.#turn;
-    this.#turn = null;
-    if (turn !== null) host.db.endRun(turn.run, "cancelled", null, null);
-    this.#turnStartedAt = null;
-    host.setCurrentStep(id, null);
-    // A thread whose agent exited, or never started, keeps that status: closing it would hide why it stopped.
-    const status = host.db.thread(id)?.status;
-    if (status !== "failed" && status !== "limited") this.#setStatus("stopped", reason ?? (turn === null ? null : "Stopped"));
-  }
+  readonly #shutdown = (reason: string | null): Effect.Effect<void> =>
+    Effect.gen({ self: this }, function* () {
+      const [host, id] = [this.#host, this.#id];
+      this.#endCompaction("the agent stopped.");
+      this.#idleDue = null;
+      this.#setCacheDeadline(null);
+      this.#interrupt();
+      this.#questions.clear();
+      // The agents its own agent started go with it; nobody else would ever say they ended.
+      this.#settleRunningTools(true);
+      this.#flushPublish();
+      this.#save();
+      const ending = this.#agent.end();
+      this.#worker?.drop();
+      this.#brief?.reply.drop();
+      const turn = this.#turn;
+      this.#turn = null;
+      if (turn !== null) host.db.endRun(turn.run, "cancelled", null, null);
+      this.#turnStartedAt = null;
+      host.setCurrentStep(id, null);
+      // A thread whose agent exited, or never started, keeps that status: closing it would hide why it stopped.
+      const status = host.db.thread(id)?.status;
+      if (status !== "failed" && status !== "limited") this.#setStatus("stopped", reason ?? (turn === null ? null : "Stopped"));
+      yield* ending;
+    });
 
   /** Keep what was still waiting when the session stopped. Whether a message was among it. */
   #drainCommands(): boolean {
@@ -463,7 +465,8 @@ export class Session {
       case "send":
         if (command.message.origin?.kind === "githubCleanup") return false;
         host.db.enqueue(id, command.message);
-        setQueueStopped(host.db, id, false);
+        // A message kept while the session closes stays put until the user sends again.
+        setQueueStopped(host.db, id, host.db.thread(id)?.closedAt !== null);
         return true;
       case "reportLive":
         if (!host.subagents.notLive(command.message.id)) return false;
