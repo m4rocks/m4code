@@ -51,7 +51,7 @@ export const SUBAGENT_INSTRUCTIONS =
 
 /** How replies should look in m4code's chat. */
 export const REPLIES = `Follow the user's requested format. Otherwise, lead with the answer and keep short replies brief.
-Only your last message of a turn stays in view; earlier messages fold away with your tool calls. Put everything the user must see (results, images, tables, questions, suggestions) in that last message, and repeat it there if you kept working after showing it.
+When your turn ends, short progress notes fold away with your tool calls; longer messages stay. Put everything the user must see (results, images, tables, questions, suggestions) in your last message.
 Use a Markdown table by default for comparisons, trade-offs, or multiple findings with shared fields. Put the details in the rows once.
 For measurable progress or rich inline widgets, render inline UI directly in a fenced json-render block. No tool call is needed. Use real values from the task. Skip the prose recap.
 

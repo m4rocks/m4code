@@ -1,25 +1,20 @@
-import { ArrowLeftRight, FolderGit2, Gauge, Lightbulb, Minimize2, type LucideIcon } from "lucide-react";
+import { Gauge, Lightbulb, type LucideIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
-import { Spinner } from "@/ui/spinner";
 import { TraceIcon, TraceLine, TraceTitle } from "@/ui/trace";
 
 import type { NoticeSummary } from "./activity.logic";
 import type { ActivityStep } from "./fold.logic";
-import { NoticeCard } from "./NoticeCard";
-import type { NoticeKindKey, NoticeStepKind } from "./notice.logic";
+import type { NoticeStepKind } from "./notice.logic";
 
 /**
  * Informational notices inside a turn's trace: the summary above it while it is closed (one stack of overlapping icons,
  * then the notices in plain words), and each notice in its place among the steps once it is open.
  */
 
-const STEPS: Record<NoticeStepKind, { icon: LucideIcon; color: string; card: NoticeKindKey }> = {
-  compaction: { icon: Minimize2, color: "text-info", card: "compaction" },
-  handoff: { icon: ArrowLeftRight, color: "text-state-merged", card: "handoff" },
-  worktree: { icon: FolderGit2, color: "text-success", card: "fresh" },
-  advisor: { icon: Lightbulb, color: "text-warning", card: "info" },
-  pacing: { icon: Gauge, color: "text-warning", card: "limit" },
+const STEPS: Record<NoticeStepKind, { icon: LucideIcon; color: string }> = {
+  advisor: { icon: Lightbulb, color: "text-warning" },
+  pacing: { icon: Gauge, color: "text-warning" },
 };
 
 /** The line above a closed trace; pressing it opens the trace. */
@@ -49,15 +44,15 @@ export function NoticeSummaryLine({ summary, onOpen }: { summary: NoticeSummary;
   );
 }
 
-/** One notice in the open trace: a divider for what changes the agent's context or folder, a quiet line otherwise. */
+/** One notice where it happened, as a quiet line. */
 export function NoticeStepRow({ step }: { step: Extract<ActivityStep, { kind: "notice" }> }) {
-  const { icon: Icon, color, card } = STEPS[step.notice.kind];
-  const glyph = step.notice.active ? <Spinner className="size-3" /> : <Icon />;
-  if (step.notice.boundary) return <NoticeCard icon={glyph} kind={card} text={step.text} wrap className="my-1" />;
+  const { icon: Icon, color } = STEPS[step.notice.kind];
   return (
     <div className="py-1">
       <TraceLine>
-        <TraceIcon className={color}>{glyph}</TraceIcon>
+        <TraceIcon className={color}>
+          <Icon />
+        </TraceIcon>
         <TraceTitle className="min-w-0 whitespace-normal break-words font-normal text-muted-foreground">{step.text}</TraceTitle>
       </TraceLine>
     </div>

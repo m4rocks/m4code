@@ -81,6 +81,9 @@ function SubagentItemRow({ item, standalone = false }: { item: ResolvedSubagentN
       <span className="flex min-w-0 flex-1 flex-col text-left">
         <span className="min-w-0 truncate text-[13.5px] font-medium leading-[1.35] text-foreground">
           {item.title}
+          {item.action === "resumed" || item.action === "messaged" ? (
+            <span className="ml-2 text-[12.5px] font-normal text-subtle-foreground">{item.action}</span>
+          ) : null}
           {item.scout && modelName !== null ? (
             <span className="ml-2 text-[12.5px] font-normal text-subtle-foreground">{modelName}</span>
           ) : null}

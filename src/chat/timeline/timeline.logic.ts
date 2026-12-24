@@ -4,13 +4,11 @@ import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import type { NoticeEvent } from "@/protocol/NoticeEvent";
 import type { ToolCall } from "@/protocol/ToolCall";
 
-import { classifyNotice, parseSubagentNotice } from "./notice.logic";
 import { isHiddenPrompt, typedPart } from "./report.logic";
 
 /**
- * Turns a conversation into timeline rows. Consecutive tool calls and thoughts fold into one work group, so a
- * long turn reads as a compact log instead of thirty lines; everything else keeps its own row. Checkpoints land
- * between turns, before the entry the turn started at.
+ * What the timeline says about a conversation's tool calls and messages, and the shape of its rows. The rows themselves
+ * are built by `fold.logic.ts`.
  */
 
 export type ToolAction = "read" | "edit" | "execute" | "search" | "fetch" | "think" | "other";
@@ -141,10 +139,6 @@ export function toolCallIsLive(call: ToolCall): boolean {
   return call.status === "Pending" || call.status === "Running";
 }
 
-export type WorkItem =
-  | { kind: "tool"; index: number; call: ToolCall }
-  | { kind: "thought"; index: number; text: string };
-
 export type TimelineRow =
   | {
       kind: "user";
@@ -168,79 +162,7 @@ export type TimelineRow =
       event: NoticeEvent | null;
       threadId?: string | null;
       timestamp?: number | null;
-    }
-  | { kind: "boundary"; key: string; index: number; text: string }
-  | { kind: "work"; key: string; index: number; items: WorkItem[] };
-
-export function buildTimeline(
-  entries: Entry[],
-  timestamps: ReadonlyArray<number | null> = [],
-  origins: ReadonlyArray<EntryOrigin | null> = [],
-): TimelineRow[] {
-  const rows: TimelineRow[] = [];
-
-  let seenUsers = 0;
-  let work: WorkItem[] | null = null;
-
-  entries.forEach((entry, index) => {
-    if ("Tool" in entry || "Thought" in entry) {
-      if (work === null) {
-        work = [];
-        rows.push({ kind: "work", key: `work-${index}`, index, items: work });
-      }
-      work.push("Tool" in entry ? { kind: "tool", index, call: entry.Tool } : { kind: "thought", index, text: entry.Thought });
-      return;
-    }
-
-    work = null;
-    if ("User" in entry) {
-      const ordinal = seenUsers;
-      seenUsers += 1;
-      // Skip hidden system/subagent prompts and strip hand-off transcripts.
-      if (!isHiddenPrompt(entry.User)) {
-        rows.push({
-          kind: "user",
-          key: `user-${index}`,
-          index,
-          text: typedPart(entry.User) ?? entry.User,
-          ordinal,
-          timestamp: timestamps[index] ?? null,
-          origin: origins[index] ?? null,
-        });
-      }
-    } else if ("Agent" in entry) {
-      rows.push({
-        kind: "agent",
-        key: `agent-${index}`,
-        index,
-        text: entry.Agent,
-        timestamp: timestamps[index] ?? null,
-      });
-    } else if ("Notice" in entry) {
-      // Usage-limit errors live in the status strip above the composer, not as a duplicate timeline card.
-      const { text, error } = entry.Notice;
-      const event = entry.Notice.event ?? null;
-      if (error && classifyNotice({ text, error, event }).kind === "limit") return;
-      // Subagent report-back / limit notices are superseded by the live spawn notice itself.
-      const action = error ? undefined : parseSubagentNotice(text)?.action;
-      if (action === "reported" || action === "limited") return;
-      rows.push({
-        kind: "notice",
-        key: `notice-${index}`,
-        index,
-        text,
-        error,
-        event,
-        threadId: entry.Notice.threadId ?? null,
-        timestamp: timestamps[index] ?? null,
-      });
-    } else {
-      rows.push({ kind: "boundary", key: `boundary-${index}`, index, text: entry.WorkspaceBoundary });
-    }
-  });
-
-  return rows;
-}
+    };
 
 /** The user's own message at or before `index`, with the entry it is in. */
 export function userPrompt(entries: Entry[], index: number): { text: string; index: number } | null {

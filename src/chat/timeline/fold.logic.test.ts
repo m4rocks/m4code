@@ -1,394 +1,362 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import type { Entry } from "@/protocol/Entry";
+import type { EntryOrigin } from "@/protocol/EntryOrigin";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { ToolCall } from "@/protocol/ToolCall";
+import type { TurnSpan } from "@/protocol/TurnSpan";
 
-import { matchesForFolded } from "../find/find.logic";
-import { noticeSummary } from "./activity.logic";
-import { foldKey, foldTurns, turnTiming, type FoldedItem } from "./fold.logic";
-import { buildTimeline } from "./timeline.logic";
+import { timelineItems, type FoldedItem, type FoldInput } from "./fold.logic";
+import { isProgressNote } from "./reply.logic";
+import { timelineStatus } from "./status.logic";
 
-function tool(id: string, status: ToolCall["status"] = "Done", kind = "read"): Entry {
-  return { Tool: { id, title: `Read ${id}`, kind, status, content: [], locations: [] } as unknown as ToolCall };
+const LONG = "The parser drops the last token whenever the input ends inside a string, because the loop that reads it returns early. ".repeat(3);
+const LIST = "Two things are wrong:\n\n- the loop returns early\n- the error is swallowed";
+
+function call(id: string, over: Partial<ToolCall> = {}): ToolCall {
+  return { id, title: `Run ${id}`, kind: "execute", status: "Running", content: [], locations: [], subagent: null, ...over };
+}
+const spawn = (id: string) => call(id, { title: "mcp__m4code__spawn_subagent", kind: "other" });
+const send = (id: string) => call(id, { title: "mcp__m4code__send_subagent_message", kind: "other" });
+const notice = (text: string, threadId?: string, event?: { kind: "Compaction" | "Review"; active: boolean }): Entry =>
+  ({ Notice: { text, error: false, threadId, event } });
+
+/** A session as the host records one: entries appended and updated, and a span for every run. */
+class Session {
+  entries: Entry[] = [];
+  origins: (EntryOrigin | null)[] = [];
+  spans: TurnSpan[] = [];
+  running = false;
+  private clock = 0;
+  private seen: FoldedItem[] = [];
+  private settled: string[] = [];
+
+  input(): FoldInput {
+    return { spans: this.spans, origins: this.origins, running: this.running, turnStartedAt: this.running ? this.spans.at(-1)!.startedAt : null };
+  }
+
+  items(): FoldedItem[] {
+    return timelineItems(this.entries, this.input());
+  }
+
+  /** What holds after every step: rows are only added at the end or updated in place, and one status says it runs. */
+  private check() {
+    // What the status shows is no row yet.
+    const items = this.items().filter((item) => !(item.kind === "activity" && item.block.live));
+    const status = timelineStatus(this.entries, { ...this.input(), sending: false, waiting: null, threadId: "t", threads: {} });
+    expect(status === null).toBe(!this.running && !this.reviewing);
+    if (this.running) {
+      const name = (item: FoldedItem) => `${item.kind} ${item.key}`;
+      expect(items.map(name).slice(0, this.seen.length)).toEqual(this.seen.map(name));
+      // What an earlier run left is exactly as it left it.
+      expect(JSON.stringify(items.slice(0, this.settled.length))).toBe(`[${this.settled.join(",")}]`);
+      this.seen = items;
+    }
+  }
+
+  private get reviewing() {
+    return this.entries.some((entry) => "Notice" in entry && entry.Notice.event?.kind === "Review" && entry.Notice.event.active);
+  }
+
+  private push(entry: Entry, origin: EntryOrigin | null = null) {
+    this.entries.push(entry);
+    this.origins.push(origin);
+    this.check();
+    return this.entries.length - 1;
+  }
+
+  start(prompt: string) {
+    this.spans = [...this.spans, { entryIndex: this.entries.length, startedAt: (this.clock += 100_000), endedAt: null }];
+    this.seen = this.items();
+    this.settled = this.seen.map((item) => JSON.stringify(item));
+    this.running = true;
+    return this.push({ User: prompt });
+  }
+
+  steer(text: string) {
+    return this.push({ User: text }, { kind: "steer" });
+  }
+
+  end(ms = 63_000) {
+    this.spans = this.spans.map((span) => (span.endedAt === null ? { ...span, endedAt: span.startedAt + ms } : span));
+    this.running = false;
+    const before = this.seen;
+    this.check();
+    // Settling keeps every card, notice, bubble and message with substance, in the order it had.
+    const kept = (item: FoldedItem) =>
+      item.kind === "subagents" || (item.kind === "row" && !(item.row.kind === "agent" && isProgressNote(item.row.text)));
+    const after = this.items().map((item) => item.key);
+    expect(after.filter((key) => before.some((item) => item.key === key && kept(item)))).toEqual(before.filter(kept).map((item) => item.key));
+    this.seen = [];
+  }
+
+  /** A message or thought, a few words at a time. */
+  private stream(kind: "Agent" | "Thought", text: string) {
+    let at: number | null = null;
+    for (let end = 12; end < text.length + 12; end += 12) {
+      const entry = { [kind]: text.slice(0, end) } as Entry;
+      if (at === null) at = this.push(entry);
+      else {
+        this.entries[at] = entry;
+        this.check();
+      }
+    }
+  }
+
+  say(text: string) {
+    this.stream("Agent", text);
+  }
+
+  think(text: string) {
+    this.stream("Thought", text);
+  }
+
+  tool(tool: ToolCall, done: Partial<ToolCall> = {}, during?: () => void) {
+    const at = this.push({ Tool: tool });
+    during?.();
+    this.entries[at] = { Tool: { ...tool, status: "Done", ...done } };
+    this.check();
+  }
+
+  note(text: string, threadId?: string, event?: { kind: "Compaction" | "Review"; active: boolean }) {
+    return this.push(notice(text, threadId, event));
+  }
+
+  rewrite(at: number, entry: Entry) {
+    this.entries[at] = entry;
+    this.check();
+  }
+
+  /** The timeline in short: who spoke, what each work line holds, which cards stand where. */
+  shape(): string[] {
+    return this.items().map((item) => {
+      if (item.kind === "activity") {
+        const steps = item.block.steps.map((step) => (step.kind === "tool" ? step.call.id : step.kind === "thought" ? "thought" : step.kind));
+        if (item.block.live) return `status(${steps.join(" ")})`;
+        return `work(${steps.join(" ")})${item.block.durationMs === null ? "" : ` ${item.block.durationMs / 1000}s`}`;
+      }
+      if (item.kind === "subagents") return `cards(${item.group.notices.map((row) => row.text.split(" ")[0]).join(" ")})`;
+      const text = item.row.text;
+      return `${item.row.kind}:${text === LONG ? "long" : text === LIST ? "list" : text}`;
+    });
+  }
+
+  /** The same rows from a conversation read back. */
+  reloaded(): void {
+    expect(timelineItems(JSON.parse(JSON.stringify(this.entries)), this.input())).toEqual(this.items());
+  }
 }
 
-/** Compact structural snapshot for assertions. */
-function shape(items: FoldedItem[]): string[] {
-  return items.map((item) => {
-    if (item.kind === "activity") {
-      const state = item.block.live ? "live" : (item.block.ended ?? "done");
-      const open = item.block.expanded ? "+" : "";
-      const kinds = item.block.steps.map((s) => s.kind).join(",");
-      return `activity:${state}${open}[${kinds}]`;
-    }
-    if (item.kind === "subagents") {
-      return `subagents:${item.group.notices.length}`;
-    }
-    return item.row.kind === "agent" ? `agent:${item.row.text}` : item.row.kind;
-  });
-}
-
-const closed = { spans: [], running: false, turnStartedAt: null, isOpen: () => false };
-
-describe("foldTurns", () => {
-  const entries: Entry[] = [
-    { User: "fix it" },
-    { Agent: "Looking." },
-    tool("a"),
-    { Thought: "hmm" },
-    { Agent: "Fixed it." },
-    { User: "thanks" },
-    { Agent: "Any time." },
-  ];
-
-  it("folds everything the agent did into one trace and keeps its last message out", () => {
-    expect(shape(foldTurns(buildTimeline(entries), closed))).toEqual([
-      "user",
-      "activity:done[commentary,tool,thought]",
-      "agent:Fixed it.",
-      // Answer-only turns have no trace.
-      "user",
-      "agent:Any time.",
+describe("a conversation replayed as it arrives", () => {
+  it("keeps every message where it was written, with the work between them as one line", () => {
+    const s = new Session();
+    s.start("Fix the parser");
+    s.think("Where is it?");
+    s.say("Let me look.");
+    s.tool(call("read"));
+    s.tool(call("grep"));
+    s.say(LONG);
+    s.tool(call("edit", { kind: "edit" }));
+    s.say(LIST);
+    s.think("Now the tests");
+    s.say("Running the tests.");
+    s.tool(call("test"));
+    s.say("Fixed.");
+    expect(s.shape()).toEqual([
+      "user:Fix the parser", "work(thought)", "agent:Let me look.", "work(read grep)", "agent:long", "work(edit)", "agent:list",
+      "work(thought)", "agent:Running the tests.", "work(test)", "agent:Fixed.",
     ]);
-  });
-
-  it("opens the trace by key, or every trace while Find in Session looks through them", () => {
-    const open = foldTurns(buildTimeline(entries), { ...closed, isOpen: (key) => key === foldKey(0) });
-    expect(shape(open)[1]).toBe("activity:done+[commentary,tool,thought]");
-
-    const found = foldTurns(buildTimeline(entries), { ...closed, unfoldAll: true });
-    expect(shape(found)[1]).toBe("activity:done+[commentary,tool,thought]");
-    expect(matchesForFolded(found, "Looking.")).toEqual([1]);
-    expect(matchesForFolded(found, "hmm")).toEqual([1]);
-  });
-
-  it("while live, keeps the latest message in view under one live trace until a newer one replaces it", () => {
-    const fold = (count: number) =>
-      shape(foldTurns(buildTimeline(entries.slice(0, count)), { ...closed, running: true, turnStartedAt: 1_000 }));
-    expect(fold(1)).toEqual(["user", "activity:live[]"]);
-    expect(fold(2)).toEqual(["user", "activity:live[]", "agent:Looking."]);
-    // A tool call after the words leaves them where they are.
-    expect(fold(4)).toEqual(["user", "activity:live[tool,thought]", "agent:Looking."]);
-    expect(fold(5)).toEqual(["user", "activity:live[commentary,tool,thought]", "agent:Fixed it."]);
-
-    const live = foldTurns(buildTimeline(entries.slice(0, 4)), { ...closed, running: true, turnStartedAt: 1_000 });
-    const block = live[1]!;
-    expect(block.kind === "activity" && block.block.startedAt).toBe(1_000);
-    expect(block.kind === "activity" && block.block.streaming).toBe(true);
-    expect(live[1]!.key).toBe("turn-0");
-  });
-
-  it("leaves the last turn settled while the session is only starting (queued message)", () => {
-    const spans = [{ entryIndex: 0, startedAt: 1_000, endedAt: 43_000 }];
-    const starting = foldTurns(buildTimeline(entries.slice(0, 5)), { ...closed, spans, running: true, turnStartedAt: null });
-    expect(shape(starting)).toEqual(["user", "activity:done[commentary,tool,thought]", "agent:Fixed it."]);
-    const block = starting[1]!;
-    expect(block.kind === "activity" && block.block.durationMs).toBe(42_000);
-  });
-
-  it("keeps live work above unanswered steers", () => {
-    const rows = buildTimeline([{ User: "first" }, tool("a"), { User: "also" }, { User: "and" }],
-      undefined, [null, null, { kind: "steer" }, { kind: "steer" }]);
-    expect(shape(foldTurns(rows, { ...closed, running: true, turnStartedAt: 1 }))).toEqual([
-      "user", "activity:live[tool]", "user", "user",
+    s.end();
+    expect(s.shape()).toEqual([
+      "user:Fix the parser", "work(thought commentary read grep)", "agent:long", "work(edit)", "agent:list",
+      "work(thought commentary test) 63s", "agent:Fixed.",
     ]);
+    s.reloaded();
   });
 
-  it("shows Working on a follow-up that has its own run before its first output", () => {
-    const rows = buildTimeline([{ User: "first" }, tool("a"), { User: "also" }],
-      undefined, [null, null, { kind: "steer" }]);
-    const spans = [{ entryIndex: 0, startedAt: 1, endedAt: 2 }, { entryIndex: 2, startedAt: 3, endedAt: null }];
-    expect(shape(foldTurns(rows, { ...closed, spans, running: true, turnStartedAt: 3 }))).toEqual([
-      "user", "activity:done[tool]", "user", "activity:live[]",
+  it("shows the latest work only in the status, and makes it a line when the next row arrives", () => {
+    const s = new Session();
+    s.start("Go");
+    s.say("Looking.");
+    s.tool(call("one"));
+    expect(s.shape()).toEqual(["user:Go", "agent:Looking.", "status(one)"]);
+    s.say("Found it.");
+    expect(s.shape()).toEqual(["user:Go", "agent:Looking.", "work(one)", "agent:Found it."]);
+  });
+
+  it("leaves no step for a scout, whose card says it", () => {
+    const s = new Session();
+    s.start("Go");
+    s.tool(call("scout", { title: "mcp__m4code__scout_context", kind: "other" }), {}, () => void s.note("Context scout (Codex).", "x"));
+    s.say("Done.");
+    expect(s.shape()).toEqual(["user:Go", "cards(Context)", "agent:Done."]);
+  });
+
+  it("gives every start and every new message of a subagent its card, and groups neighbours", () => {
+    const s = new Session();
+    s.start("Check both");
+    s.say("I'll ask two.");
+    let first = "";
+    s.tool(spawn("s1"), {}, () => { s.tool(spawn("s2"), {}, () => {
+      s.note("Spawned subagent Audit (Codex).", "a");
+      s.note("Spawned subagent Lint (Codex).", "b");
+    }); first = "done"; });
+    expect(first).toBe("done");
+    s.say("Waiting on them.");
+    s.tool(call("wait", { title: "wait_subagent" }));
+    s.tool(send("m1"), {}, () => void s.note("Resumed subagent Audit (Codex).", "a"));
+    s.tool(send("m2"), {}, () => void s.note("Messaged subagent Lint (Codex).", "b"));
+    s.say(LONG);
+    expect(s.shape()).toEqual([
+      "user:Check both", "agent:I'll ask two.", "cards(Spawned Spawned)", "agent:Waiting on them.", "work(wait)",
+      "cards(Resumed)", "cards(Messaged)", "agent:long",
     ]);
-  });
-
-  it("marks the running trace stopped when a steer got no answer", () => {
-    const rows = buildTimeline([{ User: "first" }, tool("a"), { User: "also" },
-      { Notice: { text: "Stopped.", error: false, event: null } }],
-      undefined, [null, null, { kind: "steer" }]);
-    expect(shape(foldTurns(rows, closed))).toEqual(["user", "activity:stopped[tool]", "user", "notice"]);
-  });
-
-  it("folds the words before a steer once the agent has answered after it", () => {
-    const steered: Entry[] = [
-      { User: "fix it" },
-      tool("a"),
-      { Agent: "On it." },
-      { User: "also the docs" },
-      tool("b"),
-      { Agent: "Both done." },
-    ];
-    const origins = [null, null, null, { kind: "steer" } as const, null, null];
-    expect(shape(foldTurns(buildTimeline(steered, undefined, origins), closed))).toEqual([
-      "user",
-      "activity:done[tool,commentary]",
-      "user",
-      "activity:done[tool]",
-      "agent:Both done.",
+    s.end();
+    expect(s.shape()).toEqual([
+      "user:Check both", "agent:I'll ask two.", "cards(Spawned Spawned)", "work(commentary wait) 63s", "cards(Resumed)",
+      "cards(Messaged)", "agent:long",
     ]);
-    // Nothing said after the steer yet: the words before it are still the last thing the agent said.
-    const quiet = foldTurns(buildTimeline(steered.slice(0, 5), undefined, origins), closed);
-    expect(shape(quiet)).toEqual(["user", "activity:done[tool]", "agent:On it.", "user", "activity:done[tool]"]);
+    // The first card of the resumed one knows its run was over there.
+    const cards = s.items().find((item) => item.kind === "subagents")!;
+    expect(cards.kind === "subagents" && cards.group.notices.map((row) => row.until !== undefined)).toEqual([true, false]);
+    s.reloaded();
   });
 
-  it("separates activity blocks around subagent notices and hides duplicate report notices and prompts", () => {
-    const turn: Entry[] = [
-      { User: "go" },
-      tool("a"),
-      { Notice: { text: "Spawned subagent Audit (Codex).", error: false, event: null, threadId: "sub-1" } },
-      { Notice: { text: "Subagent Audit (Codex) reported back.", error: false, event: null } },
-      { User: "[m4code notice] Subagent sub-1 (Audit, Codex) reported back:\n\nAll good." },
-      { Notice: { text: "Context compacted.", error: false, event: { kind: "Compaction", active: false } } },
-      tool("b", "Done", "edit"),
-      { Agent: "Done." },
+  it("puts small notices in the work and leaves the rest where they happened", () => {
+    const s = new Session();
+    s.start("Go on");
+    s.tool(call("one"));
+    s.note("Nudged the agent to consult the advisor (repeating tool calls).");
+    s.say(LONG);
+    s.note("Usage pacing is ahead (+18 pts on 5-hour, 42% used) — told the agent.");
+    s.tool(call("two"));
+    const compacting = s.note("Compacting context...", undefined, { kind: "Compaction", active: true });
+    s.rewrite(compacting, notice("Context compacted.", undefined, { kind: "Compaction", active: false }));
+    s.note("Followed the agent into worktree fix.");
+    s.tool(call("three"));
+    s.say("Done.");
+    const shape = [
+      "user:Go on", "work(one notice)", "agent:long", "work(notice two)", "notice:Context compacted.",
+      "notice:Followed the agent into worktree fix.", "work(three)", "agent:Done.",
     ];
-    const folded = foldTurns(buildTimeline(turn), closed);
-    expect(shape(folded)).toEqual([
-      "user",
-      "activity:done[tool]",
-      "subagents:1",
-      "activity:done[notice,tool]",
-      "agent:Done.",
+    expect(s.shape()).toEqual(shape);
+    s.end();
+    expect(s.shape()).toEqual([...shape.slice(0, 6), "work(three) 63s", "agent:Done."]);
+    s.reloaded();
+  });
+
+  it("keeps the words before a steer and before a question, and the last words of a stopped run", () => {
+    const s = new Session();
+    s.start("Do it");
+    s.tool(call("one"));
+    s.say("Using the old lexer.");
+    s.steer("No, the new one");
+    s.say("Switching.");
+    s.tool(call("two"));
+    s.say("Which name should it get?");
+    s.tool(call("ask", { title: "ask_user", kind: "other" }));
+    s.say("Let me rename it.");
+    s.tool(call("three"));
+    s.say("Renaming the rest.");
+    s.note("Stopped.");
+    s.end(2_000);
+    expect(s.shape()).toEqual([
+      "user:Do it", "work(one)", "agent:Using the old lexer.", "user:No, the new one", "work(commentary two)",
+      "agent:Which name should it get?", "work(ask commentary three) 2s", "agent:Renaming the rest.", "notice:Stopped.",
     ]);
-    // Each activity segment gets its own key and foldKey so opening one does not open the other.
-    const activities = folded.filter((item) => item.kind === "activity");
-    expect(activities).toHaveLength(2);
-    expect(activities[0]!.key).not.toBe(activities[1]!.key);
-    expect(activities[0]!.block.foldKey).not.toBe(activities[1]!.block.foldKey);
+    expect(s.items().flatMap((item) => (item.kind === "activity" ? [item.block.ended] : []))).toEqual([null, null, "stopped"]);
+    s.reloaded();
   });
 
-  it("keeps informational notices inside the one live trace, in order, under a stable key", () => {
-    const turn: Entry[] = [
-      { User: "fix terminal" },
-      tool("read1"),
-      { Agent: "Moving to a new worktree." },
-      { Notice: { text: "Moved into a new worktree.", error: false, event: null } },
-      { Notice: { text: "Approaching the 7-day usage limit.", error: false, event: null } },
-      tool("grep", "Running", "execute"),
-    ];
-    const folded = foldTurns(buildTimeline(turn), { ...closed, running: true, turnStartedAt: 1_000 });
-    expect(shape(folded)).toEqual([
-      "user",
-      "activity:live[tool,notice,notice,tool]",
-      "agent:Moving to a new worktree.",
+  it("settles each run once, so a report that wakes the agent changes nothing above it", () => {
+    const s = new Session();
+    s.start("Delegate");
+    s.tool(spawn("s1"), {}, () => void s.note("Spawned subagent Audit (Codex).", "a"));
+    s.say("Waiting.");
+    s.end();
+    const first = s.shape();
+    s.start("[m4code notice] Subagent a (Audit, Codex) reported back:\n\nAll good.");
+    s.tool(call("apply"));
+    s.say("Applied.");
+    s.end(1_000);
+    expect(s.shape()).toEqual([...first, "work(apply) 1s", "agent:Applied."]);
+    s.start("Again");
+    s.say("No.");
+    s.end();
+    s.reloaded();
+  });
+
+  it("marks the last run failed, and keeps the review's line", () => {
+    const s = new Session();
+    s.start("Build it");
+    s.tool(call("one"));
+    s.say("Built.");
+    s.end();
+    s.note("Reviewing the changes (Codex)...", "r", { kind: "Review", active: true });
+    expect(timelineStatus(s.entries, { ...s.input(), sending: false, waiting: null, threadId: "t", threads: {} })).toEqual({ phase: "review" });
+    const items = timelineItems(s.entries, { ...s.input(), ended: "failed" });
+    expect(items.map((item) => (item.kind === "activity" ? item.block.ended : item.kind === "row" ? item.row.kind : item.kind))).toEqual([
+      "user", "failed", "agent", "notice",
     ]);
-
-    const beforeNotices = foldTurns(buildTimeline(turn.slice(0, 3)), { ...closed, running: true, turnStartedAt: 1_000 });
-    const beforePostTool = foldTurns(buildTimeline(turn.slice(0, 5)), { ...closed, running: true, turnStartedAt: 1_000 });
-    expect(shape(beforePostTool)).toEqual(["user", "activity:live[tool,notice,notice]", "agent:Moving to a new worktree."]);
-    // The trace a reader opened stays the same one as notices and tools arrive.
-    expect(new Set([beforeNotices[1]!.key, beforePostTool[1]!.key, folded[1]!.key])).toEqual(new Set(["turn-0"]));
-  });
-
-  it("folds every informational notice of a turn into its one trace, in order, and summarizes them", () => {
-    const advisor = "Nudged the agent to consult the advisor (3 consecutive tool failures).";
-    const turn: Entry[] = [
-      { User: "go" },
-      tool("a"),
-      { Notice: { text: advisor, error: false, event: null } },
-      { Thought: "rethink" },
-      { Notice: { text: "Moved into a new worktree fix-login, on branch fix-login.", error: false, event: null } },
-      tool("b", "Done", "edit"),
-      { Notice: { text: "Context compacted.", error: false, event: { kind: "Compaction", active: false } } },
-      { Agent: "Midway." },
-      // An old session's compaction, with no structured event.
-      { Notice: { text: "Compacted the conversation.", error: false, event: null } },
-      tool("c"),
-      { Agent: "Done." },
-    ];
-    const timed = { ...closed, spans: [{ entryIndex: 0, startedAt: 0, endedAt: 9_000 }] };
-    const folded = foldTurns(buildTimeline(turn), timed);
-    expect(shape(folded)).toEqual(["user", "activity:done[tool,notice,thought,notice,tool,notice,commentary,notice,tool]", "agent:Done."]);
-    const block = folded[1]!.kind === "activity" ? folded[1]!.block : null;
-    // One trace for the whole turn, so it keeps the turn's duration.
-    expect(block?.durationMs).toBe(9_000);
-    expect(block && noticeSummary(block.steps)).toEqual({
-      kinds: ["advisor", "worktree", "compaction"],
-      text: "Advisor nudged, moved into worktree, compacted \u00d72",
-    });
-  });
-
-  it("keeps errors, stops, subagents and notices with no work around them out of the trace", () => {
-    const turn: Entry[] = [
-      { User: "go" },
-      tool("a"),
-      { Notice: { text: "Context compacted.", error: false, event: { kind: "Compaction", active: false } } },
-      { Notice: { text: "Context compaction failed: Conversation too long.", error: true, event: null } },
-      tool("b"),
-      { Agent: "Done." },
-      // After the answer: an idle worktree move keeps its place under it.
-      { Notice: { text: "Moved from fix-login back to the main checkout.", error: false, event: null } },
-      { User: "status?" },
-      { Notice: { text: "Nudged the agent to consult the advisor (repeating tool calls).", error: false, event: null } },
-      { Agent: "Fine." },
-    ];
-    expect(shape(foldTurns(buildTimeline(turn), closed))).toEqual([
-      "user",
-      "activity:done[tool,notice]",
-      "notice",
-      "activity:done[tool]",
-      "agent:Done.",
-      "notice",
-      "user",
-      // A turn with no work has no trace for its notice to go in.
-      "notice",
-      "agent:Fine.",
-    ]);
-  });
-
-  it("opens a live trace that so far holds only a notice", () => {
-    const turn: Entry[] = [
-      { User: "go" },
-      { Notice: { text: "Compacting context...", error: false, event: { kind: "Compaction", active: true } } },
-    ];
-    const folded = foldTurns(buildTimeline(turn), { ...closed, running: true, turnStartedAt: 1_000 });
-    expect(shape(folded)).toEqual(["user", "activity:live[notice]"]);
-    const block = folded[1]!.kind === "activity" ? folded[1]!.block : null;
-    expect(block && noticeSummary(block.steps)).toEqual({ kinds: ["compaction"], text: "Compacting" });
-  });
-
-  it("marks only the last turn failed or stopped by a limit, and not while it runs", () => {
-    const turns: Entry[] = [{ User: "go" }, tool("a"), { Agent: "Done" }, { User: "again" }, tool("b")];
-    const rows = buildTimeline(turns);
-    expect(shape(foldTurns(rows, { ...closed, ended: "failed" }))).toEqual(["user", "activity:done[tool]", "agent:Done", "user", "activity:failed[tool]"]);
-    expect(shape(foldTurns(rows, { ...closed, ended: "limited" })).at(-1)).toBe("activity:limited[tool]");
-    expect(shape(foldTurns(rows, { ...closed, ended: "failed", running: true, turnStartedAt: 1 })).at(-1)).toBe("activity:live[tool]");
-  });
-
-  it("marks stopped turns and keeps the Stopped notice after the last words", () => {
-    const stopped: Entry[] = [{ User: "go" }, tool("a"), { Agent: "Halfway" }, { Notice: { text: "Stopped.", error: false, event: null } }];
-    const timed = { ...closed, spans: [{ entryIndex: 0, startedAt: 0, endedAt: 12_000 }] };
-    const folded = foldTurns(buildTimeline(stopped), timed);
-    expect(shape(folded)).toEqual(["user", "activity:stopped[tool]", "agent:Halfway", "notice"]);
-    expect(folded[1]!.kind === "activity" && folded[1]!.block.durationMs).toBe(12_000);
-
-    // A compaction no longer splits the work, so the whole trace is the one that was stopped.
-    const splitStopped: Entry[] = [
-      { User: "go" },
-      tool("a"),
-      { Notice: { text: "Context compacted.", error: false, event: { kind: "Compaction", active: false } } },
-      tool("b"),
-      { Notice: { text: "Stopped.", error: false, event: null } },
-    ];
-    expect(shape(foldTurns(buildTimeline(splitStopped), timed))).toEqual(["user", "activity:stopped[tool,notice,tool]", "notice"]);
-  });
-
-  it("groups parallel subagent spawns together while keeping tool calls between spawns separate", () => {
-    const spawnTool = (id: string): Entry => ({
-      Tool: {
-        id,
-        title: "spawn_subagent",
-        kind: "other",
-        status: "Done",
-        content: [],
-        locations: [],
-        subagent: null,
-      } as unknown as ToolCall,
-    });
-    const turn: Entry[] = [
-      { User: "check everything" },
-      spawnTool("s1"),
-      { Notice: { text: "Spawned subagent Audit A (Codex).", error: false, event: null } },
-      spawnTool("s2"),
-      { Notice: { text: "Spawned subagent Audit B (Antigravity).", error: false, event: null } },
-      tool("read1", "Done", "read"),
-      spawnTool("s3"),
-      { Notice: { text: "Spawned subagent Follow-up (Claude Code).", error: false, event: null } },
-      { Agent: "All checks started." },
-    ];
-    const folded = foldTurns(buildTimeline(turn), closed);
-    expect(shape(folded)).toEqual([
-      "user",
-      "activity:done[tool,tool]",
-      "subagents:2",
-      "activity:done[tool,tool]",
-      "subagents:1",
-      "agent:All checks started.",
-    ]);
-    expect(matchesForFolded(folded, "Audit B")).toEqual([2]);
-    expect(matchesForFolded(folded, "Follow-up")).toEqual([4]);
-  });
-
-  it("groups parallel m4code_spawn_subagent notices even when tool calls land between notices", () => {
-    const mcpSpawn = (id: string): Entry => ({
-      Tool: {
-        id,
-        title: "m4code_spawn_subagent",
-        kind: "other",
-        status: "Done",
-        content: [],
-        locations: [],
-        subagent: null,
-      } as unknown as ToolCall,
-    });
-    const turn: Entry[] = [
-      { User: "spawn 2 subagents" },
-      { Thought: "Considering subagents" },
-      tool("list", "Done", "other"),
-      { Thought: "Spawning subagents" },
-      { Notice: { text: "Spawned subagent New session (OpenCode).", error: false, event: null, threadId: "sub-1" } },
-      mcpSpawn("sp1"),
-      mcpSpawn("sp2"),
-      { Notice: { text: "Spawned subagent New session (OpenCode).", error: false, event: null, threadId: "sub-2" } },
-      { Agent: "Spawned 2 subagents." },
-    ];
-    const folded = foldTurns(buildTimeline(turn), closed);
-    expect(shape(folded)).toEqual([
-      "user",
-      "activity:done[thought,tool,thought,tool,tool]",
-      "subagents:2",
-      "agent:Spawned 2 subagents.",
-    ]);
-  });
-
-  it("recovers both spawned subagents when a legacy host deduplicated identical New session notices", () => {
-    const turn: Entry[] = [
-      { User: "ok and again" },
-      { Thought: "Following the pattern" },
-      {
-        Tool: {
-          id: "sp1",
-          title: "m4code_spawn_subagent",
-          kind: "other",
-          status: "Done",
-          content: [{ Text: "Started subagent sub-1 on OpenCode. Its report arrives automatically when its turn ends." }],
-          locations: [],
-          subagent: null,
-        } as unknown as ToolCall,
-      },
-      {
-        Tool: {
-          id: "sp2",
-          title: "m4code_spawn_subagent",
-          kind: "other",
-          status: "Done",
-          content: [{ Text: "Started subagent sub-2 on OpenCode. Its report arrives automatically when its turn ends." }],
-          locations: [],
-          subagent: null,
-        } as unknown as ToolCall,
-      },
-      { Notice: { text: "Spawned subagent New session (OpenCode).", error: false, event: null } },
-      { Agent: "Spawned 2 more DeepSeek free subagents." },
-    ];
-    const folded = foldTurns(buildTimeline(turn), closed);
-    expect(shape(folded)).toEqual([
-      "user",
-      "activity:done[thought,tool,tool]",
-      "subagents:2",
-      "agent:Spawned 2 more DeepSeek free subagents.",
-    ]);
-    const group = folded[2]!;
-    expect(group.kind === "subagents" && group.group.notices.map((n) => n.threadId)).toEqual(["sub-1", "sub-2"]);
   });
 });
 
-describe("turnTiming", () => {
-  it("sums only the turn's own spans, ignoring idle gaps between them", () => {
-    const spans = [
-      { entryIndex: 0, startedAt: 1_000, endedAt: 6_000 },
-      { entryIndex: 2, startedAt: 100_000, endedAt: 104_000 },
+describe("sessions saved without notices", () => {
+  const done = (entry: ToolCall, response: string): Entry => ({
+    Tool: { ...entry, status: "Done", content: [{ Text: response }] },
+  });
+
+  it("gives each send_subagent_message call its card from what the host answered", () => {
+    const s = new Session();
+    s.entries = [
+      { User: "Delegate" },
+      done(spawn("s1"), "Started subagent a on Codex. Its report arrives automatically when its turn ends."),
+      notice("Spawned subagent Audit (Codex).", "a"),
+      done(send("m1"), "Sent to a. Its report arrives as a message when its turn ends."),
+      done(send("m2"), "Queued for a: it takes it when its current turn ends. Its report arrives as a message after that."),
+      { Agent: "Sent." },
     ];
-    expect(turnTiming(0, 5, spans)).toEqual({ startedAt: 1_000, endedAt: 104_000, durationMs: 9_000 });
+    expect(s.shape()).toEqual(["user:Delegate", "cards(Spawned)", "cards(Resumed)", "cards(Messaged)", "agent:Sent."]);
+  });
+
+  it("shows a refused or unanswered call for what it is", () => {
+    const s = new Session();
+    s.entries = [{ User: "Delegate" }, done(send("m1"), "This session has no subagent x; list_subagents shows them."), { Tool: { ...spawn("s1"), status: "Failed" } }];
+    expect(s.shape()).toEqual(["user:Delegate", "work(m1 s1)"]);
+  });
+
+  it("recovers a spawn whose notice an old host dropped", () => {
+    const s = new Session();
+    const answer = (id: string) => `Started subagent ${id} on Codex. Its report arrives automatically when its turn ends.`;
+    s.entries = [{ User: "Both" }, done(spawn("s1"), answer("a")), done(spawn("s2"), answer("b")), notice("Spawned subagent New session (Codex).")];
+    const cards = s.items().filter((item) => item.kind === "subagents");
+    expect(cards.flatMap((item) => (item.kind === "subagents" ? item.group.notices.map((row) => row.threadId) : []))).toEqual(["a", "b"]);
+  });
+});
+
+describe("the status", () => {
+  const child = (id: string, status: ThreadSummary["status"]) => ({ id, parentId: "t", side: false, status, statusReason: null, createdAt: 1 }) as ThreadSummary;
+  const base = { sending: false, waiting: null, threadId: "t", threads: {} } as const;
+  const entries: Entry[] = [{ User: "Go" }, { Tool: call("one") }, { Agent: "Text" }];
+
+  it("is one thing at a time: starting, waiting, working, then the subagents still at work", () => {
+    const running = { running: true, turnStartedAt: 5, spans: [{ entryIndex: 0, startedAt: 5, endedAt: null }] };
+    expect(timelineStatus(entries, { ...base, sending: true, running: true, turnStartedAt: null })).toEqual({ phase: "starting" });
+    expect(timelineStatus(entries, { ...base, ...running })).toEqual({ phase: "working", startedAt: 5, work: null });
+    expect(timelineStatus([...entries, { Thought: "Hm" }], { ...base, ...running })).toMatchObject({ phase: "thinking" });
+    expect(timelineStatus(entries, { ...base, ...running, waiting: "question" })).toMatchObject({ phase: "question" });
+    expect(timelineStatus(entries, { ...base, running: false, threads: { a: child("a", "working"), b: child("b", "idle") } }))
+      .toMatchObject({ phase: "subagents", agents: [{ id: "a" }] });
+    expect(timelineStatus(entries, { ...base, running: false })).toBeNull();
+  });
+});
+
+describe("isProgressNote", () => {
+  it("takes short plain words and longer narration, and nothing with substance", () => {
+    expect(isProgressNote("Found it.")).toBe(true);
+    expect(isProgressNote(`Let me check ${"the parser and its tests ".repeat(9)}`)).toBe(true);
+    for (const text of [LONG, LIST, "A table:\n| a |\n|---|", "```ts\nlet a;\n```", "![shot](a.png)", "One.\n\nTwo.", "## Done", `Let me be clear: ${"it is not fixed ".repeat(14)}`]) {
+      expect(isProgressNote(text), text).toBe(false);
+    }
   });
 });

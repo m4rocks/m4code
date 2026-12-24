@@ -50,21 +50,48 @@ export interface SubagentGroupSummary {
 const HIDDEN_REPORT_RE = /^\[m4code notice\]\s+Subagent\s+(\S+)\s+\([^)]+\)\s+(?:reported back|ran out of usage and could not finish):\s*\n+([\s\S]+)$/i;
 const STARTED_SUBAGENT_RE = /Started subagent\s+(\S+)\s+on\s+([^.\n]+)/i;
 
-/** True when a tool call only exists to spawn a subagent, so parallel spawns don't split a subagent group. */
-export function isSubagentSpawnTool(call: ToolCall): boolean {
-  return Boolean(call.subagent) || Boolean(call.child_thread_id) || /spawn_subagent/i.test(call.title);
+/** The subagent a call started or sent a message to, as its answer says it. */
+export interface CardRef {
+  action: "spawned" | "resumed" | "messaged";
+  id: string;
+  harnessName: string | null;
 }
 
-/** The child thread a spawn tool call started, and its harness's name when the call says it. */
-export function extractSpawnToolRef(call: ToolCall): { id: string; harnessName: string | null } | null {
-  if (call.child_thread_id) return { id: call.child_thread_id, harnessName: null };
-  if (!isSubagentSpawnTool(call)) return null;
-  const { response, output, stdout } = call.details ?? {};
-  for (const text of [response, output, stdout, ...call.content.map((part) => ("Text" in part ? part.Text : null))]) {
-    const match = STARTED_SUBAGENT_RE.exec(text ?? "");
-    if (match !== null) return { id: match[1]!, harnessName: match[2]!.trim() };
+/** The host's own answers to the two calls (`host/agents/subagents.ts`). */
+const CARD_ANSWERS: readonly [CardRef["action"], RegExp][] = [
+  ["spawned", STARTED_SUBAGENT_RE],
+  ["resumed", /\bSent to ([\w-]+)\. Its report\b/],
+  ["messaged", /\bQueued for ([\w-]+): it takes it\b/],
+  ["messaged", /\bsent guidance to ([\w-]+)\. Its report\b/],
+];
+
+/**
+ * A call a subagent card stands for, so it is no step of the work: one that started or messaged a subagent. Null for any
+ * other call, a failed one among them. `ref` is null until the answer names the subagent.
+ */
+export function cardCall(call: ToolCall): { ref: CardRef | null } | null {
+  if (!/spawn_subagent|send_subagent_message/i.test(call.title)) {
+    return call.child_thread_id ? { ref: null } : null;
   }
-  return null;
+  const { response, output, stdout } = call.details ?? {};
+  const answers = [response, output, stdout, ...call.content.map((part) => ("Text" in part ? part.Text : null))].filter(
+    (text): text is string => Boolean(text),
+  );
+  for (const text of answers) {
+    for (const [action, pattern] of CARD_ANSWERS) {
+      const match = pattern.exec(text);
+      if (match !== null) return { ref: call.status === "Done" ? { action, id: match[1]!, harnessName: match[2]?.trim() ?? null } : null };
+    }
+  }
+  if (call.status === "Failed" || (call.status === "Done" && answers.length > 0 && !call.child_thread_id)) return null;
+  return { ref: null };
+}
+
+/** The child thread a call started, when the call says it. */
+function spawnedBy(call: ToolCall): string | null {
+  if (call.child_thread_id) return call.child_thread_id;
+  const ref = cardCall(call)?.ref;
+  return ref?.action === "spawned" ? ref.id : null;
 }
 
 /** Counts how many earlier `Spawned subagent` notices for the same harness preceded `noticeIndex`. */
@@ -82,9 +109,9 @@ function hiddenReport(entry: Entry | undefined): { childId: string; preview: str
   return match === null ? null : { childId: match[1]!, preview: thoughtPreview(match[2]!, 96) || null };
 }
 
-/** The latest hidden report preview for `childId`. */
-function latestReportPreview(entries: ReadonlyArray<Entry>, childId: string): string | null {
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
+/** The latest hidden report preview for `childId` among entries `[from, to)`. */
+function latestReportPreview(entries: ReadonlyArray<Entry>, childId: string, from: number, to: number): string | null {
+  for (let i = Math.min(to, entries.length) - 1; i >= from; i -= 1) {
     const report = hiddenReport(entries[i]);
     if (report?.childId === childId && report.preview !== null) return report.preview;
   }
@@ -121,8 +148,8 @@ export function resolveSubagentNotices(
   const children = childThreads(parentId, threads);
   const claimed = new Set<string>();
   const spawnCalls = parentEntries.flatMap((entry, index) => {
-    const ref = "Tool" in entry ? extractSpawnToolRef(entry.Tool) : null;
-    return ref === null ? [] : [{ index, id: ref.id }];
+    const id = "Tool" in entry ? spawnedBy(entry.Tool) : null;
+    return id === null ? [] : [{ index, id }];
   });
 
   return notices.map((notice) => {
@@ -168,12 +195,17 @@ export function resolveSubagentNotices(
     if (child !== undefined) claimed.add(child.id);
 
     const resolvedThreadId = child?.id ?? notice.threadId ?? report.childId ?? null;
+    // A card whose subagent was resumed later shows what its own run came to, not what the subagent does now.
+    const over = notice.until !== undefined;
     const reportPreview =
-      report.preview ?? (resolvedThreadId !== null ? latestReportPreview(parentEntries, resolvedThreadId) : null);
+      (over ? null : report.preview) ??
+      (resolvedThreadId !== null
+        ? latestReportPreview(parentEntries, resolvedThreadId, notice.index, notice.until ?? parentEntries.length)
+        : null);
     const action: SubagentNoticeAction = parsed?.action ?? "spawned";
     const scout = action === "scouted";
-    const detail = child !== undefined ? details[child.id] : undefined;
-    const phase: SubagentPhase = child !== undefined ? subagentPhaseOfStatus(child.status, child.statusReason) : "done";
+    const detail = child !== undefined && !over ? details[child.id] : undefined;
+    const phase: SubagentPhase = child !== undefined && !over ? subagentPhaseOfStatus(child.status, child.statusReason) : "done";
     const timedOut = phase === "stopped" && /^timed out\b/i.test(child?.statusReason?.trim() ?? "");
 
     let subtitle: string;
@@ -190,7 +222,7 @@ export function resolveSubagentNotices(
 
     const startedAt = child?.createdAt ?? notice.timestamp ?? null;
     const endedAt =
-      phase === "running"
+      phase === "running" || over
         ? null
         : child !== undefined && child.lastActivity >= child.createdAt
           ? child.lastActivity

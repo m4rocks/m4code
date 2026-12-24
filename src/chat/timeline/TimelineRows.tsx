@@ -169,6 +169,7 @@ export function UserMessageRow({
 
 export function AgentMessageRow({
   streaming,
+  bare,
   threadId,
   row,
   readOnly,
@@ -176,6 +177,8 @@ export function AgentMessageRow({
   threadId: string;
   row: Extract<TimelineRow, { kind: "agent" }>;
   streaming: boolean;
+  /** No time or buttons under it. */
+  bare: boolean;
   readOnly: boolean;
 }) {
   const visibleText = stripSuggestionsFences(row.text);
@@ -183,7 +186,7 @@ export function AgentMessageRow({
     <Message className="group">
       <MessageContent className="gap-2 px-[2px]">
       <ChatMarkdown text={visibleText} streaming={streaming} />
-      {visibleText.trim().length === 0 || readOnly ? null : (
+      {visibleText.trim().length === 0 || readOnly || bare ? null : (
         <MessageFooter timestamp={row.timestamp} side="start">
           <AgentMessageActions threadId={threadId} entryIndex={row.index} text={visibleText} />
         </MessageFooter>

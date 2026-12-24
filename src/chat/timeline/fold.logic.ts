@@ -1,28 +1,24 @@
+import type { Entry } from "@/protocol/Entry";
+import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import type { ToolCall } from "@/protocol/ToolCall";
 import type { TurnSpan } from "@/protocol/TurnSpan";
 
-import { noticeStep, parseSubagentNotice, type NoticeStepInfo } from "./notice.logic";
-import { retainedReplies } from "./reply.logic";
-import { extractSpawnToolRef, isSubagentSpawnTool } from "./subagentNotice.logic";
-import type { TimelineRow } from "./timeline.logic";
+import { stripSuggestionsFences } from "../markdown/suggestions.logic";
+import { classifyNotice, noticeStep, parseSubagentNotice, type NoticeStepInfo } from "./notice.logic";
+import { isProgressNote } from "./reply.logic";
+import { isHiddenPrompt, typedPart } from "./report.logic";
+import { cardCall, type CardRef } from "./subagentNotice.logic";
+import { isHarnessStartCall, type TimelineRow } from "./timeline.logic";
 
 /**
- * Turns, each drawn the way a chat with an agent reads best: the user's message, one trace that holds everything the
- * agent did along the way (tools, thoughts and the words it wrote while working), and the last thing it said.
+ * A conversation as the rows of its timeline, in the order things happened.
  *
- * Informational notices (compactions, handoffs, worktree moves, usage pacing, advisor nudges) are steps of the trace, in
- * the order they happened, so they no longer split a turn's work; `noticeStep` (notice.logic.ts) says which ones.
- *
- * What stays outside the trace, in the order it happened:
- * - Errors, stops, fresh-session links and subagent reports — each separates the trace so work before and after it
- *   stays on its own side of the notice. So does an informational notice after the turn's answer, or in a turn with no
- *   work, which has no trace to go in.
- * - The agent's latest message, while it works as well as once it is done. A newer message takes its place and the
- *   older one goes into the trace. After a steer the agent answered, nothing before the steer stays out unless
- *   `retainedReplies` keeps it.
- * - Earlier messages `retainedReplies` (reply.logic.ts) keeps: images, inline UI and tables, the words before a
- *   question, a long reply a steer cut off, and an answer followed by a short sign-off. They sit below the trace, in
- *   order, before the answer.
+ * While a turn runs, rows are only added at the end or updated where they are: every message of the agent is a row, the
+ * tools and thoughts between two rows are one closed work line, and each start or new message of a subagent is a card.
+ * Work since the last row is the status's to show; it becomes its line when the next row arrives or the run ends.
+ * When the run ends it settles, once: its short progress notes (`isProgressNote`) go into the work line beside them and
+ * the work lines that then touch become one. A run's look depends only on its own entries, so it never changes again,
+ * and a reload draws the same rows. What is going on right now is not a row: `timelineStatus` (status.logic.ts).
  */
 
 export type ActivityStep =
@@ -33,279 +29,300 @@ export type ActivityStep =
 
 export interface ActivityBlockData {
   key: string;
-  /** Expand key in `ExpandState` (`fold:<turnStart>`). */
+  /** Expand key in `ExpandState` (`fold:<entry>`). */
   foldKey: string;
   steps: ActivityStep[];
-  /** Still actively running: shows pulsing indicator, rolling live window, and ticking elapsed clock. */
+  /** Work of the running turn since its last row: the status shows it, and it is no row yet. */
   live: boolean;
-  /** When the turn started, for the live elapsed clock; null when the host never sent one. */
-  startedAt: number | null;
-  /** Settled duration in ms; null when unknown or for older turns predating `TurnSpan`. */
+  /** How long the run took, on its last work line; null elsewhere, and for runs the host never timed. */
   durationMs: number | null;
-  /** The block is open, showing its flat step list. */
   expanded: boolean;
-  /** How the turn ended when it did not finish: the user stopped it, a usage limit did, or an error. */
+  /** How the run ended when it did not finish: the user stopped it, a usage limit did, or an error. */
   ended: "stopped" | "limited" | "failed" | null;
-  /** The block's last step is a thought currently streaming. */
+  /** The last step is a thought being written. */
   streaming: boolean;
 }
 
-export type SubagentNoticeRow = Extract<TimelineRow, { kind: "notice" }>;
+export type SubagentNoticeRow = Extract<TimelineRow, { kind: "notice" }> & {
+  /** The entry where the same subagent was resumed: this card's run was over by then. */
+  until?: number;
+};
 
 export interface SubagentGroupData {
   notices: SubagentNoticeRow[];
 }
 
-/** A row outside the trace; the work rows all go into it. */
-export type LooseRow = Exclude<TimelineRow, { kind: "work" }>;
-
 export type FoldedItem =
-  | { kind: "row"; key: string; row: LooseRow; streaming?: boolean }
+  /** `bare`: a message with no buttons under it, one still being written or a note on the way. */
+  | { kind: "row"; key: string; row: TimelineRow; streaming?: boolean; bare?: boolean }
   | { kind: "activity"; key: string; block: ActivityBlockData }
   | { kind: "subagents"; key: string; group: SubagentGroupData };
 
-export function foldKey(start: number): string {
-  return `fold:${start}`;
-}
-
-interface FoldInput {
-  spans: ReadonlyArray<TurnSpan>;
-  /** Entry timestamps, for a turn that began with a steer and has no run of its own. */
+export interface FoldInput {
   timestamps?: ReadonlyArray<number | null>;
-  /** The session's turn is running (the last turn is the live one). */
-  running: boolean;
-  /** How the session's last turn ended, when it did not finish: an error, or a usage limit that stopped it. */
-  ended?: "failed" | "limited" | null;
+  origins?: ReadonlyArray<EntryOrigin | null>;
+  spans?: ReadonlyArray<TurnSpan>;
+  /** The session's turn is running. */
+  running?: boolean;
   /** The host's start for the running turn. */
-  turnStartedAt: number | null;
-  /** Whether an activity block is open. */
-  isOpen: (key: string) => boolean;
-  /** Show every activity block expanded (find in session is looking through them). */
+  turnStartedAt?: number | null;
+  /** How the session's last turn ended, when it did not finish. */
+  ended?: "failed" | "limited" | null;
+  /** The key a user message's row goes by, when its bubble was on screen before the host had it. */
+  userKeys?: (index: number) => string | undefined;
+  isOpen?: (key: string) => boolean;
+  /** Show every work line open (find in session is looking through them). */
   unfoldAll?: boolean;
 }
 
-function wasStopped(rows: TimelineRow[]): boolean {
-  return rows.some((row) => row.kind === "notice" && !row.error && row.text.trim() === "Stopped.");
+/** One entry's share of the timeline, before neighbours are joined; `run` is the entry its run started at. */
+type Part = { run: number; index: number } & (
+  | { kind: "row"; row: TimelineRow }
+  | { kind: "step"; step: ActivityStep }
+  | { kind: "card"; row: SubagentNoticeRow }
+);
+
+const QUESTION_TOOL_RE = /ask_user|askuserquestion|ask_question/i;
+
+/** The first entry of the run still going, or past the end when none is. */
+export function liveFrom(entries: ReadonlyArray<Entry>, input: FoldInput): number {
+  if (!input.running) return Number.POSITIVE_INFINITY;
+  const spans = input.spans ?? [];
+  const last = spans.at(-1);
+  if (last !== undefined && last.endedAt === null) return last.entryIndex;
+  // A session still starting, its message queued, has not reopened the run before it.
+  if (spans.length > 0 && (input.turnStartedAt ?? null) === null) return Number.POSITIVE_INFINITY;
+  for (let at = entries.length - 1; at >= 0; at -= 1) if ("User" in entries[at]!) return at;
+  return 0;
 }
 
-/** When the turn covering entries `[start, end)` ran: its own runs, or for a steer, from the steer to the end of the
- *  run it landed in. `durationMs` adds up the runs' own times, so a turn an agent started on its own twenty minutes
- *  after this one ended does not count the twenty minutes between them. */
-export function turnTiming(
-  start: number,
-  end: number,
-  spans: ReadonlyArray<TurnSpan>,
-  timestamps: ReadonlyArray<number | null> = [],
-): { startedAt: number | null; endedAt: number | null; durationMs: number | null } {
-  const own = spans.filter((span) => span.entryIndex >= start && span.entryIndex < end);
-  if (own.length > 0) {
-    const startedAt = Math.min(...own.map((span) => span.startedAt));
-    const ended = own.every((span) => span.endedAt !== null);
-    const endedAt = ended ? Math.max(...own.map((span) => span.endedAt as number)) : null;
-    const durationMs = ended
-      ? own.reduce((sum, span) => sum + Math.max(0, (span.endedAt as number) - span.startedAt), 0)
-      : null;
-    return { startedAt, endedAt, durationMs };
-  }
-  const covering = [...spans].reverse().find((span) => span.entryIndex < start) ?? null;
-  const steeredAt = timestamps[start] ?? null;
-  if (covering === null || steeredAt === null) return { startedAt: null, endedAt: null, durationMs: null };
-  const endedAt = covering.endedAt;
-  return { startedAt: steeredAt, endedAt, durationMs: endedAt === null ? null : Math.max(0, endedAt - steeredAt) };
+/** Each entry as what it draws. Runs start where the host says one did, and before that at each message. */
+function partsOf(entries: ReadonlyArray<Entry>, input: FoldInput): Part[] {
+  const { timestamps = [], origins = [] } = input;
+  const scouted = scoutCalls(entries);
+  const starts = new Set((input.spans ?? []).map((span) => span.entryIndex));
+  const timed = Math.min(Number.POSITIVE_INFINITY, ...starts);
+  const parts: Part[] = [];
+  let run = 0;
+  let seenUsers = 0;
+  entries.forEach((entry, index) => {
+    if (starts.has(index) || (index < timed && "User" in entry && origins[index]?.kind !== "steer")) run = index;
+    const at = { run, index };
+    const timestamp = timestamps[index] ?? null;
+    if ("Tool" in entry) {
+      const call = entry.Tool;
+      // A subagent's card stands for the call that started or messaged it.
+      if (cardCall(call) === null && !scouted.has(index)) parts.push({ ...at, kind: "step", step: { kind: "tool", key: `tool-${call.id}`, index, call } });
+    } else if ("Thought" in entry) {
+      parts.push({ ...at, kind: "step", step: { kind: "thought", key: `thought-${index}`, index, text: entry.Thought } });
+    } else if ("User" in entry) {
+      const ordinal = seenUsers;
+      seenUsers += 1;
+      // Hidden system and subagent prompts are not the user's words.
+      if (isHiddenPrompt(entry.User)) return;
+      const text = typedPart(entry.User) ?? entry.User;
+      const key = input.userKeys?.(index) ?? `user-${index}`;
+      parts.push({ ...at, kind: "row", row: { kind: "user", key, index, text, ordinal, timestamp, origin: origins[index] ?? null } });
+    } else if ("Agent" in entry) {
+      if (stripSuggestionsFences(entry.Agent).trim() === "") return;
+      parts.push({ ...at, kind: "row", row: { kind: "agent", key: `agent-${index}`, index, text: entry.Agent, timestamp } });
+    } else if ("Notice" in entry) {
+      const { text, error } = entry.Notice;
+      const event = entry.Notice.event ?? null;
+      // Usage-limit errors live in the status strip above the composer, not as a second card here.
+      if (error && classifyNotice({ text, error, event }).kind === "limit") return;
+      const action = error ? undefined : parseSubagentNotice(text)?.action;
+      // A report coming back is told by the card of the run it ends.
+      if (action === "reported" || action === "limited") return;
+      const row = { kind: "notice" as const, key: `notice-${index}`, index, text, error, event, threadId: entry.Notice.threadId ?? null, timestamp };
+      const small = noticeStep(row);
+      if (action !== undefined) parts.push({ ...at, kind: "card", row });
+      else if (small !== null) parts.push({ ...at, kind: "step", step: { kind: "notice", key: row.key, index, text, notice: small } });
+      else parts.push({ ...at, kind: "row", row });
+    }
+  });
+  return withCardsFromCalls(parts, entries, timestamps);
 }
 
-const hasText = (row: TimelineRow) => row.kind === "agent" && row.text.trim().length > 0;
+/** The calls a scout's card stands for. */
+function scoutCalls(entries: ReadonlyArray<Entry>): Set<number> {
+  const calls = new Set<number>();
+  let asked: number | null = null;
+  entries.forEach((entry, index) => {
+    if ("Tool" in entry && /scout_context/i.test(entry.Tool.title) && entry.Tool.status !== "Failed") asked = index;
+    else if ("User" in entry) asked = null;
+    else if (asked !== null && "Notice" in entry && parseSubagentNotice(entry.Notice.text)?.action === "scouted") {
+      calls.add(asked);
+      asked = null;
+    }
+  });
+  return calls;
+}
 
-export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
-  // Each user message starts a turn; whatever comes before the first one is a turn of its own.
-  const turns: TimelineRow[][] = [];
-  for (const row of rows) {
-    if (row.kind === "user" || turns.length === 0) turns.push([]);
-    turns[turns.length - 1]!.push(row);
-  }
+/** A card for every call that started or messaged a subagent and left no notice: sessions saved before the host wrote
+ * one for a new message, and older hosts, which also dropped the second of two identical spawn notices. */
+function withCardsFromCalls(parts: Part[], entries: ReadonlyArray<Entry>, timestamps: ReadonlyArray<number | null>): Part[] {
+  const cards = parts.filter((part) => part.kind === "card");
+  const calls: Array<{ index: number; ref: CardRef }> = [];
+  entries.forEach((entry, index) => {
+    const ref = "Tool" in entry ? cardCall(entry.Tool)?.ref : null;
+    if (ref) calls.push({ index, ref });
+  });
+  if (calls.length === 0) return parts;
 
-  // A steer only splits the work once the agent produces something after it.
-  const waiting: LooseRow[] = [];
-  while (input.running && turns.length > 0) {
-    const tail = turns[turns.length - 1]!;
-    const row = tail[0]!;
-    if (tail.length !== 1 || row.kind !== "user" || row.origin?.kind !== "steer") break;
-    // A deferred steer becomes a prompt of its own, even before its first chunk.
-    if (input.spans.some((span) => span.entryIndex === row.index)) break;
-    waiting.unshift({ ...row, pending: true });
-    turns.pop();
+  const spawn = (action: string | undefined) => action === "spawned";
+  const claimed = new Set<Part>();
+  const missing = calls.filter(({ ref }) => {
+    const own = cards.find((card) => !claimed.has(card) && card.row.threadId === ref.id &&
+      spawn(parseSubagentNotice(card.row.text)?.action) === spawn(ref.action));
+    if (own !== undefined) claimed.add(own);
+    return own === undefined;
+  });
+  const extra: Part[] = [];
+  /** Where each run's last notice without an id is: a spawn added after it stands after it. */
+  const taken = new Map<number, number>();
+  for (const { index, ref } of missing) {
+    let run = 0;
+    for (const part of parts) if (part.index <= index) run = part.run;
+    // A spawn notice without a child id is this call's, when it is in the same run.
+    const unbound = spawn(ref.action)
+      ? cards.find((card) => !claimed.has(card) && !card.row.threadId && card.run === run && spawn(parseSubagentNotice(card.row.text)?.action))
+      : undefined;
+    if (unbound !== undefined) {
+      claimed.add(unbound);
+      unbound.row.threadId = ref.id;
+      taken.set(run, unbound.index);
+      continue;
+    }
+    const verb = ref.action === "spawned" ? "Spawned" : ref.action === "resumed" ? "Resumed" : "Messaged";
+    const text = `${verb} subagent New session (${ref.harnessName ?? "agent"}).`;
+    const row = { kind: "notice" as const, key: `notice-call-${index}`, index, text, error: false, event: null, threadId: ref.id, timestamp: timestamps[index] ?? null };
+    extra.push({ run, index: spawn(ref.action) ? Math.max(index, taken.get(run) ?? index) : index, kind: "card", row });
   }
+  return extra.length === 0 ? parts : [...parts, ...extra].sort((a, b) => a.index - b.index);
+}
+
+/** Where each card's run was over: the next time the same subagent was resumed. */
+function endEarlierRuns(parts: Part[]): void {
+  const resumed = new Map<string, number>();
+  for (let at = parts.length - 1; at >= 0; at -= 1) {
+    const part = parts[at]!;
+    if (part.kind !== "card" || !part.row.threadId) continue;
+    const until = resumed.get(part.row.threadId);
+    if (until !== undefined) part.row.until = until;
+    if (parseSubagentNotice(part.row.text)?.action === "resumed") resumed.set(part.row.threadId, part.index);
+  }
+}
+
+/**
+ * Turns a finished run's progress notes into steps of the work beside them. A message stays when it is the last before
+ * the user's next words or the run's end, comes before a question, holds more than a note, or has no work to go into.
+ */
+function settle(parts: Part[], from: number): void {
+  const isWork = (part: Part) => part.kind === "step" && (part.step.kind === "tool" || part.step.kind === "thought");
+  const note = parts.map((part, at) => {
+    if (part.index >= from || part.kind !== "row" || part.row.kind !== "agent") return false;
+    if (!isProgressNote(stripSuggestionsFences(part.row.text).trim())) return false;
+    for (let next = at + 1; next < parts.length && parts[next]!.run === part.run; next += 1) {
+      const later = parts[next]!;
+      if (later.kind === "step" && later.step.kind === "tool" && QUESTION_TOOL_RE.test(later.step.call.title)) return false;
+      if (later.kind === "row" && later.row.kind === "user") return false;
+      if (later.kind === "row" && later.row.kind === "agent") return true;
+    }
+    return false;
+  });
+  const besideWork = (at: number, step: 1 | -1) => {
+    let next = at + step;
+    while (note[next] === true) next += step;
+    return parts[next]?.run === parts[at]!.run && isWork(parts[next]!);
+  };
+  const into = note.map((is, at) => is && (besideWork(at, -1) || besideWork(at, 1)));
+  into.forEach((is, at) => {
+    const part = parts[at]!;
+    if (!is || part.kind !== "row" || part.row.kind !== "agent") return;
+    const { key, index, text } = part.row;
+    parts[at] = { run: part.run, index, kind: "step", step: { kind: "commentary", key, index, text } };
+  });
+}
+
+export function timelineItems(entries: ReadonlyArray<Entry>, input: FoldInput = {}): FoldedItem[] {
+  const from = liveFrom(entries, input);
+  const parts = partsOf(entries, input);
+  endEarlierRuns(parts);
+  settle(parts, from);
+
+  /** The last message of each run, which keeps its buttons however short it is. */
+  const lastSaid = new Map<number, number>();
+  for (const part of parts) if (part.kind === "row" && part.row.kind === "agent") lastSaid.set(part.run, part.index);
+  const answers = new Set(lastSaid.values());
 
   const out: FoldedItem[] = [];
-  let lastTrace: ActivityBlockData | undefined;
-  turns.forEach((turn, at) => {
-    const opener = turn[0]!.kind === "user" ? turn[0]! : null;
-    const body = opener === null ? turn : turn.slice(1);
-    const start = turn[0]!.index;
-    if (opener?.origin?.kind !== "steer" || input.spans.some((span) => span.entryIndex === start)) {
-      lastTrace = undefined;
+  /** The last work line of each run, by the run. */
+  const lines = new Map<number, ActivityBlockData>();
+  let open: { run: number; steps: ActivityStep[] } | null = null;
+  let group: { run: number; action: string; notices: SubagentNoticeRow[] } | null = null;
+
+  const close = (live: boolean) => {
+    if (open === null) return;
+    const { run, steps } = open;
+    open = null;
+    // The host's record that the agent started is not worth a line of its own.
+    if (!live && steps.every((step) => step.kind === "tool" && isHarnessStartCall(step.call))) return;
+    const first = (steps.find((step) => step.kind !== "commentary") ?? steps[0]!).index;
+    const opened = steps.find((step) => input.isOpen?.(`fold:${step.index}`))?.index;
+    const last = steps.at(-1)!;
+    const block: ActivityBlockData = {
+      key: `work-${first}`,
+      foldKey: `fold:${opened ?? first}`,
+      steps,
+      // Find in session looks through the work, so there it is a line like any other.
+      live: live && input.unfoldAll !== true,
+      durationMs: null,
+      expanded: input.unfoldAll === true || opened !== undefined,
+      ended: null,
+      streaming: live && last.kind === "thought" && last.index === entries.length - 1,
+    };
+    lines.set(run, block);
+    out.push({ kind: "activity", key: block.key, block });
+  };
+
+  for (const part of parts) {
+    if (open !== null && open.run !== part.run) close(false);
+    if (part.kind === "step") {
+      group = null;
+      open ??= { run: part.run, steps: [] };
+      open.steps.push(part.step);
+      continue;
     }
-    const next = turns[at + 1];
-    const end = next?.[0]?.index ?? waiting[0]?.index ?? Number.POSITIVE_INFINITY;
-    const timing = turnTiming(start, end, input.spans, input.timestamps);
-    // A run with no end is still going, whichever turn it sits in.
-    const open = timing.startedAt !== null && timing.endedAt === null;
-    // The last turn is the live one only once the host has started it: a session that is still starting, with the
-    // message waiting in its queue, has not reopened the turn before it.
-    const live = input.running && at === turns.length - 1 &&
-      (open || input.turnStartedAt !== null);
-
-    if (opener !== null) out.push({ kind: "row", key: opener.key, row: opener });
-
-    // Words written before a steer are not the turn's answer when the agent wrote more after it.
-    const steeredPast =
-      next !== undefined && next[0]!.kind === "user" && next[0]!.origin?.kind === "steer" &&
-      !input.spans.some((span) => span.entryIndex === end) && next.some(hasText);
-    const answer = steeredPast ? -1 : body.map(hasText).lastIndexOf(true);
-    const retained = retainedReplies(body, { steered: steeredPast, settled: !live });
-
-    const segments: Array<{
-      /** Sets a later segment's trace apart from the turn's first one. */
-      suffix: string;
-      steps: ActivityStep[];
-      outside: LooseRow[];
-      notice: SubagentNoticeRow | null;
-    }> = [{ suffix: "", steps: [], outside: [], notice: null }];
-
-    body.forEach((row, idx) => {
-      const current = segments[segments.length - 1]!;
-      // While the turn runs its latest message still moves into the trace, so a notice after it belongs there too.
-      const info = row.kind === "notice" && (live || answer === -1 || idx < answer) ? noticeStep(row) : null;
-      if (row.kind === "notice" && info !== null) {
-        current.steps.push({ kind: "notice", key: row.key, index: row.index, text: row.text, notice: info });
-      } else if (row.kind === "notice") {
-        current.notice = row;
-        segments.push({ suffix: `-${row.index}`, steps: [], outside: [], notice: null });
-      } else if (row.kind === "work") {
-        for (const item of row.items) {
-          current.steps.push(
-            item.kind === "tool"
-              ? { kind: "tool", key: `tool-${item.call.id}`, index: item.index, call: item.call }
-              : { kind: "thought", key: `thought-${item.index}`, index: item.index, text: item.text },
-          );
-        }
-      } else if (row.kind !== "agent" || idx === answer || retained.has(idx)) {
-        current.outside.push(row);
-      } else if (hasText(row)) {
-        current.steps.push({ kind: "commentary", key: row.key, index: row.index, text: row.text });
+    close(false);
+    if (part.kind === "card") {
+      const action: string = parseSubagentNotice(part.row.text)!.action;
+      if (group !== null && group.run === part.run && group.action === action) {
+        group.notices.push(part.row);
+        continue;
       }
-    });
-
-    // Notices alone make no trace: a settled segment without work shows them as they are, in order with its other rows.
-    segments.forEach((seg, segIdx) => {
-      if ((live && segIdx === segments.length - 1) || !seg.steps.every((step) => step.kind === "notice")) return;
-      const notices = new Set(seg.steps.map((step) => step.index));
-      seg.outside = body.filter(
-        (row): row is LooseRow => row.kind !== "work" && (notices.has(row.index) || seg.outside.includes(row)),
-      );
-      seg.steps = [];
-    });
-
-    const singleActivity =
-      segments.filter((seg, segIdx) => (live && segIdx === segments.length - 1) || seg.steps.length > 0).length === 1;
-
-    segments.forEach((seg, segIdx) => {
-      const segLive = live && segIdx === segments.length - 1;
-      const { notice, steps } = seg;
-      const subagent = notice !== null && !notice.error ? parseSubagentNotice(notice.text) : null;
-      const trace = (over: Partial<ActivityBlockData>): ActivityBlockData => ({
-        key: `turn-${start}${seg.suffix}`,
-        foldKey: `${foldKey(start)}${seg.suffix}`,
-        steps,
-        live: false,
-        startedAt: null,
-        durationMs: null,
-        expanded: input.unfoldAll === true || input.isOpen(`${foldKey(start)}${seg.suffix}`),
-        ended: null,
-        streaming: false,
-        ...over,
-      });
-
-      // Parallel subagent spawns often interleave `spawn_subagent` tool calls (or brief thoughts) with their
-      // `Spawned subagent` notices. When no non-spawn tool call or agent commentary sits between two matching
-      // subagent notices, fold them into one group so parallel spawns stay together.
-      const prev = out.at(-1);
-      if (
-        !segLive &&
-        notice !== null &&
-        subagent !== null &&
-        prev?.kind === "subagents" &&
-        parseSubagentNotice(prev.group.notices[0]!.text)?.action === subagent.action &&
-        seg.outside.length === 0 &&
-        steps.every((step) => step.kind === "thought" || (step.kind === "tool" && isSubagentSpawnTool(step.call)))
-      ) {
-        const beforeGroup = out.at(-2);
-        if (beforeGroup?.kind === "activity") beforeGroup.block.steps.push(...steps);
-        else if (steps.length > 0) {
-          const block = trace({});
-          out.splice(-1, 0, { kind: "activity", key: block.key, block });
-        }
-        prev.group.notices.push(notice);
-        return;
-      }
-
-      if (segLive || steps.length > 0) {
-        lastTrace = trace(
-          segLive
-            ? {
-                live: true,
-                startedAt: input.turnStartedAt ?? (open ? timing.startedAt : null),
-                streaming: steps.at(-1)?.kind === "thought" && body.at(-1)?.kind === "work",
-              }
-            : singleActivity
-              ? { startedAt: timing.startedAt, durationMs: timing.durationMs }
-              : {},
-        );
-        out.push({ kind: "activity", key: lastTrace.key, block: lastTrace });
-      }
-      for (const row of seg.outside) {
-        // Only the answer can still be streaming; a kept earlier message is finished.
-        out.push({ kind: "row", key: row.key, row, streaming: live && row.kind === "agent" && row === body[answer] });
-      }
-      if (notice === null) return;
-      if (subagent === null) out.push({ kind: "row", key: notice.key, row: notice });
-      else out.push({ kind: "subagents", key: `subagents-${notice.index}`, group: { notices: [notice] } });
-    });
-    // A stop after unanswered steers still belongs to the work above them.
-    if (lastTrace && wasStopped(body)) lastTrace.ended = "stopped";
-    // The host keeps this on the session, not in the conversation, so only the last turn can be known to have failed.
-    if (lastTrace && !live && at === turns.length - 1 && input.ended) lastTrace.ended = input.ended;
-  });
-
-  // Legacy hosts deduplicated consecutive identical "Spawned subagent New session (...)" notices, leaving one notice
-  // after two+ parallel spawn_subagent tool calls. Recover any missing spawned child ids from the adjacent tool calls.
-  out.forEach((item, i) => {
-    const prev = out[i - 1];
-    if (item.kind !== "subagents" || prev?.kind !== "activity") return;
-    const { notices } = item.group;
-    const first = parseSubagentNotice(notices[0]!.text);
-    if (first?.action !== "spawned") return;
-
-    const refs = prev.block.steps.flatMap((step) => (step.kind === "tool" ? (extractSpawnToolRef(step.call) ?? []) : []));
-    if (refs.length <= notices.length) return;
-    const seen = new Set(notices.map((notice) => notice.threadId));
-    const missing = refs.filter((ref) => !seen.has(ref.id));
-
-    // Bind unclaimed notices first, then append synthetic notices for any remaining dropped spawns.
-    item.group.notices = notices.map((notice) => {
-      const bound = notice.threadId ? undefined : missing.shift();
-      return bound === undefined ? notice : { ...notice, threadId: bound.id };
-    });
-    for (const { id, harnessName } of missing) {
-      item.group.notices.push({
-        ...notices[0]!,
-        key: `notice-spawn-${id}`,
-        text: `Spawned subagent New session (${harnessName ?? first.harnessName}).`,
-        threadId: id,
-      });
+      group = { run: part.run, action, notices: [part.row] };
+      out.push({ kind: "subagents", key: `subagents-${part.row.key}`, group });
+      continue;
     }
-  });
+    group = null;
+    const { row } = part;
+    const streaming = row.kind === "agent" && row.index >= from && row.index === entries.length - 1;
+    const bare = row.kind === "agent" && (streaming || (isProgressNote(stripSuggestionsFences(row.text).trim()) && !(row.index < from && answers.has(row.index))));
+    out.push({ kind: "row", key: row.key, row, streaming, bare });
+  }
+  close(from <= entries.length - 1);
 
-  for (const row of waiting) out.push({ kind: "row", key: row.key, row });
+  for (const [run, block] of lines) {
+    if (run >= from) continue;
+    const spans = (input.spans ?? []).filter((span) => span.entryIndex === run && span.endedAt !== null);
+    if (spans.length > 0) block.durationMs = spans.reduce((sum, span) => sum + Math.max(0, span.endedAt! - span.startedAt), 0);
+    const stopped = parts.some((part) => part.run === run && part.kind === "row" && part.row.kind === "notice" && !part.row.error && part.row.text.trim() === "Stopped.");
+    if (stopped) block.ended = "stopped";
+  }
+  // The host keeps this on the session, not in the conversation, so only the last run can be known to have failed.
+  const lastRun = parts.at(-1)?.run;
+  const failed = lastRun === undefined || lastRun >= from ? undefined : lines.get(lastRun);
+  if (failed !== undefined && input.ended) failed.ended = input.ended;
   return out;
 }

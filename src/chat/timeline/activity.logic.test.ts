@@ -42,12 +42,12 @@ describe("settled activity", () => {
 
 describe("notice summary", () => {
   it("keeps first occurrence order, counts repeats and stacks each kind once", () => {
-    const notice = (index: number, kind: "advisor" | "compaction", label: string): ActivityStep => ({
+    const notice = (index: number, kind: "advisor" | "pacing", label: string): ActivityStep => ({
       kind: "notice", key: `n${index}`, index, text: label,
-      notice: { kind, label, active: false, boundary: kind === "compaction" },
+      notice: { kind, label },
     });
-    expect(noticeSummary([notice(0, "advisor", "advisor nudged"), command(1, 0), notice(2, "compaction", "compacted"), notice(3, "advisor", "advisor nudged")]))
-      .toEqual({ kinds: ["advisor", "compaction"], text: "Advisor nudged ×2, compacted" });
+    expect(noticeSummary([notice(0, "advisor", "advisor nudged"), command(1, 0), notice(2, "pacing", "usage pacing"), notice(3, "advisor", "advisor nudged")]))
+      .toEqual({ kinds: ["advisor", "pacing"], text: "Advisor nudged ×2, usage pacing" });
     expect(noticeSummary([command(0, 0)])).toBeNull();
   });
 });

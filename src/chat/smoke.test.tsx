@@ -267,8 +267,7 @@ describe("ChatTimeline", () => {
     renderChat();
 
     expect(screen.queryByText("the file's first line")).toBeNull();
-    // The live block's header says it is working, not the step its window already shows. Clicking it opens the flat
-    // step list, and clicking the tool opens its output.
+    // The latest work is the status's alone. Opening it lists the steps, and clicking the tool opens its output.
     expect(screen.queryByRole("button", { name: /Read tokenizer\.rs/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /^Working/ }));
     fireEvent.click(screen.getByRole("button", { name: /Read tokenizer\.rs, show the details/ }));
@@ -428,57 +427,41 @@ describe("ChatTimeline", () => {
     expect(screen.getByText("Reading the grammar.")).toBeTruthy();
   });
 
-  it("keeps a notice inside the one Working trace and summarizes it above while closed", () => {
+  it("keeps what the agent said where it was written, with the work between it and one status after all of it", () => {
+    const tool = (id: string, title: string, kind: string, status: "Done" | "Running") => ({
+      Tool: { id, title, kind, status, content: [], locations: [], subagent: null },
+    });
     useAppStore.getState().setDetails("t1", {
       ...detail,
       summary: { ...detail.summary, status: "working" },
       entries: [
         { User: "Fix the terminal" },
-        {
-          Tool: {
-            id: "read-1",
-            title: "Read terminal.tsx",
-            kind: "read",
-            status: "Done",
-            content: [],
-            locations: [],
-            subagent: null,
-          },
-        },
+        tool("read-1", "Read terminal.tsx", "read", "Done"),
+        { Notice: { text: "Nudged the agent to consult the advisor (repeating tool calls).", error: false, event: null } },
         { Agent: "Moving to a new worktree." },
         { Notice: { text: "Moved into a new worktree terminal-fixes.", error: false, event: null } },
-        {
-          Tool: {
-            id: "exec-1",
-            title: "grep font package.json",
-            kind: "execute",
-            status: "Running",
-            content: [],
-            locations: [],
-            subagent: null,
-          },
-        },
+        tool("exec-1", "grep font package.json", "execute", "Running"),
       ],
       state: { ...detail.state!, pending: [], queued: [], turnStartedAt: Date.now() - 19_000 },
     });
     renderChat();
 
-    // One trace for the turn, with the notice summarized above it instead of splitting it.
-    expect(screen.queryByRole("button", { name: /^Worked/ })).toBeNull();
-    const workingBtn = screen.getByRole("button", { name: /^Working/ });
-    const summary = screen.getByRole("button", { name: /^Moved into worktree\./ });
-    expect(summary.compareDocumentPosition(workingBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.queryByText("Moved into a new worktree terminal-fixes.")).toBeNull();
+    const order = [
+      screen.getByRole("button", { name: /^Advisor nudged\./ }),
+      screen.getByRole("button", { name: /^Explored 1 item/ }),
+      screen.getByText("Moving to a new worktree."),
+      screen.getByText("Moved into a new worktree terminal-fixes."),
+      screen.getByText("Working"),
+      screen.getByText("grep font package.json"),
+    ];
+    for (let at = 1; at < order.length; at += 1) {
+      expect(order[at - 1]!.compareDocumentPosition(order[at]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    expect(screen.getByText("19s")).toBeTruthy();
 
-    // Pressing the summary opens the trace: the notice sits between the steps it came between, and the summary goes.
-    fireEvent.click(summary);
-    expect(workingBtn.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.queryByRole("button", { name: /^Moved into worktree\./ })).toBeNull();
-    const read = screen.getByText("Read terminal.tsx");
-    const notice = screen.getByText("Moved into a new worktree terminal-fixes.");
-    const grep = screen.getByText("grep font package.json");
-    expect(read.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(notice.compareDocumentPosition(grep) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The small notice is named above its closed line, and opening it shows it where it happened.
+    fireEvent.click(screen.getByRole("button", { name: /^Advisor nudged\./ }));
+    expect(screen.getByText(/Nudged the agent to consult/)).toBeTruthy();
   });
 
   it("shows Starting <adapter> as a line under the Working header while starting a session", () => {
