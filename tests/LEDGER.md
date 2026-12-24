@@ -1,6 +1,6 @@
 # Test ledger: Rust host to TypeScript host
 
-One row for every `#[test]` / `#[tokio::test]` in the deleted Rust reference (see `host/PORTING.md`). A row says `contract:` only where a black-box test
+One row for every `#[test]` / `#[tokio::test]` in the Rust host this one replaced (`git show dbe293bb:src-tauri/...`). A row says `contract:` only where a black-box test
 in `tests/contract` would fail if that rule broke. Everything else needs a unit test once the TypeScript module exists.
 
 | Total | contract | unit: needed (PENDING + MISSING) |

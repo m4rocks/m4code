@@ -522,7 +522,7 @@ function saveSharedLinks(storeRoot: string, links: ReadonlySet<string>): void {
   try {
     writeAtomic(sharedLinksManifest(storeRoot), JSON.stringify(sorted));
   } catch {
-    // Best-effort manifest write matches Rust.
+    // The skill works without its manifest.
   }
 }
 
@@ -705,7 +705,7 @@ export const uninstall = (
               try {
                 removeDirLink(entry);
               } catch {
-                // Ignore best-effort link cleanup errors, matching Rust.
+                // A link that stays behind does no harm.
               }
             } else if (isManagedCopy(entry, storeRoot)) {
               await rm(entry, { recursive: true, force: true }).catch(() => undefined);

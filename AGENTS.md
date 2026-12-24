@@ -76,6 +76,8 @@ installs updates. `electron-builder.yml` packages it (build resources, including
   - `spawn-helper.mjs`: the postinstall step that makes node-pty's macOS spawn helper executable.
 - `tests/`:
   - `contract/`: black-box tests driving a real host and the fake agent over the wire (`vp test run --config tests/contract/vitest.config.ts`).
+  - `interop/`: this host linked with the last Rust one (beta.4), and opening its data folder. Skipped unless
+    `M4CODE_INTEROP_RUST_HOST` and `M4CODE_INTEROP_RUST_FAKE_AGENT` name its binaries.
   - `fake-agent/`: the scripted ACP agent those tests (and local host demos) run against.
 - `build/`: packaging scripts (`dev.mjs`, `package.mjs`, `release.mjs`, `takeover.mjs`, `test-feed.mjs`) and
   electron-builder build resources: `icons/` (the app icons) and `installer.nsh`.
