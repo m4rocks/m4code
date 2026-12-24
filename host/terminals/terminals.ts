@@ -129,6 +129,8 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
               rows: Math.max(1, opening.rows),
               env,
               name: "xterm-256color",
+              // Ask the client terminal for its cursor position at startup, as the Rust host's portable-pty does.
+              conptyInheritCursor: true,
             }),
           catch: (error) => refuse("failed", `${opening.program} could not be started: ${messageOf(error)}`),
         }).pipe(Effect.onError(() => Scope.close(scope, Exit.void)));

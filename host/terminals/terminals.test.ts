@@ -6,7 +6,7 @@ import { Deferred, Effect, Fiber } from "effect";
 import { expect, test } from "vite-plus/test";
 
 import type { Client } from "../server/client.ts";
-import { createTerminals, type TerminalEvent } from "./terminals.ts";
+import { createTerminals, type TerminalEvent, type TerminalNeeds, type Terminals } from "./terminals.ts";
 
 const socket = (connection: string, scopes = ["terminal"], gone = false): Client => ({
   connection,
@@ -16,6 +16,23 @@ const socket = (connection: string, scopes = ["terminal"], gone = false): Client
   lazyImages: false,
   isGone: () => gone,
 });
+
+/** Answers ConPTY's cursor position request, as a real client terminal does, before the program starts. */
+function withCursor(
+  holder: { terminals: Terminals | null },
+  publish: (event: TerminalEvent, owner: string) => Effect.Effect<void>,
+): TerminalNeeds["publish"] {
+  const answered = new Set<string>();
+  return (event, owner) =>
+    Effect.gen(function* () {
+      yield* publish(event, owner);
+      if (event.type !== "terminal" || !event.data.includes("\u001b[6n") || answered.has(event.id)) return;
+      const terminals = holder.terminals;
+      if (terminals === null) return;
+      answered.add(event.id);
+      yield* terminals.area(socket(owner), "terminal.input", { id: event.id, data: "\u001b[1;1R" }).pipe(Effect.ignore);
+    });
+}
 
 test("a cwd outside what the host may open is refused, including ..", async () => {
   const dir = mkdtempSync(join(tmpdir(), "terminal-"));
@@ -80,17 +97,20 @@ test("output goes only to its owner through its last word and exit; another sock
           const ended = new Promise<void>((resolve) => {
             finish = resolve;
           });
+          const holder: { terminals: Terminals | null } = { terminals: null };
           const terminals = yield* createTerminals({
             allows: () => true,
             shell: () => null,
             env: () => ({ HOME: dir, USERPROFILE: dir }),
-            publish: (event, owner) =>
+            publish: withCursor(holder, (event, owner) =>
               Effect.sync(() => {
                 expect(owner).toBe("a");
                 events.push(event);
                 if (event.type === "terminalExit") finish();
               }),
+            ),
           });
+          holder.terminals = terminals;
           const id = yield* terminals.openCommand(socket("a"), {
             cwd: dir,
             program: process.execPath,
@@ -123,6 +143,41 @@ test("output goes only to its owner through its last word and exit; another sock
   }
 }, 20000);
 
+test.runIf(process.platform === "win32")("asks the terminal where its cursor is and starts after the answer", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "terminal-"));
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const asked = yield* Deferred.make<void>();
+          const ready = yield* Deferred.make<void>();
+          let output = "";
+          const terminals = yield* createTerminals({
+            allows: () => true,
+            shell: () => "cmd.exe",
+            env: () => ({ ...process.env, HOME: dir, USERPROFILE: dir }),
+            publish: (event) =>
+              Effect.gen(function* () {
+                if (event.type !== "terminal") return;
+                output += event.data;
+                if (output.includes("\u001b[6n")) yield* Deferred.succeed(asked, undefined);
+                if (output.includes("terminal-ok")) yield* Deferred.succeed(ready, undefined);
+              }),
+          });
+          const id = yield* terminals.openCommand(socket("a"), { cwd: dir, program: "cmd.exe", args: [], cols: 80, rows: 24 });
+          expect((yield* Deferred.await(asked).pipe(Effect.timeoutOption("5 seconds")))._tag).toBe("Some");
+          yield* terminals.area(socket("a"), "terminal.input", { id, data: "\u001b[1;1R" });
+          yield* terminals.area(socket("a"), "terminal.input", { id, data: "echo terminal-ok\r" });
+          expect((yield* Deferred.await(ready).pipe(Effect.timeoutOption("5 seconds")))._tag).toBe("Some");
+          yield* terminals.area(socket("a"), "terminal.close", { id });
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 20000);
+
 test("slow delivery pauses output, preserves Unicode and order, and disconnect cancels pending delivery", async () => {
   const dir = mkdtempSync(join(tmpdir(), "terminal-"));
   try {
@@ -132,17 +187,20 @@ test("slow delivery pauses output, preserves Unicode and order, and disconnect c
           const entered = yield* Deferred.make<void>();
           const release = yield* Deferred.make<void>();
           const events: TerminalEvent[] = [];
+          const holder: { terminals: Terminals | null } = { terminals: null };
           const terminals = yield* createTerminals({
             allows: () => true,
             shell: () => null,
             env: () => ({ HOME: dir, USERPROFILE: dir }),
-            publish: (event) =>
+            publish: withCursor(holder, (event) =>
               Effect.gen(function* () {
                 yield* Deferred.succeed(entered, undefined);
                 yield* Deferred.await(release);
                 events.push(event);
               }),
+            ),
           });
+          holder.terminals = terminals;
           const id = yield* terminals.openCommand(socket("a"), {
             cwd: dir,
             program: process.execPath,
@@ -175,13 +233,16 @@ test("shutdown ends terminals and child environments exclude host variables", as
         Effect.gen(function* () {
           const done = yield* Deferred.make<void>();
           const file = join(dir, "env.json");
+          const holder: { terminals: Terminals | null } = { terminals: null };
           const terminals = yield* createTerminals({
             allows: () => true,
             shell: () => null,
             env: () => ({ HOME: dir, USERPROFILE: dir, M4CODE_SECRET: "secret", ELECTRON_RUN_AS_NODE: "1" }),
-            publish: (event) =>
+            publish: withCursor(holder, (event) =>
               event.type === "terminalExit" ? Deferred.succeed(done, undefined).pipe(Effect.asVoid) : Effect.void,
+            ),
           });
+          holder.terminals = terminals;
           yield* terminals.openCommand(socket("a"), {
             cwd: dir,
             program: process.execPath,
@@ -224,18 +285,21 @@ test("a program that writes more than a slow client takes is held back, and noth
           const release = yield* Deferred.make<void>();
           const done = yield* Deferred.make<void>();
           let text = "";
+          const holder: { terminals: Terminals | null } = { terminals: null };
           const terminals = yield* createTerminals({
             allows: () => true,
             shell: () => null,
             env: () => ({ HOME: dir, USERPROFILE: dir }),
-            publish: (event) =>
+            publish: withCursor(holder, (event) =>
               Effect.gen(function* () {
                 yield* Deferred.succeed(entered, undefined);
                 yield* Deferred.await(release);
                 if (event.type === "terminal") text += event.data;
                 else yield* Deferred.succeed(done, undefined);
               }),
+            ),
           });
+          holder.terminals = terminals;
           const file = join(dir, "progress");
           const script = `const fs=require('fs');let n=0;const go=()=>{if(n===4000)return;fs.writeFileSync(${JSON.stringify(file)},String(n));process.stdout.write('<'+n+++'>'+'é😀'.repeat(400)+'\\r\\n',go)};go()`;
           yield* terminals.openCommand(socket("a"), { cwd: dir, program: process.execPath, args: ["-e", script], cols: 2000, rows: 24 });
