@@ -13,7 +13,7 @@ import { appDataDir, type FolderLock, lock } from "../host/datadir.ts";
 import * as logging from "../host/logging.ts";
 import { followHost, type HostState } from "./host-link.ts";
 import { type Connection, type HostNotice, HostSupervisor } from "./host-process.ts";
-import { identity } from "./identity.ts";
+import { identity, registersScheme } from "./identity.ts";
 import { type Handlers, serveBridge, textArgument } from "./ipc.ts";
 import { menuTemplate } from "./menu.ts";
 import { backupDatabase, Moved, storageScript, tauriWindowState } from "./migrate.ts";
@@ -378,9 +378,9 @@ function start(): void {
   if (!app.requestSingleInstanceLock()) return app.quit();
   if (process.platform === "win32") app.setAppUserModelId(identity.appId);
   // On macOS the bundle's `Info.plist` names the scheme too.
-  if (app.isPackaged) app.setAsDefaultProtocolClient(identity.scheme);
-  else if (identity.flavor === "dev" && process.argv[1] !== undefined) {
-    app.setAsDefaultProtocolClient(identity.scheme, process.execPath, [resolve(process.argv[1])]);
+  if (registersScheme(identity, app.isPackaged)) {
+    if (app.isPackaged) app.setAsDefaultProtocolClient(identity.scheme);
+    else if (process.argv[1] !== undefined) app.setAsDefaultProtocolClient(identity.scheme, process.execPath, [resolve(process.argv[1])]);
   }
   const menu = menuTemplate(process.platform, identity.name, identity.flavor !== "release");
   Menu.setApplicationMenu(menu === null ? null : Menu.buildFromTemplate(menu));

@@ -27,3 +27,10 @@ export const identityOf = (release: string | undefined, flavor: string | undefin
   IDENTITIES[flavor === "spike" ? "spike" : release === "1" ? "release" : "dev"];
 
 export const identity: Identity = identityOf(process.env.M4CODE_RELEASE, process.env.M4CODE_FLAVOR);
+
+/**
+ * Whether this build claims its link scheme on the system: a packaged release, or an unpackaged dev build run through
+ * Electron. A spike is a trial beside a real install and never claims one.
+ */
+export const registersScheme = (build: Identity, packaged: boolean): boolean =>
+  build.flavor === "release" ? packaged : build.flavor === "dev" && !packaged;

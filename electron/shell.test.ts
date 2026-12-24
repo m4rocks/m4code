@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { identityOf } from "./identity.ts";
+import { identityOf, registersScheme } from "./identity.ts";
 import { menuTemplate } from "./menu.ts";
 import { RecoveryBudget } from "./recovery.ts";
 import { lettering, trayTooltip, trayVisible } from "./tray.ts";
@@ -13,6 +13,15 @@ describe("identity", () => {
     expect(identityOf("1", "")).toMatchObject({ name: "m4code", appId: "rocks.m4.code", scheme: "m4code" });
     expect(identityOf("", "")).toMatchObject({ name: "m4code Dev", appId: "rocks.m4.code.dev", scheme: "m4code-dev" });
     expect(identityOf("1", "spike")).toMatchObject({ name: "m4code Spike", appId: "rocks.m4.code.spike", scheme: "m4code-spike" });
+  });
+
+  it("claims the link scheme only for an installed release or an unpackaged dev build", () => {
+    expect(registersScheme(identityOf("1", ""), true)).toBe(true);
+    expect(registersScheme(identityOf("1", ""), false)).toBe(false);
+    expect(registersScheme(identityOf("", ""), false)).toBe(true);
+    expect(registersScheme(identityOf("", ""), true)).toBe(false);
+    expect(registersScheme(identityOf("", "spike"), true)).toBe(false);
+    expect(registersScheme(identityOf("", "spike"), false)).toBe(false);
   });
 });
 
