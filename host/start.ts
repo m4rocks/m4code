@@ -124,6 +124,8 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       const run = yield* FiberSet.runtime(fibers)<never>();
       const fork = (effect: Effect.Effect<unknown>): void =>
         void run(Effect.catchDefect(effect, (defect) => Effect.logError("a background job broke", defect)));
+      // Work that is not needed to answer the first hello starts once the host has returned and said it is listening.
+      const forkAfterReturn = (effect: Effect.Effect<unknown>): void => fork(Effect.andThen(Effect.sleep(0), effect));
 
       // What a dev or test host's agent stands in for: no real CLI is asked about anything.
       const fakeAgent = (process.env["M4CODE_ACP_SERVER"] ?? "") !== "";
@@ -143,11 +145,16 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       };
 
       let awake: Scope.Closeable | null = null;
-      const keepAwake = (on: boolean): void => {
+      const acquireWake = (scope: Scope.Closeable): void => {
+        if (awake === scope) fork(Scope.provide(wakeLock, scope));
+      };
+      const keepAwake = (on: boolean, afterReturn = false): void => {
         if (on === (awake !== null)) return;
         if (awake === null) {
-          awake = Effect.runSync(Scope.fork(services));
-          fork(Scope.provide(wakeLock, awake));
+          const scope = Effect.runSync(Scope.fork(services));
+          awake = scope;
+          if (afterReturn) fork(Effect.andThen(Effect.sleep(0), Effect.sync(() => acquireWake(scope))));
+          else acquireWake(scope);
         } else {
           fork(closing(awake));
           awake = null;
@@ -440,7 +447,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
         });
       // HTTPS Serve is skipped in fake-agent demos, so they never repoint the machine's tailnet address.
       if (isLoopback(address.ip) && host.settings.current.tailscale_serve) {
-        fork(exposeOnTailnet(process.env["M4CODE_ACP_SERVER"] === undefined));
+        forkAfterReturn(exposeOnTailnet(process.env["M4CODE_ACP_SERVER"] === undefined));
       }
 
       const url = `ws://${showAddress(address)}/ws`;
@@ -465,16 +472,20 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       yield* Scope.provide(Effect.forkScoped(usage.poll), services);
       yield* Scope.provide(peers.start, services);
       yield* Scope.provide(tools.start, services);
-      fork(machineKind.pipe(Effect.flatMap(rememberMachine)));
+      forkAfterReturn(machineKind.pipe(Effect.flatMap(rememberMachine)));
       yield* Scope.provide(Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep(LSP_REAP), servers.reapIdle(IDLE_TTL_MS)))), services);
 
-      host.harnesses.refresh();
-      host.harnesses.refreshModels();
+      forkAfterReturn(
+        Effect.sync(() => {
+          host.harnesses.refresh();
+          host.harnesses.refreshModels();
+        }),
+      );
       // Deliver any messages that were queued before the previous host stopped, once each. Not what the user stopped.
       for (const thread of host.db.threads()) {
         if (!queueStopped(host.db, thread.id) && host.db.queued(thread.id).length > 0) host.sessions.start(thread.id);
       }
-      keepAwake(host.settings.current.wake_lock);
+      keepAwake(host.settings.current.wake_lock, true);
       // Point the sign-in entry at this program again, in case the app moved since it was registered.
       if (host.settings.current.start_on_login) {
         fork(Effect.catch(autostart(true), (error) => Effect.logWarning("could not refresh the sign-in entry", { why: error.message })));
