@@ -174,6 +174,30 @@ describe("selection", () => {
     expect(useSelection.getState().threadId).toBeNull();
   });
 
+  it("never selects a remembered or linked session the host does not list", async () => {
+    localStorage.setItem("m4code.selection.threadId", "gone");
+    useAppStore.setState({ threads: { t1: detail("t1", []).summary } });
+    resetSelectionRestore();
+    tryRestoreSelection();
+    expect(useSelection.getState().threadId).toBeNull();
+
+    resetSelectionRestore();
+    restoreToThread("also-gone");
+    tryRestoreSelection();
+    expect(useSelection.getState().threadId).toBeNull();
+    await settle();
+    expect(mocks.getThread).not.toHaveBeenCalled();
+  });
+
+  it("forgets the remembered session when Home is selected", async () => {
+    useSelection.getState().select("t1");
+    await settle();
+    expect(localStorage.getItem("m4code.selection.threadId")).toBe("t1");
+
+    useSelection.getState().select(null);
+    expect(localStorage.getItem("m4code.selection.threadId")).toBeNull();
+  });
+
   it("opens a phone on its list, reopening only the session a launch named", async () => {
     useSelection.getState().select("t1");
     await settle();

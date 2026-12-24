@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { shallow } from "zustand/shallow";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
+import type { Harness } from "@/protocol/Harness";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import { deliverSends, NOTHING_DELIVERED, pendingFor, usePendingSends, type Delivered } from "@/runtime/pendingSends";
@@ -85,7 +86,16 @@ const StepRow = memo(
   ({ row: before, ...prev }, { row: after, ...next }) => shallow(prev, next) && shallow(before, after),
 );
 
-export function ChatTimeline({ threadId, readOnly = false }: { threadId: string; readOnly?: boolean }) {
+export function ChatTimeline({
+  threadId,
+  readOnly = false,
+  starting = null,
+}: {
+  threadId: string;
+  readOnly?: boolean;
+  /** A new session whose thread the host is still making, with the agent it starts. */
+  starting?: { harness: Harness; name: string } | null;
+}) {
   const narrow = useNarrow();
   const entries = useAppStore((state) => state.details[threadId]?.entries) ?? EMPTY;
   const entryTimestamps = useAppStore((state) => state.details[threadId]?.entryTimestamps);
@@ -513,6 +523,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                           name={harness?.name ?? thread.harness}
                           starting={thread.status === "stopped" || thread.status === "starting"}
                         />
+                      ) : starting !== null ? (
+                        <StartingRow harness={starting.harness} name={starting.name} starting />
                       ) : null
                     ) : (
                       <StepRow

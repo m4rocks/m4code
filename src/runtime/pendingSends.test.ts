@@ -3,7 +3,7 @@ import { expect, it } from "vite-plus/test";
 import type { Entry } from "@/protocol/Entry";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 
-import { deliverSends, NOTHING_DELIVERED, type Delivered, type PendingSend } from "./pendingSends";
+import { deliverSends, NOTHING_DELIVERED, usePendingSends, type Delivered, type PendingSend } from "./pendingSends";
 
 const steer = (id: string, createdAt: number, text = "go"): QueuedMessage => ({ id, text, attachments: [], createdAt, origin: { kind: "steer" } });
 const sent = (id: string, after: number, text = "go"): PendingSend => ({ id, threadId: "t", text, after, at: 1, origin: { kind: "steer" } });
@@ -66,4 +66,36 @@ it("does not take a message sent again after a rewind for the one the rewind cut
 
 it("does not take an older message for a steer still waiting", () => {
   expect(watch().show([said("go")], [1], [steer("q1", 5)])).toEqual(["user-0", "user-q1"]);
+});
+
+it("holds a new session's first message under a provisional key until the host makes its thread", () => {
+  usePendingSends.setState({ byThread: {}, starting: null });
+  const key = usePendingSends.getState().begin({ text: "Build it", after: 0, harness: "claude", name: "Claude Code" });
+  expect(usePendingSends.getState().starting).toEqual({ key, harness: "claude", name: "Claude Code" });
+  expect(usePendingSends.getState().byThread[key]).toEqual([
+    expect.objectContaining({ text: "Build it", threadId: key, after: 0 }),
+  ]);
+
+  usePendingSends.getState().land(key, "t9");
+  expect(usePendingSends.getState().starting).toBeNull();
+  expect(usePendingSends.getState().byThread[key]).toBeUndefined();
+  expect(usePendingSends.getState().byThread.t9).toEqual([
+    expect.objectContaining({ text: "Build it", threadId: "t9", after: 0 }),
+  ]);
+});
+
+it("keeps a finished start from taking over Home after another new session began", () => {
+  usePendingSends.setState({ byThread: {}, starting: null });
+  const first = usePendingSends.getState().begin({ text: "First", after: 0, harness: "claude", name: "Claude Code" });
+  usePendingSends.getState().leaveStart();
+  const second = usePendingSends.getState().begin({ text: "Second", after: 0, harness: "claude", name: "Claude Code" });
+  expect(usePendingSends.getState().starting?.key).toBe(second);
+
+  usePendingSends.getState().land(first, "t1");
+  expect(usePendingSends.getState().starting?.key).toBe(second);
+  expect(usePendingSends.getState().byThread.t1?.[0]?.text).toBe("First");
+
+  usePendingSends.getState().abandon(second);
+  expect(usePendingSends.getState().starting).toBeNull();
+  expect(usePendingSends.getState().byThread[second]).toBeUndefined();
 });
