@@ -3,6 +3,8 @@ import { byteLength } from "../../base/text.ts";
 const WRAPPERS = ["internal error:", "api error:", "error running remote compact task:", "error:"];
 const STARTS = [
   "usage limit reached",
+  "weekly usage limit reached",
+  "monthly usage limit reached",
   "claude ai usage limit reached",
   "individual quota reached",
   "quota reached",
@@ -39,6 +41,8 @@ export function usageLimitMessage(text: string): string | null {
     (lower.startsWith("you've hit your") && has("limit")) ||
     (lower.startsWith("you've reached your") && has("limit")) ||
     (lower.startsWith("5-hour ") && has("usage limit") && has("reached", "exhausted", "exceeded")) ||
+    // OpenCode 2's words, which name the window between: "OpenCode Go weekly usage limit reached."
+    (lower.startsWith("opencode go ") && has("usage limit reached")) ||
     lower === "429" ||
     STARTS.some((start) => lower.startsWith(start)) ||
     (lower.startsWith("429 ") && has("rate_limit", "rate limit", "quota", "usage limit", "too many requests")) ||

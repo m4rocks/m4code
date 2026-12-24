@@ -4,4 +4,6 @@ import type { UsageLimits } from "../../store/limits.ts";
 export interface Pool {
   readonly name: string;
   readonly usage: UsageLimits;
+  /** Only the models whose id starts with this, ending in `/`, spend from these limits; the agent's others have none. */
+  readonly models?: string;
 }

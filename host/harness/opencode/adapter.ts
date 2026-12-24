@@ -23,6 +23,7 @@ import { sharedCapabilities, supported, type Terms, unsupported } from "../capab
 import { compactionNews, compactionUpdate } from "../compaction.ts";
 import { inlineConfig, parseConfig } from "../inline-config.ts";
 import { find, noLaunchArgs, noProbeEnv, sessionSteering, stdioMcp, subagentServer } from "../subagents.ts";
+import { goLimits } from "./usage.ts";
 
 function configRoot(home: string): string {
   const xdg = process.platform === "win32" ? undefined : process.env["XDG_CONFIG_HOME"];
@@ -208,7 +209,13 @@ export const opencode: Adapter = {
     sessionHint: "Sign in with `opencode auth login`, then retry the session.",
     runHint: "OpenCode isn't signed in. Run `opencode auth login`, then try again.",
   },
-  usage: null,
+  usage: {
+    read: () => goLimits(),
+    everyMs: 120_000,
+    afterTurn: true,
+    // Only an OpenCode Go plan has limits.
+    optional: true,
+  },
   textGeneration,
   probeSessionMeta: null,
   copiesSkills: false,
@@ -217,7 +224,7 @@ export const opencode: Adapter = {
     models: supported(TERMS, "opencode::models_catalog"),
     mcp: supported(TERMS, "opencode::configure_mcp"),
     compaction: supported(TERMS, "opencode::managed_compaction_config"),
-    usage: unsupported("OpenCode does not report subscription usage limits.", TERMS),
+    usage: supported(TERMS, "opencode::go_usage"),
     textGeneration: supported(TERMS, "opencode::text_generation_launch"),
     plans: unsupported("OpenCode does not emit structured plan updates over ACP.", TERMS),
   },

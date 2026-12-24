@@ -19,6 +19,7 @@ interface Sample {
 const WINDOWS = [
   ["five_hour", "5-hour"],
   ["seven_day", "7-day"],
+  ["subscription_month", "monthly"],
 ] as const;
 
 /**
@@ -32,7 +33,7 @@ export class RunwayTracker {
   observe(usage: UsageLimits, tokens: number, autoHandoff: boolean, now: number): UsageNudge | null {
     for (const [key, label] of WINDOWS) {
       const limit = usage[key];
-      const nudge = limit === null ? null : this.#window(key, label, limit, tokens, autoHandoff, now);
+      const nudge = limit == null ? null : this.#window(key, label, limit, tokens, autoHandoff, now);
       if (nudge !== null) return nudge;
     }
     return null;

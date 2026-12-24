@@ -125,7 +125,7 @@ export interface TextGenerationPlan {
   readonly meta: object | null;
 }
 
-/** Where an agent's 5-hour and weekly limits come from. No reading costs tokens. */
+/** Where an agent's usage limits come from. No reading costs tokens. */
 export interface UsageSource {
   /** Reads the agent's limits, given the executable set in Settings when it needs one. */
   readonly read: (executable: string | null) => Effect.Effect<readonly Pool[], Failure>;
@@ -133,6 +133,9 @@ export interface UsageSource {
   readonly everyMs: number | null;
   /** Whether the end of a turn asks again. */
   readonly afterTurn: boolean;
+  /** For limits an account may not have at all: a reading with none drops the stored ones, and having none stored says
+   * nothing about the account. */
+  readonly optional?: boolean;
 }
 
 /** How the user signs in to an agent's CLI, and what m4code says when the agent is signed out. */

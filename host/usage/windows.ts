@@ -10,10 +10,11 @@ import { HARNESSES } from "../store/wire.ts";
 
 /** Reading the stored usage windows: which ones a model spends from, how fast, and what is left. */
 
-/** The two windows these agents report. */
+/** The windows these agents report. A month has no one length, so its reading carries it. */
 export const WINDOWS = [
   { id: "five_hour", label: "5-hour", minutes: 5 * 60 },
   { id: "seven_day", label: "7-day", minutes: 7 * 24 * 60 },
+  { id: "subscription_month", label: "Monthly", minutes: null },
 ] as const;
 
 const slug = (name: string): string => name.replace(/[^a-zA-Z0-9]/gu, "-").toLowerCase().replace(/^-+|-+$/g, "");
@@ -43,6 +44,9 @@ export function shownWindows(stored: readonly StoredWindow[], now: number): Usag
     }));
 }
 
+/** A window of a group that names its models (`opencode-go/five_hour`): the others spend nothing from it. */
+export const isScoped = (row: Pick<StoredWindow, "id">): boolean => row.id.includes("/");
+
 /**
  * The windows a model spends from. An agent that keeps its limits by model group names the group before the window
  * (`claude-and-gpt-models-five_hour`). The most specific group that matches counts, and a reset is never taken from another
@@ -55,6 +59,10 @@ export function modelWindows(stored: readonly StoredWindow[], harness: Harness, 
   let best = 0;
   for (const row of stored) {
     if (row.harness !== harness) continue;
+    if (isScoped(row)) {
+      if (model?.startsWith(row.id.slice(0, row.id.lastIndexOf("/") + 1))) shared.push(row);
+      continue;
+    }
     const cut = row.id.lastIndexOf("-");
     const group = cut < 0 ? "" : row.id.slice(0, cut).replace(/(?:-models)+$/, "");
     if (group === "") {
@@ -71,7 +79,7 @@ export function modelWindows(stored: readonly StoredWindow[], harness: Harness, 
   return [...shared, ...matched];
 }
 
-const isWindow = (row: StoredWindow, id: string): boolean => row.id === id || row.id.endsWith(`-${id}`);
+const isWindow = (row: StoredWindow, id: string): boolean => row.id === id || row.id.endsWith(`-${id}`) || row.id.endsWith(`/${id}`);
 
 /** The same windows as the runway warning reads them. */
 export function limitsOf(stored: readonly StoredWindow[], harness: Harness, model: string | null): UsageLimits {
@@ -80,6 +88,7 @@ export function limitsOf(stored: readonly StoredWindow[], harness: Harness, mode
     const limit = { utilization: row.usedPct === null ? null : Math.fround(row.usedPct / 100), resets_at: row.resetsAt, seen_at: row.checkedAt };
     if (isWindow(row, "five_hour")) limits.five_hour = limit;
     else if (isWindow(row, "seven_day")) limits.seven_day = limit;
+    else if (isWindow(row, "subscription_month")) limits.subscription_month = limit;
   }
   return limits;
 }
@@ -110,19 +119,19 @@ export function rowsOf(harness: Harness, pools: readonly Pool[], now: number): S
   return pools.flatMap((pool) =>
     WINDOWS.flatMap(({ id, label, minutes }): StoredWindow[] => {
       const limit = pool.usage[id];
-      if (limit === null || limit.utilization === null) return [];
-      const split = pools.length > 1;
+      if (limit == null || limit.utilization === null) return [];
+      const prefix = pool.models ?? (pools.length > 1 ? `${slug(pool.name)}-` : "");
       // When the agent itself saw it, if it says so: a reading from an old log must not look fresh on every poll. Some say
       // it in seconds, some in milliseconds.
       const seen = limit.seen_at > 10_000_000_000 ? limit.seen_at : limit.seen_at * 1000;
       return [
         {
           harness,
-          id: split ? `${slug(pool.name)}-${id}` : id,
-          label: split ? `${pool.name} ${label}` : label,
+          id: `${prefix}${id}`,
+          label: prefix === "" ? label : `${pool.name} ${label}`,
           usedPct: percent(limit.utilization),
           resetsAt: limit.resets_at === null ? null : limit.resets_at * 1000,
-          durationMins: minutes,
+          durationMins: limit.minutes ?? minutes,
           checkedAt: seen > 0 ? Math.min(seen, now) : now,
         },
       ];

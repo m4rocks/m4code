@@ -16,7 +16,7 @@ import type { Db } from "../store/db.ts";
 import type { UsageLimits } from "../store/limits.ts";
 import { enabledHarnessesList, executablePath } from "../store/settings.ts";
 import type { StoredWindow } from "../store/usage.ts";
-import { freshWindows, hasHeadroom, limitsOf, modelWindows, paceWindowsOf, percent, rowsOf, shownWindows, summaryOf, WINDOWS } from "./windows.ts";
+import { freshWindows, hasHeadroom, isScoped, limitsOf, modelWindows, paceWindowsOf, percent, rowsOf, shownWindows, summaryOf, WINDOWS } from "./windows.ts";
 
 /** How old a reading may be before it is taken again, for an adapter that names no interval of its own. */
 const STALE_MS = 2 * 60 * 1000;
@@ -43,7 +43,7 @@ export interface UsageNeeds {
 }
 
 /**
- * The agents' own limits: each adapter reads its provider's 5-hour and weekly windows without spending tokens. Readings are
+ * The agents' own limits: each adapter reads its provider's usage windows without spending tokens. Readings are
  * stored, so a client draws them at once, and taken again when they are old.
  */
 export class Usage {
@@ -123,11 +123,13 @@ export class Usage {
     });
   }
 
-  /** Keep a complete reading. Whether there was anything in it. */
+  /** Keep a complete reading. Whether the stored windows changed. */
   store(harness: Harness, pools: readonly Pool[]): boolean {
-    const { db, observed } = this.#needs;
+    const { adapter, db, observed } = this.#needs;
     const rows = rowsOf(harness, pools, Date.now());
-    if (rows.length === 0) return false;
+    // A plan that ended takes its meters with it.
+    const gone = pools.length === 0 && adapter(harness).usage?.optional === true && db.usageWindows().some((row) => row.harness === harness);
+    if (rows.length === 0 && !gone) return false;
     const before = db.usageWindows();
     db.replaceUsageWindows(harness, rows);
     observed(harness, before);
@@ -160,12 +162,15 @@ export class Usage {
         const names = { harnessKey: harness, harnessName: adapter(harness).name };
         const rows = freshWindows(stored, harness, now);
         if (rows.length === 0) {
-          const tracked = adapter(harness).usage !== null;
+          const source = adapter(harness).usage;
+          const tracked = source !== null && (source.optional !== true || stored.some((row) => row.harness === harness));
           return { ...names, summary: tracked ? "no recent usage reading" : "usage not tracked", hasHeadroom: !tracked, knownUsage: false };
         }
         // Judged by model, so one spent group (Antigravity's Claude and GPT models) does not hide a healthy one beside it.
         const groups = models.map((model) => modelWindows(rows, harness, model.id)).filter((group) => group.length > 0);
-        const room = (groups.length > 0 ? groups : [rows]).some((group) => group.every((row) => hasHeadroom(row, now)));
+        // A model outside every scoped window has no limit to run into.
+        const free = rows.every(isScoped) && models.some((model) => modelWindows(rows, harness, model.id).length === 0);
+        const room = free || (groups.length > 0 ? groups : [rows]).some((group) => group.every((row) => hasHeadroom(row, now)));
         return { ...names, summary: summaryOf(rows, now), hasHeadroom: room, knownUsage: true };
       });
   }
