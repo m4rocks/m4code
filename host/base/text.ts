@@ -35,6 +35,14 @@ export function firstChars(text: string, max: number): string {
   return text.slice(0, end);
 }
 
+/** The last `max` characters, counted as `firstChars` counts them. */
+export function lastChars(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let start = text.length;
+  for (let taken = 0; taken < max && start > 0; taken++) start -= (text.codePointAt(start - 2) ?? 0) > 0xffff ? 2 : 1;
+  return text.slice(start);
+}
+
 export function charCount(text: string): number {
   let total = 0;
   for (let at = 0; at < text.length; total++) at += (text.codePointAt(at) ?? 0) > 0xffff ? 2 : 1;
