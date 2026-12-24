@@ -93,6 +93,8 @@ export interface Gh {
   readonly host: string | null;
   /** How the API is reached directly; the global `fetch` but in tests. */
   readonly fetch?: typeof fetch;
+  /** How long a call that only reads may take; `API_TIMEOUT` but in tests. */
+  readonly patienceMs?: number;
 }
 
 export const gh = (exe: string, cwd: string, host: string | null = null): Gh => ({ exe, cwd, host });
@@ -100,8 +102,9 @@ export const gh = (exe: string, cwd: string, host: string | null = null): Gh => 
 const hostArgs = (at: Gh) => (at.host === null ? [] : ["--hostname", at.host]);
 
 /** Run `gh <args>`; answers stdout. GraphQL errors arrive as JSON on stdout with a non-zero exit, so both streams are
- * searched for the message. */
-const runGh = (at: Gh, args: readonly string[], input?: string): Effect.Effect<string, GhError> =>
+ * searched for the message. A call that `reads` is given up after a while; one that writes is let finish, since ending
+ * it half way would leave nobody knowing what was done. */
+const runGh = (at: Gh, args: readonly string[], reads: boolean, input?: string): Effect.Effect<string, GhError> =>
   Effect.gen(function* () {
     let cwd = false;
     try {
@@ -110,19 +113,25 @@ const runGh = (at: Gh, args: readonly string[], input?: string): Effect.Effect<s
       // Gone: `gh` runs where the app does.
     }
     const env = { ...(yield* loginPathEnv), GH_PROMPT_DISABLED: "1", NO_COLOR: "1", GH_NO_UPDATE_NOTIFIER: "1" };
-    const out = yield* run(at.exe, args, { env, ...(cwd ? { cwd: at.cwd } : {}), ...(input === undefined ? {} : { input }) }).pipe(
+    const ran = run(at.exe, args, { env, ...(cwd ? { cwd: at.cwd } : {}), ...(input === undefined ? {} : { input }) }).pipe(
       Effect.mapError((error) => {
         const missing = (error.cause as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
         return ghError(`could not run gh: ${error.message}`, missing ? "noCli" : "other");
       }),
     );
+    const out = yield* reads
+      ? Effect.timeoutOrElse(ran, {
+          duration: at.patienceMs ?? API_TIMEOUT,
+          orElse: () => Effect.fail(ghError("GitHub CLI (gh) did not answer in time. Try again.")),
+        })
+      : ran;
     const stdout = out.stdout.toString("utf8");
     if (out.code === 0) return stdout;
     const message = graphqlErrors(stdout) || out.stderr.trim() || stdout.trim();
     return yield* ghError(message, classify(`${out.stderr}\n${message}`));
   });
 
-const api = (at: Gh, args: readonly string[], input?: string) => runGh(at, ["api", ...hostArgs(at), ...args], input);
+const api = (at: Gh, args: readonly string[], reads: boolean, input?: string) => runGh(at, ["api", ...hostArgs(at), ...args], reads, input);
 
 /** The login `gh` holds for this host, asked for once and kept in memory only (never written anywhere). A write asks
  * again: `gh auth switch` leaves the old login valid, and a comment must not go out under it. */
@@ -132,7 +141,7 @@ const token = (at: Gh, fresh: boolean): Effect.Effect<string | null> =>
     const age = known ? (yield* Clock.currentTimeMillis) - known.at : 0;
     if (known?.token && !fresh && age < HIT_FOR) return known.token;
     if (known && known.token === null && age < MISS_FOR) return null;
-    const found = yield* runGh(at, ["auth", "token", ...hostArgs(at)]).pipe(
+    const found = yield* runGh(at, ["auth", "token", ...hostArgs(at)], true).pipe(
       Effect.map((out) => out.trim() || null),
       Effect.orElseSucceed(() => null),
     );
@@ -187,7 +196,7 @@ export const graphql = (at: Gh, query: string, variables: unknown): Effect.Effec
   Effect.gen(function* () {
     const body = JSON.stringify({ query, variables });
     const safe = !query.trimStart().startsWith("mutation");
-    const text = (yield* fast(at, "POST", "graphql", body, safe)) ?? (yield* api(at, ["graphql", "--input", "-"], body));
+    const text = (yield* fast(at, "POST", "graphql", body, safe)) ?? (yield* api(at, ["graphql", "--input", "-"], safe, body));
     const value = yield* answer(text);
     const errors = graphqlErrors(text);
     if (errors) return yield* ghError(errors, classify(errors));
@@ -204,7 +213,7 @@ export const rest = (
   Effect.gen(function* () {
     const text = body === undefined || body === null ? undefined : JSON.stringify(body);
     const args = ["-X", method, path, ...(text === undefined ? [] : ["--input", "-"])];
-    const out = (yield* fast(at, method, path, text, method === "GET")) ?? (yield* api(at, args, text));
+    const out = (yield* fast(at, method, path, text, method === "GET")) ?? (yield* api(at, args, method === "GET", text));
     return out.trim() === "" ? null : yield* answer(out);
   });
 
@@ -217,12 +226,12 @@ export const itemStatus = (at: Gh, repo: GithubRepoRef, number: number): Effect.
 
 /** `gh pr checkout <n>` in this folder. */
 export const checkout = (at: Gh, number: number): Effect.Effect<void, GhError> =>
-  Effect.asVoid(runGh(at, ["pr", "checkout", String(number)]));
+  Effect.asVoid(runGh(at, ["pr", "checkout", String(number)], false));
 
 /** Which GitHub repository this folder is (resolved by `gh` from the git remotes). */
 export const repository = (at: Gh): Effect.Effect<GithubRepoRef, GhError> =>
   Effect.gen(function* () {
-    const text = yield* runGh(at, ["repo", "view", "--json", "nameWithOwner,url"]);
+    const text = yield* runGh(at, ["repo", "view", "--json", "nameWithOwner,url"], true);
     const value = (yield* Effect.try({
       try: () => JSON.parse(text) as { url?: unknown; nameWithOwner?: unknown } | null,
       catch: (error) => ghError(messageOf(error)),

@@ -6,6 +6,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { refused, repo, run, sh, tempDir, write, commitAll } from "../git/test-repo.ts";
 import { apply } from "./change.ts";
 import * as cli from "./cli.ts";
+import { testProgram } from "../platform/test-program.ts";
 import { openPr } from "./create.ts";
 
 /** A `gh` that answers from a table and logs what it was asked and fed. */
@@ -53,6 +54,15 @@ describe("gh", () => {
     const none = fakeGh({ "repo view": { err: "no git remotes found\n", code: 1 } });
     expect(await refused(cli.repository(none.at))).toMatchObject({ kind: "notGithub", message: "no git remotes found" });
     expect(await refused(cli.repository(cli.gh(join(tempDir(), "absent.exe"), ".")))).toMatchObject({ kind: "noCli" });
+  });
+
+  it("gives up on a read that never answers, and lets a write take its time", async () => {
+    const folder = tempDir();
+    // Answers nothing for the reads, and the checkout only after longer than a read is given.
+    const exe = testProgram(folder, "gh", `setTimeout(() => {}, process.argv[2] === "pr" ? 1500 : 30000);`);
+    const at = { ...cli.gh(exe, folder), patienceMs: 500 };
+    expect(await refused(cli.repository(at))).toMatchObject({ kind: "other", message: "GitHub CLI (gh) did not answer in time. Try again." });
+    await run(cli.checkout(at, 1));
   });
 
   it("goes through `gh api` without a login, with the body on its input", async () => {
