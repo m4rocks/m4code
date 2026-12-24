@@ -445,7 +445,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
             if (!(listens && serves)) yield* Effect.sleep(TAILNET_RETRY);
           }
         });
-      // The same rule as Rust: the listener follows loopback and tailscale_serve; HTTPS Serve is skipped whenever
+      // The listener follows loopback and tailscale_serve; HTTPS Serve is skipped whenever
       // M4CODE_ACP_SERVER is set, so fake-agent demos never repoint the machine's tailnet address.
       if (isLoopback(address.ip) && host.settings.current.tailscale_serve) {
         forkAfterReturn(exposeOnTailnet(servesTailnetHttps(process.env)));

@@ -5,7 +5,6 @@ import { extname } from "node:path";
 import { Effect, type Scope } from "effect";
 
 import { type Failure, failure, messageOf } from "../base/errors.ts";
-import { hasWindowsJobs, preciseTime, startWindowsJob, type WindowsJob } from "./windows-job.ts";
 
 const WINDOWS = process.platform === "win32";
 
@@ -61,16 +60,10 @@ function invocation(program: string, args: readonly string[]): { file: string; a
   };
 }
 
-/** The Windows job attached to each child that has one, until it is ended. */
-const jobs = new WeakMap<ChildProcess, WindowsJob>();
-
 /** Starts a program without a console window. Throws when an argument cannot be passed to it safely. */
 export function start(program: string, args: readonly string[], options: SpawnOptions = {}): ChildProcess {
   const how = invocation(program, args);
-  // A detached program (an editor opened for the user) is meant to outlive m4code: it gets no job.
-  const watched = WINDOWS && options.detached !== true && hasWindowsJobs();
-  const before = watched ? preciseTime() : 0n;
-  const child = spawn(how.file, how.args, {
+  return spawn(how.file, how.args, {
     env: childEnv(),
     windowsHide: true,
     // Its own group on Unix, so ending it can end what it started too.
@@ -78,12 +71,6 @@ export function start(program: string, args: readonly string[], options: SpawnOp
     ...options,
     windowsVerbatimArguments: how.verbatim,
   });
-  if (watched && child.pid !== undefined) {
-    const after = preciseTime();
-    const job = startWindowsJob(child.pid, before, after);
-    if (job !== null) jobs.set(child, job);
-  }
-  return child;
 }
 
 /** The signal is only on its way when `kill` returns, and callers say the programs have stopped. Bounded, for a system
@@ -100,15 +87,8 @@ async function groupGone(pid: number): Promise<void> {
   }
 }
 
-/** Ends a process and everything it started, now. Windows has no signal that reaches children, so `taskkill` walks
- * them, or a Windows Job Object ends the whole job even after its first process exited. */
+/** Ends a process and everything it started, now. Windows has no signal that reaches children, so `taskkill` walks them. */
 export function killTree(child: ChildProcess): Promise<void> {
-  const job = jobs.get(child);
-  if (job !== undefined) {
-    jobs.delete(child);
-    // Once a job holds the tree, ending it is safe even if the first process already exited: no PID is used.
-    return job.terminate();
-  }
   const pid = child.pid;
   if (pid === undefined) return Promise.resolve();
   if (!WINDOWS) {
@@ -120,8 +100,7 @@ export function killTree(child: ChildProcess): Promise<void> {
     }
     return groupGone(pid);
   }
-  // Without a job (a runtime without node:ffi, or an assignment that failed), only a still-running child can be
-  // addressed safely. An exited PID may already name another program.
+  // The PID of a program that has exited may already be another one's.
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((resolve) => {
     const kill = spawn("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true, stdio: "ignore" });
@@ -166,7 +145,8 @@ export const startScoped = (
       child.once("spawn", () => resume(Effect.succeed(child)));
       child.once("error", (error) => resume(Effect.fail(failure(error.message, error))));
     }),
-    (child) => Effect.promise(() => killTree(child)),
+    // One that ended by itself may have left something running on purpose, as a browser it opened.
+    (child) => (child.exitCode === null && child.signalCode === null ? Effect.promise(() => killTree(child)) : Effect.void),
   );
 
 /** Runs a program to its end and keeps what it printed. An exit code is an answer, not a failure; interrupting ends it. */

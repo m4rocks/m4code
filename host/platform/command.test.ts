@@ -52,23 +52,10 @@ describe("run", () => {
     await expect.poll(() => started.map(alive), { timeout: 10_000 }).toEqual([false, false]);
   });
 
-  it("ends a background program a command left behind after the command itself exited", async () => {
-    const pids = join(folder, "left-behind-pids");
-    // The background program detaches itself so it does not share the command's console or group; it must still
-    // belong to the command's job, so ending the command (even after it exited) ends it too.
-    const script = `const c = require("child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true, detached: process.platform === "win32" });
-      require("fs").writeFileSync(${JSON.stringify(pids)}, process.pid + " " + c.pid); setTimeout(() => process.exit(0), 100);`;
-    const result = await Effect.runPromise(run(node, ["-e", script]));
-    expect(result.code).toBe(0);
-    const { readFileSync, existsSync } = await import("node:fs");
-    await expect.poll(() => existsSync(pids), { timeout: 10_000 }).toBe(true);
-    const started = readFileSync(pids, "utf8").split(" ").map(Number);
-    await expect.poll(() => started.map(alive), { timeout: 10_000 }).toEqual([false, false]);
-  });
-
-  it("ends only what belongs to the command when it has already exited", async () => {
+  // Windows has no group to name, and the PID may be another program's by then.
+  it.runIf(process.platform !== "win32")("ends what a program started also when it has exited itself, and nothing else", async () => {
     const pids = join(folder, "scoped-pids");
-    const script = `const c = require("child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true, detached: process.platform === "win32" });
+    const script = `const c = require("child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
       require("fs").writeFileSync(${JSON.stringify(pids)}, process.pid + " " + c.pid); setTimeout(() => process.exit(0), 100);`;
     const child = start(node, ["-e", script], { stdio: "ignore" });
     expect(child.pid).toBeGreaterThan(0);
