@@ -58,10 +58,12 @@ export interface UsagePool {
   name: string | null;
   five: UsageWindow | undefined;
   seven: UsageWindow | undefined;
+  month: UsageWindow | undefined;
 }
 
 const FIVE_HOUR = "five_hour";
 const SEVEN_DAY = "seven_day";
+const COLUMNS = [["five", FIVE_HOUR], ["seven", SEVEN_DAY], ["month", "subscription_month"]] as const;
 
 /**
  * A harness's windows as footer rows, in the order the host sent them. The host names a split reading's windows
@@ -70,11 +72,11 @@ const SEVEN_DAY = "seven_day";
 export function usagePools(windows: UsageWindow[]): UsagePool[] {
   const pools = new Map<string, UsagePool>();
   for (const window of windows) {
-    const column = window.id.endsWith(FIVE_HOUR) ? "five" : window.id.endsWith(SEVEN_DAY) ? "seven" : null;
-    if (column === null) continue;
-    const prefix = window.id.slice(0, window.id.length - (column === "five" ? FIVE_HOUR : SEVEN_DAY).length);
-    const key = prefix.replace(/-$/, "");
-    const pool = pools.get(key) ?? { key, name: key === "" ? null : groupName(window.label), five: undefined, seven: undefined };
+    const found = COLUMNS.find(([, id]) => window.id.endsWith(id));
+    if (found === undefined) continue;
+    const [column, id] = found;
+    const key = window.id.slice(0, -id.length).replace(/[-/]$/, "");
+    const pool = pools.get(key) ?? { key, name: key === "" ? null : groupName(window.label), five: undefined, seven: undefined, month: undefined };
     pool[column] = window;
     pools.set(key, pool);
   }
@@ -83,7 +85,7 @@ export function usagePools(windows: UsageWindow[]): UsagePool[] {
 
 /** `Gemini Models 5-hour` → `Gemini Models`. */
 function groupName(label: string): string {
-  return label.replace(/\s+(5-hour|7-day)$/, "");
+  return label.replace(/\s+(5-hour|7-day|Monthly)$/, "");
 }
 
 /** The window that will stop an agent first, of the model group with the most room: what choosing it would run into. */
@@ -93,10 +95,17 @@ export interface AgentRoom {
   window: UsageWindow;
 }
 
-export function agentRoom(windows: readonly UsageWindow[], harness: Harness, now: number): AgentRoom | null {
-  const live = windows.filter((window) => window.harness === harness && window.usedPct !== null && (!window.resetsAt || window.resetsAt > now));
+/** Whether a model spends from a window. One that names its models (`opencode-go/five_hour`) is no other's limit. */
+const spendsFrom = (window: UsageWindow, model: string): boolean =>
+  !window.id.includes("/") || model.startsWith(window.id.slice(0, window.id.lastIndexOf("/") + 1));
+
+/** Of all the agent's windows, or with `model` of those that model spends from. */
+export function agentRoom(windows: readonly UsageWindow[], harness: Harness, now: number, model?: string): AgentRoom | null {
+  const live = windows.filter(
+    (window) => window.harness === harness && window.usedPct !== null && (!window.resetsAt || window.resetsAt > now) && (model === undefined || spendsFrom(window, model)),
+  );
   const tightest = usagePools(live).flatMap((pool): AgentRoom[] => {
-    const held = [pool.five, pool.seven].filter((window) => window !== undefined);
+    const held = [pool.five, pool.seven, pool.month].filter((window) => window !== undefined);
     if (held.length === 0) return [];
     const worst = held.reduce((a, b) => ((b.usedPct ?? 0) > (a.usedPct ?? 0) ? b : a));
     return [{ used: Math.round(windowFraction(worst.usedPct) * 100), resetsAt: worst.resetsAt || null, window: worst }];

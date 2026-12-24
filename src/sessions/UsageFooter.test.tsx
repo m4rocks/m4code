@@ -66,6 +66,19 @@ const point = (element: HTMLElement, type: "pointerEnter" | "pointerLeave", poin
 };
 
 describe("UsageFooter", () => {
+  it("gives OpenCode meters only once its Go plan has a reading, the month among them", () => {
+    const opencode = { ...claudeHarness(), harness: "opencode" as const, name: "OpenCode" };
+    useAppStore.setState({ harnesses: [opencode] });
+    const { rerender } = render(<UsageFooter />);
+    expect(screen.getByRole("button").getAttribute("aria-label")).toBe("OpenCode usage dashboard");
+    const go = (id: string, label: string, usedPct: number) => usageWindow({ harness: "opencode", id: `opencode-go/${id}`, label: `OpenCode Go ${label}`, usedPct });
+    act(() => useAppStore.setState({ usage: [go("five_hour", "5-hour", 9), go("seven_day", "7-day", 10), go("subscription_month", "Monthly", 80)] }));
+    rerender(<UsageFooter />);
+    fireEvent.click(line("OpenCode usage: 80% used"));
+    const details = screen.getByRole("dialog").textContent;
+    for (const words of ["OpenCode Go", "5-hour: 9% used", "7-day: 10% used", "Monthly: 80% used"]) expect(details).toContain(words);
+  });
+
   it("gives an agent without readings the same line, with its mark and a link", () => {
     useAppStore.setState({
       harnesses: [{ ...claudeHarness(), harness: "vibe", name: "Mistral Vibe", capabilities: [] }, claudeHarness()],

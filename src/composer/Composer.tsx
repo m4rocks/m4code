@@ -663,7 +663,8 @@ export function Composer({
   const otherAgents = summary?.status !== "limited" ? [] : modelCatalog(harnesses)
     .filter((model, at, all) => model.harness !== summary.harness && all.findIndex((other) => other.harness === model.harness) === at)
     .map((model) => {
-      const room = agentRoom(usage, model.harness, now);
+      // The model a press would switch to: its own limits, not those of the agent's other models.
+      const room = agentRoom(usage, model.harness, now, model.id);
       return {
         name: model.harnessName,
         room: room === null ? null : roomLabel(room, left, (time) => wakeTimeLabel(time, now)),

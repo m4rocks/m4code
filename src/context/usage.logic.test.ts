@@ -77,6 +77,14 @@ describe("what an agent has left", () => {
     expect(agentRoom(windows, "claude", NOW)?.used).toBe(40);
   });
 
+  it("leaves a group's limits to the models it names", () => {
+    const windows = [window("opencode-go/five_hour", 20), window("opencode-go/subscription_month", 100)].map((found) => ({ ...found, harness: "opencode" as const }));
+    expect(agentRoom(windows, "opencode", NOW)?.used).toBe(100);
+    expect(agentRoom(windows, "opencode", NOW, "opencode-go/kimi")?.used).toBe(100);
+    expect(agentRoom(windows, "opencode", NOW, "opencode/big-pickle")).toBeNull();
+    expect(agentRoom([window("claude-models-five_hour", 100)], "claude", NOW, "opus")?.used).toBe(100);
+  });
+
   it("reads as the meters are set to", () => {
     expect(roomLabel({ used: 38, resetsAt: null }, false, at)).toBe("38% used");
     expect(roomLabel({ used: 38, resetsAt: null }, true, at)).toBe("62% left");
