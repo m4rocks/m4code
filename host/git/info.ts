@@ -70,7 +70,8 @@ const isEmpty = (repo: Repo, root: string): Effect.Effect<boolean> =>
   Effect.suspend(() => {
     const target = headTarget(repo);
     if (target === null || resolveRef(repo, "HEAD") !== null || hasReferences(repo)) return Effect.succeed(false);
-    return gitMaybe(root, ["config", "--get", "init.defaultBranch"]).pipe(
+    // libgit2 reads the system config even when git commands have GIT_CONFIG_NOSYSTEM set.
+    return gitMaybe(root, ["config", "--get", "init.defaultBranch"], { env: { GIT_CONFIG_NOSYSTEM: undefined } }).pipe(
       Effect.map((name) => target === `refs/heads/${name?.trim() || "master"}`),
     );
   });
@@ -105,5 +106,7 @@ export function mainCheckoutOf(folder: string): string | null {
   const repo = openRepository(folder);
   if (!repo) return null;
   const common = dirname(repo.commonDir);
-  return isFolder(common) ? common : null;
+  if (!isFolder(common)) return null;
+  // libgit2 keeps git's forward slashes from the worktree's `.git` file on Windows.
+  return process.platform === "win32" ? common.replaceAll("\\", "/") : common;
 }

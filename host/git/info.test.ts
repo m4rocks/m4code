@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vite-plus/test";
@@ -34,7 +34,8 @@ describe("detect", () => {
     expect(isMain(from, from.root)).toBe(false);
     expect(from.worktrees).toEqual([main]);
     expect(from.worktreeBranches).toEqual([[main, "main"]]);
-    expect(mainCheckoutOf(tree)).toBe(main);
+    // libgit2 keeps git's forward slashes from the worktree's `.git` file on Windows.
+    expect(mainCheckoutOf(tree)).toBe(process.platform === "win32" ? main.replaceAll("\\", "/") : main);
     expect(workspaceDetails(join(tree, "src"))).toEqual({ checkout: tree, project: main, branch: "fix" });
   });
 
@@ -60,6 +61,24 @@ describe("detect", () => {
     await sh(root, "symbolic-ref", "HEAD", "refs/heads/elsewhere-unborn");
     expect((await run(detect(root)))!.unborn).toBe(false);
     expect((await run(detect(await committed())))!.unborn).toBe(false);
+  });
+
+  it("reads the system default branch even when GIT_CONFIG_NOSYSTEM is set for git commands", async () => {
+    const root = tempDir();
+    const config = join(tempDir(), "gitconfig");
+    writeFileSync(config, "[init]\n\tdefaultBranch = main\n");
+    const [nosystem, system] = [process.env["GIT_CONFIG_NOSYSTEM"], process.env["GIT_CONFIG_SYSTEM"]];
+    process.env["GIT_CONFIG_NOSYSTEM"] = "1";
+    process.env["GIT_CONFIG_SYSTEM"] = config;
+    try {
+      await sh(root, "init", "-q", "-b", "main");
+      expect((await run(detect(root)))!.unborn).toBe(true);
+    } finally {
+      if (nosystem === undefined) delete process.env["GIT_CONFIG_NOSYSTEM"];
+      else process.env["GIT_CONFIG_NOSYSTEM"] = nosystem;
+      if (system === undefined) delete process.env["GIT_CONFIG_SYSTEM"];
+      else process.env["GIT_CONFIG_SYSTEM"] = system;
+    }
   });
 
   it("keeps listing a worktree whose folder is gone, without a branch", async () => {
