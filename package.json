@@ -8,6 +8,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "postinstall": "node scripts/spawn-helper.mjs",
     "dev": "vp dev",
     "desktop": "node build/dev.mjs",
     "package": "node build/package.mjs",
