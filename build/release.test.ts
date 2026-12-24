@@ -30,8 +30,7 @@ function pack(file: string, top = "m4code.app", hardLink = false, helper: number
   const source = join(folder, "pack");
   mkdirSync(join(source, top, "Contents/MacOS"), { recursive: true });
   writeFileSync(join(source, top, "Contents/MacOS/m4code"), file);
-  const cpu = file.includes("_aarch64") ? "arm64" : "x64";
-  const prebuilt = join(source, top, `Contents/Resources/app.asar.unpacked/node_modules/node-pty/prebuilds/darwin-${cpu}`);
+  const prebuilt = join(source, top, `Contents/Resources/app.asar.unpacked/node_modules/node-pty/prebuilds/darwin-arm64`);
   mkdirSync(prebuilt, { recursive: true });
   writeFileSync(join(prebuilt, "pty.node"), "x");
   if (helper !== null) writeFileSync(join(prebuilt, "spawn-helper"), "x", { mode: helper });
@@ -98,7 +97,6 @@ describe("the release", () => {
   it.each([
     ["windows", "x86_64", "nsis", "x64-setup.exe"],
     ["darwin", "aarch64", "app", "aarch64.app.tar.gz"],
-    ["darwin", "x86_64", "app", "x64.app.tar.gz"],
   ])("is one beta.4 installs on %s %s", (os, arch, installer, ending) => {
     const bytes = betaFourAccepts(os, arch, installer, key.publicKey, served);
     expect(bytes.equals(readFileSync(join(folder, `m4code_${version}_${ending}`)))).toBe(true);
@@ -109,7 +107,6 @@ describe("the release", () => {
   it.each([
     ["win32", "x64"],
     ["darwin", "arm64"],
-    ["darwin", "x64"],
   ] as const)("is one the new app installs on %s %s", async (platform, arch) => {
     const source: UpdateSource = {
       endpoint: "https://github.com/feed",
@@ -122,8 +119,8 @@ describe("the release", () => {
     await expect(downloadRelease(source, found!)).resolves.toMatchObject({ release: { version } });
   });
 
-  it("offers Linux nothing", () => {
-    expect(Object.keys(manifest.platforms).filter((target) => target.startsWith("linux"))).toEqual([]);
+  it("offers Linux and Intel Macs nothing", () => {
+    expect(Object.keys(manifest.platforms).filter((target) => /^linux|^darwin-x86_64/.test(target))).toEqual([]);
   });
 
   it("is not made with a key the installed apps do not carry, nor under another version's tag", () => {

@@ -4,7 +4,7 @@
  *
  *   TAURI_SIGNING_PRIVATE_KEY=… TAURI_SIGNING_PRIVATE_KEY_PASSWORD=… node build/release.mjs <folder>
  *
- * The folder holds the three files of {@link artifacts}. Version, tag and repository come from `package.json`,
+ * The folder holds the two files of {@link artifacts}. Version, tag and repository come from `package.json`,
  * `GITHUB_REF_NAME` and `GITHUB_REPOSITORY`.
  */
 import { spawnSync } from "node:child_process";
@@ -19,19 +19,17 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /**
  * What a release holds, and the names `latest.json` offers each under. Tauri looks for `{os}-{arch}-{installer}` and
- * then `{os}-{arch}`. There is nothing for Linux.
+ * then `{os}-{arch}`. There is nothing for Linux or an Intel Mac.
  */
 export const artifacts = (version) => [
   { file: `m4code_${version}_x64-setup.exe`, targets: ["windows-x86_64", "windows-x86_64-nsis"] },
   { file: `m4code_${version}_aarch64.app.tar.gz`, targets: ["darwin-aarch64", "darwin-aarch64-app"] },
-  { file: `m4code_${version}_x64.app.tar.gz`, targets: ["darwin-x86_64", "darwin-x86_64-app"] },
 ];
 
 /** The updaters replace one app, by moving what is under the archive's first folder into the bundle that runs. */
 function checkArchive(path) {
   // The name says which processor it is for, as {@link artifacts} gives it.
-  const cpu = path.endsWith("_aarch64.app.tar.gz") ? "arm64" : "x64";
-  const prebuilt = `/node-pty/prebuilds/darwin-${cpu}`;
+  const prebuilt = "/node-pty/prebuilds/darwin-arm64";
   // By name from its folder: GNU tar reads `C:` as another machine.
   const listed = spawnSync("tar", ["-tzvf", basename(path)], { cwd: dirname(path), encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (listed.status !== 0) throw new Error(`${path} is not a readable .tar.gz.`);
@@ -42,7 +40,7 @@ function checkArchive(path) {
   // Without these two the app has no terminal, and it has none with a helper it may not run
   // (`scripts/spawn-helper.mjs` sets that bit after an install). Windows keeps no such bit, so tests there cannot set it.
   const helper = lines.find((line) => line.endsWith(`${prebuilt}/spawn-helper`));
-  if (helper === undefined || !lines.some((line) => line.endsWith(`${prebuilt}/pty.node`))) throw new Error(`${path} holds no terminal module for ${cpu}.`);
+  if (helper === undefined || !lines.some((line) => line.endsWith(`${prebuilt}/pty.node`))) throw new Error(`${path} holds no terminal module.`);
   if (process.platform !== "win32" && !helper.startsWith("-rwx")) throw new Error(`${path} holds a spawn-helper that cannot run.`);
 }
 

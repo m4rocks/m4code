@@ -25,7 +25,7 @@ Version 1.0 is a rewrite of the earlier GPUI app and is in alpha. It installs ne
 
 ## Install
 
-Each release has an installer for Windows and the app for macOS, on Apple Silicon (`aarch64`) and Intel (`x64`), as a `.app.tar.gz`: unpack it and move m4code to Applications. There is no Linux package. The apps have no developer certificate, so your system warns on first launch. Once installed, m4code checks for new releases in the background and asks before restarting to install one.
+Each release has an installer for Windows and the app for macOS, on Apple Silicon only, as a `.app.tar.gz`: unpack it and move m4code to Applications. There is no Linux package. The apps have no developer certificate, so your system warns on first launch. Once installed, m4code checks for new releases in the background and asks before restarting to install one.
 
 Sign in through the CLI of each agent you plan to use. m4code uses your existing local credentials and never asks for API keys or account logins of its own.
 

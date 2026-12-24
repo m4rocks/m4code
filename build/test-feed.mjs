@@ -19,17 +19,15 @@ const mac = process.platform === "darwin";
 
 function pack(version) {
   const env = { ...process.env, M4CODE_UPDATE_ENDPOINT: `${address}/latest.json`, M4CODE_UPDATE_KEY: key.publicKey };
-  const args = [join(root, "build/package.mjs"), "--spike", "--version", version, ...(mac ? ["--arch", process.arch] : [])];
+  const args = [join(root, "build/package.mjs"), "--spike", "--version", version];
   const done = spawnSync(process.execPath, args, { cwd: root, env, stdio: "inherit" });
   if (done.status !== 0) process.exit(done.status ?? 1);
 }
 pack("0.0.1");
 pack("0.0.2");
 
-const cpu = mac && process.arch === "arm64" ? "aarch64" : "x86_64";
-const archive = `m4code-spike_0.0.2_${cpu === "aarch64" ? "aarch64" : "x64"}.app.tar.gz`;
-const file = join(root, "release/spike-0.0.2", mac ? archive : "m4code-spike_0.0.2_x64-setup.exe");
-const target = mac ? `darwin-${cpu}` : "windows-x86_64";
+const file = join(root, "release/spike-0.0.2", mac ? "m4code-spike_0.0.2_aarch64.app.tar.gz" : "m4code-spike_0.0.2_x64-setup.exe");
+const target = mac ? "darwin-aarch64" : "windows-x86_64";
 const feed = JSON.stringify({ version: "0.0.2", platforms: { [target]: { url: `${address}/update`, signature: key.sign(readFileSync(file), "0.0.2") } } });
 createServer((request, response) => {
   if (request.url === "/latest.json") return response.end(feed);

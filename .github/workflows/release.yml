@@ -1,7 +1,7 @@
 name: release
 
 # Push a tag like v1.0.0-alpha.2 to release m4code:
-# - the Windows installer and the Mac app (Apple Silicon and Intel) go out as a published GitHub release, signed for the
+# - the Windows installer and the Mac app (Apple Silicon) go out as a published GitHub release, signed for the
 #   updater, with the `latest.json` feed that installed copies poll (the Tauri app's among them);
 # - the web client is deployed to Vercel production.
 # The tag must match `version` in package.json, which is the app's version. No job runs on a Mac: the Mac app is built
