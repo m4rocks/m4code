@@ -10,10 +10,27 @@
  *   `notify` (a notice for the desktop) and `update` (the answer to `prepareUpdate`, with `error` null when it may).
  */
 
+import { enableCompileCache, flushCompileCache } from "node:module";
+import { join } from "node:path";
+
 /** How long the host has to end everything before the process goes anyway. */
 const END_WITHIN_MS = 10_000;
 
 const argv = process.argv.slice(2);
+
+// V8's compile cache saves compiling the bundles on every start. It lives beside the host's data so it follows --data
+// and stays writable when the bundles themselves are inside app.asar; Node versions its subfolder, so updates start fresh.
+const dataAt = argv.indexOf("--data");
+const dataFolder = dataAt < 0 ? undefined : argv[dataAt + 1];
+const cacheData = dataFolder ?? process.env["M4CODE_DATA_DIR"];
+const cacheFolder = process.env["M4CODE_COMPILE_CACHE"] ?? (cacheData === undefined ? undefined : join(cacheData, "compile-cache"));
+if (cacheFolder !== undefined && cacheFolder !== "") {
+  try {
+    enableCompileCache(cacheFolder);
+  } catch {
+    // The cache is only a speedup; a folder that cannot be written must not keep the host from starting.
+  }
+}
 
 if (argv.includes("--selfcheck")) {
   const { selfcheck } = await import("./selfcheck.ts");
@@ -159,6 +176,15 @@ async function runHost(): Promise<never> {
     const remote = host.network.address();
     if (remote !== null) process.stdout.write(`Pair from another desktop or the hosted web app using ${remote}.\n`);
   }
+  // Write what was compiled after the ready line, so the next start reuses it even if this host is killed abruptly.
+  const flush = setTimeout(() => {
+    try {
+      flushCompileCache();
+    } catch {
+      // The cache is only a speedup.
+    }
+  }, 0);
+  flush.unref();
 
   await ending;
   await logged(stop).catch((error: unknown) => logging.log("ERROR", "the host did not end cleanly", { error: String(error) }));
