@@ -1,8 +1,9 @@
 // The Rust fake agent (the reference) and the TypeScript port, fed the same scripted input, must write the same bytes.
 //
-//   vp test run --config tests/contract/vitest.config.ts tests/fake-agent
+//   M4CODE_FAKE_AGENT_BIN=/path/to/fake-agent vp test run --config tests/contract/vitest.config.ts tests/fake-agent
 //
-// Env: M4CODE_FAKE_AGENT_BIN (the reference binary), M4CODE_FAKE_AGENT_TS (the port under test).
+// Env: M4CODE_FAKE_AGENT_BIN (the reference binary; the suite is skipped when it is unset),
+// M4CODE_FAKE_AGENT_TS (the port under test).
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -10,8 +11,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, test } from "vite-plus/test";
 
-const RUST = process.env.M4CODE_FAKE_AGENT_BIN ?? "D:\\m4code-ref\\bin\\fake-agent.exe";
+const RUST = process.env.M4CODE_FAKE_AGENT_BIN ?? "";
 const PORT = process.env.M4CODE_FAKE_AGENT_TS ?? resolve(import.meta.dirname, "fake-agent.ts");
+const suite = RUST === "" ? describe.skip : describe.concurrent;
 
 // oxlint-disable-next-line typescript/no-explicit-any -- what the agents write is read as loose JSON.
 type Json = any;
@@ -118,7 +120,7 @@ const respond = (id: number, result: Json) => ({ jsonrpc: "2.0", id, result });
 const cancel = { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: "fake-1" } };
 const said = (text: string) => ({ until: (lines: Json[]) => lines.some((l) => JSON.stringify(l).includes(text)) });
 
-describe.concurrent("handshake and session methods", () => {
+suite("handshake and session methods", () => {
   test("initialize, an unknown method, and the lines that are ignored", async () => {
     const run = await same([
       { raw: "" },
@@ -171,7 +173,7 @@ describe.concurrent("handshake and session methods", () => {
   });
 });
 
-describe.concurrent("prompt keywords", () => {
+suite("prompt keywords", () => {
   const simple: [string, string][] = [
     ["a plain prompt is echoed", "hello — \"quoted\" \\ \u2028 \u0001 é 🎉\nline"],
     ["transfer brief", "Prepare a short transfer brief for this session. crash"],
@@ -349,7 +351,7 @@ describe.concurrent("prompt keywords", () => {
   });
 });
 
-describe.concurrent("mcp calls", () => {
+suite("mcp calls", () => {
   // A stand-in MCP server: answers call id 2 the way its first argument says.
   const server = join(root, "mcp-server.mjs");
   writeFileSync(server, `

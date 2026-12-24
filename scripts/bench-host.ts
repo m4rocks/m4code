@@ -12,7 +12,6 @@ const args = process.argv.slice(2);
 const command: string[] = args[0]?.startsWith("[") ? JSON.parse(args[0]) : [args[0]];
 const runs = Number(args[1]);
 if (!command[0] || !Number.isInteger(runs) || runs < 1) throw new Error("Usage: node scripts/bench-host.ts <command or JSON array> <runs> [--json]");
-const fake = "D:/m4code-ref/bin/fake-agent.exe";
 const exec = promisify(execFile);
 
 async function memory(pid: number): Promise<number> {
@@ -56,7 +55,7 @@ async function run(): Promise<Record<string, number>> {
     const chosen = await port();
     const start = performance.now();
     proc = spawn(command[0], [...command.slice(1), "--host", "--port", String(chosen), "--data", folders.data], {
-      cwd: folders.root, env: hostEnv(folders, { M4CODE_ACP_SERVER: fake }), stdio: ["ignore", "pipe", "pipe"],
+      cwd: folders.root, env: hostEnv(folders), stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";
     proc.stdout!.on("data", (chunk) => { output = (output + chunk).slice(-4000); });

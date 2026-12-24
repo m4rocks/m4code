@@ -1,6 +1,6 @@
 # Porting rules (deleted before the PR)
 
-The Rust source is the specification: `git show dbe293bb:src-tauri/src/<file>` (also still in `src-tauri/`). Behavior, texts, limits,
+The Rust source is the specification: `git show dbe293bb:src-tauri/src/<file>`. Behavior, texts, limits,
 timings, ordering and wire formats stay exactly the same. A real bug or odd behavior in the Rust is NOT carried over: fix it, test the fix and list it in your report.
 If something is clearly wrong or slow, say so in the report; change it only when your task says you may.
 

@@ -1,12 +1,12 @@
 // What the suite drives: the host under test, the fake agent, and an environment that keeps both away from the real
 // user's folders, accounts and network.
 //
-//   M4CODE_HOST            which host is under test: `rust` (default, the reference) or `node` (the TypeScript host). It
-//                          picks what is run and, where the two differ on purpose, what is expected (differences.test.ts).
-//   M4CODE_HOST_BIN        the Rust host: a program, or a JSON array of program and arguments. Default: the reference.
+//   M4CODE_HOST            which host is under test: `node` (default, the TypeScript host) or `rust` (the reference).
+//                          It picks what is run and, where the two differ on purpose, what is expected (differences.test.ts).
+//   M4CODE_HOST_BIN        the Rust host: a program, or a JSON array of program and arguments. Required for `rust`.
 //   M4CODE_HOST_MAIN       the Node host's entry point, run with this Node. Default: host/main.ts.
-//   M4CODE_FAKE_AGENT      `rust` (default) or `ts`.
-//   M4CODE_FAKE_AGENT_BIN  the Rust fake agent.
+//   M4CODE_FAKE_AGENT      `ts` (default) or `rust`.
+//   M4CODE_FAKE_AGENT_BIN  the Rust fake agent. Required for `rust`.
 //   M4CODE_FAKE_AGENT_TS   the TypeScript fake agent, for trying a changed copy.
 
 import { execFileSync } from "node:child_process";
@@ -15,14 +15,20 @@ import { dirname, join, resolve } from "node:path";
 
 const windows = process.platform === "win32";
 
-export const RUST_FAKE = process.env.M4CODE_FAKE_AGENT_BIN ?? "D:\\m4code-ref\\bin\\fake-agent.exe";
-export const TS_FAKE = process.env.M4CODE_FAKE_AGENT_TS ?? resolve(import.meta.dirname, "../../fake-agent/fake-agent.ts");
+const TS_FAKE = process.env.M4CODE_FAKE_AGENT_TS ?? resolve(import.meta.dirname, "../../fake-agent/fake-agent.ts");
 
 export type HostKind = "rust" | "node";
 
 function hostKind(): HostKind {
-  const set = process.env.M4CODE_HOST ?? "rust";
+  const set = process.env.M4CODE_HOST ?? "node";
   if (set !== "rust" && set !== "node") throw new Error(`M4CODE_HOST is rust or node, not ${set}`);
+  return set;
+}
+
+/** A Rust reference program's path, named by the environment because it does not ship with this checkout. */
+function reference(name: string): string {
+  const set = process.env[name];
+  if (set === undefined || set === "") throw new Error(`${name} must name the Rust reference program`);
   return set;
 }
 
@@ -30,13 +36,13 @@ export const HOST: HostKind = hostKind();
 
 export function hostCommand(): string[] {
   if (HOST === "node") return [process.execPath, resolve(process.env.M4CODE_HOST_MAIN ?? resolve(import.meta.dirname, "../../../host/main.ts"))];
-  const set = process.env.M4CODE_HOST_BIN ?? "D:\\m4code-ref\\bin\\m4code.exe";
+  const set = reference("M4CODE_HOST_BIN");
   return set.startsWith("[") ? (JSON.parse(set) as string[]) : [set];
 }
 
 /** `M4CODE_ACP_SERVER`: a path, or a command split on spaces, so `node` is named bare and found on the PATH. */
 export function fakeAgent(): string {
-  if ((process.env.M4CODE_FAKE_AGENT ?? "rust") !== "ts") return RUST_FAKE;
+  if ((process.env.M4CODE_FAKE_AGENT ?? "ts") !== "ts") return reference("M4CODE_FAKE_AGENT_BIN");
   if (/\s/.test(TS_FAKE)) throw new Error("The TypeScript fake agent's path must hold no spaces: " + TS_FAKE);
   return `node ${TS_FAKE}`;
 }
