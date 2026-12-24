@@ -4,9 +4,8 @@ import { dirname } from "node:path";
 import { Effect } from "effect";
 
 import { isSameOrUnder, normalize, pathKey } from "../platform/paths.ts";
-import { gitMaybe } from "./exec.ts";
 import { byPath } from "./order.ts";
-import { discover, hasReferences, headName, headTarget, isFolder, linkedWorktrees, openRepository, type Repo, resolveRef } from "./repository.ts";
+import { discover, hasReferences, headName, isFolder, linkedWorktrees, openRepository, type Repo, resolveRef } from "./repository.ts";
 
 export interface GitInfo {
   /** Working tree root that contains `.git`. */
@@ -64,17 +63,8 @@ export function workspaceDetails(path: string): { checkout: string; project: str
   return { checkout, project: main?.workdir ? normalize(main.workdir) : checkout, branch: headName(repo) };
 }
 
-/** libgit2's idea of an empty repository, which the app has always used: no ref at all, and HEAD still on the branch
- * a new repository starts on here. Asks git for that name only when everything else already says empty. */
-const isEmpty = (repo: Repo, root: string): Effect.Effect<boolean> =>
-  Effect.suspend(() => {
-    const target = headTarget(repo);
-    if (target === null || resolveRef(repo, "HEAD") !== null || hasReferences(repo)) return Effect.succeed(false);
-    // libgit2 reads the system config even when git commands have GIT_CONFIG_NOSYSTEM set.
-    return gitMaybe(root, ["config", "--get", "init.defaultBranch"], { env: { GIT_CONFIG_NOSYSTEM: undefined } }).pipe(
-      Effect.map((name) => target === `refs/heads/${name?.trim() || "master"}`),
-    );
-  });
+/** No commit yet: HEAD resolves to nothing and there is no reference at all, whatever the branch is called. */
+const isEmpty = (repo: Repo): boolean => resolveRef(repo, "HEAD") === null && !hasReferences(repo);
 
 /** Find the repository containing `path`, if any. */
 export const detect = (path: string): Effect.Effect<GitInfo | null> =>
@@ -96,9 +86,8 @@ export const detect = (path: string): Effect.Effect<GitInfo | null> =>
       const name = tree && headName(tree);
       return name ? [[folder, name]] : [];
     });
-    return isEmpty(repo, root).pipe(
-      Effect.map((unborn): GitInfo => ({ root, branch, worktrees, isWorktree: repo.linked, main, worktreeBranches, unborn })),
-    );
+    const unborn = isEmpty(repo);
+    return Effect.succeed({ root, branch, worktrees, isWorktree: repo.linked, main, worktreeBranches, unborn });
   });
 
 /** The main checkout of the repository a worktree folder belongs to, while both still exist. */

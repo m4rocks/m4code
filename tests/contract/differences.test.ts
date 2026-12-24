@@ -1,14 +1,14 @@
 // Where the TypeScript host is meant to differ from the Rust reference. Each test says what each of the two does, in
 // full: `M4CODE_HOST` picks which is expected, and neither is allowed the other's answer.
 
-import { writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 
 import { refuses, type Client, type Json } from "./lib/client.ts";
 import { gatedAgent, pictureAgent } from "./lib/agents.ts";
 import { HOST, type HostKind } from "./lib/env.ts";
-import { eventually, Host } from "./lib/host.ts";
+import { eventually, git, Host } from "./lib/host.ts";
 import { raw, upgrade } from "./lib/http.ts";
 
 /** Run the expectation written for the host under test. */
@@ -170,6 +170,25 @@ describe("continueFresh on a busy session", () => {
       },
       async node() {
         await refuses(fresh(client, thread.id), "bad_request", BUSY);
+      },
+    });
+  });
+});
+
+describe("an empty repository on a branch that is not the default", () => {
+  test("rust gives no reason; node says there are no commits yet", async () => {
+    const host = await Host.start();
+    const client = await host.connect();
+    const cwd = join(host.work, "unborn");
+    mkdirSync(cwd);
+    git(cwd, "init", "-q", "-b", "another-unborn-branch");
+    const found = (await client.call("worktrees.list", { cwd })) as { cannotCreate: string | null };
+    perHost({
+      rust() {
+        expect(found.cannotCreate).toBeNull();
+      },
+      node() {
+        expect(found.cannotCreate).toBe("A worktree can't be made: the project has no commits yet.");
       },
     });
   });
