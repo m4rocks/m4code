@@ -211,8 +211,9 @@ class HostServer {
       if (!(error instanceof Refused)) this.#needs.fork(Effect.logError("a request broke", { path: request.url?.split("?")[0] }, error));
       const refused = error instanceof Refused ? error : new Refused(500, "Something went wrong in m4code.");
       const path = (request.url ?? "").split("?")[0] ?? "";
-      // What is left of a refused upload is not read.
-      if (!request.complete) response.setHeader("Connection", "close");
+      // A refusal can come before the body is read (auth or size). Drain the rest so the answer reaches the client
+      // instead of the socket resetting under a still-writing upload.
+      if (!request.complete) request.resume();
       // Linked hosts and pairing clients read the reason from `error`.
       if (PEER_PATHS.has(path) || path === "/pair") json(response, refused.status, { error: refused.message });
       else plain(response, refused.status, refused.message);
