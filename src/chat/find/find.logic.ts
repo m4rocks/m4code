@@ -30,14 +30,13 @@ function stepText(step: ActivityStep): string {
 
 /** Indices into a folded timeline (rows and activity blocks) whose text holds every word of `query`. */
 export function matchesForFolded(
-  items: ReadonlyArray<FoldedItem | { kind: "changes"; key: string }>,
+  items: ReadonlyArray<FoldedItem>,
   query: string,
 ): number[] {
   const words = query.toLowerCase().split(/\s+/).filter((word) => word.length > 0);
   if (words.length === 0) return [];
   const found: number[] = [];
   items.forEach((item, index) => {
-    if (item.kind === "changes") return;
     const text =
       item.kind === "row"
         ? item.row.text.toLowerCase()
