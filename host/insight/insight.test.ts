@@ -115,10 +115,25 @@ describe("the advisor", () => {
     expect(h.advice.preferredAdvisor(id)).toBe("codex:gpt-pro");
     expect(await pick({ harness: "claude", id: "opus" })).toBe(true);
     expect(h.advice.preferredAdvisor(id)).toBe("claude:opus");
-    expect(await h.call(h.client(["read"]), "intelligence.session", { id })).toEqual({ advisor: { harness: "claude", id: "opus" }, review: null });
+    expect(await h.call(h.client(["read"]), "intelligence.session", { id })).toEqual({ advisor: { harness: "claude", id: "opus" } });
     await pick(null);
     expect(h.advice.preferredAdvisor(id)).toBe("codex:gpt-pro");
     expect(await pick({ harness: "nope", id: "x" })).toMatchObject({ code: "bad_request" });
+  });
+
+  it("takes only the advisor role, and refuses the retired review role without changing the choice", async () => {
+    const h = await testHost();
+    const { id } = h.add();
+    const pick = (role: unknown) =>
+      h.call(h.client(), "intelligence.advisor", { id, role, model: { harness: "claude", id: "opus" } });
+    expect(await pick("advisor")).toBe(true);
+    expect(h.advice.preferredAdvisor(id)).toBe("claude:opus");
+    for (const role of ["review", null, 1]) {
+      expect(await pick(role)).toMatchObject({ code: "bad_request" });
+      expect(h.advice.preferredAdvisor(id)).toBe("claude:opus");
+    }
+    expect(await h.call(h.client(), "intelligence.advisor", { id, role: "review", model: null })).toMatchObject({ code: "bad_request" });
+    expect(h.host.db.threadMeta(id)["advisorModel"]).toEqual({ harness: "claude", id: "opus" });
   });
 });
 

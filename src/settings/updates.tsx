@@ -147,6 +147,7 @@ export function AppUpdatesSection({ hostId }: { hostId: string }) {
   const platform = usePlatform();
   const env = useAppStore((s) => s.environments[hostId]);
   const report = useUpdateReport(hostId);
+  const autoResume = settingFlag(env?.settings ?? null, "auto_resume_on_startup", false);
   const [installing, setInstalling] = useState(false);
   const desktop = platform?.checkUpdate;
   const restart = async () => {
@@ -162,7 +163,7 @@ export function AppUpdatesSection({ hostId }: { hostId: string }) {
     <SettingsSection title="Software" action={desktop && <CheckUpdatesButton hostId={hostId} desktop={desktop} disabled={installing} />}>
       <SettingRow className="md:py-2" label={`m4code ${env?.welcome?.host.version ?? ""}`}
         description={!desktop ? "Open the desktop app on this device to update m4code."
-          : report?.error ?? (report?.app ? `${report.app} is ready. Finish active sessions before restarting.`
+          : report?.error ?? (report?.app ? `${report.app} is ready. ${autoResume ? "Active sessions will resume after restarting." : "Finish active sessions before restarting."}`
             : report?.app === null ? "Up to date" : "Check for a signed desktop release.")}
         control={desktop && report?.app && <Button size="sm" disabled={installing} onClick={() => void restart()}>Restart and update</Button>}
       />

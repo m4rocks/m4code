@@ -484,6 +484,35 @@ describe("conversation", () => {
     expect(db.entryTimestamps("t").every((at) => at !== null && at > 0)).toBe(true);
   });
 
+  it("keeps a legacy review notice at its place, so appends do not overwrite later entries", () => {
+    const db = memory();
+    db.insertThread(thread({ id: "t" }));
+    const items = [
+      [0, '{"User":"first"}'],
+      [1, '{"Notice":{"text":"Completion review: approved.","error":false,"event":{"kind":"Review","active":false},"threadId":"child"}}'],
+      [2, '{"Agent":"second"}'],
+    ] as const;
+    for (const [position, item] of items) {
+      db.connection
+        .prepare("INSERT INTO thread_items (thread_id, position, item, created_at) VALUES (?1, ?2, ?3, 1)")
+        .run("t", position, item);
+    }
+    const loaded = db.threadEntries("t");
+    expect(loaded.entries).toEqual([
+      { User: "first" },
+      { Notice: { text: "Completion review: approved.", error: false, threadId: "child" } },
+      { Agent: "second" },
+    ]);
+    expect([loaded.timestamps, loaded.origins]).toEqual([[1, 1, 1], [null, null, null]]);
+    db.saveEntries("t", [[loaded.entries.length, { Agent: "appended" }]], loaded.entries.length + 1);
+    expect(db.entries("t")).toEqual([
+      { User: "first" },
+      { Notice: { text: "Completion review: approved.", error: false, threadId: "child" } },
+      { Agent: "second" },
+      { Agent: "appended" },
+    ]);
+  });
+
   it("writes the bytes serde wrote, whatever order the fields were set in", () => {
     const db = memory();
     const entries = [

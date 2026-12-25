@@ -3,7 +3,6 @@ import { Effect } from "effect";
 import type { Effort } from "@/protocol/Effort";
 import type { Harness } from "@/protocol/Harness";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
-import type { ReviewChoice } from "@/protocol/ReviewChoice";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 import { refuse, type RpcError } from "../base/errors.ts";
@@ -213,18 +212,6 @@ export class Advice {
     return chosen === null ? null : `${chosen.harness}:${chosen.id}`;
   }
 
-  /**
-   * Who reviews this session's finished requests: its own choice, else the setting. Null when review is off, and a null
-   * model leaves the choice to m4code.
-   */
-  reviewChoice(threadId: string): { readonly model: string | null } | null {
-    const { db, settings } = this.#needs;
-    const own = readChoice(db.threadMeta(threadId)["reviewModel"]);
-    const chosen = own === "auto" ? null : (own ?? settings.current.review_model);
-    if (chosen === "none") return null;
-    return { model: chosen === null ? null : `${chosen.harness}:${chosen.id}` };
-  }
-
   /** `intelligence.*`. */
   readonly methods: Area = (_client, method, params) =>
     Effect.suspend((): Effect.Effect<unknown, RpcError> => {
@@ -234,24 +221,22 @@ export class Advice {
       const malformed = refuse("bad_request", "Malformed intelligence request.");
       if (method === "intelligence.session") {
         if (id === null) return malformed;
-        const meta = db.threadMeta(id);
-        return Effect.succeed({ advisor: meta["advisorModel"] ?? null, review: meta["reviewModel"] ?? null });
+        return Effect.succeed({ advisor: db.threadMeta(id)["advisorModel"] ?? null });
       }
       if (method !== "intelligence.advisor") return refuse("unsupported", "Unknown intelligence method.");
-      // `{ harness, id }`, or null to follow the setting. With `role: "review"` it is the reviewer's, which may also be
-      // `"none"` or `"auto"`.
+      // `{ harness, id }`, or null to follow the setting.
       const asked = at(params, "model") ?? null;
-      const role = at(params, "role") ?? "advisor";
-      const model = role === "review" ? readChoice(asked) : readModel(asked);
-      if (id === null || (role !== "advisor" && role !== "review") || (asked !== null && model === null)) return malformed;
+      const role = at(params, "role");
+      if (role !== undefined && role !== "advisor") return malformed;
+      const model = readModel(asked);
+      if (id === null || (asked !== null && model === null)) return malformed;
       db.updateThreadMeta(id, (meta) => {
-        meta[role === "review" ? "reviewModel" : "advisorModel"] = model;
+        meta["advisorModel"] = model;
       });
       return Effect.succeed(true);
     });
 }
 
-const readChoice = (value: unknown): ReviewChoice | null => (value === "none" || value === "auto" ? value : readModel(value));
 
 function readModel(value: unknown): { readonly harness: Harness; readonly id: string } | null {
   if (!isObject(value)) return null;

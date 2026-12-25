@@ -83,8 +83,6 @@ interface Spec {
   readonly interruptOnTimeout: boolean;
   /** Its answer has to be the last thing it did: words followed by more reading are not one. */
   readonly mustAnswer?: boolean;
-  /** The hidden session it runs on. */
-  readonly started?: (threadId: string) => void;
 }
 
 export function createAsymmetric(host: Host, needs: AsymmetricNeeds) {
@@ -98,7 +96,6 @@ export function createAsymmetric(host: Host, needs: AsymmetricNeeds) {
     kind: WorkerKind,
     harness: string | null,
     model: string | null,
-    avoid: string | null = null,
   ): WorkerTarget | Failure => {
     const settings = host.settings.current;
     const allowed = needs.targets(parent.harness);
@@ -123,8 +120,6 @@ export function createAsymmetric(host: Host, needs: AsymmetricNeeds) {
       if (found instanceof Failure) return found;
       catalog = [found];
     }
-    // A model reviewing its own work does worse than another.
-    if (avoid !== null) catalog = catalog.filter((candidate) => `${candidate.harness}:${candidate.id}` !== avoid);
     const { reserve } = needs.advice;
     const strong = kind === "strong";
     let best: { readonly score: readonly number[]; readonly model: CatalogModel } | null = null;
@@ -181,7 +176,6 @@ export function createAsymmetric(host: Host, needs: AsymmetricNeeds) {
 
   const supervise = (parent: ThreadSummary, spec: Spec, child: ThreadSummary): Effect.Effect<string, Failure> =>
     Effect.gen(function* () {
-      spec.started?.(child.id);
       // A scout runs on a hidden session, so the parent's timeline says so. The card follows it live.
       if (spec.kind === "scout") {
         const notice = `Context scout (${host.adapter(spec.target.harness).name}).`;

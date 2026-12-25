@@ -71,6 +71,14 @@ export function GeneralSection(scope: DeviceScope) {
           hostId={hostId}
           fallback={false}
         />
+        <FlagRow
+          label="Auto-resume on startup"
+          description="Continue sessions that were working when m4code closed or restarted for an update."
+          settings={hostSettings}
+          path="auto_resume_on_startup"
+          hostId={hostId}
+          fallback={false}
+        />
       </SettingsSection>
 
       <SettingsSection

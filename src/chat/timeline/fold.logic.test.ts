@@ -18,7 +18,7 @@ function call(id: string, over: Partial<ToolCall> = {}): ToolCall {
 }
 const spawn = (id: string) => call(id, { title: "mcp__m4code__spawn_subagent", kind: "other" });
 const send = (id: string) => call(id, { title: "mcp__m4code__send_subagent_message", kind: "other" });
-const notice = (text: string, threadId?: string, event?: { kind: "Compaction" | "Review"; active: boolean }): Entry =>
+const notice = (text: string, threadId?: string, event?: { kind: "Compaction" | "Handoff"; active: boolean }): Entry =>
   ({ Notice: { text, error: false, threadId, event } });
 
 /** A session as the host records one: entries appended and updated, and a span for every run. */
@@ -44,7 +44,7 @@ class Session {
     // What the status shows is no row yet.
     const items = this.items().filter((item) => !(item.kind === "activity" && item.block.live));
     const status = timelineStatus(this.entries, { ...this.input(), sending: false, waiting: null, threadId: "t", threads: {} });
-    expect(status === null).toBe(!this.running && !this.reviewing);
+    expect(status === null).toBe(!this.running);
     if (this.running) {
       const name = (item: FoldedItem) => `${item.kind} ${item.key}`;
       expect(items.map(name).slice(0, this.seen.length)).toEqual(this.seen.map(name));
@@ -52,10 +52,6 @@ class Session {
       expect(JSON.stringify(items.slice(0, this.settled.length))).toBe(`[${this.settled.join(",")}]`);
       this.seen = items;
     }
-  }
-
-  private get reviewing() {
-    return this.entries.some((entry) => "Notice" in entry && entry.Notice.event?.kind === "Review" && entry.Notice.event.active);
   }
 
   private push(entry: Entry, origin: EntryOrigin | null = null) {
@@ -118,7 +114,7 @@ class Session {
     this.check();
   }
 
-  note(text: string, threadId?: string, event?: { kind: "Compaction" | "Review"; active: boolean }) {
+  note(text: string, threadId?: string, event?: { kind: "Compaction" | "Handoff"; active: boolean }) {
     return this.push(notice(text, threadId, event));
   }
 
@@ -286,19 +282,6 @@ describe("a conversation replayed as it arrives", () => {
     s.reloaded();
   });
 
-  it("marks the last run failed, and keeps the review's line", () => {
-    const s = new Session();
-    s.start("Build it");
-    s.tool(call("one"));
-    s.say("Built.");
-    s.end();
-    s.note("Reviewing the changes (Codex)...", "r", { kind: "Review", active: true });
-    expect(timelineStatus(s.entries, { ...s.input(), sending: false, waiting: null, threadId: "t", threads: {} })).toEqual({ phase: "review" });
-    const items = timelineItems(s.entries, { ...s.input(), ended: "failed" });
-    expect(items.map((item) => (item.kind === "activity" ? item.block.ended : item.kind === "row" ? item.row.kind : item.kind))).toEqual([
-      "user", "failed", "agent", "notice",
-    ]);
-  });
 });
 
 describe("sessions saved without notices", () => {

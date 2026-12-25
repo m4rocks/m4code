@@ -20,6 +20,9 @@ it("finds a setting by its label before one by another word", () => {
   expect(searchSettings("notifications").map((match) => match.page)).toContain("notifications");
   expect(searchSettings("skills").map((match) => match.page)).toContain("skills");
   expect(searchSettings("updates").map((match) => match.page)).toContain("about");
+  for (const word of ["resume", "startup", "restart", "auto-resume"]) {
+    expect(searchSettings(word).map((match) => match.label)).toContain("Auto-resume on startup");
+  }
   expect(searchSettings("  ")).toEqual([]);
   expect(searchSettings("zzz")).toEqual([]);
 });

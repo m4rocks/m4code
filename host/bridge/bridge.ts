@@ -57,7 +57,6 @@ export interface Bridge {
   readonly peerHttp: (caller: Identity, body: unknown) => Effect.Effect<PeerAnswer>;
   readonly cancelChecks: (sessionId: string) => void;
   /** Whether a call of this session went on after it answered, and its result is still to come. */
-  readonly worksInBackground: (sessionId: string) => boolean;
   readonly canAdvise: (thread: ThreadSummary) => boolean;
   /** One call of a session's agent. */
   readonly handle: (request: BridgeRequest) => Effect.Effect<string, Failure>;
@@ -87,8 +86,7 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
   const ask = questions(host);
   const asymmetric = createAsymmetric(host, { advice: needs.advice, targets: (parent) => needs.subagents.targets(parent) });
   const checks = new Checks();
-  const reviewed = (thread: ThreadSummary) => needs.advice.reviewChoice(thread.id) !== null;
-  const checkNeeds = { ...ask.approval, canFix: asymmetric.canFix, canAdvise: asymmetric.canAdvise, reviewed };
+  const checkNeeds = { ...ask.approval, canFix: asymmetric.canFix, canAdvise: asymmetric.canAdvise };
   const lastingNeeds = { ...checkNeeds, ...ask.lastingApproval };
   const background = backgroundCalls(host, checks);
 
@@ -313,7 +311,6 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
   return {
     start,
     cancelChecks: (sessionId) => checks.cancel(sessionId),
-    worksInBackground: background.worksFor,
     canAdvise: asymmetric.canAdvise,
     handle: begin,
     peerHttp: (caller, body) => {

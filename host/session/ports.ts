@@ -64,12 +64,13 @@ export interface SessionHost {
   readonly subagents: SubagentSupport;
   readonly usage: UsageSupport;
   readonly insight: InsightSupport;
-  readonly review: ReviewSupport;
   readonly workspace: WorkspaceSupport;
 }
 
 /** The sessions running now. */
 export interface SessionRegistry {
+  /** Whether the host is stopping: sessions that end now are recorded for the next start. */
+  readonly closing: boolean;
   /** The thread's session, started when there is none. */
   readonly start: (threadId: string) => SessionHandle;
   /**
@@ -185,41 +186,6 @@ export interface InsightSupport {
   readonly canAdvise: (thread: ThreadSummary) => boolean;
 }
 
-/** A request to review: what the user asked for since the checkpoint `base`. */
-export interface ReviewRequest {
-  readonly thread: ThreadSummary;
-  readonly folder: string;
-  readonly base: string;
-  readonly request: string;
-  /** When the request began, which dates the checks that count. */
-  readonly since: number;
-  /** The session's own model, which an automatic choice passes over. */
-  readonly model: string | null;
-  /** The reviewer is at work, on this hidden session. */
-  readonly started: (threadId: string, reviewer: string) => void;
-}
-
-/** What came of a review. `nothing` is a change not worth one, which is not mentioned. */
-export type ReviewResult =
-  | { readonly kind: "nothing" }
-  | { readonly kind: "skipped"; readonly reason: string }
-  | { readonly kind: "incomplete"; readonly reviewer: string | null; readonly reason: string }
-  | { readonly kind: "approved"; readonly reviewer: string; readonly checksFailed: boolean }
-  | { readonly kind: "changes"; readonly reviewer: string; readonly findings: string; readonly count: number; readonly followUp: string };
-
-export type ReviewNews =
-  | { readonly type: "started"; readonly threadId: string; readonly reviewer: string }
-  | { readonly type: "done"; readonly result: ReviewResult };
-
-export interface ReviewSupport {
-  /** Whether this session's finished requests get a completion review. */
-  readonly on: (thread: ThreadSummary) => boolean;
-  /** What the agent is told while they do. */
-  readonly rules: string;
-  /** One review. Interrupting it stops the reviewer. */
-  readonly run: (request: ReviewRequest) => Effect.Effect<ReviewResult>;
-}
-
 export interface WorkspaceSupport {
   /** Record the folder's files before a turn. The git ref that holds them, or null when there is nothing to record. */
   readonly checkpoint: (folder: string, threadId: string) => Effect.Effect<string | null>;
@@ -228,6 +194,4 @@ export interface WorkspaceSupport {
   /** The content block for an attachment: an image inline, anything else as a link to the file. */
   readonly attachment: (attachmentId: string, threadId: string) => Effect.Effect<object | null>;
   readonly cancelChecks: (threadId: string) => void;
-  /** Whether a tool call of the session went on after it answered, and its result is still to come. */
-  readonly worksInBackground?: (threadId: string) => boolean;
 }

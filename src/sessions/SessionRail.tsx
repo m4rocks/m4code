@@ -8,13 +8,21 @@ import { cn } from "@/lib/utils";
 import { ScrollArea } from "@/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/ui/tooltip";
 
-import { buildSessionList, placementTime, showsUnreadDot, type SessionThread } from "./sessionList.logic";
+import {
+  activeSubagentParents,
+  buildSessionList,
+  placementTime,
+  sessionStatus,
+  showsUnreadDot,
+  type SessionStatus,
+  type SessionThread,
+} from "./sessionList.logic";
 import { StatusIndicator } from "./SessionRow";
 import { useClock } from "./useClock";
 
-function RailItem({ thread }: { thread: SessionThread }) {
+function RailItem({ thread, status }: { thread: SessionThread; status: SessionStatus }) {
   const selected = useSelection((state) => state.threadId === thread.id);
-  const unread = useClock((now) => !selected && showsUnreadDot(thread, now));
+  const unread = useClock((now) => !selected && showsUnreadDot(thread, now, status));
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -30,7 +38,7 @@ function RailItem({ thread }: { thread: SessionThread }) {
         >
           <span className="flex items-center gap-1.5">
             <HarnessLogo harness={thread.harness} className="size-3" />
-            <StatusIndicator thread={thread} />
+            <StatusIndicator thread={thread} status={status} />
           </span>
           <span className={cn("line-clamp-3 text-[12.5px] leading-[1.3] wrap-anywhere", selected ? "text-foreground" : unread ? "font-semibold text-foreground" : "text-muted-foreground")}>{thread.title}</span>
         </button>
@@ -48,6 +56,7 @@ export function SessionRail() {
   const mac = usePlatform()?.platformName === "macos";
   const threads = useAppStore((state) => state.threads);
   const list = useMemo(() => Object.values(threads), [threads]);
+  const activeParents = useMemo(() => activeSubagentParents(threads), [threads]);
   const placedAt = useClock((now) => placementTime(list, now));
   const live = useMemo(() => buildSessionList(list, placedAt).live, [list, placedAt]);
   return (
@@ -61,7 +70,9 @@ export function SessionRail() {
         viewportClassName="px-1.5 pt-2 pb-1"
       >
         <div className="flex flex-col gap-1">
-          {live.map((thread) => <RailItem key={thread.id} thread={thread} />)}
+          {live.map((thread) => (
+            <RailItem key={thread.id} thread={thread} status={sessionStatus(thread, activeParents)} />
+          ))}
         </div>
       </ScrollArea>
     </TooltipProvider>

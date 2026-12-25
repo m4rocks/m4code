@@ -170,6 +170,13 @@ export function Composer({
   const [dismissed, setDismissed] = useState<string[]>([]);
   const narrow = useNarrow();
 
+  // Keep the new session on the host that owns its uploaded attachments, as switching devices would leave invalid IDs.
+  const hasDraftAttachments = threadId === null && (attachmentCount > 0 || uploading > 0);
+  useEffect(() => {
+    if (threadId !== null) return;
+    useNewSessionTarget.getState().setAttachmentsHost(hasDraftAttachments ? targetHostId : null);
+  }, [hasDraftAttachments, targetHostId, threadId]);
+
   const editorRef = useRef<MessageEditorHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const sendingRef = useRef(false);
@@ -385,6 +392,7 @@ export function Composer({
 
   const addFiles = (files: File[]) => {
     if (files.length === 0) return;
+    if (threadId === null) useNewSessionTarget.getState().setAttachmentsHost(targetHostId);
     const startedOn = threadId;
     setUploading((n) => n + files.length);
     uploadFiles(files, (file) => api.uploadAttachment(file, targetHostId))

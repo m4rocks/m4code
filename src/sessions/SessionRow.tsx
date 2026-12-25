@@ -51,6 +51,8 @@ import { clockNow, useClock } from "./useClock";
 
 export interface SessionRowProps {
   thread: SessionThread;
+  /** The row's visible status, including a working subagent below it; defaults to the thread's own. */
+  status?: SessionStatus;
   renaming: boolean;
   projectName: string;
   /** The device to name under the title, or null when naming it would tell nothing. */
@@ -95,8 +97,8 @@ const STATE_MARK: Record<SessionStatus, { icon: LucideIcon; className: string }>
   stopped: { icon: CircleDashed, className: "text-subtle-foreground/50" },
 };
 
-export function StatusIndicator({ thread }: { thread: SessionThread }) {
-  const mark = STATE_MARK[sessionStatus(thread)];
+export function StatusIndicator({ thread, status }: { thread: SessionThread; status?: SessionStatus }) {
+  const mark = STATE_MARK[status ?? sessionStatus(thread)];
   return <mark.icon aria-hidden className={cn("size-[14px] shrink-0", mark.className)} />;
 }
 
@@ -231,6 +233,7 @@ function TitleEditor({
 
 export const SessionRow = memo(function SessionRow({
   thread,
+  status: givenStatus,
   renaming,
   projectName,
   hostName,
@@ -243,10 +246,10 @@ export const SessionRow = memo(function SessionRow({
   // On narrow screens the session list is its own page, so highlighting the last-opened session looks like a stuck tap.
   const phone = onSelect !== undefined;
   const showSelected = selected && !phone;
-  const status = sessionStatus(thread);
+  const status = givenStatus ?? sessionStatus(thread);
   // The session on screen is being read as it changes.
   // Each reading of the clock is a primitive, so a tick that changes none of them does not render the row.
-  const unread = useClock((now) => !showSelected && showsUnreadDot(thread, now));
+  const unread = useClock((now) => !showSelected && showsUnreadDot(thread, now, status));
   const snoozed = useClock((now) => isSnoozed(thread, now));
   // A snoozed row counts down to its wake instead of up from its last activity; the clock icon says which.
   const timeValue = useClock((now) =>
@@ -303,7 +306,7 @@ export const SessionRow = memo(function SessionRow({
     >
       {/* How it is doing and where it works, small, over the title, which starts under the project past the mark. */}
       <div className="flex h-[18px] min-w-0 items-center gap-1.5 text-[12.5px] text-subtle-foreground">
-        <StatusIndicator thread={thread} />
+        <StatusIndicator thread={thread} status={status} />
         <HarnessLogo harness={thread.harness} className="size-3" />
         <span className="min-w-0 truncate">{project}</span>
         {worktree !== null && (

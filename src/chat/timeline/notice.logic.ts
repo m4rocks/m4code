@@ -7,7 +7,7 @@ import type { NoticeEvent } from "@/protocol/NoticeEvent";
  * present; text patterns cover plain host notices (stops, handoffs, compactions, fresh sessions, rate limits).
  */
 
-export type NoticeKindKey = "error" | "handoff" | "compaction" | "fresh" | "limit" | "stopped" | "subagent" | "review" | "info";
+export type NoticeKindKey = "error" | "handoff" | "compaction" | "fresh" | "limit" | "stopped" | "subagent" | "info";
 
 interface Notice {
   text: string;
@@ -29,8 +29,6 @@ const KIND_BY_TEXT: readonly [NoticeKindKey, RegExp][] = [
 
 export function classifyNotice({ text, error, event }: Notice): { kind: NoticeKindKey; active: boolean } {
   const trimmed = text.trim();
-  // A review's words are the reviewer's, which may speak of limits or errors in the code.
-  if (event?.kind === "Review") return { kind: "review", active: event.active };
   // The host reports a usage limit as a failed turn, so the limit check comes before the generic error.
   if (LIMIT_RE.test(trimmed)) return { kind: "limit", active: false };
   if (error) return { kind: "error", active: false };
@@ -86,7 +84,7 @@ export interface NoticeStepInfo {
 
 /**
  * The step a small notice becomes; null for one that stays in the conversation on its own: errors, stops, blocking
- * limits, fresh-session links, reviews, and what changes what the agent works with (compactions, handoffs, worktree
+ * limits, fresh-session links, and what changes what the agent works with (compactions, handoffs, worktree
  * moves). It depends on the notice alone, so a notice never changes place.
  */
 export function noticeStep(row: Notice): NoticeStepInfo | null {

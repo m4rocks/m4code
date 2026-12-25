@@ -34,7 +34,7 @@ export const threadStatus = d.variant<ThreadStatus>(["stopped", "starting", "idl
 export const githubState = d.variant<GithubState>(["open", "closed", "merged"]);
 export const clientKind = d.variant<ClientKind>(["desktop", "browser", "mobile"]);
 
-const ORIGINS = ["steer", "session", "answer", "worktree", "limitHandoff", "limitResume", "githubCleanup", "retry", "check"] as const;
+const ORIGINS = ["steer", "session", "answer", "worktree", "limitHandoff", "limitResume", "startupResume", "githubCleanup", "retry", "check"] as const;
 
 export const entryOrigin: d.Decoder<EntryOrigin> = (value) => {
   const fields = d.object(value, "internally tagged enum EntryOrigin");
@@ -128,10 +128,13 @@ const toolCall: d.Decoder<ToolCall> = (value) => {
   return call;
 };
 
-const noticeEvent: d.Decoder<NoticeEvent> = (value) => {
+/** Legacy review notices are read as plain notices, without their event. */
+const noticeEvent: d.Decoder<NoticeEvent | null> = (value) => {
   const fields = d.object(value, "struct NoticeEvent");
+  const kind = d.required(fields, "kind", d.string);
+  if (kind === "Review") return null;
   return {
-    kind: d.required(fields, "kind", d.variant(["Compaction", "Handoff", "Review"] as const)),
+    kind: d.variant(["Compaction", "Handoff"] as const)(kind),
     active: d.required(fields, "active", d.boolean),
   };
 };

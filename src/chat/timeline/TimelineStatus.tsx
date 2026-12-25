@@ -155,7 +155,6 @@ interface StatusProps {
 export function TimelineStatusLine({ status, cwd, starting, onClick }: Pick<StatusProps, "status" | "cwd" | "starting"> & { onClick: () => void }) {
   const waiting = status.phase === "permission" || status.phase === "question";
   const title = status.phase === "starting" ? "Working"
-    : status.phase === "review" ? "Reviewing the changes"
     : status.phase === "subagents" ? `${plural(status.agents.length, "subagent")} working`
     : TITLES[status.phase];
   const work = "work" in status ? status.work : null;
@@ -188,12 +187,6 @@ export function TimelineStatus({ status, cwd, threadId, harness, starting, readO
               <TailRow icon={<HarnessLogo harness={starting.harness} size={14} />} running>{`Starting ${starting.name}`}</TailRow>
             )}
           </div>
-        </div>
-      );
-    case "review":
-      return (
-        <div data-turn="working" aria-live="polite">
-          <Header icon={<Spinner className="size-3.5" />} title="Reviewing the changes" running />
         </div>
       );
     case "subagents":

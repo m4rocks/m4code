@@ -410,27 +410,7 @@ function writeNotes(cwd: string, text: string): void {
   }
 }
 
-/** A completion review: the verdict follows a marker in the user's request, which the reviewer is shown. */
-async function turnReview(sessionId: string, text: string): Promise<Turn> {
-  if (text.includes("[review:changes]")) return say(sessionId, "VERDICT: REQUEST_CHANGES\n### Required Fixes\n- Guard the empty list in feature.ts.");
-  if (text.includes("[review:unclear]")) return say(sessionId, "I am not sure.");
-  if (text.includes("[review:never]")) {
-    while (!cancelled.has(sessionId) && !ended) {
-      await pump();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    return cancelledTurn;
-  }
-  return say(sessionId, "VERDICT: APPROVE");
-}
-
 async function runTurn(sessionId: string, text: string, cwd: string): Promise<Turn> {
-  // A completion review's prompt, and a request that leaves enough new code to be given one.
-  if (text.includes("\n## Stage\n")) return turnReview(sessionId, text);
-  if (text.startsWith("build-feature")) {
-    writeFileSync(join(cwd, "feature.ts"), Array.from({ length: 40 }, (_, line) => `export const v${line} = ${line};\n`).join(""));
-    return say(sessionId, "Built the feature.");
-  }
   // The outline the Architecture pane sends opens its task line with this.
   if (text.startsWith("Prepare a short transfer brief for this session.")) {
     return say(sessionId, `HANDOFF: Verified transfer from ${sessionId}`);

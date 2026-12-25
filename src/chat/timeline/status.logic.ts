@@ -34,7 +34,6 @@ export type TimelineStatus =
   | { phase: "starting" }
   /** `work`: what was done since the conversation's last row. */
   | { phase: "working" | "thinking" | "permission" | "question"; startedAt: number | null; work: ActivityBlockData | null }
-  | { phase: "review" }
   /** The turn is over and its subagents still work. */
   | { phase: "subagents"; agents: ThreadSummary[] };
 
@@ -63,19 +62,8 @@ export function timelineStatus(
   };
   if (input.waiting !== null) return working();
   if (input.sending && (input.turnStartedAt ?? null) === null) return { phase: "starting" };
-  if (reviewing(entries)) return { phase: "review" };
   if (input.running) return working();
   const agents = childThreads(input.threadId, input.threads).filter((child) =>
     isSubagentActive(subagentPhaseOfStatus(child.status, child.statusReason)));
   return agents.length > 0 ? { phase: "subagents", agents } : null;
-}
-
-/** A completion review is under way: its notice is the last that is active. */
-function reviewing(entries: ReadonlyArray<Entry>): boolean {
-  for (let at = entries.length - 1; at >= 0; at -= 1) {
-    const entry = entries[at]!;
-    if ("User" in entry) return false;
-    if ("Notice" in entry && entry.Notice.event?.kind === "Review") return entry.Notice.event.active;
-  }
-  return false;
 }

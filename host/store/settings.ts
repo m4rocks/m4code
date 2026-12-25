@@ -92,8 +92,6 @@ export interface Settings {
   architecture_model: TextGenerationModel | null;
   advisor_model: TextGenerationModel | null;
   scout_model: ScoutModel | null;
-  /** Who reviews a finished request: `"none"` (off, the default), a model, or null for an automatic choice. */
-  review_model: ScoutModel | null;
   m4code_tools_off: Feature[];
   trimmed_tools: Trim[];
   applied_trims: string[];
@@ -125,6 +123,7 @@ export interface Settings {
   tailscale_serve: boolean;
   auto_update: boolean;
   start_on_login: boolean;
+  auto_resume_on_startup: boolean;
 }
 
 /** Context tokens in thousands at which automatic compaction runs unless the user set another. */
@@ -312,7 +311,6 @@ const FIELDS: { readonly [K in keyof Settings]: Field<Settings[K]> } = {
   architecture_model: optionField(textGenerationModel),
   advisor_model: optionField(textGenerationModel),
   scout_model: optionField(scoutModel),
-  review_model: field(d.nullable(scoutModel), () => "none"),
   m4code_tools_off: field(features, () => []),
   trimmed_tools: list(d.variant(TRIMS)),
   applied_trims: list(d.string),
@@ -343,6 +341,7 @@ const FIELDS: { readonly [K in keyof Settings]: Field<Settings[K]> } = {
   tailscale_serve: flag(true),
   auto_update: flag(true),
   start_on_login: flag(false),
+  auto_resume_on_startup: flag(false),
 };
 
 /** Reads a whole settings object; unknown keys are ignored. Throws `Invalid` in serde's words. */

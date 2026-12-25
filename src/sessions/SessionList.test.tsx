@@ -391,6 +391,18 @@ describe("a session's row", () => {
     expect(turning("t2")).toHaveLength(0);
   });
 
+  it("marks a session at work in the sidebar while one of its subagents works", () => {
+    seed([
+      thread({ id: "parent", title: "Parent", status: "idle" }),
+      thread({ id: "child", title: "Child", parentId: "parent", status: "working" }),
+    ]);
+    render(<SessionList />);
+
+    const row = document.querySelector<HTMLElement>('[data-session-id="parent"]')!;
+    expect(row.textContent).toContain("Working");
+    expect(row.querySelectorAll("svg[class*='animate-[spin']")).toHaveLength(1);
+  });
+
   it("sets an unread session's title apart by weight", () => {
     useAppStore.setState({ threads: { t1: thread({ lastVisitedAt: NOW - HOUR }), t2: thread({ id: "t2", title: "Session two" }) } });
     render(<SessionList />);

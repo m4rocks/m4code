@@ -3,4 +3,4 @@
 /**
  * An operation owns one notice row from start to completion, even across session replacement.
  */
-export type NoticeKind = "Compaction" | "Handoff" | "Review";
+export type NoticeKind = "Compaction" | "Handoff";

@@ -1,4 +1,5 @@
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 import { at, count, list, text } from "../base/json.ts";
 import type { Db } from "../store/db.ts";
@@ -9,6 +10,8 @@ const QUEUE_STOPPED = "queueStopped";
 /** The turn being opened: the entry it starts at and the queued messages it takes. Kept from the moment they leave the
  * queue until the turn is on record, as the checkpoint in between can take seconds. */
 const OPENING = "openingTurn";
+/** A turn the host stopped on its way out, to be carried on when auto-resume is on at the next start. */
+const RESUME_ON_STARTUP = "resumeOnStartup";
 
 /** Whether the user stopped this session with messages still waiting: they stay in the queue, across a restart too,
  * until the user sends something. */
@@ -39,6 +42,59 @@ export function forgetOpening(db: Db, threadId: string): void {
   db.updateThreadMeta(threadId, (meta) => {
     delete meta[OPENING];
   });
+}
+
+/** Remember that the host stopped this session's turn and it should carry on at the next start. */
+export function markResumeOnStartup(db: Db, threadId: string): void {
+  db.updateThreadMeta(threadId, (meta) => {
+    meta[RESUME_ON_STARTUP] = true;
+  });
+}
+
+/** Forget the mark: the session was continued by hand before the next start. */
+export function clearResumeOnStartup(db: Db, threadId: string): void {
+  db.updateThreadMeta(threadId, (meta) => {
+    delete meta[RESUME_ON_STARTUP];
+  });
+}
+
+/**
+ * Take every thread marked for auto-resume, clearing the mark from all of them (so turning the setting on later never
+ * brings back an older session). For each marked thread, in the same transaction, `continueWith` may give a message to
+ * enqueue and promote to the front. Returns the thread ids a message was queued for.
+ */
+export function consumeResumeOnStartup(
+  db: Db,
+  continueWith: (thread: ThreadSummary) => QueuedMessage | null = () => null,
+): string[] {
+  const queued: string[] = [];
+  for (const thread of db.threads()) {
+    if (!Object.hasOwn(db.threadMeta(thread.id), RESUME_ON_STARTUP)) continue;
+    let resumed = false;
+    try {
+      resumed = db.transaction(() => {
+        const wanted = db.updateThreadMeta(thread.id, (meta) => {
+          const marked = meta[RESUME_ON_STARTUP] === true;
+          delete meta[RESUME_ON_STARTUP];
+          return marked;
+        });
+        if (Object.hasOwn(db.threadMeta(thread.id), RESUME_ON_STARTUP)) {
+          throw new Error(`Could not clear the auto-resume mark for ${thread.id}.`);
+        }
+        if (!wanted) return false;
+        const message = continueWith(thread);
+        if (message === null) return false;
+        if (!db.enqueue(thread.id, message) || !db.promoteQueued(thread.id, message.id)) {
+          throw new Error(`Could not queue the continuation for ${thread.id}.`);
+        }
+        return true;
+      });
+    } catch {
+      resumed = false;
+    }
+    if (resumed) queued.push(thread.id);
+  }
+  return queued;
 }
 
 /**

@@ -8,11 +8,10 @@ import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 import { failure, type Failure } from "../base/errors.ts";
 import { at, text } from "../base/json.ts";
-import { firstChars, lastChars } from "../base/text.ts";
+import { firstChars } from "../base/text.ts";
 import { v7 } from "../base/uuid.ts";
 import { guarded } from "../files/access.ts";
 import type { Host } from "../host.ts";
-import { CHECK_CHARS } from "../insight/review-context.ts";
 import { childEnv, killTree, startScoped } from "../platform/command.ts";
 import { loginPathEnv } from "../platform/find.ts";
 import { isSameOrUnder } from "../platform/paths.ts";
@@ -41,8 +40,6 @@ export class Checks {
 export interface CheckNeeds extends Approvals {
   readonly canFix: (thread: ThreadSummary) => boolean;
   readonly canAdvise: (thread: ThreadSummary) => boolean;
-  /** Whether a completion review will ask how the last check went. */
-  readonly reviewed: (thread: ThreadSummary) => boolean;
 }
 export interface ShellResult {
   readonly code: number;
@@ -183,10 +180,6 @@ export const runCheck = (
     const elapsed = (yield* Clock.currentTimeMillis) - started;
     const log = yield* writeLog(host.data, command, cwd, result.raw);
     let summary = distill(command, optString(args, "runner"), result.raw, result.code, elapsed, log, result.timedOut);
-    if (needs.reviewed(thread))
-      host.db.updateThreadMeta(asking, (meta) => {
-        meta["lastCheck"] = { at: started, passed: result.code === 0 && !result.timedOut, output: lastChars(result.raw, CHECK_CHARS) };
-      });
     if (result.code === 0 && !result.timedOut)
       host.db.updateThreadMeta(asking, (meta) => {
         if (Object.hasOwn(meta, "consecutiveCheckFailures")) meta["consecutiveCheckFailures"] = 0;

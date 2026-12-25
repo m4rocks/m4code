@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 
 import { Effect } from "effect";
 import { TestClock } from "effect/testing";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { Device } from "@/protocol/Device";
 import type { Event } from "@/protocol/Event";
@@ -29,9 +29,11 @@ import { Notifier } from "./notify.ts";
 import { type Options, readOptions } from "./options.ts";
 import { PeerBook } from "./peer-book.ts";
 import { Presence } from "./presence.ts";
-import { newThread, Sessions, UPDATE_BUSY } from "./sessions.ts";
+import { HOST_STOPPED, newThread, Sessions, UPDATE_BUSY, UPDATE_TERMINALS } from "./sessions.ts";
 import { migrateScoutSetting, SettingsService, setPath } from "./settings.ts";
 import { cleanTitle, titleExcerpt, Titles } from "./titles.ts";
+import { testHost } from "../test-host.ts";
+import { newMessage } from "../threads/create.ts";
 
 let folder: string;
 let db: Db;
@@ -412,13 +414,13 @@ class FakeSession {
     return Effect.succeed(this.idle);
   });
   stop(): Effect.Effect<void> {
-    return Effect.asVoid(this.ended.wait);
+    return Effect.andThen(this.ended.wait, Effect.sync(() => this.onEnd()));
   }
   onEnd = () => undefined as void;
 }
 
 describe("sessions", () => {
-  const setup = (terminals = false) => {
+  const setup = (terminals = false, autoResume = false) => {
     const live = new LiveSessions(db, new EventBus(), () => false);
     const made: FakeSession[] = [];
     const sessions = new Sessions({
@@ -426,6 +428,7 @@ describe("sessions", () => {
       live,
       fork: run,
       terminalsOpen: () => terminals,
+      autoResumeOnStartup: () => autoResume,
       spawn: (threadId) => {
         const session = new FakeSession();
         session.onEnd = () => sessions.retire(threadId, () => undefined);
@@ -469,6 +472,54 @@ describe("sessions", () => {
     expect(sessions.ids).toEqual([]);
     db.setStatus(thread.id, "needsYou", null, false);
     expect(await outcome(sessions.prepareUpdate)).toMatchObject({ message: UPDATE_BUSY });
+  });
+
+  it("does not count a closed session as busy when updating", async () => {
+    const { sessions } = setup();
+    for (const thread of [row({ status: "working" }), row({ status: "needsYou" })]) db.setStamp(thread.id, "closed", 10);
+    expect(await outcome(sessions.prepareUpdate)).toBeUndefined();
+  });
+
+  it("with auto-resume on, stops active sessions where they stand instead of blocking the update", async () => {
+    const { sessions, made } = setup(false, true);
+    const thread = row({ status: "working" });
+    sessions.start(thread.id);
+    made[0]!.idle = false;
+    made[0]!.ended.send(true);
+    expect(await outcome(sessions.prepareUpdate)).toBeUndefined();
+    expect(sessions.closing).toBe(true);
+    expect(sessions.ids).toEqual([]);
+  });
+
+  it("with auto-resume on, still waits for open terminals before updating", async () => {
+    const { sessions, made } = setup(true, true);
+    const thread = row({ status: "working" });
+    sessions.start(thread.id);
+    made[0]!.idle = false;
+    expect(await outcome(sessions.prepareUpdate)).toMatchObject({ message: UPDATE_TERMINALS });
+    expect(sessions.ids).toEqual([thread.id]);
+  });
+
+  it("with auto-resume on, a failed update resets closing, keeps the resume mark, and a manual message clears it", async () => {
+    let checks = 0;
+    const h = await testHost({ outside: { terminalsOpen: () => ++checks > 1 } });
+    try {
+      h.host.settings.set([["auto_resume_on_startup", true]], false);
+      const thread = h.add();
+      h.host.sessions.deliver(thread.id, newMessage("work on it"), false);
+      await vi.waitFor(() => expect(h.agents[0]?.prompts).toHaveLength(1), { timeout: 20_000, interval: 20 });
+      expect(h.host.db.thread(thread.id)?.status).toBe("working");
+      expect(await outcome(h.host.sessions.prepareUpdate)).toMatchObject({ message: UPDATE_TERMINALS });
+      expect(h.host.sessions.closing).toBe(false);
+      expect(h.host.db.threadMeta(thread.id)["resumeOnStartup"]).toBe(true);
+      expect(h.host.db.thread(thread.id)).toMatchObject({ status: "stopped", statusReason: HOST_STOPPED });
+      h.host.sessions.deliver(thread.id, newMessage("carry on"), false);
+      await vi.waitFor(() => expect(h.agents[1]?.prompts).toHaveLength(1), { timeout: 20_000, interval: 20 });
+      expect(h.host.db.threadMeta(thread.id)["resumeOnStartup"]).toBeUndefined();
+      expect(h.agents[1]?.promptText(0)).toContain("carry on");
+    } finally {
+      await h.close();
+    }
   });
 
   it("says when a session is still saving after the deadline", async () => {

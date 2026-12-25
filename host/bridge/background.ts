@@ -143,13 +143,10 @@ export function backgroundCalls(host: Host, checks: Checks) {
     );
   };
 
-  /** Whether work of this session goes on whose result is still to reach it. */
-  const worksFor = (session: string): boolean => [...jobs.values()].some((job) => job.session === session && job.detached);
-
   const close = Effect.suspend(() => {
     for (const job of jobs.values()) job.detached = false;
     return Scope.close(scope, Exit.void);
   });
 
-  return { window, run, worksFor, close };
+  return { window, run, close };
 }

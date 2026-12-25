@@ -37,27 +37,31 @@ export const withQueue = <T extends Base>(Parent: T) =>
         .sort((a, b) => Number(!isFollowUp(a)) - Number(!isFollowUp(b)));
     }
 
-    enqueue(threadId: string, message: QueuedMessage): void {
-      this.write(
-        `INSERT INTO queued_messages (id, thread_id, text, attachments, created_at, origin, handoff) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT(id) DO UPDATE SET origin = excluded.origin, handoff = excluded.handoff WHERE queued_messages.state = 'queued'`,
-        message.id,
-        threadId,
-        message.text,
-        JSON.stringify(message.attachments),
-        message.createdAt,
-        message.origin === undefined ? null : JSON.stringify(entryOrigin(message.origin)),
-        message.handoff === undefined ? null : JSON.stringify(handoffTarget(message.handoff)),
+    enqueue(threadId: string, message: QueuedMessage): boolean {
+      return (
+        this.write(
+          `INSERT INTO queued_messages (id, thread_id, text, attachments, created_at, origin, handoff) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+           ON CONFLICT(id) DO UPDATE SET origin = excluded.origin, handoff = excluded.handoff WHERE queued_messages.state = 'queued'`,
+          message.id,
+          threadId,
+          message.text,
+          JSON.stringify(message.attachments),
+          message.createdAt,
+          message.origin === undefined ? null : JSON.stringify(entryOrigin(message.origin)),
+          message.handoff === undefined ? null : JSON.stringify(handoffTarget(message.handoff)),
+        ) > 0
       );
     }
 
     /** Moves a waiting message to the front of its thread's queue. */
-    promoteQueued(threadId: string, id: string): void {
-      this.write(
-        `UPDATE queued_messages SET created_at = (SELECT MIN(created_at) - 1 FROM queued_messages WHERE thread_id = ?1 AND state = 'queued')
-         WHERE id = ?2 AND thread_id = ?1 AND state = 'queued'`,
-        threadId,
-        id,
+    promoteQueued(threadId: string, id: string): boolean {
+      return (
+        this.write(
+          `UPDATE queued_messages SET created_at = (SELECT MIN(created_at) - 1 FROM queued_messages WHERE thread_id = ?1 AND state = 'queued')
+           WHERE id = ?2 AND thread_id = ?1 AND state = 'queued'`,
+          threadId,
+          id,
+        ) > 0
       );
     }
 
