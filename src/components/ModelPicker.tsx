@@ -60,6 +60,8 @@ export interface PickerModel {
   models: ModelChoice[];
   /** The usage windows of the device the choice is for, so each agent says what it has left; none leaves that out. */
   usage?: UsageWindow[];
+  /** The windows the agent headings show when Settings limits an agent to one model group; `usage` otherwise. */
+  shownUsage?: UsageWindow[];
   selected: { harness: Harness | null; model: string | null };
   /** The name on the button. */
   modelName: string;
@@ -326,6 +328,7 @@ export function ModelPicker({
   const spent = (group: ModelChoice[]) =>
     picker.usage !== undefined && group.every((model) => (agentRoom(picker.usage ?? [], model.harness, openedAt, model.id)?.used ?? 0) >= 100);
   const isComposer = appearance === "composer";
+  const shownUsage = picker.shownUsage ?? picker.usage;
   const isDisabled = disabled || (picker.models.length === 0 && topOptions.length === 0 && picker.thinking === null);
 
   return (
@@ -439,7 +442,7 @@ export function ModelPicker({
                       last known
                     </span>
                   ) : null}
-                  {picker.usage && <AgentUsage harness={group[0].harness} windows={picker.usage} />}
+                  {shownUsage && <AgentUsage harness={group[0].harness} windows={shownUsage} />}
                 </span>
               }>
                 {group.map((model) => {

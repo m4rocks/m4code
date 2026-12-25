@@ -127,7 +127,7 @@ function setup(configs: HarnessConfig[]) {
   });
   vi.mocked(writeHarness).mockResolvedValue(null);
   vi.mocked(refreshHarnesses).mockResolvedValue([]);
-  useAppStore.setState({ settings: null, harnesses: infos });
+  useAppStore.setState({ settings: null, harnesses: infos, usage: [] });
   render(<HarnessSection />);
 }
 
@@ -135,7 +135,7 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  useAppStore.setState({ settings: null, harnesses: [] });
+  useAppStore.setState({ settings: null, harnesses: [], usage: [] });
 });
 
 describe("HarnessSection", () => {
@@ -188,6 +188,23 @@ describe("HarnessSection", () => {
     expect(delegation.getAttribute("aria-checked")).toBe("false");
     expect(screen.getByText("Codex cannot run as a subagent here.")).toBeDefined();
     expect(screen.queryByRole("heading", { name: "Claude Code", level: 2 })).toBeNull();
+  });
+
+  it("picks the model group whose limits the usage displays follow, per harness", async () => {
+    setup([claude, codex]);
+    useAppStore.setState({
+      usage: [
+        { harness: "claude", id: "claude-models-five_hour", label: "Claude Models 5-hour", usedPct: 80, resetsAt: null, windowDurationMins: 300, checkedAt: 0, pace: { kind: "unknown" } },
+        { harness: "claude", id: "gemini-models-five_hour", label: "Gemini Models 5-hour", usedPct: 20, resetsAt: null, windowDurationMins: 300, checkedAt: 0, pace: { kind: "unknown" } },
+      ],
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Configure Claude Code" }));
+    const usageGroup = screen.getByRole("combobox", { name: "Usage model group" });
+    expect(usageGroup.textContent).toContain("All model groups");
+    fireEvent.click(usageGroup);
+    expect(screen.getByRole("option", { name: "All model groups" })).toBeDefined();
+    fireEvent.click(screen.getByRole("option", { name: "Gemini Models" }));
+    await waitFor(() => expect(writeHarness).toHaveBeenCalledWith("claude", "usage_group", "gemini-models", undefined));
   });
 
   it("writes the switch that was flipped", async () => {

@@ -186,6 +186,81 @@ describe("UsageFooter", () => {
     expect(claude.querySelectorAll("[style*='left: 20%']")).toHaveLength(0);
   });
 
+  it("shows the tightest window across an agent's model groups, not its roomiest group", () => {
+    const antigravity = (id: string, label: string, usedPct: number, over: Partial<UsageWindow> = {}) =>
+      usageWindow({ harness: "antigravity", id, label, usedPct, ...over });
+    useAppStore.setState({
+      harnesses: [{ ...claudeHarness(), harness: "antigravity", name: "Antigravity" }],
+      usage: [
+        antigravity("claude-and-gpt-models-five_hour", "Claude and GPT models 5-hour", 0),
+        antigravity("claude-and-gpt-models-seven_day", "Claude and GPT models 7-day", 10, { windowDurationMins: 10_080 }),
+        antigravity("gemini-models-five_hour", "Gemini Models 5-hour", 99, { resetsAt: NOW + 91 * MINUTE }),
+        antigravity("gemini-models-seven_day", "Gemini Models 7-day", 26, { windowDurationMins: 10_080 }),
+      ],
+    });
+    render(<UsageFooter />);
+    const antigravityLine = line("Antigravity usage: 99% used");
+    expect(antigravityLine).toBeTruthy();
+    fireEvent.click(antigravityLine);
+    expect(screen.getByText("5-hour: 99% used")).toBeTruthy();
+    expect(screen.getByText("5-hour: 0% used")).toBeTruthy();
+    expect(screen.getByText("7-day: 10% used")).toBeTruthy();
+  });
+
+  it("warns on the phone's button from the tightest window across an agent's model groups", () => {
+    useAppStore.setState({
+      harnesses: [{ ...claudeHarness(), harness: "antigravity", name: "Antigravity" }],
+      usage: [
+        usageWindow({ harness: "antigravity", id: "claude-and-gpt-models-seven_day", label: "Claude and GPT models 7-day", usedPct: 10 }),
+        usageWindow({ harness: "antigravity", id: "gemini-models-five_hour", label: "Gemini Models 5-hour", usedPct: 99 }),
+      ],
+    });
+    render(<UsageButton />);
+    expect(line("Usage limits, running low")).toBeTruthy();
+  });
+
+  it("shows only the model group chosen for an agent, even when another group runs out", () => {
+    const antigravity = (id: string, label: string, usedPct: number) =>
+      usageWindow({ harness: "antigravity", id, label, usedPct });
+    useAppStore.setState({
+      harnesses: [{ ...claudeHarness(), harness: "antigravity", name: "Antigravity" }],
+      settings: { usage_groups: { antigravity: "gemini-models" } },
+      usage: [
+        antigravity("claude-and-gpt-models-five_hour", "Claude and GPT models 5-hour", 100),
+        antigravity("claude-and-gpt-models-seven_day", "Claude and GPT models 7-day", 100),
+        antigravity("gemini-models-five_hour", "Gemini Models 5-hour", 99),
+        antigravity("gemini-models-seven_day", "Gemini Models 7-day", 26),
+      ],
+    });
+    render(<UsageFooter />);
+    const antigravityLine = line("Antigravity usage: 99% used");
+    expect(antigravityLine).toBeTruthy();
+    fireEvent.click(antigravityLine);
+    expect(screen.getByText("Gemini Models")).toBeTruthy();
+    expect(screen.queryByText("Claude and GPT models")).toBeNull();
+    expect(screen.getByText("5-hour: 99% used")).toBeTruthy();
+    expect(screen.queryByText("5-hour: 100% used")).toBeNull();
+  });
+
+  it("warns on the phone's button from the chosen model group only", () => {
+    const antigravity = (id: string, label: string, usedPct: number) =>
+      usageWindow({ harness: "antigravity", id, label, usedPct });
+    useAppStore.setState({
+      harnesses: [{ ...claudeHarness(), harness: "antigravity", name: "Antigravity" }],
+      settings: { usage_groups: { antigravity: "gemini-models" } },
+      usage: [
+        antigravity("claude-and-gpt-models-five_hour", "Claude and GPT models 5-hour", 100),
+        antigravity("gemini-models-five_hour", "Gemini Models 5-hour", 40),
+      ],
+    });
+    const { unmount } = render(<UsageButton />);
+    expect(line("Usage limits")).toBeTruthy();
+    unmount();
+    useAppStore.setState({ settings: { usage_groups: { antigravity: "claude-and-gpt-models" } } });
+    render(<UsageButton />);
+    expect(line("Usage limits, running low")).toBeTruthy();
+  });
+
   it("warns on the phone's button from 70%", () => {
     useAppStore.setState({ usage: [usageWindow({ usedPct: 69 })] });
     const { unmount } = render(<UsageButton />);

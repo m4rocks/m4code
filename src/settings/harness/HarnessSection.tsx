@@ -6,12 +6,14 @@ import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
 import type { HarnessTerminalAction } from "@/components/HarnessTerminalDialog";
+import { usagePools } from "@/context/usage.logic";
 import { messageOf } from "@/lib/errors";
 import { HARNESSES, harnessLabel } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import type { HarnessConfig } from "@/protocol/HarnessConfig";
 import type { JsonValue } from "@/protocol/serde_json/JsonValue";
+import type { UsageWindow } from "@/protocol/UsageWindow";
 import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
@@ -30,8 +32,8 @@ import {
   toggledHarnesses,
 } from "./harness.logic";
 import { readHarness, refreshHarnesses, signOutHarness, writeHarness } from "./harnessApi";
-import { ScopeBadge, SettingRow, SettingsSection, SwitchRow, TextRow } from "../rows";
-import { settingFlag } from "../settings.logic";
+import { ScopeBadge, SelectRow, SettingRow, SettingsSection, SwitchRow, TextRow } from "../rows";
+import { settingFlag, usageGroupSetting } from "../settings.logic";
 import { agentUpdate, CheckUpdatesButton, checkUpdates, useUpdateReport } from "../updates";
 
 /** A harness's mark and name, as its row and its page's heading show them. */
@@ -303,6 +305,8 @@ function HarnessDetail({
   onRetry,
   onWrite,
   onAction,
+  usage,
+  settings,
 }: {
   config: HarnessConfig;
   name: string;
@@ -316,6 +320,8 @@ function HarnessDetail({
   onRetry: () => void;
   onWrite: Write;
   onAction: (action: HarnessTerminalAction) => void;
+  usage: UsageWindow[];
+  settings: JsonValue | null;
 }) {
   const [signingOut, setSigningOut] = useState(false);
   const envCount = useAppStore((state) => Object.keys(state.environments).length);
@@ -323,6 +329,12 @@ function HarnessDetail({
   const { harness, claude, setup } = config;
   const action = { harness, name, onAction };
   const delegation = delegationView(config);
+  const groups = usagePools(usage.filter((window) => window.harness === harness)).map((pool) => ({
+    value: pool.key,
+    label: pool.name ?? name,
+  }));
+  const chosenGroup = usageGroupSetting(settings, harness);
+  const groupValue = chosenGroup !== null && groups.some((group) => group.value === chosenGroup) ? chosenGroup : ALL_GROUPS;
 
   const handleSignOut = () => {
     setSigningOut(true);
@@ -463,6 +475,25 @@ function HarnessDetail({
         <ModelsRow config={config} name={name} hostId={hostId} onChanged={onChanged} onRetry={onRetry} />
       </SettingsSection>
 
+      <SettingsSection title="Usage display">
+        {groups.length === 0 ? (
+          <SettingRow
+            label="Model group"
+            description={`Groups appear here when ${name} reports usage limits.`}
+          />
+        ) : (
+          <SelectRow
+            label="Model group"
+            name="Usage model group"
+            description="Which of this agent's limits the sidebar, phone button and model picker show."
+            value={groupValue}
+            fallback={ALL_GROUPS}
+            choices={[{ value: ALL_GROUPS, label: "All model groups" }, ...groups]}
+            onPick={(next) => write("usage_group", next === ALL_GROUPS ? null : next)}
+          />
+        )}
+      </SettingsSection>
+
       {claude === null ? null : (
         <SettingsSection title="Claude Code">
           <SwitchRow
@@ -516,6 +547,9 @@ function HarnessDetail({
 
 const notSaved = (title: string) => (error: string) => void toast.error(title, { description: error });
 
+/** Radix Select treats an empty item value as the placeholder, so the all-groups choice has its own sentinel. */
+const ALL_GROUPS = "*";
+
 /**
  * Settings → Harnesses: which adapters run and what each one offers. The host holds
  * every rule (`host/harness/page.ts`); this page names them and draws them.
@@ -529,6 +563,10 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
   const [open, setOpen] = useState<Harness | null>(null);
   const [terminalAction, setTerminalAction] = useState<HarnessTerminalAction | null>(null);
   const target = useAppStore((state) => hostId ?? state.primaryHostId);
+  const usage = useAppStore((state) => (hostId ? (state.environments[hostId]?.usage ?? []) : state.usage));
+  const usageSettings = useAppStore((state) =>
+    hostId ? (state.environments[hostId]?.settings ?? null) : state.settings,
+  );
   const targetOpen = useAppStore((state) => target !== null && state.environments[target]?.status === "open");
   const automatic = useAppStore((state) =>
     settingFlag(target ? state.environments[target]?.settings ?? null : state.settings, "auto_update", true),
@@ -623,6 +661,8 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
           onRetry={() => retry(open)}
           onWrite={write}
           onAction={setTerminalAction}
+          usage={usage}
+          settings={usageSettings}
         />
       ) : (
         <div>

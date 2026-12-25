@@ -6,7 +6,7 @@ import { HarnessLogo } from "@/components/HarnessLogo";
 import { meterAlarm, MeterBar, meterTone, MeterTrack } from "@/components/MeterBar";
 import { RefreshButton } from "@/components/RefreshButton";
 import { formatDuration, formatResetIn } from "@/context/format.logic";
-import { agentRoom, usagePools, windowElapsedShare, windowFraction, windowPace, windowPaceMark } from "@/context/usage.logic";
+import { shownUsageWindows, tightestRoom, usagePools, windowElapsedShare, windowFraction, windowPace, windowPaceMark } from "@/context/usage.logic";
 import { useNow } from "@/hooks/useNow";
 import { messageOf } from "@/lib/errors";
 import { harnessColorClass, harnessLabel } from "@/lib/harness";
@@ -139,7 +139,11 @@ function useUsageSource() {
   const picked = useAppStore((state) => state.usageHostId);
   const devices = Object.values(environments).filter((env) => env.status === "open");
   const source = devices.find((env) => env.id === picked) ?? devices.find((env) => env.id === primary) ?? devices[0];
-  const windows = useAppStore((state) => source?.usage ?? state.usage);
+  const settings = useAppStore((state) =>
+    source === undefined ? state.settings : (state.environments[source.id]?.settings ?? state.settings),
+  );
+  const raw = useAppStore((state) => source?.usage ?? state.usage);
+  const windows = shownUsageWindows(raw, settings);
   const harnesses = useAppStore((state) => source?.harnesses ?? state.harnesses);
 
   const rows = harnesses
@@ -273,7 +277,7 @@ function AgentLine({ harness, dashboard, usage, popover, left, now }: { harness:
   const { devices, source, windows } = usage;
   const platform = usePlatform();
   const own = windows.filter((window) => window.harness === harness);
-  const room = agentRoom(own, harness, now);
+  const room = tightestRoom(own, harness, now);
   const pools = usagePools(own);
   const checkedAt = own.length === 0 ? null : Math.min(...own.map((window) => window.checkedAt));
   const alarm = meterAlarm(room === null ? null : room.used / 100);
@@ -367,7 +371,7 @@ export function UsageButton() {
   const { windows, rows, empty } = useUsageSource();
   const now = useNow();
   if (empty) return null;
-  const alarm = meterAlarm(Math.max(0, ...rows.map((row) => agentRoom(windows, row.harness, now)?.used ?? 0)) / 100);
+  const alarm = meterAlarm(Math.max(0, ...rows.map((row) => tightestRoom(windows, row.harness, now)?.used ?? 0)) / 100);
   return (
     <Popover>
       <PopoverTrigger asChild>

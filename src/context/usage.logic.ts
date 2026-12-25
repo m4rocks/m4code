@@ -2,6 +2,8 @@ import type { ContextUse } from "@/protocol/ContextUse";
 import type { Harness } from "@/protocol/Harness";
 import type { Pace } from "@/protocol/Pace";
 import type { UsageWindow } from "@/protocol/UsageWindow";
+import type { JsonValue } from "@/protocol/serde_json/JsonValue";
+import { usageGroupSetting } from "@/settings/settings.logic";
 
 /** The usage bars' numbers: a window's used share, its pacing against time, and a session's context share. */
 
@@ -65,6 +67,22 @@ const FIVE_HOUR = "five_hour";
 const SEVEN_DAY = "seven_day";
 const COLUMNS = [["five", FIVE_HOUR], ["seven", SEVEN_DAY], ["month", "subscription_month"]] as const;
 
+type Column = (typeof COLUMNS)[number][0];
+
+/** The window meter a reading belongs to and the prefix before it: enough to tell `gemini-models-five_hour` apart. */
+function columnOf(window: UsageWindow): { column: Column; prefix: string } | null {
+  const found = COLUMNS.find(([, id]) => window.id.endsWith(id));
+  if (found === undefined) return null;
+  const [column, id] = found;
+  return { column, prefix: window.id.slice(0, -id.length).replace(/[-/]$/, "") };
+}
+
+/** A reading's model-group key; an unprefixed reading belongs to the harness's only group. */
+function poolKey(window: UsageWindow): string | null {
+  const found = columnOf(window);
+  return found === null ? null : (found.prefix === "" ? window.harness : found.prefix);
+}
+
 /**
  * A harness's windows as footer rows, in the order the host sent them. The host names a split reading's windows
  * `<group>-five_hour` and labels them `<Group> 5-hour`, so the id says which column and the label which group.
@@ -72,15 +90,41 @@ const COLUMNS = [["five", FIVE_HOUR], ["seven", SEVEN_DAY], ["month", "subscript
 export function usagePools(windows: UsageWindow[]): UsagePool[] {
   const pools = new Map<string, UsagePool>();
   for (const window of windows) {
-    const found = COLUMNS.find(([, id]) => window.id.endsWith(id));
-    if (found === undefined) continue;
-    const [column, id] = found;
-    const key = window.id.slice(0, -id.length).replace(/[-/]$/, "");
-    const pool = pools.get(key) ?? { key, name: key === "" ? null : groupName(window.label), five: undefined, seven: undefined, month: undefined };
-    pool[column] = window;
+    const found = columnOf(window);
+    if (found === null) continue;
+    const key = found.prefix === "" ? window.harness : found.prefix;
+    const pool = pools.get(key) ?? {
+      key,
+      name: found.prefix === "" ? null : groupName(window.label),
+      five: undefined,
+      seven: undefined,
+      month: undefined,
+    };
+    pool[found.column] = window;
     pools.set(key, pool);
   }
   return [...pools.values()];
+}
+
+/** The windows the usage displays show after the model group picked for each harness in Settings. */
+export function shownUsageWindows(windows: readonly UsageWindow[], settings: JsonValue | null): UsageWindow[] {
+  const known = new Map<Harness, Set<string>>();
+  for (const window of windows) {
+    const key = poolKey(window);
+    if (key === null) continue;
+    const keys = known.get(window.harness) ?? new Set<string>();
+    keys.add(key);
+    known.set(window.harness, keys);
+  }
+  const chosen = new Map<Harness, string>();
+  for (const [harness, keys] of known) {
+    const key = usageGroupSetting(settings, harness);
+    if (key !== null && keys.has(key)) chosen.set(harness, key);
+  }
+  return windows.filter((window) => {
+    const key = chosen.get(window.harness);
+    return key === undefined || poolKey(window) === key;
+  });
 }
 
 /** `Gemini Models 5-hour` → `Gemini Models`. */
@@ -99,18 +143,29 @@ export interface AgentRoom {
 const spendsFrom = (window: UsageWindow, model: string): boolean =>
   !window.id.includes("/") || model.startsWith(window.id.slice(0, window.id.lastIndexOf("/") + 1));
 
-/** Of all the agent's windows, or with `model` of those that model spends from. */
-export function agentRoom(windows: readonly UsageWindow[], harness: Harness, now: number, model?: string): AgentRoom | null {
+/** The tightest live window of each model group, as room readings. */
+function poolRooms(windows: readonly UsageWindow[], harness: Harness, now: number, model?: string): AgentRoom[] {
   const live = windows.filter(
     (window) => window.harness === harness && window.usedPct !== null && (!window.resetsAt || window.resetsAt > now) && (model === undefined || spendsFrom(window, model)),
   );
-  const tightest = usagePools(live).flatMap((pool): AgentRoom[] => {
+  return usagePools(live).flatMap((pool): AgentRoom[] => {
     const held = [pool.five, pool.seven, pool.month].filter((window) => window !== undefined);
     if (held.length === 0) return [];
     const worst = held.reduce((a, b) => ((b.usedPct ?? 0) > (a.usedPct ?? 0) ? b : a));
     return [{ used: Math.round(windowFraction(worst.usedPct) * 100), resetsAt: worst.resetsAt || null, window: worst }];
   });
-  return tightest.length === 0 ? null : tightest.reduce((a, b) => (b.used < a.used ? b : a));
+}
+
+/** Of all the agent's windows, or with `model` of those that model spends from: the model group with the most room. */
+export function agentRoom(windows: readonly UsageWindow[], harness: Harness, now: number, model?: string): AgentRoom | null {
+  const rooms = poolRooms(windows, harness, now, model);
+  return rooms.length === 0 ? null : rooms.reduce((a, b) => (b.used < a.used ? b : a));
+}
+
+/** The tightest live window across all of an agent's model groups: what a single warning line shows. */
+export function tightestRoom(windows: readonly UsageWindow[], harness: Harness, now: number): AgentRoom | null {
+  const rooms = poolRooms(windows, harness, now);
+  return rooms.length === 0 ? null : rooms.reduce((a, b) => (b.used > a.used ? b : a));
 }
 
 /** `62% left` or `38% used`, as the sidebar's meters are set to read; a spent window says when it is back. */
