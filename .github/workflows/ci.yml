@@ -20,11 +20,15 @@ permissions:
   contents: read
 
 jobs:
+  # Windows is spread over two runners: its process-spawning suites alone take minutes on one.
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - { os: ubuntu-latest, shard: 1/1 }
+          - { os: windows-latest, shard: 1/2 }
+          - { os: windows-latest, shard: 2/2 }
     runs-on: ${{ matrix.os }}
     steps:
       - &checkout
@@ -48,7 +52,7 @@ jobs:
       - name: Lint
         run: just lint
       - name: Tests (client, host, Electron shell, build, browser layout)
-        run: just test
+        run: vp test run --shard=${{ matrix.shard }}
       - name: Host import rules
         run: node scripts/host-edges.ts
 
