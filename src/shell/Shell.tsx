@@ -115,7 +115,7 @@ export function Shell() {
   const splitFits = useWindowMinWidth(leftWidth + splitMinWidth(split) + CHAT_MIN_WIDTH) && !narrow;
   const rightOpen = useShellLayout((state) => state.rightOpen);
   const rightShown = rightFits && rightOpen && split === null;
-  // A review can open from the timeline even on a phone. Keep Monaco desktop-only.
+  // A review can open from the context sheet even on a phone. Keep Monaco desktop-only.
   const reviewing = useEditor((state) => {
     const tab = state.tabs[state.active];
     return tab?.kind === "diff" || tab?.kind === "checkpoint";

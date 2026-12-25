@@ -30,7 +30,6 @@ import { SubagentNoticeGroup } from "./SubagentNoticeGroup";
 import { AgentMessageRow, NoticeRow, UserMessageRow } from "./TimelineRows";
 import type { TimelineRow } from "./timeline.logic";
 import { TimelineStatus, TimelineStatusLine } from "./TimelineStatus";
-import { TurnChanges } from "./TurnChanges";
 
 /**
  * The conversation, virtualized so a long session stays smooth.
@@ -49,14 +48,13 @@ const SCROLLBAR_VISIBLE_MS = 600;
 
 const EMPTY: never[] = [];
 
-type TimelineItem = FoldedItem | { kind: "changes"; key: string; ordinal: number };
 type UserRow = Extract<TimelineRow, { kind: "user" }>;
 
 /**
  * How tall a row is likely to be before it is drawn. Close enough that opening a conversation draws a screenful of long
  * replies, not the twenty of them that would fit if each were one line.
  */
-function estimatedHeight(item: TimelineItem, narrow: boolean): number {
+function estimatedHeight(item: FoldedItem, narrow: boolean): number {
   if (item.kind !== "row") return 64;
   const text = item.row.text;
   const wrapWidth = narrow ? 40 : 90;
@@ -190,7 +188,7 @@ export function ChatTimeline({
 
   const ended = thread?.status === "failed" || thread?.status === "limited" ? thread.status : null;
   const { items, work } = useMemo(() => {
-    const folded: TimelineItem[] = timelineItems(entries, {
+    const folded = timelineItems(entries, {
       timestamps: entryTimestamps,
       origins: entryOrigins,
       spans,
@@ -201,19 +199,12 @@ export function ChatTimeline({
       isOpen: (key) => opened.has(key),
       unfoldAll: finding,
     });
-    // Only a turn that used a tool able to write is worth asking the host about.
-    const checkpoint = checkpoints[checkpoints.length - 1];
-    if (!readOnly && !busy && pendingRows.length === 0 && checkpoint !== undefined && folded.some((item) =>
-      item.kind === "activity" && item.block.steps.some((step) =>
-        step.kind === "tool" && step.index >= checkpoint.entryIndex && (step.call.kind === "edit" || step.call.kind === "execute")))) {
-      folded.push({ kind: "changes", key: `changes-${checkpoint.ordinal}`, ordinal: checkpoint.ordinal });
-    }
     // The running turn's latest work is no row yet: the status shows it.
     const last = folded.map((item) => item.kind === "activity" && item.block.live).lastIndexOf(true);
     const latest = last < 0 ? null : folded.splice(last, 1)[0]!;
     for (const row of pendingRows) folded.push({ kind: "row", key: row.key, row });
     return { items: folded, work: latest?.kind === "activity" ? latest.block : null };
-  }, [entries, pendingRows, next, spans, entryTimestamps, entryOrigins, busy, ended, turnStartedAt, opened, finding, checkpoints, readOnly]);
+  }, [entries, pendingRows, next, spans, entryTimestamps, entryOrigins, busy, ended, turnStartedAt, opened, finding]);
 
   // Until the host starts the turn (which can take seconds while the agent's CLI loads), the status says so already.
   const lastPending = pendingRows[pendingRows.length - 1];
@@ -423,7 +414,7 @@ export function ChatTimeline({
     const scroller = scrollRef.current;
     if (scroller === null) return;
     const top = scroller.scrollTop;
-    const rank = (item: TimelineItem | undefined) => (item?.kind === "activity" ? 2 : item?.kind === "row" && item.bare === true ? 1 : 0);
+    const rank = (item: FoldedItem | undefined) => (item?.kind === "activity" ? 2 : item?.kind === "row" && item.bare === true ? 1 : 0);
     anchors.current = virtualizer.getVirtualItems().filter((row) => row.end > top && row.start < top + scroller.clientHeight)
       .sort((a, b) => rank(shown.current[a.index]) - rank(shown.current[b.index]))
       .map((row) => ({ key: row.key, offset: row.start - top }));
@@ -592,7 +583,7 @@ export function ChatTimeline({
                   onAnimationEnd={virtual.index === latestUserIndex ? (event) => {
                     if (event.animationName === "sent-message") setAnimated(turn.count);
                   } : undefined}
-                  className={`px-6 ${lastEntryRow ? "pb-8" : item.kind === "row" && (item.row.kind === "user" || items[virtual.index + 1]?.kind === "changes") ? "pb-0" : "pb-2"}`}
+                  className={`px-6 ${lastEntryRow ? "pb-8" : item.kind === "row" && item.row.kind === "user" ? "pb-0" : "pb-2"}`}
                 >
                   <div className={matchedRows.includes(virtual.index) ? `${COLUMN} rounded-[5px] bg-card` : COLUMN}>
                     {item.kind === "activity" ? (
@@ -607,8 +598,6 @@ export function ChatTimeline({
                       />
                     ) : item.kind === "subagents" ? (
                       <SubagentNoticeGroup threadId={threadId} group={item.group} forceOpen={finding} />
-                    ) : item.kind === "changes" ? (
-                      <TurnChanges threadId={threadId} ordinal={item.ordinal} />
                     ) : (
                       <StepRow
                         threadId={threadId}
