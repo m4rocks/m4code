@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -8,6 +8,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { launch } from "../acp/connection.ts";
 import { initializeParams } from "../acp/messages.ts";
+import type { Provider } from "../adapter.ts";
 import { defaultSettings } from "../../store/settings.ts";
 import { installCommand } from "../maintenance.ts";
 import { availableMode, nativeMode } from "../permission.ts";
@@ -154,6 +155,59 @@ describe("Vibe", () => {
     // API-key or signed-out accounts have no Vibe plan budget.
     expect(parseVibeAccount({ status: "ready", budget: null }, seenAt)).toBeNull();
     expect(parseVibeAccount(null, seenAt)).toBeNull();
+  });
+});
+
+/** A scripted vibe-acp: answers every request, and fails `_account/read` with the code M4CODE_TEST_ACCOUNT_ERROR names. */
+const FAKE_ACP = `
+let buffer = "";
+process.stdin.on("data", (chunk) => {
+  buffer += chunk.toString("utf8");
+  let at;
+  while ((at = buffer.indexOf("\\n")) >= 0) {
+    const line = buffer.slice(0, at);
+    buffer = buffer.slice(at + 1);
+    if (line.trim() === "") continue;
+    let message;
+    try { message = JSON.parse(line); } catch { continue; }
+    if (message.id === undefined) continue;
+    let reply;
+    if (message.method === "_account/read") {
+      const code = Number(process.env.M4CODE_TEST_ACCOUNT_ERROR ?? "0");
+      reply = code === 0
+        ? { jsonrpc: "2.0", id: message.id, result: null }
+        : { jsonrpc: "2.0", id: message.id, error: { code, message: "the account read failed" } };
+    } else if (message.method === "session/new") {
+      reply = { jsonrpc: "2.0", id: message.id, result: { sessionId: "s1" } };
+    } else if (message.method === "_auth/status") {
+      reply = { jsonrpc: "2.0", id: message.id, result: { authenticated: true } };
+    } else {
+      reply = { jsonrpc: "2.0", id: message.id, result: {} };
+    }
+    process.stdout.write(JSON.stringify(reply) + "\\n");
+  }
+});
+`;
+
+describe("the account read", () => {
+  const script = join(folder("fake-acp"), "fake-vibe-acp.mjs");
+  writeFileSync(script, FAKE_ACP);
+  const provider: Provider = {
+    program: process.execPath,
+    args: [script],
+    windowsFallback: null,
+    missing: "the fake vibe-acp was not found",
+    resumesAfterBackground: false,
+  };
+
+  it("reads an older vibe-acp without _account/read as no budget", async () => {
+    process.env["M4CODE_TEST_ACCOUNT_ERROR"] = "-32601";
+    await expect(run(vibeLimits(provider))).resolves.toEqual([]);
+  });
+
+  it("fails the read when _account/read errors, so the stored readings stay", async () => {
+    process.env["M4CODE_TEST_ACCOUNT_ERROR"] = "-32603";
+    await expect(run(vibeLimits(provider))).rejects.toThrow("the account read failed");
   });
 });
 

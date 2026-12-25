@@ -17,14 +17,16 @@ const STARTS = [
   "request rejected (429)",
   "http 429",
   "provider request failed with http 429",
+  // Vibe's allowance refusal (ACP error -31001, data reason "usage_limit"); a rate limit already matches above.
+  "you're out of vibe allowance",
 ];
 
 /**
  * The provider's own words, when an error or a short standalone reply says the usage or rate limit was hit, with the
  * wrapper the agent put around them taken off ("Internal error: ", a warning sign). Claude Code reports the same limit
  * as "You've hit your usage limit", "You've hit your 5-hour limit" or "Claude AI usage limit reached", Antigravity as
- * "Individual quota reached", sometimes as an error and sometimes as the turn's only answer, and OpenCode as a
- * provider's HTTP 429 failure.
+ * "Individual quota reached", sometimes as an error and sometimes as the turn's only answer, OpenCode as a
+ * provider's HTTP 429 failure, and Vibe as "You're out of Vibe allowance".
  */
 export function usageLimitMessage(text: string): string | null {
   let message = text.trim();

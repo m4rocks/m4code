@@ -148,7 +148,7 @@ export const connect = (
       const failed = { code: integer(at(error, "code")), message: text(at(error, "message")) ?? "error", data: at(error, "data") ?? null };
       emit({ type: "requestFailed", error: failed });
       const words = authenticationRequired(failed) ? `Authentication required: ${failed.message}` : errorDetail(failed.message, failed.data);
-      answer(Effect.fail(new RequestError({ message: words })));
+      answer(Effect.fail(new RequestError({ message: words, code: failed.code })));
     };
 
     const handle = (message: unknown) => {

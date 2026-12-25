@@ -9,8 +9,8 @@ export interface AgentError {
   readonly data: unknown;
 }
 
-/** A request that got no result: the words to show. */
-export class RequestError extends Data.TaggedError("RequestError")<{ readonly message: string }> {}
+/** A request that got no result: the words to show, and the JSON-RPC code when the agent sent one. */
+export class RequestError extends Data.TaggedError("RequestError")<{ readonly message: string; readonly code?: number | null }> {}
 
 const SAYS_SIGNED_OUT = [
   "authentication required",

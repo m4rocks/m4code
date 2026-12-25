@@ -24,6 +24,9 @@ describe("a usage limit in words", () => {
     ["Provider request failed with HTTP 429", "Provider request failed with HTTP 429"],
     ["Error running remote compact task: You’ve hit your usage limit. Try again at 7:25 PM.", "You’ve hit your usage limit. Try again at 7:25 PM."],
     ['429 {"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}', '429 {"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}'],
+    ["You're out of Vibe allowance.", "You're out of Vibe allowance."],
+    ["You're out of Vibe allowance. It resets on January 1, 2027.", "You're out of Vibe allowance. It resets on January 1, 2027."],
+    ["Rate limit exceeded for mistral (model: devstral).", "Rate limit exceeded for mistral (model: devstral)."],
   ])("knows %j", (text, message) => expect(usageLimitMessage(text)).toBe(message));
 
   it.each([

@@ -37,7 +37,7 @@ const STALE_AFTER_MS = 15 * 60_000;
 const DASHBOARDS: Partial<Record<Harness, string>> = {
   claude: "https://claude.ai/settings/usage",
   opencode: "https://opencode.ai/console",
-  vibe: "https://admin.mistral.ai/organization/usage",
+  vibe: "https://admin.mistral.ai/subscription",
   antigravity: "https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models",
 };
 
@@ -91,8 +91,8 @@ function updatedLabel(checkedAt: number, now: number): string {
 }
 
 /** What the details say about one window. */
-function WindowDetails({ label, window, left, now }: { label: string; window: UsageWindow | undefined; left: boolean; now: number }) {
-  if (window === undefined || window.usedPct === null) {
+function WindowDetails({ label, window, left, now }: { label: string; window: UsageWindow; left: boolean; now: number }) {
+  if (window.usedPct === null) {
     return (
       <div className="flex justify-between text-muted-foreground">
         <span>{label}</span>
@@ -336,8 +336,9 @@ function AgentLine({ harness, dashboard, usage, popover, left, now }: { harness:
                 {pool.name}
               </div>
             )}
-            <WindowDetails label="5-hour" window={pool.five} left={left} now={now} />
-            <WindowDetails label="7-day" window={pool.seven} left={left} now={now} />
+            {/* A window the agent does not report (Vibe has no 5-hour) gets no row, like the month. */}
+            {pool.five === undefined ? null : <WindowDetails label="5-hour" window={pool.five} left={left} now={now} />}
+            {pool.seven === undefined ? null : <WindowDetails label="7-day" window={pool.seven} left={left} now={now} />}
             {pool.month === undefined ? null : <WindowDetails label="Monthly" window={pool.month} left={left} now={now} />}
           </div>
         ))}

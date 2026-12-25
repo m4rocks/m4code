@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { UsageWindow } from "@/protocol/UsageWindow";
 import type { Welcome } from "@/protocol/Welcome";
+import type { Platform } from "@/platform";
+import { PlatformProvider } from "@/platform/usePlatform";
 import { useAppStore } from "@/runtime/store";
 
 import { UsageButton, UsageFooter } from "./UsageFooter";
@@ -77,6 +79,45 @@ describe("UsageFooter", () => {
     fireEvent.click(line("OpenCode usage: 80% used"));
     const details = screen.getByRole("dialog").textContent;
     for (const words of ["OpenCode Go", "5-hour: 9% used", "7-day: 10% used", "Monthly: 80% used"]) expect(details).toContain(words);
+  });
+
+  it("shows a Vibe plan's month and week, and no row for a window Vibe does not report", () => {
+    useAppStore.setState({ harnesses: [{ ...claudeHarness(), harness: "vibe" as const, name: "Mistral Vibe" }] });
+    const month = usageWindow({
+      harness: "vibe",
+      id: "subscription_month",
+      label: "Monthly",
+      usedPct: 10,
+      resetsAt: NOW + 17 * 24 * 60 * MINUTE,
+      windowDurationMins: 31 * 24 * 60,
+    });
+    // The week before its first request: nothing used, and no reset to count down to yet.
+    const week = usageWindow({ harness: "vibe", id: "seven_day", label: "7-day", usedPct: 0, resetsAt: null, windowDurationMins: 10_080 });
+    useAppStore.setState({ usage: [month, week] });
+    render(<UsageFooter />);
+    // The month is what stops the plan first; the unstarted week reads as 0% with no countdown.
+    fireEvent.click(line("Mistral Vibe usage: 10% used"));
+    const details = screen.getByRole("dialog").textContent;
+    expect(details).toContain("Monthly: 10% used");
+    expect(details).toContain("7-day: 0% used");
+    // Vibe reports no 5-hour window, so no row pretends one is missing.
+    expect(details).not.toContain("5-hour");
+    expect(details).not.toContain("No reading yet");
+  });
+
+  it("links a Vibe account without a plan budget to its dashboard", () => {
+    // An API-key account reads with the usage capability but no budget, so no windows arrive.
+    const openExternal = vi.fn(async () => {});
+    const platform = { openExternal } as unknown as Platform;
+    useAppStore.setState({ harnesses: [{ ...claudeHarness(), harness: "vibe" as const, name: "Mistral Vibe" }], usage: [] });
+    render(
+      <PlatformProvider platform={platform}>
+        <UsageFooter />
+      </PlatformProvider>,
+    );
+    fireEvent.click(line("Mistral Vibe usage dashboard"));
+    expect(openExternal).toHaveBeenCalledWith("https://admin.mistral.ai/subscription");
+    expect(screen.queryByRole("button", { name: /Mistral Vibe usage:/ })).toBeNull();
   });
 
   it("gives an agent without readings the same line, with its mark and a link", () => {

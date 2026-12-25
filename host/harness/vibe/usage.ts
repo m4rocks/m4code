@@ -87,7 +87,9 @@ export const vibeLimits = (provider: Provider): Effect.Effect<readonly Pool[], F
           .request("_account/read", { sessionId })
           .pipe(
             Effect.ensuring(connection.request("session/delete", { sessionId }).pipe(Effect.ignore)),
-            Effect.orElseSucceed(() => null),
+            // An older vibe-acp without the method reads as no budget; any other failure is not evidence of one,
+            // so it fails the read and the stored readings stay.
+            Effect.catchTag("RequestError", (error) => (error.code === -32601 ? Effect.succeed(null) : Effect.fail(error))),
           );
         return account;
       }),
