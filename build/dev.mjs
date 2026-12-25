@@ -16,6 +16,15 @@ const vp = (args, options) => spawn(`vp ${args}`, { cwd: root, shell: true, stdi
 const packed = spawnSync("vp pack", { cwd: root, shell: true, stdio: "inherit" });
 if (packed.status !== 0) process.exit(packed.status ?? 1);
 
+const alreadyUp = await fetch(url).then(
+  () => true,
+  () => false,
+);
+if (alreadyUp) {
+  console.error(`${url} is already answering; stop the other dev server before running desktop dev.`);
+  process.exit(1);
+}
+
 const vite = vp("dev", { detached: !windows });
 const stopVite = () => {
   if (vite.exitCode !== null) return;

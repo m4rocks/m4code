@@ -15,6 +15,8 @@ import { DISMISSED } from "./consent.ts";
 const MARGIN_MS = 15_000;
 /** How long a call that went on may wait for its approval and then run. */
 const LIMIT_MS = 60 * 60_000;
+/** How long a finished `callAgain` result waits for the caller's next poll before being forgotten. */
+const RETAIN_MS = 60_000;
 const DELIVERED =
   "Still running. Its result will arrive as a message: don't poll or call it again; do independent work or end your turn.";
 
@@ -41,6 +43,8 @@ interface Job {
   readonly done: Deferred.Deferred<string, Failure>;
   /** The caller was told the result will come as a message. */
   detached: boolean;
+  /** The caller polls with `callAgain` instead of receiving a follow-up message. */
+  readonly polling: boolean;
 }
 
 export function backgroundCalls(host: Host, checks: Checks) {
@@ -91,9 +95,16 @@ export function backgroundCalls(host: Host, checks: Checks) {
     const running = jobs.get(key);
     if (running !== undefined) {
       const { callAgain } = call;
-      return callAgain === undefined ? Effect.succeed(DELIVERED) : waitFor(running, windowMs, () => callAgain);
+      if (callAgain === undefined) return Effect.succeed(DELIVERED);
+      return waitFor(running, windowMs, () => callAgain).pipe(
+        Effect.onExit(() =>
+          Effect.sync(() => {
+            if (Deferred.isDoneUnsafe(running.done) && jobs.get(key) === running) jobs.delete(key);
+          }),
+        ),
+      );
     }
-    const job: Job = { session: call.session, done: Deferred.makeUnsafe(), detached: false };
+    const job: Job = { session: call.session, done: Deferred.makeUnsafe(), detached: false, polling: call.callAgain !== undefined };
     jobs.set(key, job);
     // On record now, so that nothing that stops it can come before there is something to stop.
     const stop = checks.begin(call.session, call.id);
@@ -101,8 +112,16 @@ export function backgroundCalls(host: Host, checks: Checks) {
       Effect.onExit((exit) =>
         Effect.suspend(() => {
           checks.end(call.id);
-          jobs.delete(key);
           Deferred.doneUnsafe(job.done, exit);
+          if (job.polling) {
+            return Effect.forkIn(
+              Effect.sleep(RETAIN_MS).pipe(
+                Effect.andThen(Effect.sync(() => { if (jobs.get(key) === job) jobs.delete(key); })),
+              ),
+              scope,
+            ).pipe(Effect.asVoid);
+          }
+          jobs.delete(key);
           // Interrupted only when the host quits, which keeps nothing to deliver to.
           return job.detached ? deliver(call, Deferred.isDoneUnsafe(stop), Deferred.await(job.done)) : Effect.void;
         }),
@@ -114,6 +133,11 @@ export function backgroundCalls(host: Host, checks: Checks) {
         waitFor(job, windowMs, () => {
           job.detached = call.callAgain === undefined;
           return call.callAgain ?? DELIVERED;
+        }),
+      ),
+      Effect.onExit(() =>
+        Effect.sync(() => {
+          if (job.polling && Deferred.isDoneUnsafe(job.done) && jobs.get(key) === job) jobs.delete(key);
         }),
       ),
     );

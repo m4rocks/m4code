@@ -28,14 +28,13 @@ export const withCommands = <T extends Base>(Parent: T) =>
       return row === null ? null : [number(row["result_sequence"]), parseJson(text(row["result"])) ?? null];
     }
 
-    /** Takes a command id for this call; false when another call already runs it or holds its result. */
+    /** Takes a command id for this call; false when another call already runs it or holds its result. Throws on SQL errors. */
     claimCommand(commandId: string, threadId: string | null): boolean {
       return (
-        this.write(
-          "INSERT OR IGNORE INTO command_receipts (command_id, thread_id, result_sequence, result, created_at) VALUES (?1, ?2, 0, 'null', ?3)",
-          commandId,
-          threadId,
-          nowMs(),
+        Number(
+          this.prepare(
+            "INSERT OR IGNORE INTO command_receipts (command_id, thread_id, result_sequence, result, created_at) VALUES (?1, ?2, 0, 'null', ?3)",
+          ).run(commandId, threadId, nowMs()).changes,
         ) > 0
       );
     }

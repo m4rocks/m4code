@@ -1,12 +1,5 @@
 import { create } from "zustand";
 
-const lazyToast = {
-  error: (title: string, options?: { id?: string }) =>
-    void import("sonner").then(({ toast }) => toast.error(title, options)),
-  info: (title: string) =>
-    void import("sonner").then(({ toast }) => toast.info(title)),
-};
-
 import { plural } from "@/chat/markdown/markdown.logic";
 import { localDrafts, moveDraft } from "@/composer/composer.logic";
 import type { CloseChange } from "@/protocol/CloseChange";
@@ -16,6 +9,7 @@ import type { Replica } from "@/protocol/Replica";
 import { api } from "./api";
 import { showCheckpoint } from "./details";
 import { useHosts } from "./hosts";
+import { lazyToast } from "./lazyToast";
 import { mergeReplica, pruneCheckpoints, readReplicas, writeReplicas } from "./replicaDb";
 import { tryRestoreSelection, useSelection } from "./selection";
 import {

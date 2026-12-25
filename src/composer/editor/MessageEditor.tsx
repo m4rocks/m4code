@@ -108,6 +108,8 @@ export function MessageEditor({
   initial,
   empty,
   autoFocus,
+  menuControls,
+  activeOptionId,
   onChange,
   onTrigger,
   onKeyDown,
@@ -124,6 +126,10 @@ export function MessageEditor({
   empty: boolean;
   /** Take the caret when the box appears; a phone never does, or its keyboard would cover the page. */
   autoFocus: boolean;
+  /** Id of the open completion listbox, for `aria-controls`. */
+  menuControls?: string;
+  /** Id of the highlighted completion option, for `aria-activedescendant`. */
+  activeOptionId?: string;
   /** After every edit: whether the editor is empty, and whether any attachment nodes exist. */
   onChange: (empty: boolean, attachmentCount: number) => void;
   onTrigger: (trigger: EditorTrigger | null) => void;
@@ -179,12 +185,19 @@ export function MessageEditor({
     editorRef.current = editor;
   }, [editor]);
   useEffect(() => {
-    const apply = () => editor.view.dom.setAttribute("enterkeyhint", enterKeyHint);
+    const apply = () => {
+      const dom = editor.view.dom;
+      dom.setAttribute("enterkeyhint", enterKeyHint);
+      if (menuControls) dom.setAttribute("aria-controls", menuControls);
+      else dom.removeAttribute("aria-controls");
+      if (activeOptionId) dom.setAttribute("aria-activedescendant", activeOptionId);
+      else dom.removeAttribute("aria-activedescendant");
+    };
     // In a pane still loading the box can be taken off the page and put back, with no view until it is.
     if (!editor.isDestroyed) apply();
     editor.on("mount", apply);
     return () => void editor.off("mount", apply);
-  }, [editor, enterKeyHint]);
+  }, [editor, enterKeyHint, menuControls, activeOptionId]);
 
   useImperativeHandle(ref, () => {
     const restore = (doc: JSONContent) => {

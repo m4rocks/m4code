@@ -3,7 +3,7 @@ import { interruptThread, notifyFailure, respondQuestion, showPending, useStoppi
 import { ownAnswerField } from "@/chat/dock/question.logic";
 import { PendingRequestCard } from "@/chat/dock/PendingRequests";
 import { plural } from "@/chat/markdown/markdown.logic";
-import { useCallback, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { Editor, JSONContent } from "@tiptap/react";
 import { ArrowLeftRight, ArrowUp, Bot, Clock, CornerDownRight, GitBranch, Paperclip, Square, WifiOff } from "lucide-react";
 import { toast } from "sonner";
@@ -691,6 +691,7 @@ export function Composer({
   const SendIcon = !working || answers !== null ? ArrowUp : buttonFollowUp === "steer" ? CornerDownRight : Clock;
 
   const cacheNotice = `cache:${nudgeKey}:${summary?.lastActivity ?? 0}`;
+  const menuId = useId();
   const cacheExpired = state?.cacheExpired === true && !working && staged === null && !dismissed.includes(cacheNotice);
   const dismiss = (key: string) => setDismissed((keys) => [...keys, key]);
 
@@ -845,6 +846,8 @@ export function Composer({
               empty={empty}
               // A waiting request answers to the digits, which a focused box would take as text.
               autoFocus={!beside && summary?.status !== "needsYou"}
+              menuControls={menu !== null ? menuId : undefined}
+              activeOptionId={menu !== null && rows.length > 0 ? `${menuId}-row-${highlighted}` : undefined}
               onChange={(isEmpty, attachments) => {
                 setEmpty(isEmpty);
                 setAttachmentCount(attachments);
@@ -938,6 +941,7 @@ export function Composer({
 
             {menu && (
               <ComposerMenu
+                id={menuId}
                 kind={menu.kind}
                 symbols={menu.kind === "mention" && menu.query.startsWith("#")}
                 rows={rows}

@@ -11,6 +11,7 @@ import type { MenuRow, TriggerKind } from "./composer.logic";
  * lines) and sessions, `@#name` code symbols.
  */
 export function ComposerMenu({
+  id = "composer-menu",
   kind,
   symbols,
   rows,
@@ -18,6 +19,7 @@ export function ComposerMenu({
   onPick,
   onHighlight,
 }: {
+  id?: string;
   kind: TriggerKind;
   /** The `@#name` form, which lists code symbols rather than files and sessions. */
   symbols: boolean;
@@ -48,7 +50,7 @@ export function ComposerMenu({
         onMouseDown={(event) => event.preventDefault()}
       >
         <div
-          id="composer-menu"
+          id={id}
           role="listbox"
           aria-label={title}
           className="p-1"
@@ -67,7 +69,7 @@ export function ComposerMenu({
                   key={row.key}
                   type="button"
                   role="option"
-                  id={`composer-row-${position}`}
+                  id={`${id}-row-${position}`}
                   aria-selected={position === index}
                   data-row={position}
                   // The pointer picks without blurring, so the caret stays where the trigger was typed.

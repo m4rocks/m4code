@@ -8,3 +8,11 @@
       RMDir /r "$LOCALAPPDATA\m4code"
   !endif
 !macroend
+
+!macro customUnInstall
+  !if "${APP_ID}" == "rocks.m4.code"
+    ${ifNot} ${isUpdated}
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "m4code"
+    ${endIf}
+  !endif
+!macroend

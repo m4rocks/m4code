@@ -23,7 +23,7 @@ import { createTray } from "./tray.ts";
 import { updateFeed } from "./update/config.ts";
 import { bundleOf, installMac } from "./update/install-mac.ts";
 import { targetsFor } from "./update/manifest.ts";
-import { runWindowsInstaller, Updater } from "./update/updater.ts";
+import { cleanOldUpdateFolders, runWindowsInstaller, Updater } from "./update/updater.ts";
 import { webFiles } from "./web.ts";
 import { type AppWindow, clientFolder, createWindow, saveWindowState } from "./window.ts";
 import { onScreen, scaled } from "./window-state.ts";
@@ -142,6 +142,9 @@ async function desktop(): Promise<void> {
     // Strip --hidden so a user-requested restart (update or crash recovery) always opens a window even if started at sign-in.
     app.relaunch({ args: process.argv.slice(1).filter((arg) => arg !== HIDDEN_FLAG) });
   };
+
+  // The desktop app runs one host; clean up leftover Windows update temp folders from earlier installs.
+  if (process.platform === "win32") void cleanOldUpdateFolders();
 
   const giveUp = (why: string) => {
     // Nothing runs any more, so quitting has nothing to ask about.

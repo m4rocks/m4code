@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AtSign,
   ChevronRight,
@@ -22,6 +22,7 @@ import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 
 import { copyText, notifyFailure } from "@/chat/actions";
 import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
+import { useFilesChanged } from "@/context/useGitStatus";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import type { DirEntry } from "@/protocol/DirEntry";
@@ -43,6 +44,15 @@ import { FileTreeDialogs, pasteInto, useFileTreeUi, useTreeRefresh } from "./fil
  * offers what else there is to do (`fileTreeActions.tsx` does the work on the host).
  */
 export function FileTree({ root }: { root: string }) {
+  const queryClient = useQueryClient();
+  const hostId = activeSessionHostId();
+
+  useFilesChanged(root, hostId, () => {
+    void queryClient.invalidateQueries({
+      predicate: (query) => query.queryKey[0] === "files" && query.queryKey[1] === root && query.queryKey[3] === hostId,
+    });
+  });
+
   return (
     <nav aria-label="Files" className="flex h-full min-h-0 flex-col">
       <div className="flex h-9 shrink-0 items-center px-3 text-[13px] font-medium text-foreground">

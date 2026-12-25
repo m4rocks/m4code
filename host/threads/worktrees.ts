@@ -319,8 +319,14 @@ export function createWorktrees(host: Host, needs: WorktreeNeeds = {}): Worktree
       host.fork(
         Effect.gen(function* () {
           if (!(yield* turnEnds(host, id, SWITCH_PATIENCE_MS, 500))) return release(null);
+          // If the user closed or deleted the session while the turn was finishing, do not move or reopen it.
+          const latest = host.db.thread(id);
+          if (latest === null || latest.closedAt !== null) return release(null);
           const switched = yield* switchTo(id, to, base, true);
           if (switched.kind !== "switched") return release(null);
+          // Recheck after switchTo in case the user closed or deleted the session while git/shutdown was running.
+          const afterSwitch = host.db.thread(id);
+          if (afterSwitch === null || afterSwitch.closedAt !== null) return release(null);
           // The agent ended its turn only so that the move could happen; it carries on in the new folder.
           const words = `[m4code notice] This session now works in ${switched.label} (${switched.folder}). Continue the task where you left off.`;
           if (!host.sessions.start(id).send({ type: "release", message: newMessage(words) })) host.holds.release(id);

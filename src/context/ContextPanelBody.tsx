@@ -210,6 +210,14 @@ function Changes({ cwd, hostId, threadStatus }: TargetFolder & { cwd: string }) 
   const unpublished = git.status?.branch != null && git.status.upstream === null;
   const nothing = isRepo && !dirty && !unpublished && ahead === 0;
   if (git.error !== null) return null;
+  if (git.offline) {
+    return (
+      <Panel>
+        <PanelLabel><span>Changes</span></PanelLabel>
+        <p className="px-2.5 text-[13px] text-muted-foreground">Device is offline</p>
+      </Panel>
+    );
+  }
   if (git.loading) return <Panel><LoadingRows label="Reading changes…" /></Panel>;
 
   const run = async (op: GitOp, work: () => Promise<string>, failure: string) => {

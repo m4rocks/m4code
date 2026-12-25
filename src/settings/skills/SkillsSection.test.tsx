@@ -94,6 +94,10 @@ describe("SkillsSection", () => {
       expect(screen.getByRole("button", { name: "Remove" })).not.toHaveProperty("disabled", true);
     });
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(host.uninstallSkill).not.toHaveBeenCalled();
+    expect(screen.getByText("Remove work?")).toBeTruthy();
+    const removeButtons = screen.getAllByRole("button", { name: "Remove" });
+    fireEvent.click(removeButtons[removeButtons.length - 1]!);
     expect(host.uninstallSkill).toHaveBeenCalledWith("work");
   });
 

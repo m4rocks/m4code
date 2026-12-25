@@ -1,11 +1,4 @@
 import { messageOf } from "@/lib/errors";
-
-const lazyToast = {
-  error: (title: string, options?: { description?: string }) =>
-    void import("sonner").then(({ toast }) => toast.error(title, options)),
-  message: (title: string) =>
-    void import("sonner").then(({ toast }) => toast.message(title)),
-};
 import { getPlatform, type Platform } from "@/platform";
 import type { Event } from "@/protocol/Event";
 import type { NotifyKind } from "@/protocol/NotifyKind";
@@ -17,6 +10,7 @@ import { api, registerConnection, rekeyConnection, unregisterConnection } from "
 import { installAppBadge } from "./appBadge";
 import { loadThread, routeEvent, routeEvents } from "./details";
 import { createEventBatcher } from "./eventBatch";
+import { lazyToast } from "./lazyToast";
 import {
   clientId,
   desktopLinkName,

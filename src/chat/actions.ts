@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { create } from "zustand";
 
 import { useEditor } from "@/editor/editorStore";
+import { NARROW_QUERY } from "@/hooks/useMediaQuery";
 import { messageOf } from "@/lib/errors";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
@@ -50,6 +51,10 @@ export function linkBase(threadId: string | null): { cwd: string | null; hostId:
 }
 
 export function openFile(path: string, hostId?: string): void {
+  if (typeof window !== "undefined" && window.matchMedia(NARROW_QUERY).matches) {
+    toast.info("Open files on desktop");
+    return;
+  }
   // The editor pane can be collapsed; a location or a checkpoint is only useful with the pane showing.
   const layout = useShellLayout.getState();
   if (layout.split?.kind !== "editor") layout.openSplit({ kind: "editor" });

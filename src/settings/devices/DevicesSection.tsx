@@ -18,6 +18,7 @@ import { useMemo, useState, type ComponentProps, type FormEvent, type ReactNode 
 import { toast } from "sonner";
 
 import { CopyButton } from "@/components/CopyButton";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ClientIcon, DeviceIcon } from "@/components/DeviceIcon";
 import { useNow } from "@/hooks/useNow";
 import { messageOf } from "@/lib/errors";
@@ -225,6 +226,9 @@ export function DevicesSection(scope: DeviceScope) {
 
   const snapshot = networkQuery.data ?? EMPTY_SNAPSHOT;
   const [selected, setSelected] = useState<SelectedMapTarget | null>(null);
+  const [pendingAction, setPendingAction] = useState<
+    { kind: "disconnect"; host: ScannedHost } | { kind: "revoke"; client: ScannedClient } | null
+  >(null);
   const [showConnectForm, setShowConnectForm] = useState(false);
   const [pairingState, setPairingState] = useState<Paired | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -417,7 +421,7 @@ export function DevicesSection(scope: DeviceScope) {
             )}
             {host.connected && !host.isLocal && (
               <ActionButton icon={Unplug} variant="ghost" disabled={busy === `disconnect:${host.id}`}
-                onClick={() => run(`disconnect:${host.id}`, handleDisconnectHost(host))}
+                onClick={() => setPendingAction({ kind: "disconnect", host })}
                 className="gap-1 px-2 text-muted-foreground hover:text-destructive">
                 Disconnect
               </ActionButton>
@@ -448,7 +452,7 @@ export function DevicesSection(scope: DeviceScope) {
         }
         actions={
           client.current ? null : client.pairings.some((p) => p.canRevoke) ? (
-            <ActionButton icon={ShieldOff} variant="ghost" busy={revoking} disabled={revoking} onClick={() => handleRevokeClient(client)}
+            <ActionButton icon={ShieldOff} variant="ghost" busy={revoking} disabled={revoking} onClick={() => setPendingAction({ kind: "revoke", client })}
               className="text-destructive hover:bg-destructive/10 hover:text-destructive">
               Revoke
             </ActionButton>
@@ -582,6 +586,38 @@ export function DevicesSection(scope: DeviceScope) {
         </DialogContent>
       </Dialog>
 
+      {pendingAction?.kind === "disconnect" && (
+        <ConfirmDialog
+          size="sm"
+          title={`Disconnect ${pendingAction.host.name}?`}
+          action="Disconnect"
+          variant="destructive"
+          onConfirm={() => {
+            const target = pendingAction.host;
+            setPendingAction(null);
+            run(`disconnect:${target.id}`, handleDisconnectHost(target));
+          }}
+          onCancel={() => setPendingAction(null)}
+        >
+          This unlinks {pendingAction.host.name} from this device. You can pair it again later with a new code.
+        </ConfirmDialog>
+      )}
+      {pendingAction?.kind === "revoke" && (
+        <ConfirmDialog
+          size="sm"
+          title={`Revoke ${pendingAction.client.name}?`}
+          action="Revoke"
+          variant="destructive"
+          onConfirm={() => {
+            const target = pendingAction.client;
+            setPendingAction(null);
+            handleRevokeClient(target);
+          }}
+          onCancel={() => setPendingAction(null)}
+        >
+          This revokes access for {pendingAction.client.name} on reachable hosts and signs it out.
+        </ConfirmDialog>
+      )}
       <Dialog open={pairingState !== null} onOpenChange={(open) => !open && setPairingState(null)}>
         <DialogContent className="sm:max-w-md">
           {pairingState && (

@@ -466,6 +466,9 @@ export class ClaudeSession {
           this.activeTurn = null;
           turn.reject(new Error("Claude Code session ended unexpectedly."));
         }
+        if (!this.closed) {
+          this.emitUpdate({ sessionUpdate: "_m4code/session_ended" });
+        }
       }
     })();
   }

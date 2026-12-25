@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { messageOf } from "@/lib/errors";
 import type { GitStatus } from "@/protocol/GitStatus";
@@ -17,6 +17,7 @@ export interface GitStatusResult {
   status: GitStatus | null;
   error: string | null;
   loading: boolean;
+  offline: boolean;
   reload: () => void;
 }
 
@@ -28,6 +29,41 @@ interface Fetched {
   cwd: string;
   status: GitStatus | null;
   error: string | null;
+}
+
+/** Subscribes to debounced `filesChanged` events touching `root` on `hostId`. */
+export function useFilesChanged(root: string | null, hostId: string | null | undefined, onChanged: () => void): void {
+  const connectionStatus = useAppStore((state) =>
+    hostId != null && state.environments[hostId] !== undefined ? state.environments[hostId].status : state.status,
+  );
+  const latest = useRef(onChanged);
+  useEffect(() => {
+    latest.current = onChanged;
+  });
+
+  useEffect(() => {
+    if (root === null) return;
+    const connection = getConnection(hostId);
+    if (connection === null) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const unsubscribe = connection.onEvent((method, params) => {
+      if (method !== "event") return;
+      const event = params as { type?: string; root?: unknown; paths?: unknown };
+      if (event.type !== "filesChanged" || typeof event.root !== "string") return;
+      const paths = Array.isArray(event.paths) ? event.paths.filter((path) => typeof path === "string") : [];
+      // The host lists paths relative to the folder it watched, so the event is matched file by file, not by root.
+      if (!pathsTouch(event.root, paths, root)) return;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        latest.current();
+      }, SETTLE_MS);
+    });
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [root, hostId, connectionStatus]);
 }
 
 function cacheKey(hostId: string | null, cwd: string): string {
@@ -47,9 +83,10 @@ export function useGitStatus(
       ? state.environments[activeHostId].status
       : null,
   );
+  const hasEnvs = useAppStore((state) => Object.keys(state.environments).length > 0);
   const storeStatus = useAppStore((state) => state.status);
   const connectionStatus = envStatus ?? storeStatus;
-  const hostReady = envStatus === null || envStatus === "open";
+  const hostReady = activeHostId !== null && hasEnvs ? envStatus === "open" : envStatus === null || envStatus === "open";
   const key = cwd === null ? null : cacheKey(activeHostId, cwd);
   const [fetched, setFetched] = useState<Fetched | null>(null);
   const [nonce, setNonce] = useState(0);
@@ -79,35 +116,14 @@ export function useGitStatus(
   // makes the reader try again instead of keeping "the host is not connected" forever.
   }, [cwd, key, activeHostId, nonce, connectionStatus, envStatus, hostReady]);
 
-  useEffect(() => {
-    if (cwd === null) return;
-    const connection = getConnection(activeHostId);
-    if (connection === null) return;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const unsubscribe = connection.onEvent((method, params) => {
-      if (method !== "event") return;
-      const event = params as { type?: string; root?: unknown; paths?: unknown };
-      if (event.type !== "filesChanged" || typeof event.root !== "string") return;
-      const paths = Array.isArray(event.paths) ? event.paths.filter((path) => typeof path === "string") : [];
-      // The host lists paths relative to the folder it watched, so the event is matched file by file, not by root.
-      if (!pathsTouch(event.root, paths, cwd)) return;
-      if (timer !== null) clearTimeout(timer);
-      timer = setTimeout(() => {
-        timer = null;
-        setNonce((count) => count + 1);
-      }, SETTLE_MS);
-    });
-    return () => {
-      if (timer !== null) clearTimeout(timer);
-      unsubscribe();
-    };
-  }, [cwd, activeHostId, connectionStatus]);
+  useFilesChanged(cwd, activeHostId, () => setNonce((count) => count + 1));
 
   const current = hostReady && fetched?.key === key ? fetched : null;
   return {
     status: current?.status ?? null,
     error: current?.error ?? null,
-    loading: cwd !== null && current === null,
+    loading: cwd !== null && hostReady && current === null,
+    offline: cwd !== null && !hostReady,
     reload: () => setNonce((count) => count + 1),
   };
 }
