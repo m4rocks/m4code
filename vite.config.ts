@@ -173,15 +173,16 @@ export default defineConfig({
   },
   build: {
     outDir: "dist",
-    // Keep critical boot to a handful of cacheable chunks instead of dozens of micro-chunks on slow networks.
+    // Keep initial boot to a small set of parallel, SW-cached bundles without pulling lazy panes into entry chunks.
     rolldownOptions: {
       output: {
         codeSplitting: {
           groups: [
-            { name: "react", test: /\/node_modules\/(?:\.pnpm\/)?(?:react|react-dom|scheduler|zustand|react-compiler-runtime)(?:@|\/)/ },
-            { name: "runtime", test: /\/src\/runtime\/(?:api|boot|details|eventBatch|hosts|rpc|selection|sessionCache|store)\.ts$/ },
-            { name: "composer-editor", test: /\/node_modules\/(?:\.pnpm\/)?(?:@tiptap|prosemirror-)(?:@|\/)/ },
-            { name: "markdown", test: /\/node_modules\/(?:\.pnpm\/)?(?:react-markdown|remark-gfm|micromark|mdast-|hast-|unified|vfile|unist-)(?:@|\/)/ },
+            { name: "react", priority: 30, test: /\/node_modules\/(?:\.pnpm\/)?(?:react|react-dom|scheduler|zustand|react-compiler-runtime)(?:@|\/)/ },
+            { name: "composer-editor", priority: 25, test: /\/node_modules\/(?:\.pnpm\/)?(?:@tiptap|prosemirror-)(?:@|\/)/ },
+            { name: "markdown", priority: 25, test: /\/node_modules\/(?:\.pnpm\/)?(?:react-markdown|remark-gfm|micromark|mdast-|hast-|unified|vfile|unist-)(?:@|\/)/ },
+            { name: "ui-vendor", priority: 20, test: /\/node_modules\/(?:\.pnpm\/)?(?:@radix-ui|radix-ui|@tanstack|@dnd-kit|@floating-ui|lucide-react|sonner|vaul|clsx|tailwind-merge|class-variance-authority)(?:@|\/)/ },
+            { name: "runtime", priority: 15, test: /\/src\/runtime\/[^/]+\.ts$/ },
           ],
         },
       },

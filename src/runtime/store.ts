@@ -215,6 +215,7 @@ function projectEnvironments(
   if (list.some((env) => env.status === "open")) status = "open";
   else if (list.some((env) => env.status === "reconnecting")) status = "reconnecting";
   else if (list.some((env) => env.status === "connecting")) status = "connecting";
+  else if (list.length === 0 && state.status === "connecting" && useHosts.getState().hosts.length > 0) status = "connecting";
 
   const { threads: rebuildThreads = true, projects: rebuildProjects = true } = rebuild;
   let { threads, threadHosts, remoteHosts, projects, projectHosts } = state;

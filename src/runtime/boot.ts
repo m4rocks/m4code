@@ -7,13 +7,14 @@ const lazyToast = {
     void import("sonner").then(({ toast }) => toast.message(title)),
 };
 import { getPlatform, type Platform } from "@/platform";
-import type { CloseChange } from "@/protocol/CloseChange";
 import type { Event } from "@/protocol/Event";
 import type { NotifyKind } from "@/protocol/NotifyKind";
 import type { PeerSummary } from "@/protocol/PeerSummary";
+import { followClosed } from "@/sessions/followClosed";
 import { useNewSessionTarget } from "@/sessions/newSession";
 
 import { api, registerConnection, rekeyConnection, unregisterConnection } from "./api";
+import { installAppBadge } from "./appBadge";
 import { loadThread, routeEvent, routeEvents } from "./details";
 import { createEventBatcher } from "./eventBatch";
 import {
@@ -28,26 +29,13 @@ import {
   useHosts,
   type SavedHost,
 } from "./hosts";
+import { pushEnabled, registerPush } from "./push";
+import { clearRemoteCheckpoints, nudgeRelay, receiveClose, startRelay } from "./relay";
+import { deleteReplicas } from "./replicaDb";
 import { Connection, PROTOCOL_VERSION, ProtocolMismatchError } from "./rpc";
 import { tryRestoreSelection, useSelection } from "./selection";
 import { forgetHost, rememberedHosts, rememberHost, replicas, syncCloses } from "./sessionCache";
 import { useAppStore } from "./store";
-
-type RelayModule = typeof import("./relay");
-let relayPromise: Promise<RelayModule> | null = null;
-const loadRelay = () => (relayPromise ??= import("./relay"));
-const lazyNudgeRelay = (fast = false) => void loadRelay().then((m) => m.nudgeRelay?.(fast));
-const lazyReceiveClose = (change: CloseChange) => void loadRelay().then((m) => m.receiveClose?.(change));
-const lazyClearRemoteCheckpoints = (hostId: string) => void loadRelay().then((m) => m.clearRemoteCheckpoints?.(hostId));
-const lazyDeleteReplicas = (hostId: string) => import("./replicaDb").then((m) => m.deleteReplicas(hostId));
-const lazyRegisterPush = (hostId: string) => import("./push").then((m) => m.registerPush(hostId));
-const lazyPushEnabled = () => {
-  try {
-    return typeof Notification !== "undefined" && Notification.permission === "granted" && localStorage.getItem("m4code.push") !== null;
-  } catch {
-    return false;
-  }
-};
 
 /**
  * Multi-host runtime pool. Every paired desktop host (plus the local in-process host on desktop) maintains its own
@@ -99,18 +87,18 @@ const hostEvents = createEventBatcher(
   (hostId, event) => {
     routeEvent(event, hostId);
     if (event.type === "notify") notify(event.title, event.body, event.kind, event.threadId);
-    if (event.type === "closeChange") lazyReceiveClose(event.change);
-    if (event.type === "replicasChanged") lazyNudgeRelay(true);
+    if (event.type === "closeChange") receiveClose(event.change);
+    if (event.type === "replicasChanged") nudgeRelay(true);
   },
   (batch) => {
     routeEvents(batch);
     let replicasChanged = false;
     for (const { event } of batch) {
       if (event.type === "notify") notify(event.title, event.body, event.kind, event.threadId);
-      if (event.type === "closeChange") lazyReceiveClose(event.change);
+      if (event.type === "closeChange") receiveClose(event.change);
       if (event.type === "replicasChanged") replicasChanged = true;
     }
-    if (replicasChanged) lazyNudgeRelay(true);
+    if (replicasChanged) nudgeRelay(true);
   },
 );
 
@@ -477,7 +465,7 @@ function mountHost(
       entry.probingAuth = false;
       resyncHost(entry)
         // After the hello, which settles the host's real id: each paired host learns where this browser hears notices.
-        .then(() => (entry.isLocal ? undefined : lazyRegisterPush(entry.realId)))
+        .then(() => (entry.isLocal ? undefined : registerPush(entry.realId)))
         .catch((error: unknown) => helloFailed(entry, error, "host.hello"));
       return;
     }
@@ -591,8 +579,8 @@ export async function disconnectHost(hostId: string): Promise<void> {
   const id = entry?.realId ?? hostId;
   useHosts.getState().removeHost(id, true);
   forgetHost(id);
-  lazyClearRemoteCheckpoints(id);
-  await lazyDeleteReplicas(id).catch(() => undefined);
+  clearRemoteCheckpoints(id);
+  await deleteReplicas(id).catch(() => undefined);
   if (entry && !entry.isLocal) unmountHost(entry);
 }
 
@@ -619,8 +607,8 @@ function rememberSessions(): () => void {
     const cachedHosts = new Set([...Object.keys(rememberedHosts()), ...Array.from(replicas.values(), (row) => row.hostId)]);
     for (const id of cachedHosts) if (!known.has(id)) {
       forgetHost(id);
-      lazyClearRemoteCheckpoints(id);
-      void lazyDeleteReplicas(id).catch(() => undefined);
+      clearRemoteCheckpoints(id);
+      void deleteReplicas(id).catch(() => undefined);
     }
   };
   const unsubscribe = useAppStore.subscribe((state, previous) => {
@@ -718,7 +706,7 @@ async function start(): Promise<Runtime> {
           : undefined,
       );
     }
-    lazyNudgeRelay(true);
+    nudgeRelay(true);
   };
   const reportFocus = () => {
     reportAttention();
@@ -733,21 +721,10 @@ async function start(): Promise<Runtime> {
   window.addEventListener("online", reportVisibility);
   window.addEventListener("focus", reportFocus);
   window.addEventListener("blur", reportAttention);
+  const detachBadge = platform.kind === "desktop" ? () => {} : installAppBadge();
   const detachMemory = rememberSessions();
-  // Defer non-critical background services off the initial boot chunk so first paint + WebSocket open stay minimal.
-  let stopped = false;
-  const deferredCleanups: (() => void)[] = [];
-  const registerDeferred = (load: Promise<() => void>) => {
-    void load
-      .then((detach) => {
-        if (stopped) detach();
-        else deferredCleanups.push(detach);
-      })
-      .catch(() => undefined);
-  };
-  if (platform.kind !== "desktop") registerDeferred(import("./appBadge").then((m) => m.installAppBadge()));
-  registerDeferred(loadRelay().then((m) => m.startRelay()));
-  registerDeferred(import("@/sessions/followClosed").then((m) => m.followClosed()));
+  const detachRelay = startRelay();
+  const detachFollow = followClosed();
 
   const runtime: Runtime = {
     platform,
@@ -757,13 +734,14 @@ async function start(): Promise<Runtime> {
       }
     },
     stop: () => {
-      stopped = true;
       document.removeEventListener("visibilitychange", reportVisibility);
       window.removeEventListener("pageshow", restored);
       window.removeEventListener("online", reportVisibility);
       window.removeEventListener("focus", reportFocus);
       window.removeEventListener("blur", reportAttention);
-      for (const detach of deferredCleanups.splice(0)) detach();
+      detachBadge();
+      detachRelay();
+      detachFollow();
       detachMemory();
       for (const entry of mounted.values()) {
         unmountHost(entry);
@@ -784,7 +762,7 @@ function notify(title: string, body: string, kind: NotifyKind, threadId: string 
   // Don't pop notifications on mobile/web while the app is open in the foreground.
   if (typeof document !== "undefined" && document.visibilityState === "visible") return;
   // With push on, every host pushes this notice too, and the worker shows that one.
-  if (lazyPushEnabled()) return;
+  if (pushEnabled()) return;
   runtimePlatform.notify(title, body, threadId).catch(() => {
     // A refused notification must never take the app down.
   });

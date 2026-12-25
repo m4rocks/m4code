@@ -38,11 +38,19 @@ export interface Platform {
   window: PlatformWindow | null;
 }
 
+import { platform as webPlatform } from "./web";
+
 let cached: Promise<Platform> | null = null;
+
+/** Synchronous platform on web/iOS so the first frame renders Shell directly without a splash flash. */
+export function getInitialPlatform(): Platform | null {
+  if (typeof window === "undefined" || "m4code" in window) return null;
+  return webPlatform;
+}
 
 function loadPlatform(): Promise<{ platform: Platform }> {
   if (typeof window !== "undefined" && "m4code" in window) return import("./electron");
-  return import("./web");
+  return Promise.resolve({ platform: webPlatform });
 }
 
 /** Resolves the platform once per page. */

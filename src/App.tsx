@@ -2,22 +2,22 @@ import { lazy, Suspense, useEffect, useState } from "react";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { dropSearchParams } from "@/lib/url";
-import type { Platform } from "@/platform";
+import { getInitialPlatform, type Platform } from "@/platform";
 import { PlatformProvider } from "@/platform/usePlatform";
 import { connectSavedHost, startRuntime } from "@/runtime/boot";
 import { displayHostAddress, normalizeHostUrl, readHostedPairingParams, useHosts, type SavedHost } from "@/runtime/hosts";
 import { useAppStore } from "@/runtime/store";
 import { applyTheme, settingFlag, themeSetting } from "@/settings/settings.logic";
 import { ErrorBoundary } from "@/shell/ErrorBoundary";
+import { Shell } from "@/shell/Shell";
+import { Toaster } from "@/ui/sonner";
 
-// Loaded on demand so the entry bundle boots the WebSocket connection in a fraction of the bytes on 3G.
+// Alternate full-screen routes loaded only when needed so they stay out of the main app path.
 const SetupWizard = lazy(() => import("@/setup/SetupWizard").then((m) => ({ default: m.SetupWizardPage })));
 const PairingScreen = lazy(() => import("@/pairing/PairingScreen").then((m) => ({ default: m.PairingScreen })));
-const Shell = lazy(() => import("@/shell/Shell").then((m) => ({ default: m.Shell })));
-const Toaster = lazy(() => import("@/ui/sonner").then((m) => ({ default: m.Toaster })));
 
 export function App() {
-  const [platform, setPlatform] = useState<Platform | null>(null);
+  const [platform, setPlatform] = useState<Platform | null>(() => getInitialPlatform());
   const [setupDismissed, setSetupDismissed] = useState(false);
   const narrow = useNarrow();
   const hosts = useHosts((state) => state.hosts);
@@ -55,9 +55,7 @@ export function App() {
 
   useEffect(() => {
     let cancelled = false;
-    // Start fetching the primary view chunk in parallel with runtime boot so neither waits on the other.
-    if (hosts.length > 0 || "m4code" in window) void import("@/shell/Shell");
-    else void import("@/pairing/PairingScreen");
+    if (hosts.length === 0 && !("m4code" in window)) void import("@/pairing/PairingScreen");
     startRuntime()
       .then((runtime) => {
         if (!cancelled) setPlatform(runtime.platform);
@@ -110,17 +108,13 @@ export function App() {
             <PairingScreen savedHosts={hosts} onSelectSaved={() => setPairingLink(false)} onPaired={onPaired} />
           </Suspense>
         ) : (
-          <Suspense fallback={<div id="boot"><img src="/icon.png" alt="" /></div>}>
-            <Shell />
-          </Suspense>
+          <Shell />
         )}
         {/* On a phone a notice drops in under the top bar, clear of the composer and the home indicator. */}
-        <Suspense fallback={null}>
-          <Toaster
-            position={narrow ? "top-center" : "bottom-right"}
-            mobileOffset={{ top: "calc(env(safe-area-inset-top) + var(--topbar-h))" }}
-          />
-        </Suspense>
+        <Toaster
+          position={narrow ? "top-center" : "bottom-right"}
+          mobileOffset={{ top: "calc(env(safe-area-inset-top) + var(--topbar-h))" }}
+        />
         {/* In the colour under it: the page on a phone, the ground on a tablet. iOS tints the status bar from a fixed opaque element above overlays, and blurs it otherwise; zero tall elsewhere. */}
         <div
           aria-hidden

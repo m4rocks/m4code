@@ -7,6 +7,8 @@ import { warming } from "@/lib/warm";
 import "@/ui/theme.css";
 
 import { blocksBrowserMenu } from "@/lib/contextMenu";
+import { startRuntime } from "@/runtime/boot";
+import { refreshReplicas } from "@/runtime/store";
 
 import { App } from "./App";
 
@@ -38,6 +40,11 @@ window.addEventListener("vite:preloadError", () => {
 
 const root = document.getElementById("root");
 if (!root) throw new Error("index.html has no #root");
+
+// Hydrate remembered sessions from localStorage and begin connecting before the first React commit so iOS/web
+// paints cached sessions immediately on frame 0 instead of flashing an empty list.
+refreshReplicas();
+void startRuntime();
 
 createRoot(root).render(
   <StrictMode>

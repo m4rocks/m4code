@@ -29,13 +29,13 @@ function connectionUrl(): string {
 
 // The installed app's worker (`public/sw.js`): offline start, notices and push. Not under the dev server, whose modules
 // it would cache over live reload.
-if (import.meta.env.PROD && "serviceWorker" in navigator) {
+if (import.meta.env.PROD && typeof navigator !== "undefined" && "serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch((error: unknown) => console.warn("no service worker", error));
 }
 
 function kind(): PlatformKind {
   // A phone or a tablet, held either way: a wide one, or a phone on its side, is still one.
-  return matchMedia("(pointer: coarse)").matches ? "mobile" : "browser";
+  return typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches ? "mobile" : "browser";
 }
 
 /** A browser tab served by the host: cookie auth, no window controls, no native pickers. */

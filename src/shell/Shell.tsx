@@ -1,8 +1,10 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { ChatView } from "@/chat/ChatView";
 import { useFind } from "@/chat/find/useFind";
 import { ContextPanel } from "@/context/ContextPanel";
+import { Home } from "@/home/Home";
 import { useNarrow, useWindowMinWidth } from "@/hooks/useMediaQuery";
 import { useVisualViewport } from "@/hooks/useVisualViewport";
 import { cn } from "@/lib/utils";
@@ -40,8 +42,6 @@ import { TopBar, WindowButtons } from "./TopBar";
 import { useMobileNavigation, type MobilePage } from "./useMobileNavigation";
 
 const TerminalPane = lazyWarm(() => import("@/terminal/TerminalPane").then((m) => m.TerminalPane));
-const ChatView = lazyWarm(() => import("@/chat/ChatView").then((m) => m.ChatView));
-const Home = lazyWarm(() => import("@/home/Home").then((m) => m.Home));
 const ContinueDialog = lazy(() => import("@/composer/ContinueDialog").then((m) => ({ default: m.ContinueDialog })));
 // Loaded after the first paint rather than before it: it is not on screen when the app opens, and its open state lives
 // here, so a shortcut pressed before it arrives still opens it. (Settings stays: its commands register as it mounts.)
@@ -368,13 +368,7 @@ export function Shell() {
             }
             left={<SessionsPanel />}
             rail={railShown ? <SessionRail /> : null}
-            main={
-              hideThread && threadId === null ? null : (
-                <Suspense fallback={<div className="min-h-0 flex-1 bg-background" />}>
-                  {threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}
-                </Suspense>
-              )
-            }
+            main={threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}
             right={rightFits ? <ContextPanel /> : null}
             split={splitFits ? splitNode : null}
             overlay={overlay}

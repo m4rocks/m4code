@@ -1,6 +1,6 @@
-import { Suspense, useDeferredValue, useMemo } from "react";
+import { useDeferredValue, useMemo } from "react";
 
-import { lazyWarm } from "@/lib/warm";
+import { Composer } from "@/composer/Composer";
 import { useScreenAwake } from "@/hooks/useScreenAwake";
 import type { Entry } from "@/protocol/Entry";
 import { pendingFor, usePendingSends } from "@/runtime/pendingSends";
@@ -11,9 +11,6 @@ import { turnIsRunning } from "./timeline/status.logic";
 import { ChatTimeline } from "./timeline/ChatTimeline";
 import { QueueDock } from "./dock/QueueDock";
 import { SuggestionsDock } from "./dock/SuggestionsDock";
-
-// Load the TipTap composer asynchronously so opening a conversation paints the timeline immediately.
-const Composer = lazyWarm(() => import("@/composer/Composer").then((m) => m.Composer));
 
 const EMPTY_ENTRIES: Entry[] = [];
 
@@ -68,9 +65,7 @@ export function ChatView({ threadId }: { threadId: string }) {
         </div>
       ) : null}
       <div className="shrink-0">
-        <Suspense fallback={<div className="h-[92px] shrink-0" />}>
-          <Composer threadId={threadId} />
-        </Suspense>
+        <Composer threadId={threadId} />
       </div>
     </div>
   );

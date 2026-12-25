@@ -56,7 +56,11 @@ type UserRow = Extract<TimelineRow, { kind: "user" }>;
  */
 function estimatedHeight(item: TimelineItem, narrow: boolean): number {
   if (item.kind !== "row") return 64;
-  return 64 + Math.floor(item.row.text.length / (narrow ? 40 : 90)) * 24;
+  const text = item.row.text;
+  const wrapWidth = narrow ? 40 : 90;
+  let lines = 0;
+  for (const line of text.split("\n")) lines += Math.max(1, Math.ceil(line.length / wrapWidth));
+  return 40 + lines * 24;
 }
 
 interface StepRowProps {
@@ -393,7 +397,7 @@ export function ChatTimeline({
     sizes.observe(content);
     sizes.observe(scroller);
     return () => sizes.disconnect();
-  }, [anchorTarget, loaded, pinToEnd]);
+  }, [loaded, pinToEnd]);
 
   // Pin before paint when virtualized rows grow while following the bottom.
   useLayoutEffect(() => {
@@ -496,8 +500,10 @@ export function ChatTimeline({
             const scroller = event.currentTarget;
             const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
             // Only moving up leaves the end: a reply growing under the finger puts it further away as well.
+            // Do not gate leaving the end on `userScrolling` alone so iOS momentum scrolling after finger lift
+            // can never be yanked back to the bottom.
             if (userScrolling.current && distance <= 1) follow.current = "latest";
-            else if (userScrolling.current && scroller.scrollTop < lastTop.current) follow.current = "idle";
+            else if (scroller.scrollTop < lastTop.current - 1 && distance > 2) follow.current = "idle";
             lastTop.current = scroller.scrollTop;
             hold();
             setAtEnd(distance <= 1);
@@ -512,6 +518,7 @@ export function ChatTimeline({
               if (event.deltaY < 0) follow.current = "idle";
             }
           }}
+          onTouchStart={beginScroll}
           onTouchMove={beginScroll}
           onPointerDown={(event) => {
             if (loaded && event.pointerType === "mouse" && event.target === event.currentTarget) {
