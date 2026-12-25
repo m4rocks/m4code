@@ -1,4 +1,5 @@
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
 import type { Harness } from "@/protocol/Harness";
@@ -6,6 +7,7 @@ import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 import { Failure } from "../base/errors.ts";
+import { commitAll, repo, write } from "../git/test-repo.ts";
 import { closeTestHosts, type TestHost, testHost } from "../test-host.ts";
 import { createAsymmetric, isSmallModel, truncated, type WorkerKind } from "./asymmetric.ts";
 
@@ -130,6 +132,39 @@ test("offload_fix never runs from a read-only session, and wants a command, diag
   expect(await refusal(parent, "offload_fix", { ...full, diagnostics: null })).toContain("Pass `diagnostics`");
   expect(await refusal(parent, "offload_fix", { ...full, files: [" ", 3] })).toContain("Pass `files`");
   expect(h.host.db.threads().filter((thread) => thread.parentId !== null)).toEqual([]);
+});
+
+test("ask_advisor passes the 60s question timeout or 180s review timeout to its worker", async () => {
+  for (const [review, seconds] of [[false, 60], [true, 180]] as const) {
+    const { h, asymmetric } = await setup();
+    const folder = await repo();
+    write(folder, { "a.ts": "one\n" });
+    await commitAll(folder, "start");
+    write(folder, { "a.ts": "two\n" });
+    const parent = parentOf(h, { cwd: folder, permission: "auto" });
+    const result = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const call = yield* asymmetric.tool(parent.id, "ask_advisor", { question: "q", review }, Date.now() + 300_000).pipe(
+            Effect.forkScoped,
+          );
+          yield* Effect.promise(() => worker(h, parent));
+          yield* TestClock.adjust(seconds * 1_000);
+          return yield* Effect.race(
+            Fiber.join(call).pipe(
+              Effect.match({
+                onSuccess: (words) => ({ ok: true, words }),
+                onFailure: (error) => ({ ok: false, words: error.message }),
+              }),
+            ),
+            Effect.as(Effect.promise(() => new Promise((done) => setTimeout(done, 300))), null),
+          );
+        }),
+      ).pipe(Effect.provide(TestClock.layer())),
+    );
+    expect(result).toMatchObject({ ok: false });
+    expect(result?.words).toContain(`Timed out after ${seconds}s`);
+  }
 });
 
 test("questions are bounded, the scout can be switched off, and no worker starts past the deadline", async () => {

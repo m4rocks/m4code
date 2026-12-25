@@ -3,6 +3,7 @@
  * writes `bridge/config/<session id>.json` when a setting that changes them does; the server polls the file and sends
  * `notifications/tools/list_changed` when what it lists changes.
  */
+import { rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -25,6 +26,11 @@ export function configPath(data: string, sessionId: string): string {
 /** Host side: write a session's live config, so its server picks the change up on its next poll. */
 export function writeConfig(data: string, sessionId: string, config: McpConfig): void {
   writeAtomic(configPath(data, sessionId), JSON.stringify(config));
+}
+
+/** Host side: remove a session's live config file. Throws if the file is there but cannot be removed. */
+export function removeConfig(data: string, sessionId: string): void {
+  rmSync(configPath(data, sessionId), { force: true });
 }
 
 const strings = (value: unknown): readonly string[] | null =>

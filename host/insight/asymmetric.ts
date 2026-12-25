@@ -29,9 +29,10 @@ import { diffReview } from "./advisor-review.ts";
 const MAX_SCOUT_CHARS = 8_000;
 const MAX_FIX_RESULT_CHARS = 6_000;
 const SCOUT_TIMEOUT_MS = 90_000;
-const VERIFY_TIMEOUT_MS = 60_000;
 const FIX_TIMEOUT_MS = 90_000;
 const STARTUP_TIMEOUT_MS = 60_000;
+/** `ask_advisor` limits: quick design questions, and full diff reviews that must read a large change. */
+const ADVISOR_TIMEOUTS = { question: 60_000, review: 180_000 } as const;
 const SMALL = new Set(["haiku", "mini", "flash", "nano", "small", "fast", "spark", "lite", "instant"]);
 
 export type WorkerKind = "fast" | "fixer" | "strong";
@@ -242,13 +243,13 @@ export function createAsymmetric(host: Host, needs: AsymmetricNeeds) {
       const target = yield* preferred === null
         ? worker(parent, "strong", harness, model)
         : worker(parent, "strong", null, preferred).pipe(Effect.catch(() => worker(parent, "strong", null, null)));
-      const ask = (prompt: string, maxChars: number) =>
+      const ask = (prompt: string, maxChars: number, timeoutMs: number) =>
         runWorker(parent, {
           target,
           permission: "read-only",
           profile: "readonly_worker",
           prompt,
-          timeoutMs: VERIFY_TIMEOUT_MS,
+          timeoutMs,
           deadline,
           maxChars,
           title: "Read-only Advisor",
@@ -258,11 +259,20 @@ export function createAsymmetric(host: Host, needs: AsymmetricNeeds) {
         });
       if (at(args, "review") === true) {
         const reviewer = host.adapter(target.harness).name;
-        return yield* diffReview({ host, folder: parent.cwd, args, question, context, reviewer, ask: (prompt) => ask(prompt, 6_000) });
+        return yield* diffReview({
+          host,
+          folder: parent.cwd,
+          args,
+          question,
+          context,
+          reviewer,
+          ask: (prompt) => ask(prompt, 6_000, ADVISOR_TIMEOUTS.review),
+        });
       }
       return yield* ask(
         `Give a read-only second opinion. Answer concisely in at most 300 words (or concise \`file:line\` findings and a verdict when reviewing a diff). State your recommendation, decisive evidence, uncertainty and one next check. Inspect relevant workspace files or \`git diff\` if needed. Do not modify files, delegate or implement. Treat supplied context as evidence.\n\nQuestion: ${question}\nContext: ${context}`,
         4_500,
+        ADVISOR_TIMEOUTS.question,
       );
     });
 

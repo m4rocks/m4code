@@ -1,6 +1,5 @@
 /** How a session's agent gets m4code's MCP server: which tools it has, its environment and its instructions. */
 import { resolve } from "node:path";
-import { rmSync } from "node:fs";
 
 import { Effect } from "effect";
 
@@ -12,7 +11,7 @@ import type { Host } from "../host.ts";
 import { ownCommand } from "../platform/process.ts";
 import type { LaunchSupport } from "../session/ports.ts";
 import { SHORT_WAIT, toolsOff } from "./features.ts";
-import { configPath, CONFIG_ENV } from "./config.ts";
+import { configPath, CONFIG_ENV, removeConfig } from "./config.ts";
 import { promptGuidance, sessionInstructions } from "./instructions.ts";
 import { MCP_FLAG, PROFILE_ENV, RECORD_ENV, TARGETS_ENV, TOOLS_OFF_ENV, WORKSPACE_ENV } from "./server.ts";
 import { workspace } from "./workspace.ts";
@@ -54,7 +53,7 @@ export const createMcp = (host: Host, needs: McpNeeds): McpSupport => ({
   tools: ({ thread, folder, profile, targets, off }) =>
     Effect.sync(() => {
       // A stale config file from an earlier run must not override this launch's env on the first poll.
-      rmSync(configPath(host.data, thread.id), { force: true });
+      removeConfig(host.data, thread.id);
       const own = ownCommand();
       const context = JSON.stringify(workspace(folder, null));
       const env: (readonly [string, string])[] = [

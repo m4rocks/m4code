@@ -2,10 +2,12 @@ import { statSync } from "node:fs";
 
 import { Effect } from "effect";
 
-import { refuse, type RpcError } from "../base/errors.ts";
+import { messageOf, refuse, type RpcError } from "../base/errors.ts";
 import { isBusy } from "../core/sessions.ts";
 import { forget } from "../git/snapshot.ts";
 import type { Host } from "../host.ts";
+import * as logging from "../logging.ts";
+import { removeConfig } from "../mcp/config.ts";
 import { notFound } from "../rpc/params.ts";
 import { queueStopped, setQueueStopped } from "../session/queue-state.ts";
 import { treeOf } from "./tree.ts";
@@ -51,6 +53,15 @@ function isFolder(path: string): boolean {
 /** How often to look again for a subagent an agent started while it was being stopped. */
 const ROUNDS = 3;
 
+/** Forget a session's live MCP config; a stubborn file must not stop the session it belongs to from ending. */
+const forgetConfig = (host: Host, thread: string): void => {
+  try {
+    removeConfig(host.data, thread);
+  } catch (error) {
+    logging.log("WARN", "removing MCP config failed", { threadId: thread, error: messageOf(error) });
+  }
+};
+
 /** Delete a session, every session under it, and their rows. The running ones go first: a session's final save would
  * otherwise put back a row that was just deleted. */
 export const deleteThread = (host: Host, id: string): Effect.Effect<void, RpcError> =>
@@ -81,6 +92,7 @@ export const deleteThread = (host: Host, id: string): Effect.Effect<void, RpcErr
         if (folder !== null) yield* forget(folder, thread);
       }
       db.deleteThread(thread);
+      forgetConfig(host, thread);
       events.publish({ type: "threadRemoved", seq: events.nextSeq(), id: thread });
     }
     for (const other of linked) live.publishState(other);
@@ -98,7 +110,17 @@ export function setClosed(host: Host, id: string, closed: boolean): RpcError | n
 export function publishClose(host: Host, id: string, closed: boolean): void {
   host.live.publishRow(id);
   host.peers.schedulePush();
-  if (closed) host.fork(Effect.andThen(shutDown(host, id), host.worktrees.removeIfMerged(id)));
+  if (closed)
+    host.fork(
+      Effect.gen(function* () {
+        yield* shutDown(host, id);
+        // Not reopened while it was stopping: drop any config a late settings push wrote too.
+        if ((host.db.thread(id)?.closedAt ?? null) !== null) {
+          for (const thread of treeOf(host.db.threads(), id)) forgetConfig(host, thread);
+        }
+        yield* host.worktrees.removeIfMerged(id);
+      }),
+    );
 }
 
 /**
