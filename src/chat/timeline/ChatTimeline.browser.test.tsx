@@ -52,14 +52,22 @@ function open(width: number) {
     ));
   const scroller = host.querySelector<HTMLElement>('[aria-label="Conversation"]')!;
   const fromEnd = () => scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
-  /** Whether any of an element can be seen in the conversation's pane. */
+  /** Whether all of an element can be seen in the conversation's pane. */
   const seen = (element: Element | null) => {
     if (element === null) return false;
     const box = element.getBoundingClientRect();
     const pane = scroller.parentElement!.getBoundingClientRect();
     return box.top >= pane.top - 1 && box.bottom <= pane.bottom + 1 && box.height > 0;
   };
+  /** Whether any part of an element intersects the conversation's pane. */
+  const anySeen = (element: Element | null) => {
+    if (element === null) return false;
+    const box = element.getBoundingClientRect();
+    const pane = scroller.parentElement!.getBoundingClientRect();
+    return box.bottom > pane.top + 1 && box.top < pane.bottom - 1 && box.height > 0;
+  };
   const header = () => host.querySelector('[data-turn="working"] [data-slot="trace-line"], [data-turn="working"] button');
+  const statusBlock = () => host.querySelector('[data-turn="working"], [data-turn="subagents"], [data-turn="starting"]');
   const pinned = () => host.querySelector('[data-turn="pinned"]');
   const line = (start: string) => [...host.querySelectorAll("p")].find((p) => p.textContent?.startsWith(start));
   const scrollTo = async (element: Element, offset: number) => {
@@ -68,7 +76,7 @@ function open(width: number) {
     await frames();
   };
   const thumbColor = () => getComputedStyle(scroller, "::-webkit-scrollbar-thumb").backgroundColor;
-  return { host, scroller, fromEnd, seen, header, pinned, line, scrollTo, thumbColor };
+  return { host, scroller, fromEnd, seen, anySeen, header, statusBlock, pinned, line, scrollTo, thumbColor };
 }
 
 /** Long enough for the virtualizer to measure and the observers to say what they saw. */
@@ -151,6 +159,68 @@ for (const [name, width] of [["desktop", 900], ["phone", 390]] as const) {
       await frames();
       expect(view.line("Let me look.")).toBeUndefined();
       expect(Math.abs(top() - before)).toBeLessThanOrEqual(1);
+    });
+
+    it("never shows the pinned line while any part of the in-timeline status is still visible", async () => {
+      hold(start, true);
+      const view = open(width);
+      hold([...start, { Agent: paragraphs("Case", 24) }, tool("three")], true);
+      await frames();
+      expect(view.scroller.scrollHeight).toBeGreaterThan(view.scroller.clientHeight * 3);
+
+      // Scroll from the bottom to the top in small steps. At every position, the pinned line and the
+      // in-timeline status must never both have any part visible at the same time.
+      const max = view.scroller.scrollHeight - view.scroller.clientHeight;
+      for (let top = max; top >= 0; top -= 16) {
+        view.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
+        view.scroller.scrollTop = top;
+        await frames(2);
+        const statusVisible = view.anySeen(view.statusBlock());
+        const pinnedVisible = view.anySeen(view.pinned());
+        expect(statusVisible && pinnedVisible).toBe(false);
+      }
+    });
+
+    it("the pinned line and the in-timeline status use the same font size, weight, and color", async () => {
+      hold(start, true);
+      const view = open(width);
+      hold([...start, { Agent: paragraphs("Case", 24) }, tool("three")], true);
+      await frames();
+
+      // At the bottom, the in-timeline status is fully visible and there is no pinned line.
+      view.scroller.scrollTop = view.scroller.scrollHeight;
+      await frames();
+      await expect.poll(() => view.seen(view.header())).toBe(true);
+      expect(view.pinned()).toBeNull();
+
+      const timelineTitle = view.host.querySelector('[data-turn="working"] [data-slot="trace-title"]');
+      const timelineLine = view.host.querySelector('[data-turn="working"] [data-slot="trace-line"]');
+      expect(timelineTitle).not.toBeNull();
+      expect(timelineLine).not.toBeNull();
+      const titleStyle = getComputedStyle(timelineTitle!);
+      const lineStyle = getComputedStyle(timelineLine!);
+
+      // Scrolled up, the pinned line replaces it.
+      view.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
+      view.scroller.scrollTop = 100;
+      await expect.poll(() => view.seen(view.pinned())).toBe(true);
+      expect(view.anySeen(view.statusBlock())).toBe(false);
+
+      const pinnedTitle = view.host.querySelector('[data-turn="pinned"] [data-slot="trace-title"]');
+      const pinnedLine = view.host.querySelector('[data-turn="pinned"] [data-slot="trace-line"]');
+      expect(pinnedTitle).not.toBeNull();
+      expect(pinnedLine).not.toBeNull();
+      const pinnedTitleStyle = getComputedStyle(pinnedTitle!);
+      const pinnedLineStyle = getComputedStyle(pinnedLine!);
+
+      // The title text matches exactly: same size, weight, and color.
+      expect(pinnedTitleStyle.fontSize).toBe(titleStyle.fontSize);
+      expect(pinnedTitleStyle.fontWeight).toBe(titleStyle.fontWeight);
+      expect(pinnedTitleStyle.color).toBe(titleStyle.color);
+
+      // The line container matches too.
+      expect(pinnedLineStyle.fontSize).toBe(lineStyle.fontSize);
+      expect(pinnedLineStyle.color).toBe(lineStyle.color);
     });
   });
 }

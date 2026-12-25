@@ -161,17 +161,17 @@ export function TimelineStatusLine({ status, cwd, starting, onClick }: Pick<Stat
   const step = work === null || work === undefined ? undefined : tailSteps(work.steps).at(-1);
   const detail = status.phase === "starting" && starting !== null ? `Starting ${starting.name}` : step === undefined ? null : stepLine(step, cwd);
   return (
-    <button type="button" onClick={onClick} data-turn="pinned" aria-label={`${title}. Show the latest`} className="flex min-h-7 w-full min-w-0 items-center gap-2 text-left text-[13px] text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring">
-      <span aria-hidden className="flex size-4 shrink-0 items-center justify-center [&_svg]:size-3.5">
-        {waiting ? <CircleQuestionMark className="text-info" /> : <Spinner className="size-3.5" />}
-      </span>
-      <span className="shrink-0 font-medium text-foreground">{title}</span>
-      {"startedAt" in status && status.startedAt !== null ? (
-        <span className="shrink-0 tabular-nums">
-          <LiveElapsed startedAt={status.startedAt} />
-        </span>
-      ) : null}
-      {detail === null ? null : <span className="min-w-0 truncate">{`· ${detail}`}</span>}
+    <button type="button" onClick={onClick} data-turn="pinned" aria-label={`${title}. Show the latest`} className="block w-full min-w-0 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring">
+      <TraceLine status={waiting ? undefined : "running"}>
+        <TraceIcon>{waiting ? <CircleQuestionMark className="text-info" /> : <Spinner className="size-3.5" />}</TraceIcon>
+        <TraceTitle>{title}</TraceTitle>
+        {"startedAt" in status && status.startedAt !== null ? (
+          <TraceDescription>
+            <LiveElapsed startedAt={status.startedAt} />
+          </TraceDescription>
+        ) : null}
+        {detail === null ? null : <span className="min-w-0 truncate">{`· ${detail}`}</span>}
+      </TraceLine>
     </button>
   );
 }

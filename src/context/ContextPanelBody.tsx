@@ -680,7 +680,7 @@ export function ContextPanelBody() {
   const target = useTargetFolder();
   const { cwd } = target;
   return (
-    <div className="flex h-full min-h-0 flex-col gap-[var(--panel-gap)] overflow-y-auto px-[var(--panel-gap)] pb-[var(--panel-gap)]">
+    <div className="scroll-thin flex h-full min-h-0 flex-col gap-[var(--panel-gap)] overflow-y-auto px-[var(--panel-gap)] pb-[var(--panel-gap)]">
       <Tools cwd={cwd} hostId={target.hostId} />
       {cwd !== null && <Changes key={`${target.hostId}:${cwd}`} {...target} cwd={cwd} />}
       <SubagentsCard />

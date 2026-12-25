@@ -350,13 +350,15 @@ export function ChatTimeline({
 
   const contentRef = useRef<HTMLDivElement>(null);
   // Whether the status's own place is out of view, when it says its one line at the bottom edge instead.
+  // The observer watches the status content itself, not a strip of it: the pinned line must appear only once the
+  // in-timeline status has fully left the view, never while any part of it is still on screen.
   const statusPlace = useRef<HTMLDivElement>(null);
   const [statusAway, setStatusAway] = useState(false);
   const hasStatus = status !== null;
   useEffect(() => {
     const place = statusPlace.current;
     if (place === null || typeof IntersectionObserver === "undefined") return;
-    const seen = new IntersectionObserver(([entry]) => setStatusAway(entry!.intersectionRatio < 0.9), { root: scrollRef.current, threshold: [0, 0.9, 1] });
+    const seen = new IntersectionObserver(([entry]) => setStatusAway(!entry!.isIntersecting), { root: scrollRef.current, threshold: [0] });
     seen.observe(place);
     return () => seen.disconnect();
   }, [hasStatus]);
@@ -616,8 +618,7 @@ export function ChatTimeline({
           </div>
           {status === null ? null : (
             <div className="relative shrink-0 px-6 pb-5">
-              <div ref={statusPlace} aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-7" />
-              <div className={COLUMN}>
+              <div ref={statusPlace} className={COLUMN}>
                 <TimelineStatus status={status} cwd={cwd} threadId={threadId} harness={thread?.harness ?? starting?.harness} starting={startingAgent} readOnly={readOnly} stepOpen={isStepOpen} onToggle={onToggle} />
               </div>
             </div>
