@@ -63,6 +63,7 @@ function placeOf(held: Event, next: Event): Place {
     }
     if (held.type === "threadRemoved" && held.id === next.thread.id) return "before";
   }
+  if (next.type === "replicasChanged" && held.type === "replicasChanged") return "same";
   return "unrelated";
 }
 

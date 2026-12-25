@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   triageThread: vi.fn(),
   getPlatform: vi.fn(),
   notify: vi.fn(),
+  nudgeRelay: vi.fn(),
 }));
 
 vi.mock("@/runtime/api", () => ({
@@ -35,7 +36,12 @@ vi.mock("@/runtime/api", () => ({
 }));
 
 vi.mock("@/platform", () => ({ getPlatform: () => mocks.getPlatform() }));
-vi.mock("./relay", () => ({ startRelay: () => () => {}, clearRemoteCheckpoints: () => {} }));
+vi.mock("./relay", () => ({
+  startRelay: () => () => {},
+  clearRemoteCheckpoints: () => {},
+  nudgeRelay: (fast?: boolean) => mocks.nudgeRelay(fast),
+  receiveClose: () => {},
+}));
 
 class FakeSocket implements SocketLike {
   readyState = 0;
@@ -196,6 +202,7 @@ beforeEach(() => {
   mocks.unsubscribeThread.mockReset().mockResolvedValue(null);
   mocks.triageThread.mockReset().mockResolvedValue(null);
   mocks.notify.mockReset();
+  mocks.nudgeRelay.mockReset();
   useSelection.setState({ threadId: null });
   useAppStore.setState({
     status: "connecting",
@@ -229,6 +236,84 @@ describe("runtime wiring", () => {
     expect(mocks.getThread).toHaveBeenCalledWith("t1");
     expect(useAppStore.getState().details.t1).toBeDefined();
     stop();
+  });
+
+  it("pipelines threads.get alongside host.hello on resync instead of waiting a round trip", async () => {
+    let resolveHello!: (value: Welcome) => void;
+    mocks.hello.mockResolvedValueOnce({ ...welcome(), threads: [detail("t1", []).summary] });
+    const { socket, stop } = await attach("browser");
+    socket.open();
+    await settle();
+
+    useAppStore.getState().openThread("t1");
+    mocks.hello.mockImplementationOnce(() => new Promise<Welcome>((resolve) => (resolveHello = resolve)));
+    socket.receive({ jsonrpc: "2.0", method: "resync", params: {} });
+
+    // `threads.get` is already dispatched before `host.hello` resolves.
+    await vi.waitFor(() => expect(mocks.getThread).toHaveBeenCalledWith("t1"));
+    resolveHello({ ...welcome(), threads: [detail("t1", []).summary] });
+    await settle();
+    expect(useAppStore.getState().details.t1).toBeDefined();
+    stop();
+  });
+
+  it("nudges replica sync fast when the host pushes replicasChanged", async () => {
+    const { socket, stop } = await attach("browser");
+    socket.open();
+    await settle();
+
+    socket.receive({ jsonrpc: "2.0", method: "event", params: { type: "replicasChanged" } });
+    await settle();
+    expect(mocks.nudgeRelay).toHaveBeenCalledWith(true);
+    stop();
+  });
+
+  it("reloads once on wake after being away: on pong if alive, or on reconnect if dead", async () => {
+    const sockets: FakeSocket[] = [];
+    vi.stubGlobal("WebSocket", function () {
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      return socket;
+    });
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+    mocks.getPlatform.mockResolvedValue(fakePlatform("browser"));
+    useHosts.setState({ hosts: [{ id: "env-1", name: "studio", url: "ws://studio:8734/ws", token: "t" }] });
+    let now = 1_000;
+    const dateNow = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const sent: string[] = [];
+    const origSend = FakeSocket.prototype.send;
+    FakeSocket.prototype.send = function (this: FakeSocket, data?: string) {
+      if (typeof data === "string") sent.push(data);
+      return origSend.call(this);
+    };
+    const runtime = await startRuntime();
+    try {
+      sockets[0]!.open();
+      await settle();
+      expect(mocks.hello).toHaveBeenCalledTimes(1);
+
+      // Go away for longer than RESUME_RELOAD_AFTER_MS, come back on a live socket that answers the resume ping.
+      visibility.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      now += RESUME_RELOAD_AFTER_MS + 1_000;
+      sent.length = 0;
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      // Before pong, hello has NOT been fired yet.
+      expect(mocks.hello).toHaveBeenCalledTimes(1);
+      const ping = JSON.parse(sent.find((raw) => raw.includes('"method":"ping"')) ?? "{}") as { id?: unknown };
+      sockets[0]!.receive({ jsonrpc: "2.0", id: ping.id, result: "pong" });
+      await settle();
+      expect(mocks.hello).toHaveBeenCalledTimes(2);
+    } finally {
+      FakeSocket.prototype.send = origSend;
+      visibility.mockRestore();
+      dateNow.mockRestore();
+      runtime.stop();
+      useHosts.setState({ hosts: [] });
+      vi.unstubAllGlobals();
+    }
   });
 
   it("names a phone the way a manual pairing does, so it is recognisable on hosts it pairs with by itself", async () => {

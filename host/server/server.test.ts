@@ -189,6 +189,10 @@ describe("what waits for a socket", () => {
     expect(words(holding(row(1, "idle"), { type: "threadRemoved", seq: 0, id: "t" }, row(2, "idle")))).toEqual(["row 1 idle", "threadRemoved", "row 2 idle"]);
   });
 
+  it("coalesces repeated replicasChanged notices into one", () => {
+    expect(words(holding({ type: "replicasChanged" }, { type: "replicasChanged" }, { type: "replicasChanged" }))).toEqual(["replicasChanged"]);
+  });
+
   it("a snapshot keeps its place", () => {
     const outbox = holding(entry("t", 0, "a"));
     outbox.snapshot("snapshot");

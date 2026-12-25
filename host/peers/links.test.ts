@@ -303,3 +303,32 @@ test("what one desktop sends reads back the same on the other", async () => {
   expect(sent.threads[0]).toMatchObject({ tokens: 0, costUsd: null, context: null });
   expect(sent.devices).toEqual(JSON.parse(JSON.stringify(devicesOf(a.host, null))));
 });
+
+test("incoming peer sync triggers replica pull and live thread status changes push within ~1 s", async () => {
+  const [a, b] = [await served("A"), await served("B")];
+  a.add({ id: "a-seed", title: "Seed on A", status: "idle" });
+  await link(a, b);
+  // Wait for the initial pairing + full replica pull (including checkpoint) of a-seed to finish before testing live push.
+  await expect
+    .poll(
+      async () => (await Effect.runPromise(b.replicas.inventory({}))).rows.find((r) => r.id === "a-seed")?.checkpoint !== undefined,
+      { timeout: 5_000, interval: 20 },
+    )
+    .toBe(true);
+  await pushAll(a);
+  b.events.length = 0;
+
+  const scope = Effect.runSync(Scope.make());
+  try {
+    await Effect.runPromise(Scope.provide(a.peers.start, scope));
+    a.add({ id: "a-live", title: "Live on A", status: "working" });
+    a.host.live.publishRow("a-live");
+
+    // Debounced push from A -> B's /sync/v2 -> B pulls A's replica and publishes `replicasChanged`.
+    await until(() => b.events.some((e) => e.type === "replicasChanged"));
+    const inv = await Effect.runPromise(b.replicas.inventory({}));
+    expect(inv.rows.some((r) => r.hostId === a.host.environmentId && r.id === "a-live")).toBe(true);
+  } finally {
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+  }
+});

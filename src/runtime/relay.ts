@@ -325,13 +325,24 @@ async function exchange(env: EnvironmentState, requested?: string) {
   try { await task; } finally { if (inFlight.get(env.id) === task) inFlight.delete(env.id); }
 }
 
+const FAST_RELAY_MS = 50;
+const NORMAL_RELAY_MS = 350;
+let relayNudge: ((fast?: boolean) => void) | null = null;
+
+/** Schedules a replica exchange immediately (50 ms coalesce when `fast`) on host push or app wake. */
+export function nudgeRelay(fast = false): void {
+  relayNudge?.(fast);
+}
+
 export function startRelay(): () => void {
   let stopped = false;
   let ready = false;
   let timer: number | undefined;
+  let timerFast = false;
 
   const run = () => {
     timer = undefined;
+    timerFast = false;
     if (stopped || !ready) return;
     for (const env of Object.values(useAppStore.getState().environments)) {
       if (!supported(env) || inFlight.has(env.id)) continue;
@@ -341,10 +352,22 @@ export function startRelay(): () => void {
       });
     }
   };
-  const schedule = () => { timer ??= window.setTimeout(run, 350); };
+  const schedule = (fast = false) => {
+    if (timer !== undefined) {
+      if (!fast || timerFast) return;
+      window.clearTimeout(timer);
+    }
+    timerFast = fast;
+    timer = window.setTimeout(run, fast ? FAST_RELAY_MS : NORMAL_RELAY_MS);
+  };
+  relayNudge = schedule;
   const detach = useAppStore.subscribe((state, last) => {
     if (state.environments !== last.environments) {
       let cleared = false;
+      let becameOpen = false;
+      for (const [hostId, env] of Object.entries(state.environments)) {
+        if (env.status === "open" && last.environments[hostId]?.status !== "open") becameOpen = true;
+      }
       for (const hostId of remoteCheckpoints.keys()) {
         if (state.environments[hostId]?.status !== "open") {
           remoteCheckpoints.delete(hostId);
@@ -352,7 +375,7 @@ export function startRelay(): () => void {
         }
       }
       if (cleared) refreshReplicas();
-      schedule();
+      schedule(becameOpen);
     }
   });
   const closed = () => {
@@ -364,8 +387,9 @@ export function startRelay(): () => void {
     if (!state.threadId) return;
     const owner = useAppStore.getState().threadHosts[state.threadId];
     if (owner) evicted.delete(replicaKey(owner, state.threadId));
-    schedule();
+    schedule(true);
   });
+  // Safety-net poll for older hosts that do not push `replicasChanged`.
   const poll = window.setInterval(run, 5000);
   void readReplicas().then(async (rows) => {
     if (!stopped) {
@@ -375,6 +399,7 @@ export function startRelay(): () => void {
   }).catch(() => {}).finally(() => { ready = true; run(); });
   return () => {
     stopped = true;
+    if (relayNudge === schedule) relayNudge = null;
     window.clearTimeout(timer);
     window.clearInterval(poll);
     window.removeEventListener("m4code:close", closed);

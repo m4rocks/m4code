@@ -28,7 +28,7 @@ import {
   useHosts,
   type SavedHost,
 } from "./hosts";
-import { clearRemoteCheckpoints, receiveClose, startRelay } from "./relay";
+import { clearRemoteCheckpoints, nudgeRelay, receiveClose, startRelay } from "./relay";
 import { deleteReplicas } from "./replicaDb";
 import { Connection, PROTOCOL_VERSION, ProtocolMismatchError } from "./rpc";
 import { tryRestoreSelection, useSelection } from "./selection";
@@ -86,13 +86,17 @@ const hostEvents = createEventBatcher(
     routeEvent(event, hostId);
     if (event.type === "notify") notify(event.title, event.body, event.kind, event.threadId);
     if (event.type === "closeChange") receiveClose(event.change);
+    if (event.type === "replicasChanged") nudgeRelay(true);
   },
   (batch) => {
     routeEvents(batch);
+    let replicasChanged = false;
     for (const { event } of batch) {
       if (event.type === "notify") notify(event.title, event.body, event.kind, event.threadId);
       if (event.type === "closeChange") receiveClose(event.change);
+      if (event.type === "replicasChanged") replicasChanged = true;
     }
+    if (replicasChanged) nudgeRelay(true);
   },
 );
 
@@ -163,7 +167,7 @@ function localEnvironmentId(): string | null {
 async function reloadHost(entry: MountedHost): Promise<void> {
   const early: Sequenced[] = [];
   entry.early = early;
-  const welcome = await api
+  const welcomePromise = api
     .hello(
       {
         clientKind: entry.platform.kind,
@@ -175,6 +179,17 @@ async function reloadHost(entry: MountedHost): Promise<void> {
     .finally(() => {
       entry.early = null;
     });
+  // Pipeline `threads.get` right behind `host.hello` when this host's id and open threads are already known.
+  // The host runs both in its serialized "following" lane, so `host.hello` applies capabilities and sends `Welcome`
+  // before `threads.get` runs, saving a full network round-trip on reconnect/resync.
+  const before = useAppStore.getState();
+  const preloadedIds =
+    entry.realId === LOCAL_SLOT
+      ? []
+      : before.openThreads.filter((id) => before.threadHosts[id] === entry.realId);
+  const preloads = preloadedIds.map((id) => loadThread(id, { refresh: true }));
+  for (const pending of preloads) void pending.catch(() => undefined);
+  const welcome = await welcomePromise;
   // What the host sent before this answer lands first, under the id it came in on, as it did before events waited
   // for a frame; the welcome then replaces it and moves the host to its real id.
   hostEvents.flush();
@@ -229,10 +244,12 @@ async function reloadHost(entry: MountedHost): Promise<void> {
   void syncCloses(entry.realId, welcome.threads, api.triageThread);
   tryRestoreSelection();
 
-  // Re-fetch any open conversations owned by this host (subscriptions are per-socket).
+  // Re-fetch any open conversations owned by this host (subscriptions are per-socket), skipping those already
+  // pipelined alongside `host.hello`.
   const store = useAppStore.getState();
-  const ownedOpen = store.openThreads.filter((id) => store.threadHosts[id] === entry.realId);
-  await Promise.all(ownedOpen.map((id) => loadThread(id, { refresh: true })));
+  const already = new Set(preloadedIds);
+  const remainingOpen = store.openThreads.filter((id) => store.threadHosts[id] === entry.realId && !already.has(id));
+  await Promise.all([...preloads, ...remainingOpen.map((id) => loadThread(id, { refresh: true }))]);
 
   // Auto-discover and connect any reachable peers advertised by this host.
   if (welcome.peers && welcome.peers.length > 0) {
@@ -594,7 +611,7 @@ export function inUse(): boolean {
 }
 
 /** How long the app may be out of sight before coming back reloads every host, rather than trusting its socket. */
-export const RESUME_RELOAD_AFTER_MS = 30_000;
+export const RESUME_RELOAD_AFTER_MS = 10_000;
 
 /**
  * Tracks how long the app was out of sight. `visible` takes each visibility change and says whether this one brings
@@ -657,13 +674,25 @@ async function start(): Promise<Runtime> {
     reportAttention();
     if (!visible) return;
     for (const entry of mounted.values()) {
-      entry.connection.check();
-      // Back after a while on a socket that still looks open: reload what it shows anyway, as a fresh launch would.
-      // A socket that is not open reloads on its own once it opens again.
-      if (wasAway && entry.connection.getStatus() === "open") {
-        resyncHost(entry).catch((error: unknown) => helloFailed(entry, error, "resync on resume"));
-      }
+      // Back after a while on a socket that still looks open: reload only once the resume ping proves the socket is
+      // alive. If it is dead, `check()` replaces it and `onopen` runs `resyncHost` once instead of twice.
+      entry.connection.check(
+        undefined,
+        wasAway
+          ? () => {
+              if (findMounted(entry.realId) === entry) {
+                resyncHost(entry).catch((error: unknown) => helloFailed(entry, error, "resync on resume"));
+              }
+            }
+          : undefined,
+      );
     }
+    nudgeRelay(true);
+  };
+  const reportFocus = () => {
+    reportAttention();
+    if (document.visibilityState !== "visible") return;
+    for (const entry of mounted.values()) entry.connection.check();
   };
   const restored = (event: PageTransitionEvent) => {
     if (event.persisted) reportVisibility();
@@ -671,7 +700,7 @@ async function start(): Promise<Runtime> {
   document.addEventListener("visibilitychange", reportVisibility);
   window.addEventListener("pageshow", restored);
   window.addEventListener("online", reportVisibility);
-  window.addEventListener("focus", reportAttention);
+  window.addEventListener("focus", reportFocus);
   window.addEventListener("blur", reportAttention);
   const detachBadge = platform.kind === "desktop" ? () => {} : installAppBadge();
   const detachMemory = rememberSessions();
@@ -689,7 +718,7 @@ async function start(): Promise<Runtime> {
       document.removeEventListener("visibilitychange", reportVisibility);
       window.removeEventListener("pageshow", restored);
       window.removeEventListener("online", reportVisibility);
-      window.removeEventListener("focus", reportAttention);
+      window.removeEventListener("focus", reportFocus);
       window.removeEventListener("blur", reportAttention);
       detachBadge();
       detachRelay();

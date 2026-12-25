@@ -199,10 +199,11 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
   const revokeWindows = (peer: StoredPeer) => {
     for (const id of host.db.devicesOfPeer(`m4code Desktop (${peer.hostName})`, peer.hostId)) host.db.revokeDevice(id);
   };
-  const apply = (incoming: SyncPayload, reachableBecame = false): Effect.Effect<boolean> =>
+  const apply = (incoming: SyncPayload, reachableBecame = false): Effect.Effect<{ changed: boolean; senderThreadsChanged: boolean }> =>
     Effect.gen(function* () {
       const sender = incoming.fromEnvironmentId;
       let peersChanged = false;
+      let senderThreadsChanged = false;
       if (sender !== "" && sender !== host.environmentId) {
         const peer = host.db.peer(sender);
         if (peer !== null) {
@@ -226,7 +227,8 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
         }
         peersChanged = host.peerBook.recordMachine(sender, incoming.fromMachine) || peersChanged;
         peersChanged = host.peerBook.recordClients(sender, incoming.devices) || peersChanged;
-        peersChanged = host.peerBook.recordThreads(sender, incoming.threads) || peersChanged;
+        senderThreadsChanged = host.peerBook.recordThreads(sender, incoming.threads);
+        peersChanged = senderThreadsChanged || peersChanged;
         const named = new Set<string>();
         for (const p of incoming.peers) {
           if (p.hostId === "" || p.hostId === host.environmentId || host.db.peer(p.hostId) !== null) continue;
@@ -251,7 +253,7 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
       const changed = yield* shared.apply(incoming);
       if (peersChanged || reachableBecame) publish();
       if (changed) host.fork(push(sender));
-      return changed;
+      return { changed, senderThreadsChanged };
     });
   const syncPeer = (id: string): Effect.Effect<void, Failure> =>
     syncLock(id).withPermit(
@@ -463,7 +465,12 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
       const sender = senderOf(caller);
       if (path === "/sync" || path === "/sync/v2") {
         const decoded = yield* decode(body, decodeSync).pipe(Effect.mapError((e) => refuse("bad_request", e.message)));
-        yield* apply({ ...decoded, fromEnvironmentId: sender ?? "" });
+        const { senderThreadsChanged } = yield* apply({ ...decoded, fromEnvironmentId: sender ?? "" });
+        // Pull updated session replicas right away instead of waiting for our own 15 s peer sweep.
+        if (sender !== null && senderThreadsChanged) {
+          const storedPeer = host.db.peer(sender);
+          if (storedPeer !== null) needs.pullReplicas?.(storedPeer);
+        }
         return { status: 200, body: shared.build() };
       }
       if (path === "/peer-unlink") {
@@ -501,9 +508,40 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
     );
   const start = Effect.gen(function* () {
     started = true;
+    const seenThreads = new Map<string, string>();
+    for (const thread of host.db.threads()) {
+      if (thread.parentId === null) {
+        seenThreads.set(thread.id, `${thread.status}\0${thread.title}\0${thread.closedAt}\0${thread.snoozedUntil}\0${thread.pinnedAt}`);
+      }
+    }
+    let threadPushTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleThreadPush = () => {
+      if (host.db.peers().length === 0 || threadPushTimer !== null) return;
+      threadPushTimer = setTimeout(() => {
+        threadPushTimer = null;
+        if (started) schedulePush();
+      }, 500);
+    };
+    const unsubscribeEvents = host.events.subscribe(({ event }) => {
+      if (event.type === "thread") {
+        const t = event.thread;
+        if (t.parentId !== null) return;
+        const sig = `${t.status}\0${t.title}\0${t.closedAt}\0${t.snoozedUntil}\0${t.pinnedAt}`;
+        if (seenThreads.get(t.id) === sig) return;
+        seenThreads.set(t.id, sig);
+        scheduleThreadPush();
+      } else if (event.type === "threadRemoved") {
+        if (seenThreads.delete(event.id)) scheduleThreadPush();
+      }
+    });
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         started = false;
+        unsubscribeEvents();
+        if (threadPushTimer !== null) {
+          clearTimeout(threadPushTimer);
+          threadPushTimer = null;
+        }
       }),
     );
     yield* Effect.gen(function* () {

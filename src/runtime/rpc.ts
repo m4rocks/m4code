@@ -92,10 +92,10 @@ const CONNECTING = 0;
 const OPEN = 1;
 const BACKOFF_START = 150;
 const BACKOFF_MAX = 4_000;
-const PING_EVERY = 20_000;
-const SILENCE_LIMIT = 45_000;
+const PING_EVERY = 10_000;
+const SILENCE_LIMIT = 22_000;
 /** How long a socket has to answer the ping `check()` sends before it is replaced. */
-const RESUME_DEADLINE = 2_000;
+const RESUME_DEADLINE = 1_200;
 /**
  * The same, and how long a socket may be silent, while a whole conversation is on its way. It comes as one message
  * and everything after it waits behind it, so a slow link says nothing until all of it is here. Replacing the socket
@@ -104,7 +104,11 @@ const RESUME_DEADLINE = 2_000;
 const LOADING_RESUME_DEADLINE = 20_000;
 const LOADING_SILENCE_LIMIT = 180_000;
 /** How long a socket may stay in CONNECTING before it is dropped and retried. */
-const CONNECT_TIMEOUT = 15_000;
+const CONNECT_TIMEOUT = 8_000;
+/** A CONNECTING socket older than this when the page wakes is treated as frozen and replaced at once. */
+const STALE_CONNECT_MS = 1_000;
+/** Maximum remaining handshake budget for a fresh CONNECTING socket when the page wakes. */
+const RESUME_CONNECT_DEADLINE = 3_000;
 /** Failed attempts after which the status reads `offline` instead of `reconnecting`. Still retrying. */
 const OFFLINE_AFTER = 3;
 
@@ -161,13 +165,17 @@ export class Connection {
   private nextId = 1;
   private closed = false;
   private lastMessageAt = 0;
+  private openedAt = 0;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private checkTimer: ReturnType<typeof setTimeout> | null = null;
+  private checkDeadlineAt: number | null = null;
+  private checkAliveCallbacks: (() => void)[] = [];
   /** The id of the ping `check()` is waiting on, answered by the host like any request. */
   private checkId: string | null = null;
   private nextCheck = 1;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
+  private connectDeadlineAt: number | null = null;
 
   private readonly inFlight = new Map<number, InFlight>();
   /** Ids sent on the current socket, in send order, so a drop can requeue them. */
@@ -241,27 +249,58 @@ export class Connection {
 
   /**
    * Checks the connection after the page comes back (a phone unlocked, the app switched back to, the network
-   * returned). A mobile browser freezes a backgrounded socket and may still call it open, and the silence check alone
-   * takes up to `silenceLimit` to notice; so an open socket must answer a ping within `deadline`, and one that is down
-   * retries now instead of waiting out its backoff.
+   * returned). A mobile browser freezes a backgrounded socket and may still call it open (or stuck in CONNECTING),
+   * and the silence check alone takes up to `silenceLimit` to notice; so an open socket must answer a ping within
+   * `deadline`, a stale CONNECTING socket is replaced immediately, and one that is down retries now instead of
+   * waiting out its backoff. `onAlive` runs only when an already-open socket answers the ping.
    */
-  check(deadline = this.loadingConversation() ? LOADING_RESUME_DEADLINE : RESUME_DEADLINE): void {
+  check(deadline = this.loadingConversation() ? LOADING_RESUME_DEADLINE : RESUME_DEADLINE, onAlive?: () => void): void {
     if (this.closed) return;
     const socket = this.socket;
-    // Already opening: replacing it would only restart the handshake.
-    if (socket !== null && socket.readyState === CONNECTING) return;
+    if (socket !== null && socket.readyState === CONNECTING) {
+      const elapsed = this.now() - this.openedAt;
+      if (elapsed >= STALE_CONNECT_MS) {
+        this.connect();
+        return;
+      }
+      // Keep a fresh handshake, but cap its remaining wait so a stale-interface retry cannot stall for connectTimeout.
+      const capAt = this.openedAt + Math.min(this.connectTimeout, RESUME_CONNECT_DEADLINE);
+      if (this.connectDeadlineAt === null || capAt < this.connectDeadlineAt) {
+        this.armConnectTimer(socket, Math.max(0, capAt - this.now()));
+      }
+      return;
+    }
     if (socket === null || socket.readyState !== OPEN || this.status !== "open") {
       this.connect();
+      return;
+    }
+    if (onAlive !== undefined) this.checkAliveCallbacks.push(onAlive);
+    const targetAt = this.now() + deadline;
+    // Do not extend an already-running resume check if visibility/focus/online fire back-to-back.
+    if (this.checkTimer !== null && this.checkDeadlineAt !== null) {
+      if (targetAt < this.checkDeadlineAt) {
+        clearTimeout(this.checkTimer);
+        this.checkDeadlineAt = targetAt;
+        this.checkTimer = setTimeout(() => {
+          this.checkTimer = null;
+          this.checkDeadlineAt = null;
+          this.checkId = null;
+          this.checkAliveCallbacks = [];
+          if (this.socket === socket) this.connect();
+        }, Math.max(0, targetAt - this.now()));
+      }
       return;
     }
     // Only the answer to this ping proves the socket alive. A phone that wakes up can still be handed frames the old
     // socket took in before it died, which say nothing about whether it is alive now.
     this.checkId = `check-${this.nextCheck++}`;
     this.ping(this.checkId);
-    if (this.checkTimer !== null) clearTimeout(this.checkTimer);
+    this.checkDeadlineAt = targetAt;
     this.checkTimer = setTimeout(() => {
       this.checkTimer = null;
+      this.checkDeadlineAt = null;
       this.checkId = null;
+      this.checkAliveCallbacks = [];
       if (this.socket === socket) this.connect();
     }, deadline);
   }
@@ -330,13 +369,8 @@ export class Connection {
       return;
     }
     this.socket = socket;
-    this.clearConnectTimer();
-    this.connectTimer = setTimeout(() => {
-      this.connectTimer = null;
-      if (this.socket !== socket || socket.readyState === OPEN) return;
-      this.detach();
-      this.drop();
-    }, this.connectTimeout);
+    this.openedAt = this.now();
+    this.armConnectTimer(socket, this.connectTimeout);
     socket.onopen = () => {
       if (this.socket !== socket) return;
       this.clearConnectTimer();
@@ -380,7 +414,9 @@ export class Connection {
       return;
     }
     if (this.checkId !== null && frame.id === this.checkId) {
+      const callbacks = this.checkAliveCallbacks;
       this.clearCheck();
+      for (const cb of callbacks) cb();
       return;
     }
     if (typeof frame.id !== "number") return;
@@ -477,15 +513,30 @@ export class Connection {
     this.pingTimer = null;
   }
 
+  private armConnectTimer(socket: SocketLike, timeoutMs: number): void {
+    this.clearConnectTimer();
+    this.connectDeadlineAt = this.now() + timeoutMs;
+    this.connectTimer = setTimeout(() => {
+      this.connectTimer = null;
+      this.connectDeadlineAt = null;
+      if (this.socket !== socket || socket.readyState === OPEN) return;
+      this.detach();
+      this.drop();
+    }, timeoutMs);
+  }
+
   private clearConnectTimer(): void {
     if (this.connectTimer !== null) clearTimeout(this.connectTimer);
     this.connectTimer = null;
+    this.connectDeadlineAt = null;
   }
 
   private clearCheck(): void {
     if (this.checkTimer !== null) clearTimeout(this.checkTimer);
     this.checkTimer = null;
+    this.checkDeadlineAt = null;
     this.checkId = null;
+    this.checkAliveCallbacks = [];
   }
 
   private clearTimers(): void {

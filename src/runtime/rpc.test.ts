@@ -439,4 +439,101 @@ describe("Connection", () => {
     connection.close();
     vi.useRealTimers();
   });
+
+  it("replaces a stale CONNECTING socket immediately on wake instead of waiting for connectTimeout", () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    const connection = new Connection({
+      url: "wss://slow.tailnet.ts.net:8734/ws",
+      connectTimeout: 8_000,
+      createSocket: (url) => {
+        const socket = new FakeSocket(url);
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    connection.connect();
+    expect(sockets).toHaveLength(1);
+
+    // After 1 s stuck in CONNECTING, waking the page replaces the frozen handshake right away.
+    vi.advanceTimersByTime(1_000);
+    connection.check();
+    expect(sockets).toHaveLength(2);
+    expect(sockets[0]?.readyState).toBe(3);
+
+    connection.close();
+    vi.useRealTimers();
+  });
+
+  it("caps a fresh CONNECTING socket's remaining handshake timeout on wake without killing it immediately", () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    const connection = new Connection({
+      url: "wss://slow.tailnet.ts.net:8734/ws",
+      connectTimeout: 8_000,
+      createSocket: (url) => {
+        const socket = new FakeSocket(url);
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    connection.connect();
+    vi.advanceTimersByTime(200);
+    connection.check();
+    // Still trying the fresh handshake right after wake.
+    expect(sockets).toHaveLength(1);
+    // But capped at 3 s from open (2.8 s remaining), not 8 s.
+    vi.advanceTimersByTime(2_799);
+    expect(sockets[0]?.readyState).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(sockets[0]?.readyState).toBe(3);
+    expect(connection.getStatus()).toBe("reconnecting");
+
+    connection.close();
+    vi.useRealTimers();
+  });
+
+  it("does not extend an active resume check when visibility/focus/online fire back-to-back, and runs onAlive only on pong", () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    sockets[0].open();
+
+    const alive = vi.fn();
+    connection.check(1_200, alive);
+    expect(sockets[0].frames()).toHaveLength(1);
+    vi.advanceTimersByTime(600);
+    // Second check halfway through must NOT send a second ping or push the deadline out to t=1800.
+    connection.check(1_200, alive);
+    expect(sockets[0].frames()).toHaveLength(1);
+    vi.advanceTimersByTime(599);
+    expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(2);
+    expect(alive).not.toHaveBeenCalled();
+
+    // When the replacement socket answers the resume ping, onAlive fires once per callback.
+    sockets[1].open();
+    connection.check(1_200, alive);
+    const ping = JSON.parse(sockets[1].sent.at(-1) ?? "{}") as { id: unknown };
+    sockets[1].receive({ jsonrpc: "2.0", id: ping.id, result: "pong" });
+    expect(alive).toHaveBeenCalledTimes(1);
+
+    connection.close();
+    vi.useRealTimers();
+  });
+
+  it("drops a silently dead socket after the tightened silence limit", () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    sockets[0].open();
+
+    vi.advanceTimersByTime(20_000);
+    expect(sockets).toHaveLength(1);
+    // By the 30 s tick (past 22 s silence limit), the silent socket is dropped and retried.
+    vi.advanceTimersByTime(11_000);
+    expect(sockets.length).toBeGreaterThan(1);
+
+    connection.close();
+    vi.useRealTimers();
+  });
 });

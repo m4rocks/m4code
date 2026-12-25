@@ -193,13 +193,13 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
       if (Number(db.prepare("UPDATE session_blocks SET touched=0 WHERE hash=?1").run(hash).changes) === 0)
         throw conflict("Incomplete conversation. Sync again.");
   };
-  const store = (incoming: Replica): void => {
+  const store = (incoming: Replica): boolean => {
     let row = structuredClone(incoming);
     if (row.summary !== null && (row.summary.id !== row.id || row.summary.parentId !== null))
       throw conflict("Invalid session summary.");
     const previous = cached(row.hostId, row.id);
     if (previous !== null) {
-      if (previous.summary === null) return;
+      if (previous.summary === null) return false;
       const best = (previous.checkpoint?.version ?? 0) > (row.checkpoint?.version ?? 0) ? previous.checkpoint : row.checkpoint;
       if (row.version <= previous.version) {
         if (
@@ -208,7 +208,7 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
             (best.version < previous.checkpoint.version ||
               (best.version === previous.checkpoint.version && best.savedAt <= previous.checkpoint.savedAt)))
         )
-          return;
+          return false;
         row = previous;
       }
       if (best === undefined) delete row.checkpoint;
@@ -225,6 +225,7 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
     const pending = db.prepare("SELECT data FROM close_changes WHERE owner=?1 AND id=?2").get(row.hostId, row.id);
     if (pending !== undefined && !relevant(row, closeChange(JSON.parse(d.string(pending["data"])))))
       db.prepare("DELETE FROM close_changes WHERE owner=?1 AND id=?2").run(row.hostId, row.id);
+    return true;
   };
   const inventory = (known: Heads, peer: string | null = null): Effect.Effect<Inventory, RpcError> =>
     sql(() => {
@@ -371,6 +372,7 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
       const published: [string, boolean][] = [];
       const relayed: CloseChange[] = [];
       const attached: string[] = [];
+      let replicasUpdated = false;
       const result = yield* sql(() =>
         db.transaction(() => {
           const stale: string[] = [];
@@ -388,7 +390,7 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
               linkNow(row.continuedFrom.id, row.id)
             )
               attached.push(row.continuedFrom.id);
-            store(row);
+            if (store(row)) replicasUpdated = true;
           }
           for (const edit of batch.changes ?? []) {
             const data = JSON.stringify(edit);
@@ -440,6 +442,7 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
       for (const [id, closed] of published) publishClose(host, id, closed);
       for (const change of relayed) host.events.publish({ type: "closeChange", change });
       for (const id of attached) host.live.publishState(id);
+      if (replicasUpdated) host.events.publish({ type: "replicasChanged" });
       return result;
     });
   const resume = (request: Continue): Effect.Effect<{ thread: ThreadSummary } | { warning: string }, RpcError> =>

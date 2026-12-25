@@ -267,3 +267,14 @@ test("fresh-session legacy metadata does not break inventory; untracked files ar
   writeFileSync(join(dir, "tracked.txt"), "changed");
   expect((await Effect.runPromise(checkout(dir))).dirty).toBe(true);
 });
+
+test("apply publishes replicasChanged only when session_replicas actually changes", async () => {
+  const { b, ra, rb } = await setup();
+  const row = (await Effect.runPromise(ra.inventory({}))).rows[0]!;
+  await Effect.runPromise(rb.apply({ rows: [row] }));
+  expect(b.events.filter((e) => e.type === "replicasChanged")).toHaveLength(1);
+
+  // Applying the same unchanged version again does not emit a redundant notification.
+  await Effect.runPromise(rb.apply({ rows: [row] }));
+  expect(b.events.filter((e) => e.type === "replicasChanged")).toHaveLength(1);
+});
