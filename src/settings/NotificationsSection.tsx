@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { toast } from "sonner";
 
-import { cn } from "@/lib/utils";
 import { messageOf } from "@/lib/errors";
 import { isInstalledApp, isIos } from "@/lib/pwa";
 import { usePlatform } from "@/platform/usePlatform";
@@ -9,6 +8,7 @@ import { disablePush, enablePush, pushState, type PushState } from "@/runtime/pu
 import { useAppStore } from "@/runtime/store";
 
 import { FlagRow, ScopeBadge, SettingsSection, SwitchRow } from "./rows";
+import { sharedSettingsAvailable } from "./settings.logic";
 
 function pushDescription(state: PushState): string {
   switch (state) {
@@ -70,7 +70,9 @@ const NOTICES = [
  */
 export function NotificationsSection() {
   const settings = useAppStore((state) => state.settings);
-  const envCount = useAppStore((state) => Object.keys(state.environments).length);
+  const environments = useAppStore((state) => state.environments);
+  const envCount = Object.keys(environments).length;
+  const noticesDisabled = !sharedSettingsAvailable(Object.values(environments));
   const platform = usePlatform();
   const showLocalPush = platform !== null && platform.kind !== "desktop";
   // Heard nowhere here until this browser is allowed to: the switches under it say so rather than look in force.
@@ -89,12 +91,18 @@ export function NotificationsSection() {
       ) : null}
       <SettingsSection
         title="What to hear about"
-        footnote={silent ? "Notifications are off on this device. These still apply to your others." : showLocalPush ? "These apply to every device that has notifications on." : undefined}
+        footnote={
+          silent
+            ? "Notifications are off on this device. Your preferences are still saved."
+            : showLocalPush
+              ? "These apply to every device that has notifications on."
+              : undefined
+        }
         action={showLocalPush && envCount > 1 ? <ScopeBadge synced={envCount} /> : undefined}
       >
-        <div className={cn(silent && "opacity-60")}>
+        <div>
           {NOTICES.map((notice) => (
-            <FlagRow key={notice.path} settings={settings} {...notice} />
+            <FlagRow key={notice.path} settings={settings} {...notice} disabled={noticesDisabled} />
           ))}
         </div>
       </SettingsSection>

@@ -147,9 +147,11 @@ export function AppUpdatesSection({ hostId }: { hostId: string }) {
   const platform = usePlatform();
   const env = useAppStore((s) => s.environments[hostId]);
   const report = useUpdateReport(hostId);
+  const hostName = env?.welcome?.host.hostName || env?.name || "the computer running this host";
   const autoResume = settingFlag(env?.settings ?? null, "auto_resume_on_startup", false);
   const [installing, setInstalling] = useState(false);
-  const desktop = platform?.checkUpdate;
+  const desktop = env?.isLocal ? platform?.checkUpdate : undefined;
+  const ready = env?.status === "open";
   const restart = async () => {
     setInstalling(true);
     try {
@@ -160,17 +162,18 @@ export function AppUpdatesSection({ hostId }: { hostId: string }) {
     }
   };
   return (
-    <SettingsSection title="Software" action={desktop && <CheckUpdatesButton hostId={hostId} desktop={desktop} disabled={installing} />}>
+    <SettingsSection title="Software" action={desktop && <CheckUpdatesButton hostId={hostId} desktop={desktop} disabled={installing || !ready} />}>
       <SettingRow className="md:py-2" label={`m4code ${env?.welcome?.host.version ?? ""}`}
-        description={!desktop ? "Open the desktop app on this device to update m4code."
+        description={!desktop ? `Open the desktop app on ${hostName} to update m4code.`
           : report?.error ?? (report?.app ? `${report.app} is ready. ${autoResume ? "Active sessions will resume after restarting." : "Finish active sessions before restarting."}`
             : report?.app === null ? "Up to date" : "Check for a signed desktop release.")}
-        control={desktop && report?.app && <Button size="sm" disabled={installing} onClick={() => void restart()}>Restart and update</Button>}
+        control={desktop && report?.app && <Button size="sm" disabled={installing || !ready} onClick={() => void restart()}>Restart and update</Button>}
       />
       {desktop && (
         <SwitchRow className="md:py-2" label="Automatic checks"
           description="The desktop app checks m4code and your coding agents every six hours. You choose when to install."
           checked={settingFlag(env?.settings ?? null, "auto_update", true)}
+          disabled={!ready}
           onChange={(next) => writeSetting("auto_update", next, hostId)}
         />
       )}

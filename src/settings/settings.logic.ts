@@ -1,8 +1,10 @@
 import { isHarness } from "@/lib/harness";
+import type { Platform } from "@/platform";
 import type { Effort } from "@/protocol/Effort";
 import type { Harness } from "@/protocol/Harness";
 import type { Permission } from "@/protocol/Permission";
 import type { JsonValue } from "@/protocol/serde_json/JsonValue";
+import { deviceNameFromUserAgent } from "@/runtime/hosts";
 
 /**
  * Reading the host's settings object. The host owns it as the `Settings` interface (`host/store/settings.ts`)
@@ -141,6 +143,17 @@ export function momentLabel(ms: number): string {
 
 /** `default` is the harness's own pick, which is what an unset setting means. */
 export const MODEL_DEFAULT = "default";
+
+/** Whether shared settings can reach a connected desktop; with no hosts known yet, leave controls usable. */
+export function sharedSettingsAvailable(envs: readonly { status: string }[]): boolean {
+  return envs.length === 0 || envs.some((env) => env.status === "open");
+}
+
+/** How Settings → About names the window or browser the person is looking at. */
+export function clientRunningAs(platform: Pick<Platform, "kind" | "platformName">, userAgent: string): string {
+  if (platform.kind === "desktop") return `${platform.platformName === "macos" ? "macOS" : "Windows"} desktop`;
+  return deviceNameFromUserAgent(userAgent);
+}
 
 export function encodeModel(harness: Harness, id: string): string {
   return `${harness}:${id}`;

@@ -124,6 +124,56 @@ describe("mobile drawer overlays", () => {
     expect(document.querySelector('[data-slot="drawer-content"]')).toBeNull();
   });
 
+  it("disables options in an open drawer when the Select becomes disabled", () => {
+    const onValueChange = vi.fn();
+    const select = (disabled: boolean) => (
+      <Select value="dark" onValueChange={onValueChange} disabled={disabled}>
+        <SelectTrigger aria-label="Theme">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="dark">Dark</SelectItem>
+          <SelectItem value="light">Light</SelectItem>
+        </SelectContent>
+      </Select>
+    );
+    const { rerender } = render(select(false));
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Theme" }));
+    expect(screen.getByRole("option", { name: "Light" })).not.toHaveProperty("disabled", true);
+    rerender(select(true));
+    const light = screen.getByRole("option", { name: "Light" });
+    expect(light).toHaveProperty("disabled", true);
+    fireEvent.click(light);
+    expect(onValueChange).not.toHaveBeenCalled();
+  });
+
+  it("propagates disabled to desktop select options while the menu is open", async () => {
+    mockNarrow(false);
+    const onValueChange = vi.fn();
+    const select = (disabled: boolean) => (
+      <Select value="dark" onValueChange={onValueChange} disabled={disabled}>
+        <SelectTrigger aria-label="Theme">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="dark">Dark</SelectItem>
+          <SelectItem value="light">Light</SelectItem>
+        </SelectContent>
+      </Select>
+    );
+    const { rerender } = render(select(false));
+
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Theme" }), { key: "ArrowDown" });
+    expect((await screen.findByRole("option", { name: "Light" })).getAttribute("aria-disabled")).not.toBe("true");
+
+    rerender(select(true));
+    const light = screen.getByRole("option", { name: "Light" });
+    expect(light.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(light);
+    expect(onValueChange).not.toHaveBeenCalled();
+  });
+
   it("renders Dialog and AlertDialog as bottom drawers unless opted out", () => {
     const { rerender } = render(
       <Dialog open>
