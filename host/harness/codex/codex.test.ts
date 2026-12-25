@@ -202,9 +202,13 @@ describe("Codex's logs", () => {
     const path = writeLog(home, "2026/11/18", "a.jsonl", [READING], 100);
     const first = await readLoggedUsage(home);
     expect(await readLoggedUsage(home)).toBe(first);
+    const at = (age: number) => new Date(Date.now() - age * 1000);
     writeFileSync(path, `${READING}\n${"x".repeat(1_000_000)}\n`);
+    utimesSync(path, at(50), at(50));
     expect(await readLoggedUsage(home)).toBeNull();
     writeFileSync(path, `${"x".repeat(1_000_000)}\n${READING}\n`);
+    // Same length as the last write, so give it a distinct timestamp rather than one Windows' coarse clock may repeat.
+    utimesSync(path, at(10), at(10));
     expect(await readLoggedUsage(home)).toEqual(expected);
   });
 });
