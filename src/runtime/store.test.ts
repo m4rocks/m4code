@@ -6,6 +6,7 @@ import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { Welcome } from "@/protocol/Welcome";
 
+import { useHosts } from "./hosts";
 import { forgetHost, pendingCloses, queueClose, rememberHost, syncCloses } from "./sessionCache";
 import { createAppStore, machineOf, placeEntry, removeThreadOptimistic, useAppStore } from "./store";
 import { setClosed } from "./writes";
@@ -560,5 +561,152 @@ describe("workspace store", () => {
     expect(store.getState().threads).toEqual(incrementalThreads);
     expect(store.getState().threadHosts).toEqual(incrementalHosts);
     forgetHost("env-old");
+  });
+
+  it("incremental merge matches full rebuild when a pending close fills a thread from an offline host", () => {
+    const store = createAppStore();
+    const wA = welcome();
+    wA.host.environmentId = "env-a";
+    wA.host.hostName = "Alpha";
+    wA.threads = [thread({ id: "tA" })];
+    const wB = welcome();
+    wB.host.environmentId = "env-b";
+    wB.host.hostName = "Beta";
+    wB.threads = [];
+
+    rememberHost("env-r", "Remembered", [thread({ id: "tP", title: "Remembered", lastActivity: 1 })]);
+    store.getState().applyEnvironmentWelcome("env-a", wA, { isLocal: true });
+    store.getState().setEnvironmentStatus("env-a", "open");
+    store.getState().applyEnvironmentWelcome("env-b", wB, { isLocal: false });
+    store.getState().setEnvironmentStatus("env-b", "offline");
+    expect(store.getState().threadHosts.tP).toBe("env-r");
+
+    const fromOffline = thread({ id: "tP", title: "Closed on Beta", lastActivity: 5, snoozedUntil: 50 });
+    queueClose("env-b", fromOffline, 100);
+    store.getState().applyEnvironmentEvent("env-b", { type: "thread", seq: 10, thread: fromOffline });
+    const afterIncremental = store.getState();
+    const incrementalThreads = { ...afterIncremental.threads };
+    const incrementalHosts = { ...afterIncremental.threadHosts };
+    expect(incrementalThreads.tP?.closedAt).toBe(100);
+    expect(incrementalThreads.tP?.snoozedUntil).toBeNull();
+    expect(incrementalHosts.tP).toBe("env-b");
+
+    const envA = afterIncremental.environments["env-a"]!;
+    const envB = afterIncremental.environments["env-b"]!;
+    store.getState().applyEnvironmentWelcome("env-a", {
+      ...wA,
+      threads: Object.values(envA.threads),
+      seq: envA.lastSeq ?? 4,
+    }, { isLocal: true });
+    store.getState().setEnvironmentStatus("env-a", "open");
+    store.getState().applyEnvironmentWelcome("env-b", {
+      ...wB,
+      threads: Object.values(envB.threads),
+      seq: envB.lastSeq ?? 4,
+    }, { isLocal: false });
+    store.getState().setEnvironmentStatus("env-b", "offline");
+
+    expect(store.getState().threads).toEqual(incrementalThreads);
+    expect(store.getState().threadHosts).toEqual(incrementalHosts);
+    forgetHost("env-b");
+    forgetHost("env-r");
+  });
+
+  it("incremental merge matches full rebuild when a dismissed host would fill a thread", () => {
+    const store = createAppStore();
+    const wA = welcome();
+    wA.host.environmentId = "env-a";
+    wA.host.hostName = "Alpha";
+    wA.threads = [thread({ id: "tA" })];
+    const wB = welcome();
+    wB.host.environmentId = "env-b";
+    wB.host.hostName = "Beta";
+    wB.threads = [];
+
+    rememberHost("env-r", "Remembered", [thread({ id: "tP", title: "Remembered", lastActivity: 1 })]);
+    store.getState().applyEnvironmentWelcome("env-a", wA, { isLocal: true });
+    store.getState().setEnvironmentStatus("env-a", "open");
+    store.getState().applyEnvironmentWelcome("env-b", wB, { isLocal: false });
+    store.getState().setEnvironmentStatus("env-b", "offline");
+    useHosts.getState().removeHost("env-b", true);
+
+    store.getState().applyEnvironmentEvent("env-b", {
+      type: "thread",
+      seq: 10,
+      thread: thread({ id: "tP", title: "Dismissed Beta", lastActivity: 9 }),
+    });
+    const afterIncremental = store.getState();
+    const incrementalThreads = { ...afterIncremental.threads };
+    const incrementalHosts = { ...afterIncremental.threadHosts };
+    expect(incrementalThreads.tP?.title).toBe("Remembered");
+    expect(incrementalHosts.tP).toBe("env-r");
+
+    const envA = afterIncremental.environments["env-a"]!;
+    const envB = afterIncremental.environments["env-b"]!;
+    store.getState().applyEnvironmentWelcome("env-a", {
+      ...wA,
+      threads: Object.values(envA.threads),
+      seq: envA.lastSeq ?? 4,
+    }, { isLocal: true });
+    store.getState().setEnvironmentStatus("env-a", "open");
+    store.getState().applyEnvironmentWelcome("env-b", {
+      ...wB,
+      threads: Object.values(envB.threads),
+      seq: envB.lastSeq ?? 4,
+    }, { isLocal: false });
+    store.getState().setEnvironmentStatus("env-b", "offline");
+
+    expect(store.getState().threads).toEqual(incrementalThreads);
+    expect(store.getState().threadHosts).toEqual(incrementalHosts);
+    useHosts.getState().undismissPeer("env-b");
+    forgetHost("env-r");
+  });
+
+  it("incremental merge matches full rebuild when an offline host fills a stale busy status", () => {
+    const store = createAppStore();
+    const wA = welcome();
+    wA.host.environmentId = "env-a";
+    wA.host.hostName = "Alpha";
+    wA.threads = [thread({ id: "tA" })];
+    const wB = welcome();
+    wB.host.environmentId = "env-b";
+    wB.host.hostName = "Beta";
+    wB.threads = [];
+
+    rememberHost("env-r", "Remembered", [thread({ id: "tP", title: "Remembered", lastActivity: 1 })]);
+    store.getState().applyEnvironmentWelcome("env-a", wA, { isLocal: true });
+    store.getState().setEnvironmentStatus("env-a", "open");
+    store.getState().applyEnvironmentWelcome("env-b", wB, { isLocal: false });
+    store.getState().setEnvironmentStatus("env-b", "offline");
+
+    store.getState().applyEnvironmentEvent("env-b", {
+      type: "thread",
+      seq: 10,
+      thread: thread({ id: "tP", title: "Busy on Beta", status: "working", lastActivity: 5 }),
+    });
+    const afterIncremental = store.getState();
+    const incrementalThreads = { ...afterIncremental.threads };
+    const incrementalHosts = { ...afterIncremental.threadHosts };
+    expect(incrementalThreads.tP?.status).toBe("stopped");
+    expect(incrementalHosts.tP).toBe("env-b");
+
+    const envA = afterIncremental.environments["env-a"]!;
+    const envB = afterIncremental.environments["env-b"]!;
+    store.getState().applyEnvironmentWelcome("env-a", {
+      ...wA,
+      threads: Object.values(envA.threads),
+      seq: envA.lastSeq ?? 4,
+    }, { isLocal: true });
+    store.getState().setEnvironmentStatus("env-a", "open");
+    store.getState().applyEnvironmentWelcome("env-b", {
+      ...wB,
+      threads: Object.values(envB.threads),
+      seq: envB.lastSeq ?? 4,
+    }, { isLocal: false });
+    store.getState().setEnvironmentStatus("env-b", "offline");
+
+    expect(store.getState().threads).toEqual(incrementalThreads);
+    expect(store.getState().threadHosts).toEqual(incrementalHosts);
+    forgetHost("env-r");
   });
 });

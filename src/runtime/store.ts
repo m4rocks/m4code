@@ -187,6 +187,73 @@ function emptyEnvironment(id: string): EnvironmentState {
 }
 
 /**
+ * Merges thread summaries into `threads` / `threadHosts`: live environments in display order (later wins), then
+ * replicas, offline environments, peers and remembered hosts as fills. A host with no live list of its own keeps its
+ * sessions listed: as a linked desktop last heard them, else as this client last saw them. A desktop this client
+ * disconnected from stays out. Pending closes and stale busy status are applied here for both the full rebuild and
+ * `mergeOneThread`. `only` restricts the merge to one thread; `remoteHosts`, when given, records unconnected sources.
+ */
+function mergeThreads(
+  environments: Record<string, EnvironmentState>,
+  target: { threads: Record<string, ThreadSummary>; threadHosts: Record<string, string> },
+  options: { only?: string; remoteHosts?: Record<string, RemoteHost> } = {},
+): void {
+  const { only, remoteHosts } = options;
+  const { threads, threadHosts } = target;
+  // Local environment first so ordering stays predictable across updates.
+  const ordered = orderEnvironments(environments);
+  for (const env of ordered) {
+    if (hostOffline(env.status)) continue;
+    if (only !== undefined) {
+      const thread = env.threads[only];
+      if (thread !== undefined) {
+        threads[thread.id] = thread;
+        threadHosts[thread.id] = env.id;
+      }
+      continue;
+    }
+    for (const thread of Object.values(env.threads)) {
+      threads[thread.id] = thread;
+      threadHosts[thread.id] = env.id;
+    }
+  }
+  // A desktop this client disconnected from stays out, as it does from auto-connect.
+  const dismissed = new Set<string>(useHosts.getState().dismissedPeerIds);
+  const fill = (hostId: string, name: string, list: readonly ThreadSummary[]) => {
+    const env = environments[hostId];
+    if ((env?.welcome && !hostOffline(env.status)) || dismissed.has(hostId) || list.length === 0) return;
+    if (remoteHosts !== undefined && environments[hostId] === undefined) remoteHosts[hostId] = { name, away: "offline" };
+    const pending = pendingCloses(hostId);
+    for (const summary of list) {
+      if (only !== undefined && summary.id !== only) continue;
+      const replica = replicaFor(hostId, summary.id);
+      if (replica?.summary === null) continue;
+      const choice = pending.find((row) => pendingCloseApplies(row, hostId, summary));
+      const thread = choice
+        ? { ...summary, closedAt: choice.closedAt, ...(choice.closedAt === null ? {} : { snoozedUntil: null }) }
+        : summary;
+      const current = threads[thread.id];
+      if (current && (threadHosts[thread.id] !== hostId || current.lastActivity >= thread.lastActivity)) continue;
+      threads[thread.id] = STALE_BUSY.has(thread.status) ? { ...thread, status: "stopped" } : thread;
+      threadHosts[thread.id] = hostId;
+    }
+  };
+  const cached = new Map<string, RememberedHost>();
+  for (const row of replicas.values()) {
+    if (!row.summary || (only !== undefined && row.summary.id !== only)) continue;
+    const host = cached.get(row.hostId) ?? { name: row.hostName, threads: [] };
+    host.threads.push(row.summary);
+    cached.set(row.hostId, host);
+  }
+  for (const [id, host] of cached) fill(id, host.name, host.threads);
+  for (const env of ordered) {
+    if (hostOffline(env.status)) fill(env.id, env.name, Object.values(env.threads));
+    for (const peer of env.peers) fill(peer.hostId, peer.hostName, peer.threads ?? []);
+  }
+  for (const [id, host] of Object.entries(rememberedHosts())) fill(id, host.name, host.threads);
+}
+
+/**
  * The merged workspace views used throughout the UI, over `environments`. `state` holds the views as they were, which
  * stay for the lists that `rebuild` says did not change.
  */
@@ -226,49 +293,8 @@ function projectEnvironments(
     if (rebuildThreads) {
       threads = {};
       threadHosts = {};
-      for (const env of ordered) {
-        if (hostOffline(env.status)) continue;
-        for (const thread of Object.values(env.threads)) {
-          threads[thread.id] = thread;
-          threadHosts[thread.id] = env.id;
-        }
-      }
-      // A host with no live list of its own, being away or out of this client's reach, keeps its sessions listed: as a
-      // linked desktop last heard them, else as this client last saw them.
       remoteHosts = {};
-      // A desktop this client disconnected from stays out, as it does from auto-connect.
-      const dismissed = new Set<string>(useHosts.getState().dismissedPeerIds);
-      const fill = (hostId: string, name: string, list: readonly ThreadSummary[]) => {
-        const env = environments[hostId];
-        if ((env?.welcome && !hostOffline(env.status)) || dismissed.has(hostId) || list.length === 0) return;
-        if (environments[hostId] === undefined) remoteHosts[hostId] = { name, away: "offline" };
-        const pending = pendingCloses(hostId);
-        for (const summary of list) {
-          const replica = replicaFor(hostId, summary.id);
-          if (replica?.summary === null) continue;
-          const choice = pending.find((row) => pendingCloseApplies(row, hostId, summary));
-          const thread = choice
-            ? { ...summary, closedAt: choice.closedAt, ...(choice.closedAt === null ? {} : { snoozedUntil: null }) }
-            : summary;
-          const current = threads[thread.id];
-          if (current && (threadHosts[thread.id] !== hostId || current.lastActivity >= thread.lastActivity)) continue;
-          threads[thread.id] = STALE_BUSY.has(thread.status) ? { ...thread, status: "stopped" } : thread;
-          threadHosts[thread.id] = hostId;
-        }
-      };
-      const cached = new Map<string, RememberedHost>();
-      for (const row of replicas.values()) {
-        if (!row.summary) continue;
-        const host = cached.get(row.hostId) ?? { name: row.hostName, threads: [] };
-        host.threads.push(row.summary);
-        cached.set(row.hostId, host);
-      }
-      for (const [id, host] of cached) fill(id, host.name, host.threads);
-      for (const env of ordered) {
-        if (hostOffline(env.status)) fill(env.id, env.name, Object.values(env.threads));
-        for (const peer of env.peers) fill(peer.hostId, peer.hostName, peer.threads ?? []);
-      }
-      for (const [id, host] of Object.entries(rememberedHosts())) fill(id, host.name, host.threads);
+      mergeThreads(environments, { threads, threadHosts }, { remoteHosts });
       for (const env of ordered) {
         for (const peer of env.peers) {
           const remote = remoteHosts[peer.hostId];
@@ -484,57 +510,21 @@ export function createAppStore() {
 }
 
 /**
- * Merges one thread into the merged views exactly as `projectEnvironments` does in a full rebuild, but only for this
- * thread: O(sources) instead of O(all threads). Live environments are scanned in order (later wins); then remote
- * sources (replicas, offline environments, peers, remembered hosts) fill in threads no live environment holds, or
- * newer ones from the same host. Returns the winning host id and thread, or null when no source has the thread.
+ * Merges one thread into the merged views by running the same source scan `projectEnvironments` runs in a full
+ * rebuild, restricted to this thread. It still scans the remote sources' thread lists (replicas, offline environments,
+ * peers, remembered hosts), so it saves rebuilding the other threads rather than each list scan. Returns the winning
+ * host id and thread, or null when no source has the thread.
  */
 function mergeOneThread(
   environments: Record<string, EnvironmentState>,
   threadId: string,
 ): { hostId: string; thread: ThreadSummary } | null {
-  const ordered = orderEnvironments(environments);
-  let winner: { hostId: string; thread: ThreadSummary } | null = null;
-  // Live environments first: later ones overwrite earlier ones, unconditionally.
-  for (const env of ordered) {
-    if (hostOffline(env.status)) continue;
-    const thread = env.threads[threadId];
-    if (thread !== undefined) winner = { hostId: env.id, thread };
-  }
-  // Remote sources fill in what no live environment holds. A source that is a live environment itself is skipped,
-  // as is a dismissed host. The fill only overrides when the current winner is from a different host, or from the
-  // same host with an older lastActivity.
-  const dismissed = new Set<string>(useHosts.getState().dismissedPeerIds);
-  const fill = (hostId: string, list: readonly ThreadSummary[]) => {
-    const env = environments[hostId];
-    if ((env?.welcome && !hostOffline(env.status)) || dismissed.has(hostId) || list.length === 0) return;
-    const pending = pendingCloses(hostId);
-    for (const summary of list) {
-      if (summary.id !== threadId) continue;
-      const replica = replicaFor(hostId, summary.id);
-      if (replica?.summary === null) continue;
-      const choice = pending.find((row) => pendingCloseApplies(row, hostId, summary));
-      const thread = choice
-        ? { ...summary, closedAt: choice.closedAt, ...(choice.closedAt === null ? {} : { snoozedUntil: null }) }
-        : summary;
-      if (winner !== null && (winner.hostId !== hostId || winner.thread.lastActivity >= thread.lastActivity)) continue;
-      winner = { hostId, thread: STALE_BUSY.has(thread.status) ? { ...thread, status: "stopped" } : thread };
-    }
-  };
-  const cached = new Map<string, RememberedHost>();
-  for (const row of replicas.values()) {
-    if (!row.summary || row.summary.id !== threadId) continue;
-    const host = cached.get(row.hostId) ?? { name: row.hostName, threads: [] };
-    host.threads.push(row.summary);
-    cached.set(row.hostId, host);
-  }
-  for (const [id, host] of cached) fill(id, host.threads);
-  for (const env of ordered) {
-    if (hostOffline(env.status)) fill(env.id, Object.values(env.threads));
-    for (const peer of env.peers) fill(peer.hostId, peer.threads ?? []);
-  }
-  for (const [id, host] of Object.entries(rememberedHosts())) fill(id, host.threads);
-  return winner;
+  const threads: Record<string, ThreadSummary> = {};
+  const threadHosts: Record<string, string> = {};
+  mergeThreads(environments, { threads, threadHosts }, { only: threadId });
+  const thread = threads[threadId];
+  const hostId = threadHosts[threadId];
+  return thread !== undefined && hostId !== undefined ? { hostId, thread } : null;
 }
 
 /** One session's summary put into its host's list and the merged one. */
