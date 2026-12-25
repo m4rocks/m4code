@@ -3,6 +3,9 @@
  * one way it ends again, which leaves no agent or terminal behind.
  */
 import { mkdirSync } from "node:fs";
+import * as http from "node:http";
+import { flushCompileCache } from "node:module";
+import { createInterface } from "node:readline";
 
 import { Duration, Effect, Exit, FiberSet, Scope, Semaphore } from "effect";
 
@@ -13,8 +16,11 @@ import { compose, type Extensions, type Outside } from "./compose.ts";
 import { SubagentTools } from "./agents/subagents.ts";
 import { createArchitecture } from "./architecture/architecture.ts";
 import { createBridge } from "./bridge/bridge.ts";
-import { type Address, isLoopback, type Options, showAddress } from "./core/options.ts";
+import { type Address, isLoopback, type Options, readOptions, showAddress } from "./core/options.ts";
 import { DEV, lock } from "./datadir.ts";
+import * as logging from "./logging.ts";
+import { start as startProcess } from "./platform/command.ts";
+import { prepareChildEnv } from "./platform/shell.ts";
 import { advertPath, readAdvert, writeAdvert } from "./core/advert.ts";
 import { set as setAutostart } from "./autostart.ts";
 import { startWatching } from "./files/watch.ts";
@@ -509,8 +515,8 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
         }),
       );
       // Deliver any messages that were queued before the previous host stopped, once each. Not what the user stopped.
-      for (const thread of host.db.threads()) {
-        if (!queueStopped(host.db, thread.id) && host.db.queued(thread.id).length > 0) host.sessions.start(thread.id);
+      for (const id of host.db.threadsWithQueuedMessages()) {
+        if (!queueStopped(host.db, id)) host.sessions.start(id);
       }
       // And the reports that host still owed, after what was queued is on its way.
       children!.resume();
@@ -538,3 +544,127 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       Effect.onError(() => close),
     );
   });
+
+/** How long the host has to end everything before the process goes anyway. */
+const END_WITHIN_MS = 10_000;
+
+/** Runs the `--host` CLI process. Bundled in one chunk with `start` so cold boot loads one file instead of dozens. */
+export async function runHost(argv: readonly string[]): Promise<never> {
+  const parent = argv.includes("--parent");
+  process.stdout.on("error", () => undefined);
+  process.stderr.on("error", () => undefined);
+  const tell = (message: Readonly<Record<string, unknown>>): void => {
+    if (parent) process.stdout.write(`${JSON.stringify(message)}\n`);
+  };
+  const exit = (code: number): Promise<never> =>
+    new Promise(() => {
+      setTimeout(() => process.exit(code), 1_000);
+      process.stdout.write("", () => process.exit(code));
+    });
+  const refuseExit = (words: string, code: number): Promise<never> => {
+    tell({ m4code: "error", message: words });
+    process.stderr.write(`m4code: ${words}\n`);
+    return exit(code);
+  };
+
+  const options = readOptions(argv);
+  if ("message" in options) return refuseExit(options.message, 2);
+  process.env["M4CODE_DATA_DIR"] = options.data;
+  logging.init(options.data, "host");
+  for (const [method, level] of [["log", "INFO"], ["info", "INFO"], ["warn", "WARN"], ["error", "ERROR"], ["debug", "DEBUG"]] as const) {
+    console[method] = (...words: unknown[]) => logging.log(level, words.map(String).join(" "));
+  }
+  process.on("uncaughtException", (error) => logging.log("ERROR", "something broke", { error: String(error.stack ?? error) }));
+  process.on("unhandledRejection", (reason) => logging.log("ERROR", "a promise was not handled", { error: String(reason) }));
+  prepareChildEnv();
+  delete process.env["ELECTRON_RUN_AS_NODE"];
+  process.env["NODE_USE_ENV_PROXY"] = "1";
+  (http as unknown as { setGlobalProxyFromEnv?: () => void }).setGlobalProxyFromEnv?.();
+
+  let requestEnd!: () => void;
+  const ending = new Promise<void>((resolve) => {
+    requestEnd = () => {
+      setTimeout(() => {
+        logging.log("WARN", "the host did not end in time");
+        if (process.platform !== "win32") return process.exit(1);
+        let killer;
+        try {
+          killer = startProcess("taskkill", ["/T", "/F", "/PID", String(process.pid)], { detached: true, stdio: "ignore" });
+        } catch {
+          process.exit(1);
+          return;
+        }
+        killer.once("error", () => process.exit(1));
+        killer.once("close", () => process.exit(1));
+      }, END_WITHIN_MS).unref();
+      resolve();
+    };
+  });
+  let ended = false;
+  const end = (): void => {
+    if (!ended) requestEnd();
+    ended = true;
+  };
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"] as const) process.on(signal, end);
+
+  let prepare: (() => Promise<string | null>) | null = null;
+  if (parent) {
+    const lines = createInterface({ input: process.stdin });
+    lines.on("line", (line) => {
+      let asked: unknown;
+      try {
+        asked = (JSON.parse(line) as { m4code?: unknown } | null)?.m4code;
+      } catch {
+        return;
+      }
+      if (asked !== "prepareUpdate") return;
+      void (prepare?.() ?? Promise.resolve("m4code is still starting.")).then((error) => tell({ m4code: "update", error }));
+    });
+    lines.on("close", end);
+    process.stdin.on("error", end);
+  }
+
+  const logged = <A, E>(effect: Effect.Effect<A, E>): Promise<A> => Effect.runPromise(Effect.provide(effect, logging.layer));
+  const outcome = await logged(
+    Effect.match(start({ options, parent, endRequested: () => void setTimeout(end, 100) }), {
+      onFailure: (error) => ({ kind: "failed", message: error.message }) as const,
+      onSuccess: (result) => result,
+    }),
+  );
+  if (outcome.kind === "failed") {
+    logging.log("ERROR", "the host did not start", { why: outcome.message });
+    return refuseExit(outcome.message, 1);
+  }
+  if (outcome.kind === "attach") {
+    tell({ m4code: "attach", url: outcome.url });
+    process.stderr.write(`m4code: another m4code already serves this data folder at ${outcome.url}.\n`);
+    return exit(1);
+  }
+
+  const { host, address, stop } = outcome;
+  const base = `http://${showAddress(address)}`;
+  host.events.subscribe(({ event }) => {
+    if (event.type !== "notify") return;
+    const { threadId, title, body, kind } = event;
+    tell({ m4code: "notify", threadId, title, body, kind });
+  });
+  prepare = () => logged(Effect.match(host.sessions.prepareUpdate, { onFailure: (error) => error.message, onSuccess: () => null }));
+  if (parent) tell({ m4code: "ready", url: `ws://${showAddress(address)}/ws`, http: base, pid: process.pid });
+  else {
+    process.stdout.write(`m4code host listening on ${base}\n`);
+    const remote = host.network.address();
+    if (remote !== null) process.stdout.write(`Pair from another desktop or the hosted web app using ${remote}.\n`);
+  }
+  const flush = setTimeout(() => {
+    try {
+      flushCompileCache();
+    } catch {
+      // The cache is only a speedup.
+    }
+  }, 0);
+  flush.unref();
+
+  await ending;
+  await logged(stop).catch((error: unknown) => logging.log("ERROR", "the host did not end cleanly", { error: String(error) }));
+  return exit(0);
+}

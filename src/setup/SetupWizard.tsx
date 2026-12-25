@@ -1,4 +1,5 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { QueryClientProvider, useQueries, useQuery } from "@tanstack/react-query";
+import { queryClient } from "@/runtime/queryClient";
 import {
   ArrowLeft,
   ArrowRight,
@@ -128,6 +129,14 @@ function LinkButton({ children, onClick, className }: { children: ReactNode; onC
 }
 
 /** First-time setup of the primary host. */
+export function SetupWizardPage({ onComplete }: { onComplete: () => void }) {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <SetupWizard onComplete={onComplete} />
+    </QueryClientProvider>
+  );
+}
+
 export function SetupWizard({ onComplete }: { onComplete: () => void }) {
   const platform = usePlatform();
   const harnesses = useAppStore((s) => s.harnesses);

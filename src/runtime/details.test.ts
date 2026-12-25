@@ -5,7 +5,7 @@ import type { Replica } from "@/protocol/Replica";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadState } from "@/protocol/ThreadState";
 
-import { clearCachedThreads, loadThread, releaseThread, routeEvent, useLoadFailures } from "./details";
+import { clearCachedThreads, loadThread, releaseThread, routeEvent, routeEvents, useLoadFailures } from "./details";
 import { replicas, replicaKey } from "./sessionCache";
 import { useAppStore } from "./store";
 
@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({ getThread: vi.fn(), unsubscribeThread: vi.fn()
 
 vi.mock("@/runtime/api", () => ({
   api: {
-    getThread: (id: string) => mocks.getThread(id),
+    getThread: (id: string, ifContent?: number | null) => mocks.getThread(id, ifContent),
     unsubscribeThread: (id: string) => mocks.unsubscribeThread(id),
   },
 }));
@@ -374,5 +374,44 @@ describe("thread details", () => {
       // Lets go of the fetch that never answers, or the next case would join it.
       releaseThread("t1");
     });
+  });
+
+  it("passes cached contentVersion on switch-back and preserves entries reference when unchanged", async () => {
+    mocks.getThread.mockResolvedValueOnce({ ...detail([user, agent]), contentVersion: 7 });
+    await loadThread("t1");
+    const originalEntries = useAppStore.getState().details.t1?.entries;
+    releaseThread("t1");
+
+    mocks.getThread.mockResolvedValueOnce({
+      summary: detail([user, agent]).summary,
+      entries: [],
+      state: state(),
+      contentVersion: 7,
+      unchanged: true,
+    });
+    await loadThread("t1");
+    expect(mocks.getThread).toHaveBeenLastCalledWith("t1", 7);
+    expect(useAppStore.getState().details.t1?.entries).toBe(originalEntries);
+    expect(useAppStore.getState().details.t1?.seeded).toBeUndefined();
+  });
+
+  it("applies a frame batch in a single store commit via routeEvents", async () => {
+    mocks.getThread.mockResolvedValueOnce(detail([user]));
+    await loadThread("t1");
+    let commits = 0;
+    const unsub = useAppStore.subscribe(() => {
+      commits += 1;
+    });
+    try {
+      routeEvents([
+        { hostId: "env-1", event: { type: "entry", threadId: "t1", index: 1, entry: { Agent: "Hello" } } },
+        { hostId: "env-1", event: { type: "append", threadId: "t1", index: 1, at: 5, text: " world" } },
+        { hostId: "env-1", event: { type: "append", threadId: "t1", index: 1, at: 11, text: "!" } },
+      ]);
+    } finally {
+      unsub();
+    }
+    expect(commits).toBe(1);
+    expect(useAppStore.getState().details.t1?.entries[1]).toEqual({ Agent: "Hello world!" });
   });
 });

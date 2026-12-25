@@ -2,14 +2,46 @@
 import type { Entry } from "@/protocol/Entry";
 import type { EntryOrigin } from "@/protocol/EntryOrigin";
 
-import { type Base, numberOrNull, text } from "./connection.ts";
+import { type Base, number, numberOrNull, text } from "./connection.ts";
 import { attempt, parseJson } from "./decode.ts";
 import { snippet } from "./search.ts";
 import { nowMs } from "./store.ts";
 import { entry, entryOrigin } from "./wire.ts";
 
+export interface ThreadEntries {
+  readonly entries: Entry[];
+  readonly timestamps: (number | null)[];
+  readonly origins: (EntryOrigin | null)[];
+}
+
 export const withConversation = <T extends Base>(Parent: T) =>
   class extends Parent {
+    entryCount(threadId: string): number {
+      const row = this.row("SELECT COUNT(*) AS n FROM thread_items WHERE thread_id = ?1", threadId);
+      return row === null ? 0 : number(row["n"]);
+    }
+
+    /** Monotonic content revision for top-level sessions (maintained by SQLite triggers on `thread_items`). */
+    contentVersion(threadId: string): number | null {
+      const row = this.row("SELECT content FROM session_versions WHERE id = ?1 AND deleted = 0", threadId);
+      return row === null ? null : numberOrNull(row["content"]);
+    }
+
+    /** Entries, timestamps and origins in one table scan instead of three. */
+    threadEntries(threadId: string): ThreadEntries {
+      const entries: Entry[] = [];
+      const timestamps: (number | null)[] = [];
+      const origins: (EntryOrigin | null)[] = [];
+      for (const row of this.prepare("SELECT item, created_at, origin FROM thread_items WHERE thread_id = ?1 ORDER BY position").iterate(threadId)) {
+        const read = attempt(entry, parseJson(row["item"]));
+        if (read === null) continue;
+        entries.push(read);
+        timestamps.push(numberOrNull(row["created_at"]));
+        origins.push(attempt(entryOrigin, parseJson(row["origin"])));
+      }
+      return { entries, timestamps, origins };
+    }
+
     entries(threadId: string): Entry[] {
       const entries: Entry[] = [];
       // Read row by row: a long conversation's text is not held twice.
@@ -45,16 +77,18 @@ export const withConversation = <T extends Base>(Parent: T) =>
     ): void {
       this.attemptTransaction(undefined, () => {
         const stamp = nowMs();
+        const upsert = this.prepare(
+          `INSERT INTO thread_items (thread_id, position, item, created_at, origin) VALUES (?1, ?2, ?3, ?4, ?5)
+           ON CONFLICT(thread_id, position) DO UPDATE SET item = excluded.item, created_at = COALESCE(thread_items.created_at, excluded.created_at),
+           origin = COALESCE(excluded.origin, thread_items.origin)`,
+        );
         for (const [position, item] of changed) {
           // Rebuilt, so the bytes do not depend on the order the caller set its fields in: a row that reads differently
           // counts as changed content.
           const stored = attempt(entry, item);
           if (stored === null) continue;
           const origin = origins.get(position);
-          this.write(
-            `INSERT INTO thread_items (thread_id, position, item, created_at, origin) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(thread_id, position) DO UPDATE SET item = excluded.item, created_at = COALESCE(thread_items.created_at, excluded.created_at),
-             origin = COALESCE(excluded.origin, thread_items.origin)`,
+          upsert.run(
             threadId,
             position,
             JSON.stringify(stored),
@@ -62,8 +96,8 @@ export const withConversation = <T extends Base>(Parent: T) =>
             origin === undefined ? null : JSON.stringify(entryOrigin(origin)),
           );
         }
-        this.write("DELETE FROM thread_items WHERE thread_id = ?1 AND position >= ?2", threadId, length);
-        this.write("DELETE FROM entry_attachments WHERE thread_id = ?1 AND position >= ?2", threadId, length);
+        this.prepare("DELETE FROM thread_items WHERE thread_id = ?1 AND position >= ?2").run(threadId, length);
+        this.prepare("DELETE FROM entry_attachments WHERE thread_id = ?1 AND position >= ?2").run(threadId, length);
       });
     }
 

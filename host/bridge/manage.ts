@@ -352,7 +352,7 @@ export function managing(host: Host, needs: ManagingNeeds) {
       });
       // Read after the question, which may have been open for a while.
       const busy = isBusy(host.db.thread(id)?.status ?? "stopped");
-      const since = host.db.entries(id).length;
+      const since = host.db.entryCount(id);
       const message = newMessage(words, origin === null ? {} : { origin });
       const wait = at(args, "wait") === true;
       // A message that waits in the queue gets the reply to its own turn, not whichever turn ends next.

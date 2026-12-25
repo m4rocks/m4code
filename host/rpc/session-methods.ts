@@ -39,14 +39,17 @@ export const threadMethods =
       const { db, live, presence, sessions } = host;
       switch (method) {
         case "threads.get": {
-          const id = yield* readId(params);
+          const { id, ifContent } = yield* read(params, (p) => ({
+            id: d.required(p, "id", d.string),
+            ifContent: d.maybe(p, "ifContent", d.u64),
+          }));
           // One column: reading a session must not write back a status that a running turn has since replaced.
           if (!db.setStamp(id, "visited", Date.now())) return yield* notFound("thread");
           // Subscribed before the read: what is published in between follows the answer, and as whole entries that is
           // harmless.
           client.subscriptions.add(id);
           if (!client.isGone()) presence.setViewing(client.connection, id, true);
-          return yield* detailOf(host, yield* threadOf(host, id), client.lazyImages);
+          return yield* detailOf(host, yield* threadOf(host, id), client.lazyImages, ifContent);
         }
         case "threads.unsubscribe": {
           const id = yield* readId(params);

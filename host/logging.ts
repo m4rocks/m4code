@@ -67,7 +67,7 @@ const words = (value: unknown): string => (typeof value === "string" ? value : i
 
 const EFFECT_LEVELS: Readonly<Record<string, Level>> = { Trace: "TRACE", Debug: "DEBUG", Info: "INFO", Warn: "WARN", Error: "ERROR", Fatal: "ERROR" };
 
-const logger = Logger.make<unknown, void>(({ message, logLevel, cause, fiber, date }) => {
+const logger = /*#__PURE__*/ Logger.make<unknown, void>(({ message, logLevel, cause, fiber, date }) => {
   const parts = Array.isArray(message) ? message : [message];
   const fields: Record<string, unknown> = { ...fiber.getRef(References.CurrentLogAnnotations) };
   if (cause.reasons.length > 0) fields["cause"] = Cause.pretty(cause);
@@ -75,4 +75,4 @@ const logger = Logger.make<unknown, void>(({ message, logLevel, cause, fiber, da
 });
 
 /** Sends `Effect.log*` to the file. Levels below `M4CODE_LOG` are dropped by `log`. */
-export const layer = Logger.layer([logger]);
+export const layer = /*#__PURE__*/ Logger.layer([logger]);

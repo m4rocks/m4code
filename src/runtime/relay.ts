@@ -1,5 +1,11 @@
-import { toast } from "sonner";
 import { create } from "zustand";
+
+const lazyToast = {
+  error: (title: string, options?: { id?: string }) =>
+    void import("sonner").then(({ toast }) => toast.error(title, options)),
+  info: (title: string) =>
+    void import("sonner").then(({ toast }) => toast.info(title)),
+};
 
 import { plural } from "@/chat/markdown/markdown.logic";
 import { localDrafts, moveDraft } from "@/composer/composer.logic";
@@ -68,7 +74,7 @@ const evicted = new Map<string, number>();
 // A revision whose capture hits the storage limit is skipped on background polls until contentVersion advances.
 const failedCapture = new Map<string, number>();
 function storageFailure() {
-  toast.error("Could not save offline conversations. Check this device’s storage.", { id: "session-quota" });
+  lazyToast.error("Could not save offline conversations. Check this device’s storage.", { id: "session-quota" });
 }
 
 async function trimCache(): Promise<void> {
@@ -174,7 +180,7 @@ async function send(host: string, rows: Replica[], changes: CloseChange[]) {
     // Keep an accepted edit until the matching decision arrives. A quick undo still needs its order.
     if (edit.hostId === host && stale.includes(edit.op)) {
       acknowledge(edit);
-      toast.info("Skipped an offline close change because the session changed.");
+      lazyToast.info("Skipped an offline close change because the session changed.");
     }
   }
   return unlinked;
@@ -238,7 +244,7 @@ async function sync(id: string, requested?: string) {
       const alreadyApplied = replica?.summary !== null && replica?.summary !== undefined &&
         (replica.summary.closedAt !== null) === (edit.closedAt !== null);
       if (!alreadyApplied && edit.guard < (replica?.guard ?? 0)) {
-        toast.info("Skipped an offline close change because the session changed.");
+        lazyToast.info("Skipped an offline close change because the session changed.");
       }
       return false;
     }
@@ -330,7 +336,7 @@ export function startRelay(): () => void {
     for (const env of Object.values(useAppStore.getState().environments)) {
       if (!supported(env) || inFlight.has(env.id)) continue;
       void exchange(env).catch((error: unknown) => {
-        if (error instanceof DOMException && error.name === "QuotaExceededError") toast.error("Offline session storage is full.", { id: "session-quota" });
+        if (error instanceof DOMException && error.name === "QuotaExceededError") lazyToast.error("Offline session storage is full.", { id: "session-quota" });
         else console.warn("Session sync failed", error);
       });
     }

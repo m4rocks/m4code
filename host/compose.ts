@@ -292,14 +292,17 @@ function settleNotices(db: Db, threadId: string): void {
  * since the agent had the prompt. A message still being got ready for its agent had not, and goes back to the queue.
  */
 export function recover(db: Db): void {
-  for (const thread of db.threads()) requeueUnsent(db, thread.id);
+  for (const id of db.threadsWithOpeningTurn()) requeueUnsent(db, id);
   // A review runs between turns, so no run of its own says it was cut off: its notice does.
-  for (const thread of db.threads()) if (isBusy(thread.status)) settleNotices(db, thread.id);
+  const active = db.busyOrIdleThreads();
+  for (const thread of active) if (isBusy(thread.status)) settleNotices(db, thread.id);
+  const interrupted = new Set<string>();
   for (const [run, threadId] of db.interruptedRuns()) {
     db.endRun(run, "interrupted", null, ["host_stopped", "The host stopped during this turn."]);
     db.setStatus(threadId, "stopped", HOST_STOPPED, false);
+    interrupted.add(threadId);
   }
-  for (const thread of db.threads()) {
-    if (isBusy(thread.status) || thread.status === "idle") db.setStatus(thread.id, "stopped", null, false);
+  for (const thread of active) {
+    if (!interrupted.has(thread.id)) db.setStatus(thread.id, "stopped", null, false);
   }
 }

@@ -179,7 +179,9 @@ async function fetchDetails(id: string, attempt: number): Promise<void> {
   let missed = false;
   const owns = () => owning.get(id) === attempt && useAppStore.getState().openThreads.includes(id);
   try {
-    const detail = await api.getThread(id);
+    const existing = useAppStore.getState().details[id];
+    const ifContent = existing?.contentVersion ?? null;
+    const detail = await api.getThread(id, ifContent);
     // The selection may have moved on while this was in flight; its release owns the thread then.
     if (!owns()) return;
     // A `thread` event that landed while this fetch was in flight is newer than the answer's snapshot. Capture the
@@ -252,33 +254,67 @@ function refetchAfterGap(id: string): void {
 }
 
 /**
+ * Applies a full animation frame's events in one store commit, holding back events for threads currently being fetched
+ * and triggering gap refetches when an event skips ahead of what this client holds.
+ */
+export function routeEvents(batch: ReadonlyArray<{ hostId: string; event: Event }>): void {
+  const ready: { hostId: string; event: Event }[] = [];
+  const gapThreads = new Set<string>();
+  const store = useAppStore.getState();
+  // Track projected lengths within the batch so consecutive appends/entries in one frame don't falsely look like gaps.
+  const projected = new Map<string, ThreadDetails>();
+
+  for (const item of batch) {
+    const { hostId, event } = item;
+    const id = detailThreadId(event);
+    if (id === null) {
+      if (event.type === "threadRemoved") snapshotCache.delete(event.id);
+      if (event.type === "thread" && buffering.has(event.thread.id)) {
+        summaryEvents.set(event.thread.id, hostId);
+      }
+      ready.push(item);
+      continue;
+    }
+    const held = buffering.get(id);
+    if (held !== undefined) {
+      held.push(item);
+      continue;
+    }
+    if (!store.openThreads.includes(id)) continue;
+    const current = projected.get(id) ?? store.details[id];
+    if (current !== undefined && skipsAhead(event, current)) {
+      gapThreads.add(id);
+      continue;
+    }
+    if (current !== undefined) {
+      if (event.type === "entry") {
+        const nextEntries = current.entries.slice();
+        nextEntries[event.index] = event.entry;
+        projected.set(id, { ...current, entries: nextEntries });
+      } else if (event.type === "append") {
+        const nextEntry = appendTo(current.entries[event.index], event);
+        if (nextEntry !== null) {
+          const nextEntries = current.entries.slice();
+          nextEntries[event.index] = nextEntry;
+          projected.set(id, { ...current, entries: nextEntries });
+        }
+      } else if (event.type === "truncate") {
+        projected.set(id, { ...current, entries: current.entries.slice(0, event.len) });
+      }
+    }
+    ready.push(item);
+  }
+
+  if (ready.length > 0) useAppStore.getState().applyEnvironmentEvents(ready);
+  for (const id of gapThreads) refetchAfterGap(id);
+}
+
+/**
  * One host notification. Events for a thread being fetched are held back for the replay, so they land on the
  * answer rather than under it.
  */
 export function routeEvent(event: Event, hostId: string): void {
-  const id = detailThreadId(event);
-  if (id === null) {
-    if (event.type === "threadRemoved") snapshotCache.delete(event.id);
-    if (event.type === "thread" && buffering.has(event.thread.id)) {
-      summaryEvents.set(event.thread.id, hostId);
-    }
-    useAppStore.getState().applyEnvironmentEvent(hostId, event);
-    return;
-  }
-  const held = buffering.get(id);
-  if (held !== undefined) {
-    held.push({ event, hostId });
-    return;
-  }
-  // Still on its way when the conversation was left: taking it in would open that one again, empty.
-  if (!useAppStore.getState().openThreads.includes(id)) return;
-  const current = useAppStore.getState().details[id];
-  if (current !== undefined && skipsAhead(event, current)) {
-    // It builds on something we never received: the conversation is a re-fetch, not a patch.
-    refetchAfterGap(id);
-    return;
-  }
-  useAppStore.getState().applyEnvironmentEvent(hostId, event);
+  routeEvents([{ hostId, event }]);
 }
 
 /** Unsubscribes and forgets one conversation, so the next selection is the only one the socket carries. */

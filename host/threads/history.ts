@@ -32,20 +32,46 @@ export const entriesNow = (host: Host, id: string): Effect.Effect<readonly Entry
   });
 
 /** Everything about one session, for a client that opens it. */
-export const detailOf = (host: Host, thread: ThreadSummary, lazyImages: boolean): Effect.Effect<ThreadDetail> =>
+export const detailOf = (
+  host: Host,
+  thread: ThreadSummary,
+  lazyImages: boolean,
+  ifContent: number | null = null,
+): Effect.Effect<ThreadDetail> =>
   Effect.gen(function* () {
     const { db, live, sessions } = host;
     const { id } = thread;
     // A running session saves a quarter second behind what it has published, so it answers for itself.
     const now = yield* sessions.running(id)?.snapshot ?? Effect.succeed(null);
-    const entries = now?.entries ?? db.entries(id);
+    const version = now === null || now.saved ? db.contentVersion(id) : null;
+    if (ifContent !== null && version !== null && version === ifContent) {
+      return {
+        summary: live.decorate(db.thread(id) ?? thread),
+        entries: [],
+        state: now?.state ?? live.state(id),
+        contentVersion: version,
+        unchanged: true,
+      };
+    }
+    if (now === null) {
+      const stored = db.threadEntries(id);
+      return {
+        summary: live.decorate(db.thread(id) ?? thread),
+        entries: lazyImages ? stored.entries.map(withoutImages) : stored.entries,
+        entryTimestamps: stored.timestamps,
+        entryOrigins: stored.origins,
+        state: live.state(id),
+        ...(version === null ? {} : { contentVersion: version }),
+      };
+    }
     const times = db.entryTimestamps(id);
     return {
       summary: live.decorate(db.thread(id) ?? thread),
-      entries: lazyImages ? entries.map(withoutImages) : [...entries],
-      entryTimestamps: entries.map((_, index) => times[index] ?? null),
-      entryOrigins: now === null ? db.entryOrigins(id) : [...now.origins],
-      state: now?.state ?? live.state(id),
+      entries: lazyImages ? now.entries.map(withoutImages) : [...now.entries],
+      entryTimestamps: now.entries.map((_, index) => times[index] ?? null),
+      entryOrigins: [...now.origins],
+      state: now.state,
+      ...(version === null ? {} : { contentVersion: version }),
     };
   });
 
@@ -92,7 +118,7 @@ export const rewind = (host: Host, id: string, ordinal: number, files: boolean):
         if (holding && !queueStopped(db, id) && session.send({ type: "release", message: null })) holding = false;
         return;
       }
-      db.saveEntries(id, [], Math.min(length, db.entries(id).length));
+      db.saveEntries(id, [], Math.min(length, db.entryCount(id)));
       db.updateThreadMeta(id, (meta) => {
         meta["seedHistory"] = length > 0;
       });

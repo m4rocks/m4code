@@ -154,6 +154,7 @@ export default defineConfig({
     alias: {
       "@": `${root}src`,
     },
+    dedupe: ["lucide-react", "react", "react-dom"],
   },
   clearScreen: false,
   envPrefix: ["VITE_"],
@@ -172,9 +173,17 @@ export default defineConfig({
   },
   build: {
     outDir: "dist",
-    // Chunk addresses live in the page's import map, so an edit renames only the file it is in: a returning browser
-    // downloads that one again instead of every file that imports it.
-    chunkImportMap: true,
+    // Keep critical boot to a handful of requests instead of dozens of 1-3 KiB micro-chunks on 3G.
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: "react", test: /\/node_modules\/(?:\.pnpm\/)?(?:react|react-dom|scheduler|zustand|react-compiler-runtime)(?:@|\/)/ },
+            { name: "runtime", test: /\/src\/runtime\/(?:api|appBadge|boot|details|eventBatch|hosts|push|relay|replicaDb|rpc|selection|sessionCache|sessionMigration|store)\.ts$/ },
+          ],
+        },
+      },
+    },
   },
   // The highlighter's worker loads each grammar when it is first needed, which only a module worker can.
   worker: { format: "es" },

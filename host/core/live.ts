@@ -106,7 +106,7 @@ export class LiveSessions {
 
   /** Entries at the end of a conversation no session holds. */
   appendEntries(id: string, added: readonly Entry[]): void {
-    const start = this.#db.entries(id).length;
+    const start = this.#db.entryCount(id);
     const changed = added.map((entry, at) => [start + at, entry] as const);
     this.#db.saveEntries(id, changed, start + added.length);
     for (const [index, entry] of changed) this.#events.publishThread({ type: "entry", threadId: id, index, entry }, id);

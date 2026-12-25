@@ -11,4 +11,12 @@ export type ThreadDetail = { summary: ThreadSummary, entries: Array<Entry>, entr
 /**
  * Per entry, how a user message arrived when not the usual way (`EntryOrigin`); `null` elsewhere.
  */
-entryOrigins?: Array<EntryOrigin | null>, state: ThreadState, };
+entryOrigins?: Array<EntryOrigin | null>, state: ThreadState,
+/**
+ * Monotonic revision of stored entries while idle; passing it back as `ifContent` skips resending unchanged history.
+ */
+contentVersion?: number | null,
+/**
+ * True when `ifContent` matched the host's stored entries, so `entries` is intentionally omitted.
+ */
+unchanged?: boolean, };

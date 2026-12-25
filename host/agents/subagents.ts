@@ -235,7 +235,7 @@ export class SubagentTools implements Subagents, SubagentSupport {
       if (declines !== null && declines !== "") return yield* this.#redirect(target, declines, message, deadline);
       // A busy child's session queues it, so it is answered at once and nothing is lost by waiting.
       const busy = isBusy(target.status);
-      const length = db.entries(target.id).length;
+      const length = db.entryCount(target.id);
       // The new watch takes over from the one before, and with it whatever that one had not reported yet.
       const owed = this.reports.owedFrom(target.id);
       // Otherwise the watch takes the last attempt's failure for the end of this one.
@@ -260,7 +260,7 @@ export class SubagentTools implements Subagents, SubagentSupport {
       if (typeof request !== "string") return yield* failure("Pass the exact request id.");
       const { db, sessions } = this.#host;
       // The turn the guidance starts, so that a later wait returns its report.
-      const since = db.entries(target.id).length;
+      const since = db.entryCount(target.id);
       const stale = failure("That request is no longer pending. Nothing was sent.");
       const accepted = new OneShot<boolean>();
       const left = timeLeft(deadline);
@@ -395,7 +395,7 @@ export class SubagentTools implements Subagents, SubagentSupport {
     const works = status === "working" || status === "needsYou";
     // A child carried on after a usage limit starts a turn that is owed a report like any other.
     if (watch.turn === null && works) {
-      const length = this.#host.db.entries(id).length;
+      const length = this.#host.db.entryCount(id);
       watch.turn = this.reports.watch(id, length);
       this.#owe(id, { at: length, from: length });
     }

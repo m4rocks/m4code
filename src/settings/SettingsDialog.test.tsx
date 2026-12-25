@@ -65,7 +65,7 @@ describe("SettingsDialog", () => {
   it("opens from its command and walks every page", async () => {
     renderDialog();
     runCommand("settings.open");
-    await waitFor(() => expect(screen.getByRole("heading", { name: "General" })).toBeDefined());
+    expect(await screen.findByRole("heading", { name: "General" }, { timeout: 5000 })).toBeDefined();
     for (const page of ["Sessions", "Agents", "Projects", "Notifications", "Devices", "About", "General"]) {
       fireEvent.click(screen.getAllByRole("button", { name: page })[0] as HTMLElement);
       expect(screen.getByRole("heading", { name: page })).toBeDefined();

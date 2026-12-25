@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { memo, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { harnessColorClass } from "@/lib/harness";
@@ -152,7 +153,18 @@ export const SubagentNoticeGroup = memo(function SubagentNoticeGroup({
   forceOpen?: boolean;
 }) {
   const threads = useAppStore((state) => state.threads);
-  const details = useAppStore((state) => state.details);
+  const details = useAppStore(
+    useShallow((state) => {
+      const scoped: typeof state.details = {};
+      if (state.details[threadId] !== undefined) scoped[threadId] = state.details[threadId];
+      for (const thread of Object.values(state.threads)) {
+        if (thread.parentId === threadId && state.details[thread.id] !== undefined) {
+          scoped[thread.id] = state.details[thread.id];
+        }
+      }
+      return scoped;
+    }),
+  );
   const parentEntries = details[threadId]?.entries ?? EMPTY_ENTRIES;
   const [expanded, setExpanded] = useState(true);
 

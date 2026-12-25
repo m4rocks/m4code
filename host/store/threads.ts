@@ -77,6 +77,35 @@ export const withThreads = <T extends Base>(Parent: T) =>
       ).map(threadRow);
     }
 
+    /** Sessions left running or idle by a previous host, for fast startup recovery. */
+    busyOrIdleThreads(): ThreadSummary[] {
+      return this.rows(
+        `SELECT ${THREAD_COLUMNS} FROM threads WHERE status IN ('working', 'starting', 'needsYou', 'idle')`,
+      ).map(threadRow);
+    }
+
+    /** Threads that recorded an in-progress turn opening before the host stopped. */
+    threadsWithOpeningTurn(): string[] {
+      return this.rows("SELECT id FROM threads WHERE meta IS NOT NULL AND INSTR(meta, 'openingTurn') > 0").map((row) => text(row["id"]));
+    }
+
+    /** Threads that have messages waiting in their queue. */
+    threadsWithQueuedMessages(): string[] {
+      return this.rows("SELECT DISTINCT thread_id FROM queued_messages WHERE state = 'queued'").map((row) => text(row["thread_id"]));
+    }
+
+    /** Top-level sessions currently paused at a usage limit. */
+    limitedThreads(): ThreadSummary[] {
+      return this.rows(
+        `SELECT ${THREAD_COLUMNS} FROM threads WHERE status = 'limited' AND parent_id IS NULL`,
+      ).map(threadRow);
+    }
+
+    /** Sessions whose snooze deadline has passed. */
+    dueSnoozedThreads(now: number): string[] {
+      return this.rows("SELECT id FROM threads WHERE snoozed_until IS NOT NULL AND snoozed_until <= ?1", now).map((row) => text(row["id"]));
+    }
+
     thread(id: string): ThreadSummary | null {
       const row = this.row(`SELECT ${THREAD_COLUMNS} FROM threads WHERE id = ?1`, id);
       return row === null ? null : threadRow(row);

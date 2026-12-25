@@ -86,9 +86,33 @@ const tailSteps = (steps: ActivityStep[]) => steps.filter((step) => step.kind !=
 
 const TITLES = { working: "Working", thinking: "Thinking", permission: "Waiting for your approval", question: "Waiting for your answer" } as const;
 
+function SubagentStepRow({ agent, readOnly }: { agent: ThreadSummary; readOnly: boolean }) {
+  const detail = useAppStore((state) => state.details[agent.id]);
+  const content = (
+    <>
+      <HarnessLogo harness={agent.harness} size={14} className={harnessColorClass(agent.harness)} />
+      <span className="max-w-[55%] shrink-0 truncate text-foreground">{agent.title}</span>
+      <span className="min-w-0 flex-1 truncate text-subtle-foreground">{subagentCurrentStep(agent, detail)}</span>
+    </>
+  );
+  const row = "flex min-h-7 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-left text-[13px]";
+  return readOnly ? (
+    <div className={row}>{content}</div>
+  ) : (
+    <button
+      type="button"
+      aria-label={`Inspect subagent ${agent.title}`}
+      onClick={() => useShellLayout.getState().toggleSplit({ kind: "subagent", threadId: agent.id, toolCallId: null })}
+      className={cn(row, "cursor-pointer outline-none hover:bg-row-hover/70 focus-visible:ring-1 focus-visible:ring-ring")}
+    >
+      {content}
+      <ChevronRight aria-hidden className="size-3.5 shrink-0 text-subtle-foreground" />
+    </button>
+  );
+}
+
 /** The subagents still at work after the turn: opening shows them, and each opens beside the chat. */
 function Subagents({ agents, readOnly }: { agents: ThreadSummary[]; readOnly: boolean }) {
-  const details = useAppStore((state) => state.details);
   const [open, setOpen] = useState(false);
   return (
     <TraceCollapsible open={open} onOpenChange={setOpen}>
@@ -103,32 +127,13 @@ function Subagents({ agents, readOnly }: { agents: ThreadSummary[]; readOnly: bo
         </TraceCollapsibleTrigger>
       </div>
       <TraceCollapsibleContent>
-        <Trace className="max-h-[30dvh] gap-0 overflow-y-auto">
-          {agents.map((agent) => {
-            const content = (
-              <>
-                <HarnessLogo harness={agent.harness} size={14} className={harnessColorClass(agent.harness)} />
-                <span className="max-w-[55%] shrink-0 truncate text-foreground">{agent.title}</span>
-                <span className="min-w-0 flex-1 truncate text-subtle-foreground">{subagentCurrentStep(agent, details[agent.id])}</span>
-              </>
-            );
-            const row = "flex min-h-7 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-left text-[13px]";
-            return readOnly ? (
-              <div key={agent.id} className={row}>{content}</div>
-            ) : (
-              <button
-                key={agent.id}
-                type="button"
-                aria-label={`Inspect subagent ${agent.title}`}
-                onClick={() => useShellLayout.getState().toggleSplit({ kind: "subagent", threadId: agent.id, toolCallId: null })}
-                className={cn(row, "cursor-pointer outline-none hover:bg-row-hover/70 focus-visible:ring-1 focus-visible:ring-ring")}
-              >
-                {content}
-                <ChevronRight aria-hidden className="size-3.5 shrink-0 text-subtle-foreground" />
-              </button>
-            );
-          })}
-        </Trace>
+        {open ? (
+          <Trace className="max-h-[30dvh] gap-0 overflow-y-auto">
+            {agents.map((agent) => (
+              <SubagentStepRow key={agent.id} agent={agent} readOnly={readOnly} />
+            ))}
+          </Trace>
+        ) : null}
       </TraceCollapsibleContent>
     </TraceCollapsible>
   );

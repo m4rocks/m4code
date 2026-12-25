@@ -1,6 +1,25 @@
-import { isDeepStrictEqual } from "node:util";
-
 import type { Event } from "@/protocol/Event";
+import type { PendingRequest } from "@/protocol/PendingRequest";
+import type { QueuedMessage } from "@/protocol/QueuedMessage";
+
+/** Fast structural check for pending/queued arrays so coalescing avoids deep reflection on every streaming tick. */
+function sameById(a: readonly PendingRequest[], b: readonly PendingRequest[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]!.id !== b[i]!.id || a[i]!.kind !== b[i]!.kind) return false;
+  }
+  return true;
+}
+
+function sameQueued(a: readonly QueuedMessage[], b: readonly QueuedMessage[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]!.id !== b[i]!.id || a[i]!.text !== b[i]!.text) return false;
+  }
+  return true;
+}
 
 /**
  * What waits for one socket. A device on a slow link takes messages slower than a working session makes them, and a queue
@@ -36,7 +55,7 @@ function placeOf(held: Event, next: Event): Place {
     // A turn that started, ended or asks something is news of its own, and stays behind the words before it. So is a
     // message leaving the queue: ahead of its own entry, it would be nowhere for a moment.
     const [a, b] = [held.state, next.state];
-    return sameWhen(a.turnStartedAt === b.turnStartedAt && isDeepStrictEqual(a.pending, b.pending) && isDeepStrictEqual(a.queued, b.queued));
+    return sameWhen(a.turnStartedAt === b.turnStartedAt && sameById(a.pending, b.pending) && sameQueued(a.queued, b.queued));
   }
   if (next.type === "thread") {
     if (held.type === "thread" && held.thread.id === next.thread.id) {

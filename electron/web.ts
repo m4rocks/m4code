@@ -72,16 +72,41 @@ export interface Served {
 }
 
 const NOT_FOUND: Served = { status: 404, headers: { "content-type": "text/plain" }, body: null };
+/** Keep hot startup assets in RAM so `m4code-window://app` avoids repeated disk reads on reload. */
+const MAX_CACHE_BYTES = 16 * 1024 * 1024;
+const MAX_ENTRY_BYTES = 4 * 1024 * 1024;
 
 /** Answers requests for the files of the built client in `root`. */
 export function webFiles(root: string): (url: string) => Promise<Served> {
   let policy: Promise<string> | null = null;
+  const cache = new Map<string, Served>();
+  let cachedBytes = 0;
+
+  const remember = (key: string, entry: Served): void => {
+    const size = entry.body?.byteLength ?? 0;
+    if (size === 0 || size > MAX_ENTRY_BYTES) return;
+    while (cachedBytes + size > MAX_CACHE_BYTES && cache.size > 0) {
+      const oldest = cache.entries().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest[0]);
+      cachedBytes -= oldest[1].body?.byteLength ?? 0;
+    }
+    cache.set(key, entry);
+    cachedBytes += size;
+  };
+
   return async (url) => {
     const { host, pathname } = new URL(url);
     const file = host === "app" ? fileFor(root, pathname) : null;
     if (file === null) return NOT_FOUND;
     // An empty page of the app's origin, for carrying storage over before the client runs.
     if (pathname === "/__blank") return { status: 200, headers: { "content-type": TYPES[".html"]! }, body: new Uint8Array() };
+    const hit = cache.get(file);
+    if (hit !== undefined) {
+      cache.delete(file);
+      cache.set(file, hit);
+      return hit;
+    }
     let body: Uint8Array;
     try {
       body = await readFile(file);
@@ -89,14 +114,18 @@ export function webFiles(root: string): (url: string) => Promise<Served> {
       return NOT_FOUND;
     }
     policy ??= readFile(join(root, "index.html"), "utf8").then(contentSecurityPolicy);
-    return {
+    const immutable = pathname.startsWith("/assets/");
+    const served: Served = {
       status: 200,
       headers: {
         "content-type": TYPES[extname(file).toLowerCase()] ?? "application/octet-stream",
         "content-security-policy": await policy,
         "x-content-type-options": "nosniff",
+        "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
       },
       body,
     };
+    remember(file, served);
+    return served;
   };
 }

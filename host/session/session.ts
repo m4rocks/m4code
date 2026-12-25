@@ -258,11 +258,12 @@ export class Session {
     this.#mailbox = mailbox;
     this.#now = () => clock.currentTimeMillisUnsafe();
     this.#folder = summary.cwd;
-    this.#thread.entries = host.db.entries(id);
+    const stored = host.db.threadEntries(id);
+    this.#thread.entries = stored.entries;
     const settled = this.#thread.settleNotices();
     this.#owed = new Owed(this.#thread.entries.length);
     for (const at of settled) this.#owed.changed(at);
-    for (const [index, origin] of host.db.entryOrigins(id).entries()) if (origin !== null) this.#origins.set(index, origin);
+    for (const [index, origin] of stored.origins.entries()) if (origin !== null) this.#origins.set(index, origin);
     this.#queue = host.db.queued(id);
     this.#checkpoints = host.db.checkpoints(id);
     this.#spans = host.db.turnSpans(id);
@@ -660,6 +661,7 @@ export class Session {
             entries: [...this.#thread.entries],
             origins: this.#thread.entries.map((_, index) => this.#origins.get(index) ?? null),
             state: this.#lastState ?? this.#state(),
+            saved: this.#owed.isClean,
           });
           return;
         case "rename":

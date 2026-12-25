@@ -368,7 +368,20 @@ function CountedPanel({ label, count, children }: { label: string; count: number
 function SubagentsCard() {
   const threadId = useSelection((s) => s.threadId);
   const threads = useAppStore((s) => s.threads);
-  const details = useAppStore((s) => s.details);
+  // Subscribe only to this thread and its children's details so streaming in unrelated sessions does not re-render.
+  const details = useAppStore(
+    useShallow((s) => {
+      if (threadId === null) return {};
+      const scoped: typeof s.details = {};
+      if (s.details[threadId] !== undefined) scoped[threadId] = s.details[threadId];
+      for (const thread of Object.values(s.threads)) {
+        if (thread.parentId === threadId && !thread.side && s.details[thread.id] !== undefined) {
+          scoped[thread.id] = s.details[thread.id];
+        }
+      }
+      return scoped;
+    }),
+  );
   const split = useShellLayout((s) => s.split);
   const [doneOpen, setDoneOpen] = useState(false);
   const items = useMemo(() => subagentsForThread(threadId, threads, details), [threadId, threads, details]);

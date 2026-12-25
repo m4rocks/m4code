@@ -206,6 +206,28 @@ const rustHostRuns = (dir: string): Effect.Effect<boolean, Failure> =>
 
 const RETRY_MS = 100;
 
+/** Plain-Promise counterpart of `lock`, so the desktop shell does not load Effect just to wait on an updater lock. */
+export async function acquireLock(dir: string, patienceMs: number): Promise<FolderLock | null> {
+  mkdirSync(dir, { recursive: true });
+  const start = Date.now();
+  while (true) {
+    const ours = takeOwnLock(dir);
+    if (ours !== null) {
+      let rust: boolean;
+      try {
+        rust = process.platform === "win32" ? rustHoldsOnWindows(dir) : await advertisedHostRuns(dir);
+      } catch (error) {
+        ours.release();
+        throw error;
+      }
+      if (!rust) return ours;
+      ours.release();
+    }
+    if (Date.now() - start >= patienceMs) return null;
+    await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+  }
+}
+
 /**
  * Takes the data folder for this process, until `release` or the process ends. `null` when another m4code holds it.
  * Waits up to `patienceMs` first, because an update or restart starts the new app while the old one is still closing.

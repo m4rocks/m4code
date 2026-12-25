@@ -53,7 +53,7 @@ export function requeueUnsent(db: Db, threadId: string): void {
   const last = db.turnSpans(threadId).at(-1);
   const recorded = last !== undefined && last.endedAt === null && last.entryIndex === from;
   if (!recorded) {
-    if (db.entries(threadId).length > from) db.saveEntries(threadId, [], from);
+    if (db.entryCount(threadId) > from) db.saveEntries(threadId, [], from);
     const checkpoint = db.checkpoints(threadId).find((made) => made.entryIndex >= from);
     if (checkpoint !== undefined) db.dropCheckpointsAfter(threadId, Math.max(checkpoint.ordinal - 1, 0));
     for (const message of list(at(opening, "messages"))) {

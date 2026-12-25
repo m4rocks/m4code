@@ -72,6 +72,8 @@ export interface Snapshot {
   readonly entries: readonly Entry[];
   readonly origins: readonly (EntryOrigin | null)[];
   readonly state: ThreadState;
+  /** True when every in-memory entry matches what is already saved in SQLite. */
+  readonly saved: boolean;
 }
 
 /**

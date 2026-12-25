@@ -34,6 +34,8 @@ export interface ThreadDetails {
   state: ThreadState | null;
   /** Kept from before, and on screen only until the host answers with the conversation as it is now. */
   seeded?: true;
+  /** Monotonic content revision from the host while idle, sent back as `ifContent` to skip unchanged history. */
+  contentVersion?: number | null;
 }
 
 export interface EnvironmentState {
@@ -112,6 +114,8 @@ export interface AppState {
     meta?: { url?: string; isLocal?: boolean; address?: string | null },
   ) => void;
   applyEnvironmentEvent: (hostId: string, event: Event) => void;
+  /** Applies a full animation frame's coalesced events in one store commit instead of N separate writes. */
+  applyEnvironmentEvents: (batch: ReadonlyArray<{ hostId: string; event: Event }>) => void;
   setActiveSessionHost: (hostId: string | null) => void;
 }
 
@@ -409,20 +413,45 @@ export function createAppStore() {
 
     applyEnvironmentEvent: (hostId, event) => set((state) => reduceEvent(state, hostId, event)),
 
+    applyEnvironmentEvents: (batch) =>
+      set((state) => {
+        if (batch.length === 0) return {};
+        if (batch.length === 1) return reduceEvent(state, batch[0]!.hostId, batch[0]!.event);
+        let current = state;
+        let changed = false;
+        for (const item of batch) {
+          const patch = reduceEvent(current, item.hostId, item.event);
+          if (Object.keys(patch).length > 0) {
+            current = { ...current, ...patch };
+            changed = true;
+          }
+        }
+        return changed ? current : {};
+      }),
+
     setActiveSessionHost: (hostId) => set({ activeSessionHostId: hostId }),
 
     setDetails: (id, detail) =>
       set((state) => {
-        const { entries, entryTimestamps, entryOrigins, summary } = detail;
-        const details = {
-          ...state.details,
-          [id]: {
-            entries,
-            ...(entryTimestamps ? { entryTimestamps } : {}),
-            ...(entryOrigins ? { entryOrigins } : {}),
-            state: detail.state,
-          },
-        };
+        const { entries, entryTimestamps, entryOrigins, summary, contentVersion, unchanged } = detail;
+        const existing = state.details[id];
+        const nextDetail: ThreadDetails =
+          unchanged === true && existing !== undefined
+            ? {
+                entries: existing.entries,
+                ...(existing.entryTimestamps ? { entryTimestamps: existing.entryTimestamps } : {}),
+                ...(existing.entryOrigins ? { entryOrigins: existing.entryOrigins } : {}),
+                state: detail.state,
+                contentVersion: contentVersion ?? existing.contentVersion ?? null,
+              }
+            : {
+                entries,
+                ...(entryTimestamps ? { entryTimestamps } : {}),
+                ...(entryOrigins ? { entryOrigins } : {}),
+                state: detail.state,
+                ...(contentVersion !== undefined ? { contentVersion } : {}),
+              };
+        const details = { ...state.details, [id]: nextDetail };
         const hostId = state.threadHosts[id] ?? state.primaryHostId;
         if (hostId !== null && state.environments[hostId] !== undefined) {
           return { details, ...withThread(state, hostId, summary) };
@@ -475,7 +504,7 @@ function reduceEvent(state: AppState, hostId: string, event: Event): Partial<App
     return {
       details: {
         ...state.details,
-        [event.threadId]: { ...current, entries: placed.entries, entryTimestamps, entryOrigins },
+        [event.threadId]: { ...current, entries: placed.entries, entryTimestamps, entryOrigins, contentVersion: null },
       },
     };
   }
@@ -489,6 +518,7 @@ function reduceEvent(state: AppState, hostId: string, event: Event): Partial<App
           entries: current.entries.slice(0, event.len),
           ...(current.entryTimestamps ? { entryTimestamps: current.entryTimestamps.slice(0, event.len) } : {}),
           ...(current.entryOrigins ? { entryOrigins: current.entryOrigins.slice(0, event.len) } : {}),
+          contentVersion: null,
         },
       },
     };

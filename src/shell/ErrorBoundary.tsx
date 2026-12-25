@@ -1,7 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 
-import { Button } from "@/ui/button";
-
 interface Props {
   children: ReactNode;
 }
@@ -35,9 +33,13 @@ export class ErrorBoundary extends Component<Props, State> {
               {error.stack}
             </pre>
           )}
-          <Button variant="secondary" size="sm" onClick={() => location.reload()}>
+          <button
+            type="button"
+            onClick={() => location.reload()}
+            className="inline-flex h-8 cursor-pointer items-center justify-center rounded-md bg-secondary px-3 text-sm font-medium text-secondary-foreground transition-colors hover:bg-secondary/80"
+          >
             Reload
-          </Button>
+          </button>
         </div>
       </div>
     );

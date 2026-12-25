@@ -165,7 +165,7 @@ export function createWorktrees(host: Host, needs: WorktreeNeeds = {}): Worktree
         if (!canResume && sessionId !== null) {
           host.db.setSessionId(id, null);
           host.db.updateThreadMeta(id, (meta) => {
-            meta["seedHistory"] = host.db.entries(id).length > 0;
+            meta["seedHistory"] = host.db.entryCount(id) > 0;
           });
         }
         const label = mainTarget ? "main checkout" : basename(folder);

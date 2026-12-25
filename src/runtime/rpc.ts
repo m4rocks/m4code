@@ -90,12 +90,12 @@ export function needsCommandId(method: string): boolean {
 
 const CONNECTING = 0;
 const OPEN = 1;
-const BACKOFF_START = 250;
-const BACKOFF_MAX = 8_000;
+const BACKOFF_START = 150;
+const BACKOFF_MAX = 4_000;
 const PING_EVERY = 20_000;
 const SILENCE_LIMIT = 45_000;
 /** How long a socket has to answer the ping `check()` sends before it is replaced. */
-const RESUME_DEADLINE = 3_000;
+const RESUME_DEADLINE = 2_000;
 /**
  * The same, and how long a socket may be silent, while a whole conversation is on its way. It comes as one message
  * and everything after it waits behind it, so a slow link says nothing until all of it is here. Replacing the socket

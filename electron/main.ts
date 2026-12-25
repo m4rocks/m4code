@@ -3,14 +3,14 @@
  * does goes through the host's socket; this process only shows it, tells the user about it and keeps it up to date.
  */
 import { spawn } from "node:child_process";
+import { enableCompileCache } from "node:module";
 import { join, resolve } from "node:path";
 
 import { app, BrowserWindow, dialog, Menu, net, Notification, protocol, screen, session, shell } from "electron";
-import { Effect } from "effect";
 
 import { readAdvert } from "../host/core/advert.ts";
-import { appDataDir, type FolderLock, lock } from "../host/datadir.ts";
-import * as logging from "../host/logging.ts";
+import { acquireLock, appDataDir, type FolderLock } from "../host/datadir.ts";
+import { init as initLog, log } from "../host/logging.ts";
 import { followHost, type HostState } from "./host-link.ts";
 import { type Connection, type HostNotice, HostSupervisor } from "./host-process.ts";
 import { identity, registersScheme } from "./identity.ts";
@@ -41,7 +41,13 @@ const hostEnv = (): NodeJS.ProcessEnv => ({ ...process.env, ELECTRON_RUN_AS_NODE
 
 // Chromium's own files. Electron would put them in `m4code`, which on macOS is the folder the host keeps its data in.
 app.setName(identity.name);
-app.setPath("userData", join(app.getPath("appData"), identity.appId, "window"));
+const windowData = join(app.getPath("appData"), identity.appId, "window");
+app.setPath("userData", windowData);
+try {
+  enableCompileCache(join(windowData, "compile-cache"));
+} catch {
+  // Compile cache is optional; never block startup if unwritable.
+}
 
 /** Run the host with these arguments on this process's own input and output, and end as it ends. */
 function runHost(args: readonly string[]): void {
@@ -83,14 +89,14 @@ async function desktop(): Promise<void> {
   const icons = join(import.meta.dirname, "..", "build", "icons");
   const stateFile = join(userData, "window-state.json");
   const hidden = argv.includes(HIDDEN_FLAG);
-  logging.init(data, "app");
+  initLog(data, "app");
 
   void removeStorageCopy(userData);
   const moved = new Moved(userData);
   if (!moved.has("database")) {
     // Before the new host opens it. Without a copy there is no way back, so the app does not start without one.
     const copy = await backupDatabase(data);
-    if (copy !== null) logging.log("INFO", "kept a copy of the database", { copy });
+    if (copy !== null) log("INFO", "kept a copy of the database", { copy });
     moved.done("database");
   }
 
@@ -150,7 +156,7 @@ async function desktop(): Promise<void> {
       env: hostEnv(),
     },
     token: () => readAdvert(data)?.token ?? null,
-    log: (level, message) => logging.log(level, message),
+    log: (level, message) => log(level, message),
     notify,
     restarted: (connection) => {
       void follow(connection);
@@ -159,7 +165,7 @@ async function desktop(): Promise<void> {
     },
     gaveUp: giveUp,
   });
-  const connection = await supervisor.start();
+  const hostReady = supervisor.start();
   const attached = () => supervisor.connection?.attached === true;
 
   /** Stop everything that runs for this app, then let it end. */
@@ -259,7 +265,7 @@ async function desktop(): Promise<void> {
       const answer = await net.fetch(url.href, { method: "POST", headers: { authorization: `Bearer ${current.token}` }, signal: AbortSignal.timeout(8_000) }).catch(() => null);
       if (answer !== null && answer.status === UPDATE_BUSY_STATUS) throw new Error("Stop the active sessions and terminals, then choose Restart and update again.");
       if (answer !== null && answer.status !== 204) throw new Error("Stop the older background host, then choose Restart and update again.");
-      lockHeld = await Effect.runPromise(lock(data, 5_000));
+      lockHeld = await acquireLock(data, 5_000);
       if (lockHeld === null) throw new Error("The background host is still running. Stop it and try again.");
       return async () => {
         lockHeld?.release();
@@ -304,8 +310,7 @@ async function desktop(): Promise<void> {
 
   const handlers: Handlers = {
     connection: async () => {
-      const current = supervisor.connection;
-      if (current === null) throw new Error("m4code's host is starting again.");
+      const current = supervisor.connection ?? (await hostReady);
       return { url: current.url, token: current.token };
     },
     checkUpdate: () => updater.check(),
@@ -339,7 +344,7 @@ async function desktop(): Promise<void> {
   app.on("activate", show);
 
   tray(true, 0);
-  const heard = follow(connection);
+  const heard = hostReady.then((connection) => follow(connection));
 
   if (devUrl === undefined && !moved.has("storage")) {
     try {
@@ -349,18 +354,27 @@ async function desktop(): Promise<void> {
         await main.webContents.executeJavaScript(storageScript(entries));
         // Chromium writes it some seconds later, and a step marked done is never run again.
         session.defaultSession.flushStorageData();
-        logging.log("INFO", "took over the old app's web storage", { keys: entries.length });
+        log("INFO", "took over the old app's web storage", { keys: entries.length });
       }
       moved.done("storage");
     } catch (error) {
       // The next start tries again; the app works meanwhile, only unpaired.
-      logging.log("ERROR", "could not read the old app's web storage", { why: String(error) });
+      log("ERROR", "could not read the old app's web storage", { why: String(error) });
     }
   }
-  // Without a tray icon to open it from, a hidden window could only be reached by launching m4code again.
-  if (hidden) await Promise.race([heard, new Promise((done) => setTimeout(done, 5_000))]);
-  if (!hidden || (!attached() && !state.closeToTray)) main.once("ready-to-show", show);
-  await main.loadURL(devUrl ?? `${origin}/`);
+  const pageUrl = devUrl ?? `${origin}/`;
+  if (hidden) {
+    // Without a tray icon to open it from, a hidden window could only be reached by launching m4code again.
+    await hostReady;
+    await Promise.race([heard, new Promise((done) => setTimeout(done, 5_000))]);
+    if (!attached() && !state.closeToTray) main.once("ready-to-show", show);
+    await main.loadURL(pageUrl);
+  } else {
+    // Load the window concurrently with the host starting so Chromium parses and paints while Node initializes.
+    main.once("ready-to-show", show);
+    const loaded = main.loadURL(pageUrl);
+    await Promise.all([hostReady, loaded]);
+  }
 }
 
 /** A second start hands its arguments to the first and ends. */
@@ -383,7 +397,7 @@ function start(): void {
     .then(desktop)
     .catch((error: unknown) => {
       const why = error instanceof Error ? error.message : String(error);
-      logging.log("ERROR", "the app did not start", { why });
+      log("ERROR", "the app did not start", { why });
       process.stderr.write(`m4code: ${why}\n`);
       for (const window of BrowserWindow.getAllWindows()) window.destroy();
       dialog.showErrorBox(`${identity.name} could not start`, why);

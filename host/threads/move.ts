@@ -101,7 +101,7 @@ const moveOver = (host: Host, thread: ThreadSummary, target: HandoffTarget, brie
       // One a message started in between still runs the old agent.
       if (sessions.running(id) !== null) yield* sessions.stop([id], 5_000);
       db.setSessionId(id, null);
-      const seeds = db.entries(id).length > 0;
+      const seeds = db.entryCount(id) > 0;
       db.updateThreadMeta(id, (meta) => Object.assign(meta, { seedHistory: seeds, seedFrom: from, handoffBrief: brief, cacheBust: "handoff" }));
       live.appendEntries(id, [notice(`Handed off from ${from} to ${to}.`, false)]);
       live.publishRow(id);

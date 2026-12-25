@@ -1,6 +1,11 @@
-import { toast } from "sonner";
-
 import { messageOf } from "@/lib/errors";
+
+const lazyToast = {
+  error: (title: string, options?: { description?: string }) =>
+    void import("sonner").then(({ toast }) => toast.error(title, options)),
+  message: (title: string) =>
+    void import("sonner").then(({ toast }) => toast.message(title)),
+};
 import { answersAs, deviceNameFromUserAgent, isUnpaired, pair } from "@/pairing/pairing";
 import { followClosed } from "@/sessions/followClosed";
 import { getPlatform, type Platform } from "@/platform";
@@ -10,7 +15,7 @@ import type { PeerSummary } from "@/protocol/PeerSummary";
 import { useNewSessionTarget } from "@/sessions/newSession";
 
 import { api, registerConnection, rekeyConnection, unregisterConnection } from "./api";
-import { loadThread, routeEvent } from "./details";
+import { loadThread, routeEvent, routeEvents } from "./details";
 import { createEventBatcher } from "./eventBatch";
 import {
   clientId,
@@ -75,12 +80,21 @@ const peerBackoff = new Map<string, { attempts: number; nextAt: number }>();
 
 let running: Runtime | null = null;
 
-/** Every host's events, applied once a frame (`eventBatch.ts`). */
-const hostEvents = createEventBatcher((hostId, event) => {
-  routeEvent(event, hostId);
-  if (event.type === "notify") notify(event.title, event.body, event.kind, event.threadId);
-  if (event.type === "closeChange") receiveClose(event.change);
-});
+/** Every host's events, applied in one store commit per animation frame (`eventBatch.ts`). */
+const hostEvents = createEventBatcher(
+  (hostId, event) => {
+    routeEvent(event, hostId);
+    if (event.type === "notify") notify(event.title, event.body, event.kind, event.threadId);
+    if (event.type === "closeChange") receiveClose(event.change);
+  },
+  (batch) => {
+    routeEvents(batch);
+    for (const { event } of batch) {
+      if (event.type === "notify") notify(event.title, event.body, event.kind, event.threadId);
+      if (event.type === "closeChange") receiveClose(event.change);
+    }
+  },
+);
 
 function helloFailed(entry: MountedHost, error: unknown, context: string): void {
   if (error instanceof ProtocolMismatchError) {
@@ -96,7 +110,7 @@ function helloFailed(entry: MountedHost, error: unknown, context: string): void 
       isLocal: entry.isLocal,
       status: "offline",
     });
-    toast.error("Update m4code", {
+    lazyToast.error("Update m4code", {
       description: `This client uses protocol ${PROTOCOL_VERSION}, but the host uses ${error.hostVersion}.`,
     });
   }
@@ -336,7 +350,7 @@ export async function connectDiscoveredPeer(
 ): Promise<boolean> {
   if (findMounted(peerHostId)) return true;
   if (connectingPeers.has(peerHostId)) {
-    if (!silent) toast.message("Already connecting to that desktop…");
+    if (!silent) lazyToast.message("Already connecting to that desktop…");
     return false;
   }
   if (!silent) peerBackoff.delete(peerHostId);
@@ -348,7 +362,7 @@ export async function connectDiscoveredPeer(
       peerBackoff.set(peerHostId, { attempts, nextAt: Date.now() + delay });
       console.warn(title, description ?? "");
     } else {
-      toast.error(title, { description });
+      lazyToast.error(title, { description });
     }
     return false;
   };
@@ -433,7 +447,7 @@ function mountHost(
       void isUnpaired(entry.url, entry.token)
         .then((refused) => {
           if (!refused || findMounted(entry.realId) !== entry) return;
-          toast.error(`Disconnected from ${entry.name}`, {
+          lazyToast.error(`Disconnected from ${entry.name}`, {
             description: "Pairing was revoked on that machine.",
           });
           // Dismissed as well: re-pairing through a linked peer on the next peers event would undo the revoke.

@@ -242,7 +242,8 @@ export const api = {
   setVisibility: (visible: boolean, hostId?: string | null) =>
     call<null>("host.visibility", { visible }, hostId),
 
-  getThread: (id: string) => onThread<ThreadDetail>("threads.get", id),
+  getThread: (id: string, ifContent?: number | null) =>
+    onThread<ThreadDetail>("threads.get", id, ifContent !== undefined && ifContent !== null ? { ifContent } : {}),
   /** Starts a closed session's agent ahead of the message being written to it. */
   warmThread: (id: string) => onThread<null>("threads.warm", id),
   unsubscribeThread: (id: string) => onThread<null>("threads.unsubscribe", id),

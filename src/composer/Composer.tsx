@@ -57,15 +57,8 @@ import {
   type MenuRow,
 } from "./composer.logic";
 import { availableHarnesses, defaultEffort, initialNewSession, type NewSessionDraft } from "./controls.logic";
-import {
-  MessageEditor,
-  addToDraft,
-  attachmentNodes,
-  draftContent,
-  nextImageNumber,
-  type EditorTrigger,
-  type MessageEditorHandle,
-} from "./editor/MessageEditor";
+import { addToDraft, attachmentNodes, draftContent, nextImageNumber } from "./editor/draft.logic";
+import { MessageEditor, type EditorTrigger, type MessageEditorHandle } from "./editor/MessageEditor";
 
 const drafts = localDrafts();
 

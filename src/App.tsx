@@ -1,30 +1,20 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useState } from "react";
-import { toast } from "sonner";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { dropSearchParams } from "@/lib/url";
-import { PairingScreen } from "@/pairing/PairingScreen";
 import type { Platform } from "@/platform";
 import { PlatformProvider } from "@/platform/usePlatform";
 import { connectSavedHost, startRuntime } from "@/runtime/boot";
 import { displayHostAddress, normalizeHostUrl, readHostedPairingParams, useHosts, type SavedHost } from "@/runtime/hosts";
 import { useAppStore } from "@/runtime/store";
 import { applyTheme, settingFlag, themeSetting } from "@/settings/settings.logic";
-import { writeSetting } from "@/settings/writer";
 import { ErrorBoundary } from "@/shell/ErrorBoundary";
-import { Shell } from "@/shell/Shell";
-import { Toaster } from "@/ui/sonner";
-import { TooltipProvider } from "@/ui/tooltip";
 
-// The first-run wizard only a new desktop sees, kept out of what every launch loads.
-const SetupWizard = lazy(() => import("@/setup/SetupWizard").then((m) => ({ default: m.SetupWizard })));
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: { retry: 1, refetchOnWindowFocus: false },
-  },
-});
+// Loaded on demand so the entry bundle boots the WebSocket connection in a fraction of the bytes on 3G.
+const SetupWizard = lazy(() => import("@/setup/SetupWizard").then((m) => ({ default: m.SetupWizardPage })));
+const PairingScreen = lazy(() => import("@/pairing/PairingScreen").then((m) => ({ default: m.PairingScreen })));
+const Shell = lazy(() => import("@/shell/Shell").then((m) => ({ default: m.Shell })));
+const Toaster = lazy(() => import("@/ui/sonner").then((m) => ({ default: m.Toaster })));
 
 export function App() {
   const [platform, setPlatform] = useState<Platform | null>(null);
@@ -64,34 +54,23 @@ export function App() {
   }, [settings]);
 
   useEffect(() => {
-    // When any host updates settings (including synced skills), keep React Query caches in step.
-    let previous = useAppStore.getState().environments;
-    return useAppStore.subscribe((state) => {
-      if (state.environments !== previous) {
-        const settingsChanged = Object.keys(state.environments).some(
-          (id) => state.environments[id]?.settings !== previous[id]?.settings,
-        );
-        previous = state.environments;
-        if (settingsChanged) {
-          void queryClient.invalidateQueries({ queryKey: ["skills", "list"] });
-        }
-      }
-    });
-  }, []);
-
-  useEffect(() => {
     let cancelled = false;
+    // Start fetching the primary view chunk in parallel with runtime boot so neither waits on the other.
+    if (hosts.length > 0 || "m4code" in window) void import("@/shell/Shell");
+    else void import("@/pairing/PairingScreen");
     startRuntime()
       .then((runtime) => {
         if (!cancelled) setPlatform(runtime.platform);
       })
       .catch((error: unknown) => {
         console.error("cannot start the host connection", error);
-        toast.error("Cannot reach the host", { description: String(error) });
+        void import("sonner").then(({ toast }) => toast.error("Cannot reach the host", { description: String(error) }));
       });
     return () => {
       cancelled = true;
     };
+    // Run once at app boot; host list changes later mount Shell directly.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const onPaired = (host: SavedHost) => {
@@ -103,7 +82,7 @@ export function App() {
   const onSetupComplete = () => {
     setSetupDismissed(true);
     if (settings !== null) {
-      writeSetting("client.setupDone", true);
+      void import("@/settings/writer").then(({ writeSetting }) => writeSetting("client.setupDone", true));
     }
     if (forceSetup) {
       try {
@@ -116,37 +95,39 @@ export function App() {
 
   return (
     <ErrorBoundary>
-      <QueryClientProvider client={queryClient}>
-        <PlatformProvider platform={platform}>
-          <TooltipProvider delayDuration={200}>
-            {platform === null ? (
-              // The splash index.html paints before any script runs, kept until the runtime has started.
-              <div id="boot">
-                <img src="/icon.png" alt="" />
-              </div>
-            ) : needsSetup ? (
-              <Suspense fallback={null}>
-                <SetupWizard onComplete={onSetupComplete} />
-              </Suspense>
-            ) : gated ? (
-              <PairingScreen savedHosts={hosts} onSelectSaved={() => setPairingLink(false)} onPaired={onPaired} />
-            ) : (
-              <Shell />
-            )}
-            {/* On a phone a notice drops in under the top bar, clear of the composer and the home indicator. */}
-            <Toaster
-              position={narrow ? "top-center" : "bottom-right"}
-              mobileOffset={{ top: "calc(env(safe-area-inset-top) + var(--topbar-h))" }}
-            />
-            {/* In the colour under it: the page on a phone, the ground on a tablet. iOS tints the status bar from a fixed opaque element above overlays, and blurs it otherwise; zero tall elsewhere. */}
-            <div
-              aria-hidden
-              className="pointer-events-none fixed inset-x-0 top-0 z-[60] h-[env(safe-area-inset-top)] bg-background md:bg-sidebar"
-              style={{ transform: "translate3d(0, var(--vv-top, 0px), 0)" }}
-            />
-          </TooltipProvider>
-        </PlatformProvider>
-      </QueryClientProvider>
+      <PlatformProvider platform={platform}>
+        {platform === null ? (
+          // The splash index.html paints before any script runs, kept until the runtime has started.
+          <div id="boot">
+            <img src="/icon.png" alt="" />
+          </div>
+        ) : needsSetup ? (
+          <Suspense fallback={null}>
+            <SetupWizard onComplete={onSetupComplete} />
+          </Suspense>
+        ) : gated ? (
+          <Suspense fallback={<div id="boot"><img src="/icon.png" alt="" /></div>}>
+            <PairingScreen savedHosts={hosts} onSelectSaved={() => setPairingLink(false)} onPaired={onPaired} />
+          </Suspense>
+        ) : (
+          <Suspense fallback={<div id="boot"><img src="/icon.png" alt="" /></div>}>
+            <Shell />
+          </Suspense>
+        )}
+        {/* On a phone a notice drops in under the top bar, clear of the composer and the home indicator. */}
+        <Suspense fallback={null}>
+          <Toaster
+            position={narrow ? "top-center" : "bottom-right"}
+            mobileOffset={{ top: "calc(env(safe-area-inset-top) + var(--topbar-h))" }}
+          />
+        </Suspense>
+        {/* In the colour under it: the page on a phone, the ground on a tablet. iOS tints the status bar from a fixed opaque element above overlays, and blurs it otherwise; zero tall elsewhere. */}
+        <div
+          aria-hidden
+          className="pointer-events-none fixed inset-x-0 top-0 z-[60] h-[env(safe-area-inset-top)] bg-background md:bg-sidebar"
+          style={{ transform: "translate3d(0, var(--vv-top, 0px), 0)" }}
+        />
+      </PlatformProvider>
     </ErrorBoundary>
   );
 }

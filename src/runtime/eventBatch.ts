@@ -40,7 +40,7 @@ const MAX_WAIT_MS = 50;
 /** A batch this long goes out at once rather than wait for the frame. */
 const MAX_BATCH = 500;
 
-interface Queued {
+export interface BatchedEvent {
   hostId: string;
   event: Event;
 }
@@ -53,8 +53,11 @@ export interface EventBatcher {
   drop(hostId: string): void;
 }
 
-export function createEventBatcher(apply: (hostId: string, event: Event) => void): EventBatcher {
-  let queue: (Queued | null)[] = [];
+export function createEventBatcher(
+  apply: (hostId: string, event: Event) => void,
+  applyBatch?: (batch: readonly BatchedEvent[]) => void,
+): EventBatcher {
+  let queue: (BatchedEvent | null)[] = [];
   /** Where each thread's queued entries sit, by `host|thread|index`, since the last other event about that thread. */
   let entries = new Map<string, number>();
   let byThread = new Map<string, string[]>();
@@ -77,6 +80,11 @@ export function createEventBatcher(apply: (hostId: string, event: Event) => void
     queue = [];
     entries = new Map();
     byThread = new Map();
+    if (applyBatch !== undefined) {
+      const items = batch.filter((item): item is BatchedEvent => item !== null);
+      if (items.length > 0) applyBatch(items);
+      return;
+    }
     for (const item of batch) {
       if (item !== null) apply(item.hostId, item.event);
     }

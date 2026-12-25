@@ -5,8 +5,9 @@
 const CACHE = "m4code";
 /** Build files are named by content, so each is fetched once; the oldest go past this many. */
 const MAX_ASSETS = 400;
-/** How long a launch waits for the network's page before it opens with the one it kept. */
-const PAGE_WAIT_MS = 1000;
+/** How long a launch waits for the network's page before opening with the cached copy (instant on 3G, fresh on LAN/WiFi). */
+const PAGE_WAIT_MS = 150;
+const STATIC_ASSET = /^\/(?:assets\/|splash\/|icon|apple-touch-icon|favicon\.ico|manifest\.webmanifest)/;
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
@@ -17,7 +18,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (request.mode === "navigate") event.respondWith(page(request, event));
-  else if (url.pathname.startsWith("/assets/")) event.respondWith(asset(request, event));
+  else if (STATIC_ASSET.test(url.pathname)) event.respondWith(asset(request, event));
 });
 
 /**

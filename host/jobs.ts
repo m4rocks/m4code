@@ -100,8 +100,7 @@ export function applyLimitPolicy(host: Host, id: string): void {
 /** Go on with the sessions whose usage window reset. */
 export function resumeLimited(host: Host, now = Date.now()): void {
   const { db, live } = host;
-  for (const thread of db.threads()) {
-    if (thread.status !== "limited" || isSubagent(thread)) continue;
+  for (const thread of db.limitedThreads()) {
     const known = db.limitReset(thread.id) !== null;
     const at = resetDeadline(host, thread);
     // The row says when the limit resets as soon as the readings do.
@@ -115,10 +114,9 @@ export function resumeLimited(host: Host, now = Date.now()): void {
 
 /** End the snoozes that passed, so their sessions reappear. */
 export function wakeSnoozed(host: Host, now = Date.now()): void {
-  for (const thread of host.db.threads()) {
-    if (thread.snoozedUntil === null || thread.snoozedUntil > now) continue;
-    host.db.setStamp(thread.id, "snoozed", null);
-    host.live.publishRow(thread.id);
+  for (const id of host.db.dueSnoozedThreads(now)) {
+    host.db.setStamp(id, "snoozed", null);
+    host.live.publishRow(id);
   }
 }
 
