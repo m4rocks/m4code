@@ -12,3 +12,18 @@ export function parseRfc3339(value: unknown): number | null {
   const at = Date.parse(value);
   return Number.isNaN(at) ? null : Math.floor(at / 1000);
 }
+
+/**
+ * How long the subscription month ending at `resetsAt` (milliseconds) is. A billing month runs from the renewal day
+ * last month to that day this month, or the month's last day when it is shorter. So the start follows from the reset,
+ * except for a reset on the last day of a month shorter than 31 days, which several renewal days share: null then.
+ */
+export function monthMinutes(resetsAt: number): number | null {
+  const reset = new Date(resetsAt);
+  const [year, month, day] = [reset.getUTCFullYear(), reset.getUTCMonth(), reset.getUTCDate()];
+  const last = (of: number) => new Date(Date.UTC(year, of + 1, 0)).getUTCDate();
+  if (day === last(month) && day < 31) return null;
+  const start = new Date(resetsAt);
+  start.setUTCFullYear(year, month - 1, Math.min(day, last(month - 1)));
+  return Math.round((resetsAt - start.getTime()) / 60_000);
+}

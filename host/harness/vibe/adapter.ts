@@ -10,6 +10,7 @@ import { type Adapter, DEFAULT_PROTOCOL, EMPTY_PLAN, type Provider } from "../ad
 import { sharedCapabilities, supported, type Terms, unsupported } from "../capabilities.ts";
 import { callNews, compactionUpdate } from "../compaction.ts";
 import { find, locate, noLaunchArgs, noProbeEnv, stdioMcp, subagentServer } from "../subagents.ts";
+import { vibeLimits } from "./usage.ts";
 
 const PROGRAM = "vibe-acp";
 const READ_ONLY = "Vibe's Ask policy can allow writes. Vibe has no read-only ACP mode.";
@@ -84,15 +85,21 @@ export const vibe: Adapter = {
     liveSteering: () => "interruptRestart",
   },
   signIn: {
-    program: PROGRAM,
-    locate: () => find(PROGRAM),
+    program: "vibe",
+    locate: () => find("vibe"),
     args: ["--setup"],
     status: null,
-    logoutArgs: [],
-    sessionHint: "Sign in with `vibe-acp --setup`, then retry the session.",
-    runHint: "Run `vibe-acp --setup` to sign in or register an API key.",
+    logoutArgs: ["logout"],
+    sessionHint: "Sign in with `vibe --setup`, then retry the session.",
+    runHint: "Run `vibe --setup` to sign in or register an API key.",
   },
-  usage: null,
+  usage: {
+    read: () => vibeLimits(PROVIDER),
+    everyMs: null,
+    afterTurn: true,
+    // Only a Mistral Vibe subscription plan has a budget; API-key accounts have none.
+    optional: true,
+  },
   textGeneration: () => Effect.fail(failure(NO_TEXT)),
   probeSessionMeta: null,
   copiesSkills: false,
@@ -103,7 +110,7 @@ export const vibe: Adapter = {
     effort: supported(TERMS, "vibe::session_options_and_updates"),
     mcp: supported(TERMS, "vibe::stdio_tools"),
     compaction: supported(TERMS, "vibe::compact_start_keeps_the_call_id"),
-    usage: unsupported("Vibe does not report subscription limits in ACP usage updates.", TERMS),
+    usage: supported(TERMS, "vibe::reads_account_budget"),
     windowing: supported(TERMS, "vibe::session_options_and_updates"),
     rewind: supported(TERMS, "db::a_turn_keeps_its_place_until_a_rewind_cuts_it_off"),
     subagents: supported(TERMS, "vibe::a_read_only_child_is_refused"),

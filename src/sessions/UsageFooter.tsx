@@ -42,7 +42,7 @@ const DASHBOARDS: Partial<Record<Harness, string>> = {
 };
 
 /** Agents whose limits come with a plan the account may not have: without a reading they show their link only. */
-const PLAN_ONLY = new Set<Harness>(["opencode"]);
+const PLAN_ONLY = new Set<Harness>(["opencode", "vibe"]);
 
 /**
  * The marks a row's label column shows: the harness's own, or, for a model group of a split reading, the providers

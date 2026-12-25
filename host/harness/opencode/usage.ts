@@ -16,7 +16,9 @@ import { VERSION } from "../../base/version.ts";
 import type { RateLimit, UsageLimits } from "../../store/limits.ts";
 import { now } from "../../store/store.ts";
 import type { Pool } from "../limits/pool.ts";
-import { parseRfc3339 } from "../limits/rfc3339.ts";
+import { monthMinutes, parseRfc3339 } from "../limits/rfc3339.ts";
+
+export { monthMinutes };
 
 const ORIGIN = "https://opencode.ai";
 /** The models that spend from the Go allowance. OpenCode's other providers, its free models among them, do not. */
@@ -98,21 +100,6 @@ function signIn(): SignIn | "expired" | null {
   }
   const key = process.env["OPENCODE_API_KEY"];
   return key ? { token: key, workspace: null } : null;
-}
-
-/**
- * How long the month ending at `resetsAt` (milliseconds) is. Go's month runs from the day the plan was bought to that
- * day next month, or the month's last day when it is shorter. So the start follows from the reset, except for a reset
- * on the last day of a month shorter than 31 days, which several buying days share: null then.
- */
-export function monthMinutes(resetsAt: number): number | null {
-  const reset = new Date(resetsAt);
-  const [year, month, day] = [reset.getUTCFullYear(), reset.getUTCMonth(), reset.getUTCDate()];
-  const last = (of: number) => new Date(Date.UTC(year, of + 1, 0)).getUTCDate();
-  if (day === last(month) && day < 31) return null;
-  const start = new Date(resetsAt);
-  start.setUTCFullYear(year, month - 1, Math.min(day, last(month - 1)));
-  return Math.round((resetsAt - start.getTime()) / 60_000);
 }
 
 /** `{"usage": {"rolling": {"status": "ok", "percent": 30, "resetsAt": "…"}, "weekly": {…}, "monthly": {…}}}` */

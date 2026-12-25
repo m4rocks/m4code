@@ -159,7 +159,7 @@ function HarnessTerminalSession({
           ariaLabel={`${title} terminal`}
           className={cn(
             "w-full min-w-0 overflow-hidden rounded-[var(--panel-radius)] bg-card",
-            narrow ? "min-h-0 flex-1" : "h-[min(320px,calc(100dvh-14rem))]",
+            narrow ? "min-h-0 flex-1" : "h-[min(520px,calc(100dvh-14rem))]",
           )}
         />
       </div>
@@ -274,7 +274,7 @@ export function HarnessTerminalDialog({
         className={
           narrow
             ? "inset-0 top-0 left-0 flex h-[var(--vvh,100dvh)] w-full min-w-0 max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none border-0 bg-background p-0 sm:max-w-none data-[state=open]:zoom-in-100 data-[state=open]:slide-in-from-bottom-6"
-            : "flex max-h-[calc(100dvh-2rem)] w-[min(720px,calc(100vw-2rem))] min-w-0 max-w-[min(720px,calc(100vw-2rem))] flex-col gap-0 overflow-hidden rounded-[12px] border-panel-border bg-background p-0 sm:max-w-[min(720px,calc(100vw-2rem))]"
+            : "flex max-h-[calc(100dvh-2rem)] w-[min(820px,calc(100vw-2rem))] min-w-0 max-w-[min(820px,calc(100vw-2rem))] flex-col gap-0 overflow-hidden rounded-[12px] border-panel-border bg-background p-0 sm:max-w-[min(820px,calc(100vw-2rem))]"
         }
       >
         <DialogTitle className="sr-only">{title}</DialogTitle>

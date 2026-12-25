@@ -71,7 +71,7 @@ export function installCommand(adapter: Adapter): string {
       ? "irm https://antigravity.google/cli/install.ps1 | iex"
       : "curl -fsSL https://antigravity.google/cli/install.sh | bash";
   }
-  return "npm" in installer ? `npm install -g ${installer.npm}` : `uv tool install --upgrade ${installer.uv}`;
+  return "npm" in installer ? `npm install -g ${installer.npm}` : `uv tool install --upgrade --force ${installer.uv}`;
 }
 
 /** Runs a CLI for its answer: null when it cannot start or does not end in time, and it ends with what it started. */
@@ -300,7 +300,7 @@ export function createMaintenance(needs: MaintenanceNeeds) {
         if (uv === null) {
           return yield* refuse("unsupported", `Install uv from https://docs.astral.sh/uv/ first to install ${name}.`);
         }
-        return plan(uv, ["tool", "install", "--upgrade", installer.uv]);
+        return plan(uv, ["tool", "install", "--upgrade", "--force", installer.uv]);
       }
       const npm = yield* findReloading(findNpm);
       if (npm === null) return yield* refuse("unsupported", `Install Node.js and npm first to install ${name}.`);
