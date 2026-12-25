@@ -69,6 +69,11 @@ function DeviceBadgeNode({ data }: NodeProps<DeviceBadgeFlowNode>) {
       tabIndex={0}
       data-touch="off"
       aria-label={data.label}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        event.currentTarget.click();
+      }}
       className={cn(
         // Avoid `backdrop-filter` on transformed ReactFlow nodes: iOS Safari drops child text compositing until a click
         // forces a repaint.

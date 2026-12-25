@@ -237,12 +237,20 @@ function Heading({ item, now, detail }: { item: GithubItem; now: number; detail?
 
 function EditForm({ onDone }: { onDone: () => void }) {
   const { detail, busy, change } = useOpenItem();
+  const [initial, setInitial] = useState({ title: detail.item.title, body: detail.body });
   const [title, setTitle] = useState(detail.item.title);
   const [body, setBody] = useState(detail.body);
   const save = async () => {
-    if (title.trim() === "" || busy) return;
-    if (title.trim() !== detail.item.title && !(await change({ type: "rename", title: title.trim() }))) return;
-    if (body !== detail.body && !(await change({ type: "describe", body }))) return;
+    const nextTitle = title.trim();
+    if (nextTitle === "" || busy) return;
+    if (nextTitle !== initial.title) {
+      if (!(await change({ type: "rename", title: nextTitle }))) return;
+      setInitial((prev) => ({ ...prev, title: nextTitle }));
+    }
+    if (body !== initial.body) {
+      if (!(await change({ type: "describe", body }))) return;
+      setInitial((prev) => ({ ...prev, body }));
+    }
     onDone();
   };
   return (

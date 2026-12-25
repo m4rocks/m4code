@@ -148,10 +148,6 @@ export interface Leftovers {
   readonly unpushed: number;
 }
 
-export function anyLeftovers(left: Leftovers): boolean {
-  return left.files > 0 || left.unpushed > 0;
-}
-
 function branchExists(main: string, name: string): boolean {
   const repo = openRepository(main);
   return repo !== null && localBranchExists(repo, name);

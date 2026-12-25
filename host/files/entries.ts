@@ -113,6 +113,7 @@ export const readFile = (path: string): Effect.Effect<FileContent, RpcError> =>
     const meta = await stat(path).catch(() => null);
     if (!meta) throw refuse("not_found", "There is no such file.");
     if (meta.isDirectory()) throw refuse("bad_request", "That is a folder, not a file.");
+    if (!meta.isFile()) throw refuse("bad_request", "That is not a regular file.");
     const size = meta.size;
     const file = await open(path, "r");
     try {
@@ -236,11 +237,19 @@ async function onlyCaseDiffers(from: string, to: string): Promise<boolean> {
   return readdir(folder).then((names) => !names.includes(next), () => false);
 }
 
+function isProtectedRoot(access: Access, path: string): boolean {
+  const roots = access.roots().flatMap((root) => [canonical(root) ?? root, root]);
+  return roots.some((root) => isSameOrUnder(root, path));
+}
+
 /** `files.rename`: move a file or folder to a name that is free, which is also how a cut is pasted. */
 export const renameEntry = (access: Access, askedFrom: string, askedTo: string): Effect.Effect<void, RpcError> =>
   Effect.gen(function* () {
     const from = yield* guardedEntry(access, askedFrom);
     const to = yield* guardedEntry(access, askedTo);
+    if (isProtectedRoot(access, from)) {
+      return yield* refuse("forbidden", "That folder holds a project or m4code's own data, so it is not moved.");
+    }
     yield* io("Could not move it", async () => {
       await existing(from);
       const recased = await onlyCaseDiffers(from, to);
@@ -315,8 +324,7 @@ export const copyInto = (access: Access, askedFrom: string, askedInto: string): 
 export const deleteEntry = (access: Access, asked: string): Effect.Effect<void, RpcError> =>
   Effect.gen(function* () {
     const path = yield* guardedEntry(access, asked);
-    const roots = access.roots().flatMap((root) => [canonical(root) ?? root, root]);
-    if (roots.some((root) => isSameOrUnder(root, path))) {
+    if (isProtectedRoot(access, path)) {
       return yield* refuse("forbidden", "That folder holds a project or m4code's own data, so it is not deleted.");
     }
     yield* io("Could not delete it", async () => {

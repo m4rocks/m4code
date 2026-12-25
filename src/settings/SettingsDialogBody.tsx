@@ -26,7 +26,7 @@ import { isImeKey } from "@/lib/ime";
 import { cn } from "@/lib/utils";
 import { usePlatform } from "@/platform/usePlatform";
 import { api } from "@/runtime/api";
-import { useAppStore } from "@/runtime/store";
+import { orderEnvironments, useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/ui/dialog";
 import { Input } from "@/ui/input";
@@ -129,6 +129,7 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
               renaming?.id === project.id ? (
                 <Input
                   autoFocus
+                  data-cancel-escape="true"
                   aria-label={`Rename ${project.name}`}
                   value={renaming.name}
                   onChange={(e) => setRenaming({ id: project.id, name: e.target.value })}
@@ -224,6 +225,12 @@ export function SettingsDialogModal({
       <DialogContent
         showCloseButton={false}
         mobileDrawer={false}
+        onEscapeKeyDown={(event) => {
+          const active = document.activeElement;
+          if (active instanceof HTMLInputElement && active.dataset.cancelEscape === "true") {
+            event.preventDefault();
+          }
+        }}
         style={narrow ? { top: "var(--vv-top, 0px)" } : undefined}
         className={
           narrow
@@ -270,10 +277,7 @@ export function SettingsDialogBody({
   const primaryHostId = useAppStore((s) => s.primaryHostId);
   const theme = themeSetting(settings);
 
-  const orderedEnvs = useMemo(
-    () => Object.values(environments).sort((a, b) => Number(b.isLocal) - Number(a.isLocal) || a.name.localeCompare(b.name)),
-    [environments],
-  );
+  const orderedEnvs = useMemo(() => orderEnvironments(environments), [environments]);
   const [pickedHostId, setPickedHostId] = useState<string | null>(null);
   const selectedHostId =
     pickedHostId !== null && environments[pickedHostId] !== undefined ? pickedHostId : (primaryHostId ?? orderedEnvs[0]?.id ?? null);
@@ -378,7 +382,7 @@ export function SettingsDialogBody({
           <InputGroupAddon align="inline-start" className="pl-2.5">
             <Search aria-hidden className="size-[13px] text-subtle-foreground" />
           </InputGroupAddon>
-          <InputGroupInput type="search" value={query} onChange={(event) => setQuery(event.target.value)} aria-label="Search settings" placeholder="Search"
+          <InputGroupInput type="search" value={query} data-cancel-escape={query !== "" ? "true" : undefined} onChange={(event) => setQuery(event.target.value)} aria-label="Search settings" placeholder="Search"
             onKeyDown={(event) => {
               if (event.key === "Enter" && matches[0]) jump(matches[0]);
               if (event.key === "Escape" && query !== "") {

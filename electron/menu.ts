@@ -22,6 +22,6 @@ export function menuTemplate(platform: NodeJS.Platform, name: string, dev: boole
     { role: "editMenu" },
     // No zoom items: the app keeps the content size it was left at.
     { label: "View", submenu: [{ role: "togglefullscreen" }, ...(dev ? [{ role: "toggleDevTools" } as const] : [])] },
-    { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }, { type: "separator" }, { role: "close" }] },
+    { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }] },
   ];
 }

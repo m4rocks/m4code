@@ -1,6 +1,5 @@
 target
 mod
-scripts
 .github
 .m4code
 justfile

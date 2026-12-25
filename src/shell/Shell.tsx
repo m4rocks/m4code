@@ -197,15 +197,7 @@ export function Shell() {
           title: "Toggle context",
           group: "View",
           shortcut: APP_SHORTCUTS.context,
-          run: () => {
-            if (useShellLayout.getState().split !== null) {
-              useShellLayout.getState().toggleRight();
-              if (!rightFitsRef.current) setOverlayOpen(true);
-              return;
-            }
-            if (rightFitsRef.current) useShellLayout.getState().toggleRight();
-            else setOverlayOpen((open) => !open);
-          },
+          run: toggleRight,
         },
         {
           id: "editor.toggle",

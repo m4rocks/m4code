@@ -87,6 +87,13 @@ describe("keys with Option held", () => {
     ).toBe(true);
     expect(matchesCombo(key({ key: "!", code: "Digit1", ctrlKey: true, shiftKey: true }), "mod+shift+1")).toBe(true);
   });
+
+  it("ignores AltGr character composition on Windows/Linux", () => {
+    onPlatform(LINUX);
+    const altGr = key({ key: "ń", code: "KeyN", ctrlKey: true, altKey: true });
+    Object.defineProperty(altGr, "getModifierState", { value: (mod: string) => mod === "AltGraph" });
+    expect(matchesCombo(altGr, "mod+alt+n")).toBe(false);
+  });
 });
 
 describe("the keys a focused shell keeps", () => {

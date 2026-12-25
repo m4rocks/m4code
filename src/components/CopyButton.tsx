@@ -1,13 +1,12 @@
 import { Check, Copy } from "lucide-react";
-import { useState } from "react";
-import { toast } from "sonner";
 
+import { useCopy } from "@/chat/actions";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
 
 /** Copies `value`, and shows a check for a moment once it has. */
 export function CopyButton({ value, label, className }: { value: string; label: string; className?: string }) {
-  const [copied, setCopied] = useState(false);
+  const [copied, copy] = useCopy(value);
   const Icon = copied ? Check : Copy;
   return (
     <Button
@@ -16,15 +15,7 @@ export function CopyButton({ value, label, className }: { value: string; label: 
       variant="ghost"
       aria-label={label}
       title={label}
-      onClick={() => {
-        void navigator.clipboard.writeText(value).then(
-          () => {
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1500);
-          },
-          () => toast.error("Cannot copy to clipboard"),
-        );
-      }}
+      onClick={copy}
       className={className}
     >
       <Icon aria-hidden className={cn("size-[15px]", copied && "text-state-open")} />

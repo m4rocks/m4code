@@ -203,4 +203,11 @@ describe("files", () => {
       expect(readlinkSync(at(`${name} copy`))).toBe(readlinkSync(at(name)));
     }
   });
+
+  it("refuses to move a protected project root", async () => {
+    const { data, work } = host();
+    const access = accessTo(data, work);
+    const error = await refused(entries.renameEntry(access, work, join(data, "work-moved")));
+    expect(error.code).toBe("forbidden");
+  });
 });

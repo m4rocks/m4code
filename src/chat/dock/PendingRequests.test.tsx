@@ -71,8 +71,29 @@ it("ignores its keys while a dialog or overlay is open over the chat", () => {
 
   // The right column's overlay over the conversation guards the same keys.
   unmount();
-  render(<>
+  const overlay = render(<>
       <button type="button" data-slot="backdrop" data-state="open" aria-label="Close the side panel" />
+      <PendingRequestCard threadId="t" requests={[permission]} />
+    </>,
+  );
+  fireEvent.keyDown(document.body, { key: "1" });
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(respondApproval).not.toHaveBeenCalled();
+
+  // An open dropdown menu or select listbox also owns Escape and digit keys.
+  overlay.unmount();
+  const menu = render(<>
+      <div role="menu" aria-label="Actions" />
+      <PendingRequestCard threadId="t" requests={[permission]} />
+    </>,
+  );
+  fireEvent.keyDown(document.body, { key: "1" });
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(respondApproval).not.toHaveBeenCalled();
+
+  menu.unmount();
+  render(<>
+      <div role="listbox" aria-label="Options" />
       <PendingRequestCard threadId="t" requests={[permission]} />
     </>,
   );

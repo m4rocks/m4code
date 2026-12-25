@@ -239,8 +239,9 @@ function Changes({ cwd, hostId, threadStatus }: TargetFolder & { cwd: string }) 
   );
 
   // Nothing here is this session's: say so in a line, with the review as the only way on, rather than offer a commit of
-  // someone else's work.
-  if (threadId !== null && dirty && own.length === 0) {
+  // someone else's work. Keep the full panel when the branch still has commits to push, publish or pull.
+  const otherOnly = threadId !== null && dirty && own.length === 0;
+  if (otherOnly && !unpublished && ahead === 0 && behind === 0) {
     return (
       <Panel className="flex-row items-center gap-2 py-1.5">
         <span title="Changed in this folder by you or another session" className="min-w-0 flex-1 truncate px-2.5 text-[13px] text-muted-foreground">
@@ -250,6 +251,7 @@ function Changes({ cwd, hostId, threadStatus }: TargetFolder & { cwd: string }) 
       </Panel>
     );
   }
+  const canCommit = dirty && !otherOnly;
   const branch = git.status?.branch ?? null;
   const proposable = nothing && branch !== null && !["main", "master", "trunk", "develop"].includes(branch);
 
@@ -293,11 +295,11 @@ function Changes({ cwd, hostId, threadStatus }: TargetFolder & { cwd: string }) 
             Review
           </Button>
         )}
-        <Button type="button" size="xs" variant="secondary" className="h-7 flex-1" disabled={!isRepo || busy !== null || nothing}
+        <Button type="button" size="xs" variant="secondary" className="h-7 flex-1" disabled={!isRepo || busy !== null || nothing || (otherOnly && !unpublished && ahead === 0)}
           title={shared ? `Commits the ${own.length === 1 ? "file" : `${own.length} files`} this session changed` : undefined}
-          onClick={() => void run("commit", async () => !dirty ? api.push(cwd, hostId) : api.commit(cwd, await api.generateCommitMessage(cwd, hostId, paths), true, hostId, paths), dirty ? "Could not commit and push" : "Could not push")}>
+          onClick={() => void run("commit", async () => !canCommit ? api.push(cwd, hostId) : api.commit(cwd, await api.generateCommitMessage(cwd, hostId, paths), true, hostId, paths), canCommit ? "Could not commit and push" : "Could not push")}>
           {busy === "commit" ? <Spinner /> : null}
-          {dirty || nothing ? (busy === "commit" ? "Committing…" : "Commit & Push") : busy === "commit" ? "Pushing…" : unpublished ? "Publish branch" : "Push"}
+          {canCommit || nothing ? (busy === "commit" ? "Committing…" : "Commit & Push") : busy === "commit" ? "Pushing…" : unpublished ? "Publish branch" : "Push"}
         </Button>
         </>
         )}
@@ -581,8 +583,9 @@ const ROLES = {
  * to Automatic; review is off until chosen, so a session can also turn it off or leave the model to m4code.
  */
 function useSessionModelPicker(threadId: string | null, role: keyof typeof ROLES): PickerModel | null {
-  const settings = useAppStore((s) => s.settings);
-  const infos = useAppStore((s) => s.harnesses);
+  const hostId = useAppStore((s) => (threadId ? s.threadHosts[threadId] ?? s.primaryHostId : s.primaryHostId));
+  const settings = useAppStore((s) => (hostId ? s.environments[hostId]?.settings : undefined) ?? s.settings);
+  const infos = useAppStore((s) => (hostId ? s.environments[hostId]?.harnesses : undefined) ?? s.harnesses);
   const queryClient = useQueryClient();
   const key = ["session-models", threadId] as const;
   const session = useQuery({

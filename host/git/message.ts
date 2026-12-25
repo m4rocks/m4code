@@ -14,9 +14,6 @@ export const SYSTEM =
   "fences, no quotes. First line: imperative summary, at most 72 characters. If the change warrants it, add a blank " +
   "line and a few short lines of explanation. Match the style of the recent commits when they are shown.";
 
-/** How long the model has to write one. */
-export const MESSAGE_TIMEOUT_MS = 45_000;
-
 /** What the model needs for the message: what changed, and how this repository's messages read. */
 export const messagePrompt = (cwd: string, paths: readonly string[] | null): Effect.Effect<string, Failure> =>
   Effect.gen(function* () {

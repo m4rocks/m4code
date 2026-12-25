@@ -199,6 +199,7 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
   const revokeWindows = (peer: StoredPeer) => {
     for (const id of host.db.devicesOfPeer(`m4code Desktop (${peer.hostName})`, peer.hostId)) host.db.revokeDevice(id);
   };
+  const isLoopbackOrigin = (origin: string) => loopback(new URL(origin).hostname.replace(/^\[|\]$/g, ""));
   const apply = (incoming: SyncPayload, reachableBecame = false): Effect.Effect<{ changed: boolean; senderThreadsChanged: boolean }> =>
     Effect.gen(function* () {
       const sender = incoming.fromEnvironmentId;
@@ -207,12 +208,15 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
       if (sender !== "" && sender !== host.environmentId) {
         const peer = host.db.peer(sender);
         if (peer !== null) {
-          const address =
+          const candidate =
             incoming.fromAddress === null
               ? null
               : yield* normalizePeerOrigin(incoming.fromAddress).pipe(Effect.orElseSucceed(() => null));
           const current = host.db.peer(sender);
           if (current !== null) {
+            // Never let sync replace a routable peer address with a loopback one.
+            const address =
+              candidate !== null && (!isLoopbackOrigin(candidate) || isLoopbackOrigin(current.address)) ? candidate : null;
             const updated = host.db.updatePeerStatus(
               { ...current, hostName: incoming.fromHostName || current.hostName, lastReachedAt: now(), lastError: null },
               address,
@@ -397,9 +401,7 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
         return yield* refuse("bad_request", "That address belongs to this machine.");
       const ownAddress = host.network.address();
       const canReturn =
-        ownAddress !== null &&
-        (loopback(new URL(address).hostname.replace(/^\[|\]$/g, "")) ||
-          !loopback(new URL(ownAddress).hostname.replace(/^\[|\]$/g, "")));
+        ownAddress !== null && (isLoopbackOrigin(address) || !isLoopbackOrigin(ownAddress));
       const minted = canReturn ? host.auth.mintDevice(`Peer · ${descriptor.hostName}`) : null;
       const reply = yield* post(address, "/pair", null, {
         code,

@@ -56,13 +56,23 @@ export function openFile(path: string, hostId?: string): void {
   useEditor.getState().open({ kind: "file", path, hostId });
 }
 
-export function copyText(text: string): void {
+async function writeClipboard(text: string): Promise<boolean> {
   const clipboard = navigator.clipboard;
   if (!clipboard) {
     toast.error("This window has no clipboard");
-    return;
+    return false;
   }
-  void clipboard.writeText(text).catch((error: unknown) => notifyFailure("Could not copy", error));
+  try {
+    await clipboard.writeText(text);
+    return true;
+  } catch (error: unknown) {
+    notifyFailure("Could not copy", error);
+    return false;
+  }
+}
+
+export function copyText(text: string): void {
+  void writeClipboard(text);
 }
 
 /** Copying `text`, and whether it was just copied: the 1.5 s tick a copy button shows in place of its icon. */
@@ -71,10 +81,12 @@ export function useCopy(text: string): [copied: boolean, copy: () => void] {
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const copy = () => {
-    copyText(text);
-    setCopied(true);
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setCopied(false), 1500);
+    void writeClipboard(text).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setCopied(false), 1500);
+    });
   };
   return [copied, copy];
 }
