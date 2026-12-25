@@ -5,6 +5,7 @@ import { useSelection } from "@/runtime/selection";
 import { usePlatform } from "@/platform/usePlatform";
 import { useAppStore } from "@/runtime/store";
 import { cn } from "@/lib/utils";
+import { ScrollArea } from "@/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/ui/tooltip";
 
 import { buildSessionList, placementTime, showsUnreadDot, type SessionThread } from "./sessionList.logic";
@@ -51,10 +52,18 @@ export function SessionRail() {
   const live = useMemo(() => buildSessionList(list, placedAt).live, [list, placedAt]);
   return (
     <TooltipProvider delayDuration={150}>
-      {/* It reaches the window's top edge, where macOS keeps its window buttons. */}
-      <nav aria-label="Sessions" className={cn("scroll-thin flex w-[112px] shrink-0 flex-col gap-1 overflow-x-hidden overflow-y-auto px-1.5 pt-2 pb-1", mac && "mt-7")}>
-        {live.map((thread) => <RailItem key={thread.id} thread={thread} />)}
-      </nav>
+      {/* It reaches the window's top edge, where macOS keeps its window buttons. The scrollbar floats over the rows
+          like the full list's, so the selected item still meets the sheet. */}
+      <ScrollArea
+        aria-label="Sessions"
+        role="navigation"
+        className={cn("w-[112px] shrink-0", mac && "mt-7")}
+        viewportClassName="px-1.5 pt-2 pb-1"
+      >
+        <div className="flex flex-col gap-1">
+          {live.map((thread) => <RailItem key={thread.id} thread={thread} />)}
+        </div>
+      </ScrollArea>
     </TooltipProvider>
   );
 }
