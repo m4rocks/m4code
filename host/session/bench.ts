@@ -210,6 +210,7 @@ export function makeBench(adapter: Adapter, override: Partial<SessionHost> = {})
     publishNew: (thread) => publish({ type: "thread", seq: 0, thread }),
     publishStoredState: note("publishStoredState"),
     notify: (threadId, title, body, kind) => void bench.notified.push({ threadId, title, body, kind }),
+    clearHeld: (threadId) => void calls.push(`clearHeld ${threadId}`),
     setCurrentStep: () => undefined,
     setLiveState: () => undefined,
     setCacheDeadline: () => undefined,

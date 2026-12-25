@@ -12,7 +12,7 @@ import { at, count, text } from "../base/json.ts";
 import { OneShot } from "../base/one-shot.ts";
 import { firstChars } from "../base/text.ts";
 import { v7 } from "../base/uuid.ts";
-import { HOST_STOPPED, isBusy, isFromParent } from "../core/sessions.ts";
+import { HOST_STOPPED, isBusy, isFromParent, isTerminalStatus } from "../core/sessions.ts";
 import { subagentRefusal } from "../harness/capabilities.ts";
 import { subagentNotice } from "../harness/thread/entry.ts";
 import type { Host, Subagents } from "../host.ts";
@@ -34,6 +34,8 @@ import { failedBefore, lastSaid, Reports, saidInLastTurn, saidSince, type Turn }
 const POLL_MS = 500;
 /** How long after a child's turn ends its report goes out: a wait on the child returns it instead, so that goes first. */
 const SETTLE_MS = 1_000;
+/** How long a native child's adapter has to resume its parent on its own before a held finish is released. */
+const NATIVE_RELEASE_MS = 1_000;
 /** A child's metadata: the report its parent is owed, kept so that a host started later still delivers it. */
 const OWED = "owedReport";
 /** How long a child may take to start its turn before its silence counts as the end of it. */
@@ -97,22 +99,37 @@ function blockedPrompt(child: string, request: PendingRequest): string {
 export class SubagentTools implements Subagents, SubagentSupport {
   readonly #host: Host;
   readonly #graceMs: number;
+  readonly #nativeReleaseMs: number;
   readonly reports = new Reports();
   /** Requests a wait already returned to the parent, so the notice that comes later is not sent as well. */
   readonly #returned = new Set<string>();
   readonly #watching = new Map<string, Watch>();
 
-  constructor(host: Host, graceMs = BLOCKED_GRACE_MS) {
+  constructor(host: Host, graceMs = BLOCKED_GRACE_MS, nativeReleaseMs = NATIVE_RELEASE_MS) {
     this.#host = host;
     this.#graceMs = graceMs;
+    this.#nativeReleaseMs = nativeReleaseMs;
     host.events.subscribe(({ event }) => {
       if (event.type === "thread") this.#changed(event.thread);
       else if (event.type === "state") this.#look(event.threadId);
       else if (event.type === "threadRemoved") {
         this.#watching.delete(event.id);
         this.reports.forget(event.id);
+        host.notifier.clearHeld(event.id);
       }
     });
+  }
+
+  /** Whether any child of `parentId` still has a report the watcher has not handed over yet. */
+  hasPendingReport(parentId: string): boolean {
+    const { db } = this.#host;
+    for (const [id, watch] of this.#watching) {
+      if (watch.turn === null) continue;
+      const child = db.thread(id);
+      if (child === null || child.parentId !== parentId || child.side || child.closedAt !== null) continue;
+      if (this.reports.owedFrom(id) !== null) return true;
+    }
+    return false;
   }
 
   /** The agents a session on `parent` may start subagents on: enabled, switched on, and allowed across agents. */
@@ -343,11 +360,17 @@ export class SubagentTools implements Subagents, SubagentSupport {
    * ended before the stop, is taken back while the parent has not read it. */
   silence(threadIds: readonly string[]): void {
     for (const id of threadIds) {
+      this.#host.notifier.clearHeld(id);
       const sent = this.reports.silence(id);
       this.#watching.delete(id);
       this.#paid(id, true);
-      const parent = this.#host.db.thread(id)?.parentId ?? null;
+      const thread = this.#host.db.thread(id);
+      const parent = thread?.parentId ?? null;
       if (sent !== null && parent !== null) this.#retract(parent, sent);
+      // A silenced child sends no report, so it cannot wake its parent into another turn.
+      if (thread !== null && !thread.side && parent !== null && !this.#host.sessions.closing) {
+        this.#host.notifier.releaseHeld(parent);
+      }
     }
   }
 
@@ -375,18 +398,28 @@ export class SubagentTools implements Subagents, SubagentSupport {
   }
 
   /** A row changed. */
-  #changed({ id, status, closedAt }: ThreadSummary): void {
+  #changed({ id, status, closedAt, parentId, side, native }: ThreadSummary): void {
+    const { db, notifier, sessions } = this.#host;
+    // A parent that closes or ends no longer owes the finish held for its earlier turn.
+    if (closedAt !== null || isTerminalStatus(status)) notifier.clearHeld(id);
+    // A child that stopped, closed or finished without a report to wake its parent holds the parent's finish no more.
+    const ended = closedAt !== null || (!isBusy(status) && (native || !this.#watching.has(id)));
+    if (!sessions.closing && parentId !== null && !side && ended) {
+      // A native child's adapter may resume the parent on its own after the child ends; give it a moment first.
+      if (native && closedAt === null) notifier.releaseHeldAfter(parentId, this.#nativeReleaseMs);
+      else notifier.releaseHeld(parentId);
+    }
     // Closing a session stops everything under it.
     if (closedAt !== null && this.#watching.size > 0) {
-      const under = [...this.#watching.keys()].filter((child) => this.#host.db.thread(child)?.parentId === id);
+      const under = [...this.#watching.keys()].filter((child) => db.thread(child)?.parentId === id);
       if (under.length > 0) this.#host.fork(Effect.andThen(Effect.yieldNow, Effect.sync(() => this.silence(under))));
     }
     const watch = this.#watching.get(id);
     if (watch === undefined) return;
     const busy = isBusy(status);
-    if (this.#host.sessions.closing) {
+    if (sessions.closing) {
       // The host's own end cuts it off: said on the row, for the next host to report.
-      if (watch.busy && !busy) this.#host.db.setStatus(id, "stopped", HOST_STOPPED, false);
+      if (watch.busy && !busy) db.setStatus(id, "stopped", HOST_STOPPED, false);
       watch.busy = busy;
       return;
     }

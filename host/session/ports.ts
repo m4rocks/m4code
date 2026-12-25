@@ -49,6 +49,8 @@ export interface SessionHost {
   /** Send the state of a thread no session holds. */
   readonly publishStoredState: (threadId: string) => void;
   readonly notify: (threadId: string, title: string, body: string, kind: NotifyKind) => void;
+  /** A held finish for this thread is no longer owed: it closed, ended, or started another turn. */
+  readonly clearHeld: (threadId: string) => void;
 
   readonly setCurrentStep: (threadId: string, step: string | null) => void;
   readonly setLiveState: (threadId: string, state: ThreadState) => void;

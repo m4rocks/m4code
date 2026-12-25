@@ -26,6 +26,9 @@ export const HOST_STOPPED = "The host stopped during the last turn. Send a messa
 /** A turn is running, waits on the user, or is about to start. */
 export const isBusy = (status: ThreadStatus): boolean => status === "working" || status === "starting" || status === "needsYou";
 
+/** Stopped, failed or limited: a session that is not at work and will not resume a turn by itself. */
+export const isTerminalStatus = (status: ThreadStatus): boolean => status === "stopped" || status === "failed" || status === "limited";
+
 export interface SessionsNeeds {
   readonly db: Db;
   readonly live: LiveSessions;

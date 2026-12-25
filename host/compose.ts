@@ -57,7 +57,11 @@ export interface Outside {
 export interface Extensions {
   readonly worktrees: Worktrees;
   /** Stands in for m4code's own subagent tools, in a test. */
-  readonly subagents?: (Subagents & SubagentSupport & { readonly targets: UsageNeeds["targets"] }) | undefined;
+  readonly subagents?: (Subagents &
+    SubagentSupport & {
+      readonly targets: UsageNeeds["targets"];
+      readonly hasPendingReport?: (parentId: string) => boolean;
+    }) | undefined;
   readonly peers: Peers & { readonly recordChange: (path: string, value: unknown) => void };
   readonly github: GithubSupport;
   readonly launch: LaunchSupport;
@@ -163,6 +167,8 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
       presence,
       settings: () => settings.current,
       push: (news) => fork(push(db, environmentId, news)),
+      fork,
+      hasPendingReport: (parentId) => made?.subagents?.hasPendingReport?.(parentId) ?? false,
     });
 
     const host: Host = {
@@ -220,6 +226,7 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
       publishNew: (thread) => live.publishNew(thread),
       publishStoredState: (id) => live.publishState(id),
       notify: (threadId, title, body, kind) => notifier.notify({ threadId, title, body, kind }),
+      clearHeld: (threadId) => notifier.clearHeld(threadId),
       setCurrentStep: (id, step) => live.setStep(id, step),
       setLiveState: (id, state) => live.setState(id, state),
       setCacheDeadline: (id, deadline) => live.setCacheDeadline(id, deadline),

@@ -154,6 +154,8 @@ export class Session {
   #turn: Turn | null = null;
   #turnStartedAt: number | null = null;
   #compaction: Compaction | null = null;
+  /** The compaction command in flight was started by m4code while idle, not by the user. */
+  #automaticCompaction = false;
   #worker: OneShot<WorkerResult> | null = null;
   /** Reports steered into the running turn that the agent has not been seen to take up: whether it did anything since. */
   #unread: { readonly message: QueuedMessage; heard: boolean }[] = [];
@@ -466,6 +468,8 @@ export class Session {
   readonly #shutdown = (reason: string | null): Effect.Effect<void> =>
     Effect.gen({ self: this }, function* () {
       const [host, id] = [this.#host, this.#id];
+      // What waits for the parent's answer depends on it; clear any finish it held before its children stop.
+      host.clearHeld(id);
       this.#endCompaction("the agent stopped.");
       this.#idleDue = null;
       this.#setCacheDeadline(null);
@@ -985,6 +989,8 @@ export class Session {
   readonly #onTruncate = (length: number) =>
     Effect.gen({ self: this }, function* () {
       const [host, id] = [this.#host, this.#id];
+      // The parent is ending before its native children stop; do not let their end release a held finish for it.
+      host.clearHeld(id);
       this.#interrupt();
       // The agent's own subagents end with its session, and the next session does not know them.
       this.#settleRunningTools(true);
@@ -1273,6 +1279,7 @@ export class Session {
       if (!keepsContext) this.#setCacheDeadline(null);
       this.#turnStartedAt = this.#now();
       this.#save();
+      if (!this.#automaticCompaction) host.clearHeld(id);
       this.#setStatus("working", null);
       this.#publishState();
       if (!slash && this.#brief === null && !this.#isReadOnlyWorker) yield* this.#checkpoint(from, message.text);
@@ -1401,7 +1408,13 @@ export class Session {
     Effect.gen({ self: this }, function* () {
       const row = this.#isAtRest ? this.#host.db.thread(this.#id) : null;
       if (row === null || row.status !== "idle" || row.closedAt !== null || isSubagent(row)) return;
-      yield* this.#compact();
+      this.#automaticCompaction = true;
+      yield* Effect.ensuring(
+        this.#compact(),
+        Effect.sync(() => {
+          this.#automaticCompaction = false;
+        }),
+      );
       const compaction = this.#compaction;
       const entry = compaction === null ? undefined : this.#thread.entries[compaction.at];
       if (compaction === null) return;
@@ -1668,6 +1681,7 @@ export class Session {
       return false;
     }
     if (this.#turn !== null || fromChild || !isNewWork(update) || !protocol.worksUnprompted || !this.#canSteer) return false;
+    this.#host.clearHeld(this.#id);
     const from = this.#thread.entries.length;
     this.#beginTurn(from).hold = { result: { stopReason: "end_turn" }, from, heard: this.#now(), closed: false };
     this.#idleDue = null;
@@ -1995,6 +2009,8 @@ export class Session {
 
   #ended(why: string | null): void {
     const [host, id] = [this.#host, this.#id];
+    // The parent is gone before its native children stop; their end must not release a held finish for it.
+    host.clearHeld(id);
     this.#agent.terminate();
     this.#stateStale = true;
     this.#endCompaction("the agent stopped.");
@@ -2021,6 +2037,7 @@ export class Session {
 
   #fail(why: string): void {
     const title = this.#host.db.thread(this.#id)?.title ?? "";
+    this.#host.clearHeld(this.#id);
     this.#host.fork(Effect.logWarning("session failed", { thread: this.#id, harness: this.#adapter.harness, why }));
     this.#setStatus("failed", why);
     this.#host.notify(this.#id, title, why, "failed");

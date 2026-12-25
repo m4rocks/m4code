@@ -59,16 +59,24 @@ const row = (rest: Partial<ReturnType<typeof newThread>> = {}) => {
 };
 
 describe("notifications", () => {
-  const setup = () => {
+  const setup = (hasPendingReport?: (parentId: string) => boolean) => {
     const events = new EventBus();
     const presence = new Presence(() => undefined);
     const heard: Published[] = [];
     const pushed: NotifyKind[] = [];
     const settings = defaultSettings();
     events.subscribe((published) => void heard.push(published));
-    const notifier = new Notifier({ db, events, presence, settings: () => settings, push: ({ kind }) => void pushed.push(kind) });
+    const notifier = new Notifier({
+      db,
+      events,
+      presence,
+      settings: () => settings,
+      push: ({ kind }) => void pushed.push(kind),
+      fork: run,
+      ...(hasPendingReport === undefined ? {} : { hasPendingReport }),
+    });
     const notify = (threadId: string | null, kind: NotifyKind) => notifier.notify({ threadId, title: "Session", body: "Notice", kind });
-    return { notify, presence, heard, pushed, settings };
+    return { notify, notifier, presence, heard, pushed, settings };
   };
 
   it("say nothing of a child session, not even to the desktop", () => {
@@ -108,7 +116,7 @@ describe("notifications", () => {
 
   it("hold a parent's finished while its subagents still work", () => {
     const { notify, heard, pushed } = setup();
-    const parent = row();
+    const parent = row({ status: "idle" });
     const child = row({ parentId: parent.id, status: "working" });
     notify(parent.id, "finished");
     expect([heard, pushed]).toEqual([[], []]);
@@ -127,12 +135,148 @@ describe("notifications", () => {
 
   it("not hold finished for a side chat or a closed child", () => {
     const { notify, heard } = setup();
-    const parent = row();
+    const parent = row({ status: "idle" });
     row({ parentId: parent.id, side: true, status: "working" });
     const closed = row({ parentId: parent.id, status: "working" });
     db.setStamp(closed.id, "closed", 6);
     notify(parent.id, "finished");
     expect(heard).toHaveLength(1);
+  });
+
+  it("release a held finish once its last subagent ends without a new turn", () => {
+    const { notify, notifier, heard, pushed } = setup();
+    const parent = row({ status: "idle" });
+    const child = row({ parentId: parent.id, status: "working" });
+    notify(parent.id, "finished");
+    expect([heard, pushed]).toEqual([[], []]);
+    db.setStatus(child.id, "idle", null, false);
+    notifier.releaseHeld(parent.id);
+    expect(heard).toHaveLength(1);
+    expect(heard[0]?.event).toMatchObject({ type: "notify", kind: "finished", threadId: parent.id });
+    expect(pushed).toEqual(["finished"]);
+    // Delivered once, never again.
+    notifier.releaseHeld(parent.id);
+    expect([heard.length, pushed]).toEqual([1, ["finished"]]);
+  });
+
+  it("keep a held finish while another subagent still works, and fire once the last ends", () => {
+    const { notify, notifier, heard, pushed } = setup();
+    const parent = row({ status: "idle" });
+    const first = row({ parentId: parent.id, status: "working" });
+    const second = row({ parentId: parent.id, status: "starting" });
+    notify(parent.id, "finished");
+    db.setStatus(first.id, "idle", null, false);
+    notifier.releaseHeld(parent.id);
+    expect([heard, pushed]).toEqual([[], []]);
+    db.setStatus(second.id, "stopped", null, false);
+    notifier.releaseHeld(parent.id);
+    expect(heard).toHaveLength(1);
+    expect(pushed).toEqual(["finished"]);
+  });
+
+  it("clear a held finish when the parent starts a new turn, closes or is deleted", () => {
+    const { notify, notifier, heard, pushed } = setup();
+    const parent = row({ status: "idle" });
+    const child = row({ parentId: parent.id, status: "working" });
+    notify(parent.id, "finished");
+    db.setStatus(parent.id, "working", null, false);
+    notifier.clearHeld(parent.id);
+    db.setStatus(child.id, "stopped", null, false);
+    notifier.releaseHeld(parent.id);
+    expect([heard, pushed]).toEqual([[], []]);
+    // A parent already in a turn waits instead of releasing while it works.
+    const starting = row({ status: "idle" });
+    const late = row({ parentId: starting.id, status: "working" });
+    notify(starting.id, "finished");
+    db.setStatus(starting.id, "starting", null, false);
+    db.setStatus(late.id, "stopped", null, false);
+    notifier.releaseHeld(starting.id);
+    expect([heard, pushed]).toEqual([[], []]);
+    // A closed or deleted parent forgets what it held.
+    for (const forget of [
+      (id: string) => {
+        db.setStamp(id, "closed", 1);
+        notifier.clearHeld(id);
+      },
+      (id: string) => {
+        db.deleteThread(id);
+        notifier.clearHeld(id);
+      },
+    ]) {
+      const other = row({ status: "idle" });
+      row({ parentId: other.id, status: "working" });
+      notify(other.id, "finished");
+      forget(other.id);
+      notifier.releaseHeld(other.id);
+    }
+    expect([heard, pushed]).toEqual([[], []]);
+  });
+
+  it("refuse to release for a stopped, failed or limited parent", () => {
+    const { notify, notifier, heard, pushed } = setup();
+    for (const status of ["stopped", "failed", "limited"] as const) {
+      const parent = row({ status });
+      const child = row({ parentId: parent.id, status: "working" });
+      notify(parent.id, "finished");
+      db.setStatus(child.id, "idle", null, false);
+      notifier.releaseHeld(parent.id);
+      // A later idle turn does not resurrect what the terminal parent dropped.
+      db.setStatus(parent.id, "idle", null, false);
+      notifier.releaseHeld(parent.id);
+    }
+    expect([heard, pushed]).toEqual([[], []]);
+  });
+
+  it("hold a finish while another child still owes a report", () => {
+    const pending = new Set<string>();
+    const { notify, notifier, heard, pushed } = setup((parentId) => pending.has(parentId));
+    const parent = row({ status: "idle" });
+    const reported = row({ parentId: parent.id, status: "idle" });
+    const other = row({ parentId: parent.id, status: "working" });
+    pending.add(parent.id);
+    // Even with no child at work, a report on its way holds the finish.
+    db.setStatus(other.id, "stopped", null, false);
+    notify(parent.id, "finished");
+    expect([heard, pushed]).toEqual([[], []]);
+    notifier.releaseHeld(parent.id);
+    expect([heard, pushed]).toEqual([[], []]);
+    pending.delete(parent.id);
+    expect(reported.status).toBe("idle");
+    notifier.releaseHeld(parent.id);
+    expect(heard).toHaveLength(1);
+    expect(pushed).toEqual(["finished"]);
+  });
+
+  it("re-check the switch and presence when a held finish finally fires", () => {
+    const { notify, notifier, presence, heard, pushed, settings } = setup();
+    const parent = row({ status: "idle" });
+    const child = row({ parentId: parent.id, status: "working" });
+    notify(parent.id, "finished");
+    settings.notify_finished = false;
+    db.setStatus(child.id, "idle", null, false);
+    notifier.releaseHeld(parent.id);
+    expect([heard, pushed]).toEqual([[], []]);
+    // Turning it back on does not bring back a finish that was dropped.
+    settings.notify_finished = true;
+    notifier.releaseHeld(parent.id);
+    expect([heard, pushed]).toEqual([[], []]);
+    // Routing is chosen when it fires: at the computer it stays native; walking away sends it to the phone.
+    presence.setActive("shell", true);
+    db.setStatus(child.id, "working", null, false);
+    notify(parent.id, "finished");
+    db.setStatus(child.id, "idle", null, false);
+    notifier.releaseHeld(parent.id);
+    expect(heard).toHaveLength(1);
+    expect(heard[0]?.nativeOnly).toBe(true);
+    expect(pushed).toEqual([]);
+    presence.setActive("shell", false);
+    db.setStatus(child.id, "working", null, false);
+    notify(parent.id, "finished");
+    db.setStatus(child.id, "idle", null, false);
+    notifier.releaseHeld(parent.id);
+    expect(heard).toHaveLength(2);
+    expect(heard[1]?.nativeOnly).toBe(false);
+    expect(pushed).toEqual(["finished"]);
   });
 
   it("route to the desktop alone while its user is at the computer", () => {

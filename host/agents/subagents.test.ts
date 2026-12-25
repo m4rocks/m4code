@@ -25,7 +25,7 @@ const WAIT = { timeout: 20_000, interval: 20 };
 const soon = () => Date.now() + 60_000;
 
 /** A test host whose subagent tools are the real ones, telling a parent of a blocked child at once. */
-async function setup(graceMs = 0, adapters: TestHostOptions["adapters"] = {}, data?: string) {
+async function setup(graceMs = 0, adapters: TestHostOptions["adapters"] = {}, data?: string, nativeReleaseMs?: number) {
   let made: SubagentTools | null = null;
   const tools = () => made!;
   const h = await testHost({
@@ -42,10 +42,11 @@ async function setup(graceMs = 0, adapters: TestHostOptions["adapters"] = {}, da
         notLive: (id) => tools().notLive(id),
         readLive: (id) => tools().readLive(id),
         isReport: (message) => tools().isReport(message),
+        hasPendingReport: (parentId) => tools().hasPendingReport(parentId),
       },
     },
   });
-  made = new SubagentTools(h.host, graceMs);
+  made = new SubagentTools(h.host, graceMs, nativeReleaseMs);
   const call = (asking: ThreadSummary, name: string, args: unknown = {}, deadline = soon()) =>
     Effect.runPromise(tools().tool(asking.id, name, args, deadline));
   const refusal = (asking: ThreadSummary, name: string, args: unknown = {}) =>
@@ -870,6 +871,133 @@ test("a child of a closed parent, or one that is deleted, is watched no more", a
   await settle();
   expect(reportsSent(h)).toEqual([]);
   expect(h.host.db.threadMeta(first.id)["owedReport"]).toBeUndefined();
+});
+
+test("a parent's held finish waits a moment for a native child's adapter, then fires once", async () => {
+  const { h } = await setup(0, {}, undefined, 40);
+  const notices = () => h.events.filter((event) => event.type === "notify");
+  const parent = h.add({ title: "Parent", status: "idle" });
+  const child = h.add({ parentId: parent.id, native: true, status: "working" });
+  h.host.notifier.notify({ threadId: parent.id, title: "Parent", body: "Finished.", kind: "finished" });
+  expect(notices()).toEqual([]);
+  h.host.db.setStatus(child.id, "idle", null, false);
+  h.host.live.publishRow(child.id);
+  expect(notices()).toEqual([]);
+  await vi.waitFor(() => expect(notices()).toHaveLength(1), WAIT);
+  expect(notices()).toEqual([{ type: "notify", threadId: parent.id, title: "Parent", body: "Finished.", kind: "finished" }]);
+  await new Promise((done) => setTimeout(done, 80));
+  expect(notices()).toHaveLength(1);
+});
+
+test("a parent that resumes after a native child ends gets no premature finish", async () => {
+  const { h } = await setup(
+    0,
+    { claude: { protocol: testAdapter("claude", {}, { worksUnprompted: true }).protocol } },
+    undefined,
+    80,
+  );
+  const notices = () => h.events.filter((event) => event.type === "notify");
+  const parent = h.add({ title: "Lead", status: "idle" });
+  h.host.sessions.deliver(parent.id, newMessage("start"), false);
+  await vi.waitFor(() => expect(h.agents[0]?.prompts).toHaveLength(1), WAIT);
+  const agent = h.agents[0]!;
+  const child = h.add({ parentId: parent.id, native: true, status: "working" });
+  agent.prompts[0]!.answer({ stopReason: "end_turn" });
+  await vi.waitFor(() => expect(h.host.db.thread(parent.id)?.status).toBe("idle"), WAIT);
+  expect(notices()).toEqual([]);
+  h.host.db.setStatus(child.id, "idle", null, false);
+  h.host.live.publishRow(child.id);
+  expect(notices()).toEqual([]);
+  // The adapter resumes the parent on its own before the grace ends; the held finish is cleared, not delivered.
+  agent.says("Still going.");
+  await vi.waitFor(() => expect(h.host.db.thread(parent.id)?.status).toBe("working"), WAIT);
+  await new Promise((done) => setTimeout(done, 140));
+  expect(notices()).toEqual([]);
+});
+
+test("a held finish survives a background turn and fires once the parent is idle again", async () => {
+  const { h } = await setup(0, {}, undefined, 30);
+  const notices = () => h.events.filter((event) => event.type === "notify");
+  const parent = h.add({ title: "Parent", status: "idle" });
+  const child = h.add({ parentId: parent.id, native: true, status: "working" });
+  h.host.notifier.notify({ threadId: parent.id, title: "Parent", body: "Finished.", kind: "finished" });
+  // Background work (automatic compaction) turns the parent working without starting a user turn.
+  h.host.db.setStatus(parent.id, "working", null, false);
+  h.host.live.publishRow(parent.id);
+  h.host.db.setStatus(child.id, "idle", null, false);
+  h.host.live.publishRow(child.id);
+  await new Promise((done) => setTimeout(done, 70));
+  expect(notices()).toEqual([]);
+  h.host.db.setStatus(parent.id, "idle", null, false);
+  h.host.live.publishRow(parent.id);
+  await vi.waitFor(() => expect(notices()).toHaveLength(1), WAIT);
+  expect(notices()).toEqual([{ type: "notify", threadId: parent.id, title: "Parent", body: "Finished.", kind: "finished" }]);
+});
+
+test("stopping, deleting or crashing a parent clears its held finish before its native children stop", async () => {
+  for (const end of ["stop", "delete", "crash"] as const) {
+    const { h } = await setup();
+    const notices = () => h.events.filter((event) => event.type === "notify" && event.kind === "finished");
+    const parent = h.add({ title: `Lead ${end}`, status: "idle" });
+    h.host.sessions.deliver(parent.id, newMessage("start"), false);
+    await vi.waitFor(() => expect(h.agents[0]?.prompts).toHaveLength(1), WAIT);
+    const agent = h.agents[0]!;
+    update(agent, { sessionUpdate: "subagent_update", sessionId: "native-1", title: "Worker", state: { state: "running" } });
+    await vi.waitFor(
+      () => expect(h.host.db.threads().some((thread) => thread.parentId === parent.id && thread.native)).toBe(true),
+      WAIT,
+    );
+    agent.prompts[0]!.answer({ stopReason: "end_turn" });
+    await vi.waitFor(() => expect(h.host.db.thread(parent.id)?.status).toBe("idle"), WAIT);
+    expect(notices()).toEqual([]);
+    if (end === "stop") await Effect.runPromise(h.host.sessions.stop([parent.id], 5_000));
+    else if (end === "delete") await Effect.runPromise(deleteThread(h.host, parent.id));
+    else agent.emit({ type: "processExited", code: 1, message: "bang" });
+    await new Promise((done) => setTimeout(done, 40));
+    expect(notices()).toEqual([]);
+  }
+});
+
+test("a held finish waits for a sibling's pending report before firing", async () => {
+  const { h, spawn } = await setup(0, {}, undefined, 20);
+  const notices = () => h.events.filter((event) => event.type === "notify");
+  const parent = parentOf(h, { status: "idle" });
+  const child = await spawn(parent);
+  const sibling = h.add({ parentId: parent.id, native: true, status: "working" });
+  h.host.notifier.notify({ threadId: parent.id, title: "Parent", body: "Finished.", kind: "finished" });
+  finish(child.agent, "Done.");
+  await vi.waitFor(() => expect(h.host.db.thread(child.id)?.status).toBe("idle"), WAIT);
+  h.host.db.setStatus(sibling.id, "idle", null, false);
+  h.host.live.publishRow(sibling.id);
+  // The m4code child's report is still waiting out SETTLE_MS; the native sibling's end must not fire the held finish.
+  await new Promise((done) => setTimeout(done, 120));
+  expect(notices()).toEqual([]);
+  // The report wakes the parent into its own turn and clears the held finish.
+  await vi.waitFor(() => expect(h.agents.slice(1).some((agent) => agent.prompts.length > 0)).toBe(true), WAIT);
+  expect(notices()).toEqual([]);
+});
+
+test("a new parent turn or a closed parent drops its held finish", async () => {
+  const { h } = await setup();
+  const notices = () => h.events.filter((event) => event.type === "notify");
+  const parent = h.add({ title: "Parent", status: "idle" });
+  const child = h.add({ parentId: parent.id, native: true, status: "working" });
+  h.host.notifier.notify({ threadId: parent.id, title: "Parent", body: "Finished.", kind: "finished" });
+  // A real parent turn clears its held finish and cancels a pending native release.
+  h.host.db.setStatus(parent.id, "working", null, false);
+  h.host.live.publishRow(parent.id);
+  h.host.notifier.clearHeld(parent.id);
+  h.host.db.setStatus(child.id, "idle", null, false);
+  h.host.live.publishRow(child.id);
+  await new Promise((done) => setTimeout(done, 40));
+  expect(notices()).toEqual([]);
+  const closed = h.add({ title: "Closed", status: "idle" });
+  h.add({ parentId: closed.id, native: true, status: "working" });
+  h.host.notifier.notify({ threadId: closed.id, title: "Closed", body: "Finished.", kind: "finished" });
+  h.host.db.setStamp(closed.id, "closed", Date.now());
+  h.host.live.publishRow(closed.id);
+  h.host.notifier.releaseHeld(closed.id);
+  expect(notices()).toEqual([]);
 });
 
 /** The host stops, gracefully or not, and another starts on the same data. */

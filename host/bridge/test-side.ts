@@ -61,6 +61,7 @@ export async function side(transport?: PeerTransport, cancels = false): Promise<
         notLive: (id) => tools().notLive(id),
         readLive: (id) => tools().readLive(id),
         isReport: (message) => tools().isReport(message),
+        hasPendingReport: (parentId) => tools().hasPendingReport(parentId),
       },
     },
   });
