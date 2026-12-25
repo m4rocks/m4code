@@ -436,4 +436,129 @@ describe("workspace store", () => {
     expect(store.getState().threads.t1?.title).toBe("Thread one");
     expect(store.getState().projects).toHaveLength(1);
   });
+
+  it("incremental single-thread merge matches a full rebuild across hosts", () => {
+    const store = createAppStore();
+    const wA = welcome();
+    wA.host.environmentId = "env-a";
+    wA.host.hostName = "Alpha";
+    wA.threads = [thread({ id: "tA", title: "Alpha task" }), thread({ id: "shared", title: "From A", lastActivity: 5 })];
+    const wB = welcome();
+    wB.host.environmentId = "env-b";
+    wB.host.hostName = "Beta";
+    wB.threads = [thread({ id: "tB", title: "Beta task" })];
+    store.getState().applyEnvironmentWelcome("env-a", wA, { isLocal: true });
+    store.getState().applyEnvironmentWelcome("env-b", wB, { isLocal: false });
+    store.getState().setEnvironmentStatus("env-a", "open");
+    store.getState().setEnvironmentStatus("env-b", "open");
+
+    // A thread event from env-b for a thread previously owned by env-a: owner change across hosts.
+    // This takes the incremental mergeOneThread path in withThread.
+    store.getState().applyEnvironmentEvent("env-b", {
+      type: "thread",
+      seq: 10,
+      thread: thread({ id: "shared", title: "From B", lastActivity: 9 }),
+    });
+    const afterIncremental = store.getState();
+    const incrementalThreads = { ...afterIncremental.threads };
+    const incrementalHosts = { ...afterIncremental.threadHosts };
+
+    // Now force a full rebuild by re-applying both welcomes with the current environment thread lists.
+    // applyEnvironmentWelcome with threadsUnchanged undefined always triggers projectEnvironments with full rebuild.
+    const envA = afterIncremental.environments["env-a"]!;
+    const envB = afterIncremental.environments["env-b"]!;
+    store.getState().applyEnvironmentWelcome("env-a", {
+      ...wA,
+      threads: Object.values(envA.threads),
+      seq: envA.lastSeq ?? 4,
+    }, { isLocal: true });
+    store.getState().applyEnvironmentWelcome("env-b", {
+      ...wB,
+      threads: Object.values(envB.threads),
+      seq: envB.lastSeq ?? 4,
+    }, { isLocal: false });
+    store.getState().setEnvironmentStatus("env-a", "open");
+    store.getState().setEnvironmentStatus("env-b", "open");
+
+    // The full rebuild must produce the same merged views as the incremental path.
+    expect(store.getState().threads).toEqual(incrementalThreads);
+    expect(store.getState().threadHosts).toEqual(incrementalHosts);
+  });
+
+  it("incremental merge matches full rebuild when a thread's owner goes offline and a peer fills in", () => {
+    const store = createAppStore();
+    const peer = {
+      hostId: "env-c",
+      hostName: "Gamma",
+      address: "https://gamma.tail.ts.net:8734",
+      linked: true,
+      reachable: false,
+      lastReachedAt: null,
+      lastError: null,
+      viaHostId: null,
+      machine: null,
+      clients: [],
+      threads: [thread({ id: "tC", title: "On Gamma", status: "working" })],
+    };
+    const wA = welcome();
+    wA.host.environmentId = "env-a";
+    wA.host.hostName = "Alpha";
+    wA.threads = [thread({ id: "tA" })];
+    wA.peers = [peer];
+    store.getState().applyEnvironmentWelcome("env-a", wA, { isLocal: true });
+    store.getState().setEnvironmentStatus("env-a", "open");
+
+    // env-a goes offline: its threads drop out of the live merge, the peer's copy of tC fills in via fill().
+    store.getState().setEnvironmentStatus("env-a", "offline");
+    const afterOffline = store.getState();
+    const offlineThreads = { ...afterOffline.threads };
+    const offlineHosts = { ...afterOffline.threadHosts };
+
+    // Force a full rebuild via re-welcome; the result must match the incremental status-change path.
+    const envA = afterOffline.environments["env-a"]!;
+    store.getState().applyEnvironmentWelcome("env-a", {
+      ...wA,
+      threads: Object.values(envA.threads),
+      peers: envA.peers,
+      seq: envA.lastSeq ?? 4,
+    }, { isLocal: true });
+    store.getState().setEnvironmentStatus("env-a", "offline");
+
+    expect(store.getState().threads).toEqual(offlineThreads);
+    expect(store.getState().threadHosts).toEqual(offlineHosts);
+  });
+
+  it("incremental merge matches full rebuild when a live host publishes a thread a remembered host also lists", () => {
+    const store = createAppStore();
+    rememberHost("env-old", "Old", [thread({ id: "tX", title: "Remembered", lastActivity: 3 })]);
+    const wA = welcome();
+    wA.host.environmentId = "env-a";
+    wA.host.hostName = "Alpha";
+    wA.threads = [thread({ id: "tA" })];
+    store.getState().applyEnvironmentWelcome("env-a", wA, { isLocal: true });
+    store.getState().setEnvironmentStatus("env-a", "open");
+
+    // env-a publishes tX (previously only known from the remembered host): owner change from remembered to live.
+    store.getState().applyEnvironmentEvent("env-a", {
+      type: "thread",
+      seq: 10,
+      thread: thread({ id: "tX", title: "Live now", lastActivity: 9 }),
+    });
+    const afterIncremental = store.getState();
+    const incrementalThreads = { ...afterIncremental.threads };
+    const incrementalHosts = { ...afterIncremental.threadHosts };
+
+    // Full rebuild via re-welcome.
+    const envA = afterIncremental.environments["env-a"]!;
+    store.getState().applyEnvironmentWelcome("env-a", {
+      ...wA,
+      threads: Object.values(envA.threads),
+      seq: envA.lastSeq ?? 4,
+    }, { isLocal: true });
+    store.getState().setEnvironmentStatus("env-a", "open");
+
+    expect(store.getState().threads).toEqual(incrementalThreads);
+    expect(store.getState().threadHosts).toEqual(incrementalHosts);
+    forgetHost("env-old");
+  });
 });

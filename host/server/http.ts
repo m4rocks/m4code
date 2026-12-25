@@ -6,7 +6,8 @@ import type { AddressInfo } from "node:net";
 import { extname, join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { gzipSync } from "node:zlib";
+import { gzip } from "node:zlib";
+import { promisify } from "node:util";
 
 import { Effect, type Scope } from "effect";
 import { WebSocketServer } from "ws";
@@ -246,7 +247,7 @@ class HostServer {
       if (!request.complete && !request.destroyed) await dropped(request);
       if (!request.complete) response.setHeader("Connection", "close");
       // Linked hosts and pairing clients read the reason from `error`.
-      if (PEER_PATHS.has(path) || path === "/pair") json(request, response, refused.status, { error: refused.message });
+      if (PEER_PATHS.has(path) || path === "/pair") await json(request, response, refused.status, { error: refused.message });
       else plain(response, refused.status, refused.message);
     }
   }
@@ -265,7 +266,7 @@ class HostServer {
     const token = searchParams.get("token");
     switch (path) {
       case "/.well-known/m4code/host":
-        return json(request, response, 200, this.#needs.descriptor());
+        return await json(request, response, 200, this.#needs.descriptor());
       case "/ws":
         this.#admit(request);
         throw new Refused(400, "This address takes WebSocket connections only.");
@@ -299,7 +300,7 @@ class HostServer {
     if (outdated !== null) throw new Refused(400, outdated.message);
     const answer = await Effect.runPromise(this.#needs.peer(path as PeerPath, caller, body));
     if (answer.body === null) response.writeHead(answer.status).end();
-    else json(request, response, answer.status, answer.body);
+    else await json(request, response, answer.status, answer.body);
   }
 
   #allow(request: IncomingMessage, token: string | null, scope: string, otherwise = "This device may not do that."): Identity {
@@ -353,7 +354,7 @@ class HostServer {
       if (!existsSync(attachments.path(sha))) renameSync(partial, attachments.path(sha));
       db.addAttachment(id, sha, name, mime, bytes);
       await rm(partial, { force: true }).catch(() => undefined);
-      json(request, response, 200, { id, name, mime, bytes });
+      await json(request, response, 200, { id, name, mime, bytes });
     } catch (error) {
       if (error instanceof Refused) throw error;
       throw new Refused(500, `Could not store the file: ${messageOf(error)}`);
@@ -404,7 +405,7 @@ class HostServer {
     await Effect.runPromise(this.#needs.paired({ deviceId: device.deviceId, replaced, peer: at(body, "peer") ?? null }));
     const { hostName, environmentId, address } = this.#needs.descriptor();
     response.setHeader("Set-Cookie", `${COOKIE}=${device.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`);
-    json(request, response, 200, { token: device.token, hostName, environmentId, address });
+    await json(request, response, 200, { token: device.token, hostName, environmentId, address });
   }
 
   close(): void {
@@ -420,12 +421,13 @@ function plain(response: ServerResponse, status: number, words: string): void {
 }
 
 const COMPRESS_MIN_BYTES = 1024;
+const gzipAsync = promisify(gzip);
 
-function json(request: IncomingMessage, response: ServerResponse, status: number, body: unknown): void {
+async function json(request: IncomingMessage, response: ServerResponse, status: number, body: unknown): Promise<void> {
   const payload = JSON.stringify(body);
   response.setHeader("Content-Type", "application/json");
   if (payload.length >= COMPRESS_MIN_BYTES && /\bgzip\b/i.test(request.headers["accept-encoding"] ?? "")) {
-    const compressed = gzipSync(payload, { level: 3 });
+    const compressed = await gzipAsync(payload, { level: 3 });
     response.setHeader("Content-Encoding", "gzip");
     response.setHeader("Content-Length", compressed.length);
     response.writeHead(status).end(compressed);

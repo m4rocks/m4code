@@ -483,17 +483,88 @@ export function createAppStore() {
   }));
 }
 
+/**
+ * Merges one thread into the merged views exactly as `projectEnvironments` does in a full rebuild, but only for this
+ * thread: O(sources) instead of O(all threads). Live environments are scanned in order (later wins); then remote
+ * sources (replicas, offline environments, peers, remembered hosts) fill in threads no live environment holds, or
+ * newer ones from the same host. Returns the winning host id and thread, or null when no source has the thread.
+ */
+function mergeOneThread(
+  environments: Record<string, EnvironmentState>,
+  threadId: string,
+): { hostId: string; thread: ThreadSummary } | null {
+  const ordered = orderEnvironments(environments);
+  let winner: { hostId: string; thread: ThreadSummary } | null = null;
+  // Live environments first: later ones overwrite earlier ones, unconditionally.
+  for (const env of ordered) {
+    if (hostOffline(env.status)) continue;
+    const thread = env.threads[threadId];
+    if (thread !== undefined) winner = { hostId: env.id, thread };
+  }
+  // Remote sources fill in what no live environment holds. A source that is a live environment itself is skipped,
+  // as is a dismissed host. The fill only overrides when the current winner is from a different host, or from the
+  // same host with an older lastActivity.
+  const dismissed = new Set<string>(useHosts.getState().dismissedPeerIds);
+  const fill = (hostId: string, list: readonly ThreadSummary[]) => {
+    const env = environments[hostId];
+    if ((env?.welcome && !hostOffline(env.status)) || dismissed.has(hostId) || list.length === 0) return;
+    const pending = pendingCloses(hostId);
+    for (const summary of list) {
+      if (summary.id !== threadId) continue;
+      const replica = replicaFor(hostId, summary.id);
+      if (replica?.summary === null) continue;
+      const choice = pending.find((row) => pendingCloseApplies(row, hostId, summary));
+      const thread = choice
+        ? { ...summary, closedAt: choice.closedAt, ...(choice.closedAt === null ? {} : { snoozedUntil: null }) }
+        : summary;
+      if (winner !== null && (winner.hostId !== hostId || winner.thread.lastActivity >= thread.lastActivity)) continue;
+      winner = { hostId, thread: STALE_BUSY.has(thread.status) ? { ...thread, status: "stopped" } : thread };
+    }
+  };
+  const cached = new Map<string, RememberedHost>();
+  for (const row of replicas.values()) {
+    if (!row.summary || row.summary.id !== threadId) continue;
+    const host = cached.get(row.hostId) ?? { name: row.hostName, threads: [] };
+    host.threads.push(row.summary);
+    cached.set(row.hostId, host);
+  }
+  for (const [id, host] of cached) fill(id, host.threads);
+  for (const env of ordered) {
+    if (hostOffline(env.status)) fill(env.id, Object.values(env.threads));
+    for (const peer of env.peers) fill(peer.hostId, peer.threads ?? []);
+  }
+  for (const [id, host] of Object.entries(rememberedHosts())) fill(id, host.threads);
+  return winner;
+}
+
 /** One session's summary put into its host's list and the merged one. */
 function withThread(state: AppState, hostId: string, thread: ThreadSummary, seq?: number): Partial<AppState> {
   const env = state.environments[hostId] ?? emptyEnvironment(hostId);
   const lastSeq = seq !== undefined && seq > 0 ? Math.max(env.lastSeq ?? 0, seq) : env.lastSeq;
   const environments = { ...state.environments, [hostId]: { ...env, lastSeq, threads: { ...env.threads, [thread.id]: thread } } };
   const sameOwner = state.threadHosts[thread.id] === hostId;
-  if (!sameOwner && Object.keys(environments).length > 1) return projectEnvironments(state, environments, { projects: false });
+  if (sameOwner || Object.keys(environments).length <= 1) {
+    return {
+      environments,
+      threads: { ...state.threads, [thread.id]: thread },
+      ...(sameOwner ? {} : { threadHosts: { ...state.threadHosts, [thread.id]: hostId } }),
+    };
+  }
+  // Owner changed across multiple environments: merge just this thread instead of rebuilding every list.
+  const merged = mergeOneThread(environments, thread.id);
+  if (merged === null) {
+    // No source holds the thread any more: drop it from the merged views.
+    return {
+      environments,
+      threads: without(state.threads, thread.id),
+      threadHosts: without(state.threadHosts, thread.id),
+    };
+  }
+  const ownerChanged = merged.hostId !== state.threadHosts[thread.id];
   return {
     environments,
-    threads: { ...state.threads, [thread.id]: thread },
-    ...(sameOwner ? {} : { threadHosts: { ...state.threadHosts, [thread.id]: hostId } }),
+    threads: { ...state.threads, [thread.id]: merged.thread },
+    ...(ownerChanged ? { threadHosts: { ...state.threadHosts, [thread.id]: merged.hostId } } : {}),
   };
 }
 
