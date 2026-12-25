@@ -67,7 +67,8 @@ function open(width: number) {
     scroller.scrollTop += element.getBoundingClientRect().top - scroller.getBoundingClientRect().top - offset;
     await frames();
   };
-  return { host, scroller, fromEnd, seen, header, pinned, line, scrollTo };
+  const thumbColor = () => getComputedStyle(scroller, "::-webkit-scrollbar-thumb").backgroundColor;
+  return { host, scroller, fromEnd, seen, header, pinned, line, scrollTo, thumbColor };
 }
 
 /** Long enough for the virtualizer to measure and the observers to say what they saw. */
@@ -102,6 +103,24 @@ for (const [name, width] of [["desktop", 900], ["phone", 390]] as const) {
       expect(view.pinned()!.getBoundingClientRect().height).toBeLessThan(48);
       expect(view.seen(view.header())).toBe(false);
       expect(view.scroller.scrollWidth).toBeLessThanOrEqual(view.scroller.clientWidth);
+    });
+
+    it("shows the chat scrollbar only while scrolling, keeping the gutter reserved", async () => {
+      hold([...start, { Agent: paragraphs("Case", 24) }], false);
+      const view = open(width);
+      await frames();
+      expect(view.scroller.scrollHeight).toBeGreaterThan(view.scroller.clientHeight * 2);
+      const isHidden = (color: string) => color === "rgba(0, 0, 0, 0)" || color === "transparent";
+      await expect.poll(() => isHidden(view.thumbColor()), { timeout: 2500 }).toBe(true);
+      const gutter = view.scroller.offsetWidth - view.scroller.clientWidth;
+
+      view.scroller.scrollTop = 100;
+      await expect.poll(() => !isHidden(view.thumbColor())).toBe(true);
+      expect(view.scroller.offsetWidth - view.scroller.clientWidth).toBe(gutter);
+
+      // The scrollbar hides itself again once scrolling stops.
+      await expect.poll(() => isHidden(view.thumbColor()), { timeout: 2500 }).toBe(true);
+      expect(view.scroller.offsetWidth - view.scroller.clientWidth).toBe(gutter);
     });
 
     it("follows the end while the reply streams", async () => {

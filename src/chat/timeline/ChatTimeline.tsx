@@ -44,6 +44,8 @@ import { TurnChanges } from "./TurnChanges";
 // Keep the previous row outside the viewport when a user bubble is anchored (pb-4 below).
 const TOP_INSET = 16;
 const COLUMN = "mx-auto w-full max-w-3xl";
+/** How long the scrollbar stays visible after the last scroll event. */
+const SCROLLBAR_VISIBLE_MS = 600;
 
 const EMPTY: never[] = [];
 
@@ -128,6 +130,13 @@ export function ChatTimeline({
   );
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollbarTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (scrollbarTimer.current !== null) window.clearTimeout(scrollbarTimer.current);
+    },
+    [],
+  );
   const [atEnd, setAtEnd] = useState(true);
   const [atStart, setAtStart] = useState(true);
 
@@ -498,6 +507,13 @@ export function ChatTimeline({
           ref={scrollRef}
           onScroll={(event) => {
             const scroller = event.currentTarget;
+            // Show the scrollbar for the gesture, then hide it once scrolling pauses.
+            scroller.dataset.scrolling = "";
+            if (scrollbarTimer.current !== null) window.clearTimeout(scrollbarTimer.current);
+            scrollbarTimer.current = window.setTimeout(() => {
+              scrollbarTimer.current = null;
+              delete scroller.dataset.scrolling;
+            }, SCROLLBAR_VISIBLE_MS);
             const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
             // Only moving up leaves the end: a reply growing under the finger puts it further away as well.
             // Do not gate leaving the end on `userScrolling` alone so iOS momentum scrolling after finger lift
@@ -548,7 +564,7 @@ export function ChatTimeline({
           }
           // The virtualizer places the rows and keeps the view still when one above it changes size; the browser's own
           // scroll anchoring would correct the same change a second time.
-          className="scroll-thin h-full overflow-y-auto [overflow-anchor:none]"
+          className="scroll-thin scroll-auto-hide h-full overflow-y-auto [overflow-anchor:none]"
         >
           <div
             ref={contentRef}

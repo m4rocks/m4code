@@ -582,6 +582,26 @@
   .scroll-thumb::-webkit-scrollbar-thumb:hover {
     background: var(--resize-handle-hover);
   }
+
+  /* A scroller whose scrollbar stays hidden until it scrolls (the chat timeline marks `data-scrolling`). */
+  .scroll-auto-hide::-webkit-scrollbar-thumb,
+  .scroll-auto-hide::-webkit-scrollbar-thumb:hover {
+    background: transparent;
+  }
+
+  .scroll-auto-hide[data-scrolling]::-webkit-scrollbar-thumb {
+    background: var(--resize-handle);
+  }
+
+  .scroll-auto-hide[data-scrolling]::-webkit-scrollbar-thumb:hover {
+    background: var(--resize-handle-hover);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .scroll-auto-hide::-webkit-scrollbar-thumb {
+    transition: background-color 140ms ease;
+  }
 }
 
 /* Generative UI. The stock `@json-render/shadcn` controls size to their label on one line (`whitespace-nowrap`,
