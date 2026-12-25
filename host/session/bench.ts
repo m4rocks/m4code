@@ -216,6 +216,7 @@ export function makeBench(adapter: Adapter, override: Partial<SessionHost> = {})
     maybeTitle: note("maybeTitle"),
     newThread: (cwd, projectId, harness) => newRow({ cwd, projectId, harness }),
     sessions: {
+      closing: false,
       start: (threadId) => {
         const running = sessions.get(threadId) ?? startSession(host, threadId, false);
         sessions.set(threadId, running);
@@ -271,7 +272,6 @@ export function makeBench(adapter: Adapter, override: Partial<SessionHost> = {})
       refreshAfterTurn: () => undefined,
       applyLimitPolicy: note("limitPolicy"),
     },
-    review: { on: () => false, rules: "", run: () => Effect.die("no reviews in a benchmark") },
     insight: { record: () => undefined, rewound: () => undefined, measuredMinutes: () => null, canAdvise: () => true },
     workspace: {
       checkpoint: () => Effect.succeed("refs/test"),

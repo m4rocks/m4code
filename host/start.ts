@@ -57,7 +57,7 @@ import { createSkillMethods } from "./rpc/skill-methods.ts";
 import { worktreeMethods } from "./rpc/worktree-methods.ts";
 import { serve, type ServerNeeds } from "./server/http.ts";
 import { servesTailnetHttps, serveHttps, TAILNET_PORT, tailscaleInfo } from "./server/tailscale.ts";
-import { queueStopped } from "./session/queue-state.ts";
+import { consumeResumeOnStartup, queueStopped } from "./session/queue-state.ts";
 import { devicesEpoch } from "./store/devices.ts";
 import { executablePath } from "./store/settings.ts";
 import { createTerminals, type Terminals } from "./terminals/terminals.ts";
@@ -72,6 +72,22 @@ const STOP_SESSIONS_MS = 5_000;
 const TAILNET_RETRY = "15 seconds";
 /** How often idle language servers are ended. */
 const LSP_REAP = "1 minute";
+/** What a session that was working when the host stopped is sent at the next start. */
+export const STARTUP_CONTINUE = "Continue where you left off. m4code restarted while you were working.";
+
+/** Carry on the sessions a previous host stopped mid-turn. The marks are consumed every start, so turning auto-resume
+ * on later never brings back sessions stopped before the setting was on. */
+export function resumeOnStartup(host: Host): void {
+  const autoResume = host.settings.current.auto_resume_on_startup;
+  const started = consumeResumeOnStartup(host.db, (thread) => {
+    if (!autoResume) return null;
+    if (thread.closedAt !== null || thread.status === "failed" || thread.status === "limited") return null;
+    if (queueStopped(host.db, thread.id) || host.sessions.running(thread.id) !== null) return null;
+    // Enqueued and promoted in the same transaction that clears the mark, so an enqueue failure never loses both.
+    return newMessage(STARTUP_CONTINUE, { origin: { kind: "startupResume" } });
+  });
+  for (const id of started) host.sessions.start(id);
+}
 
 export interface StartNeeds {
   readonly options: Options;
@@ -263,7 +279,6 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
               mainCheckout: (folder) => Effect.map(detect(folder), (git) => (git === null ? null : mainCheckout(git))),
               isSameFolder: (a, b) => pathKey(a) === pathKey(b),
               cancelChecks: tools.cancelChecks,
-              worksInBackground: tools.worksInBackground,
             },
             canAdvise: tools.canAdvise,
             syncSkills: (extra) => skillSync(extra),
@@ -514,6 +529,8 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
           host.harnesses.refreshModels();
         }),
       );
+      // Carry on the sessions a previous host stopped mid-turn first, before anything else waiting.
+      resumeOnStartup(host);
       // Deliver any messages that were queued before the previous host stopped, once each. Not what the user stopped.
       for (const id of host.db.threadsWithQueuedMessages()) {
         if (!queueStopped(host.db, id)) host.sessions.start(id);

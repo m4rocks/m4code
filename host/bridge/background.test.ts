@@ -5,8 +5,6 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 import { Checks } from "../checks/checks.ts";
-import { makeBench, testAdapter, warmBench } from "../session/bench.ts";
-import type { ReviewRequest } from "../session/ports.ts";
 import { closeTestHosts, testHost } from "../test-host.ts";
 import { setClosed } from "../threads/end.ts";
 import { backgroundCalls } from "./background.ts";
@@ -39,7 +37,6 @@ test("an advisor that takes long: a handle, no second advisor on a retry, one an
   const { s, thread, agent } = await world();
   const args = { question: "Which way?" };
   expect(await s.tool(thread, "ask_advisor", args)).toContain("don't poll");
-  expect(s.bridge.worksInBackground(thread.id)).toBe(true);
   expect(await s.tool(thread, "ask_advisor", args)).toContain("don't poll");
   const advisor = await agentOf(s, 1);
   agent.prompts[0]!.answer({ stopReason: "end_turn" });
@@ -51,7 +48,6 @@ test("an advisor that takes long: a handle, no second advisor on a retry, one an
   expect(agent.promptText(1)).toContain("Result of ask_advisor:\nTake the second.");
   expect(delivered(s, thread.id)).toBe(1);
   expect(s.h.agents).toHaveLength(2);
-  expect(s.bridge.worksInBackground(thread.id)).toBe(false);
 });
 
 test("an agent with no limit waits for its advisor", async () => {
@@ -79,7 +75,6 @@ test("Stop and closing end an advisor that goes on, and no turn starts", async (
     await vi.waitFor(() => expect(advisor.terminated).toBe(true), WAIT);
     await settle();
     expect(agent.prompts).toHaveLength(1);
-    expect(s.bridge.worksInBackground(thread.id)).toBe(false);
     if (end === "stop") expect(JSON.stringify(s.h.host.db.entries(thread.id))).toContain("The background ask_advisor was cancelled.");
   }
 });
@@ -149,46 +144,6 @@ test("a wait for a subagent ends within the limit, and its report comes by itsel
   await settle();
   expect(agent.promptText(1)).toContain("Found it.");
   expect(agent.prompts).toHaveLength(2);
-});
-
-test("no completion review starts while a call of the session goes on in the background", async () => {
-  await warmBench();
-  const runs: ReviewRequest[] = [];
-  let working = true;
-  const b = makeBench(testAdapter("claude"), {
-    review: {
-      on: () => true,
-      rules: "",
-      run: (request) => Effect.andThen(Effect.sync(() => void runs.push(request)), Effect.never),
-    },
-    workspace: {
-      checkpoint: () => Effect.succeed("refs/test"),
-      mainCheckout: (cwd) => Effect.succeed(cwd),
-      isSameFolder: (a, b) => a === b,
-      attachment: () => Effect.succeed(null),
-      cancelChecks: () => undefined,
-      worksInBackground: () => working,
-    },
-  });
-  try {
-    const thread = b.add();
-    const turn = async () => {
-      b.agent.says("done");
-      b.agent.prompts.at(-1)!.answer({ stopReason: "end_turn" });
-      await b.settle();
-    };
-    b.send(thread.id, "add the feature");
-    await b.settle();
-    await turn();
-    expect(runs).toHaveLength(0);
-    working = false;
-    b.send(thread.id, "Result of run_check: ok", { origin: { kind: "check" } });
-    await b.settle();
-    await turn();
-    expect(runs.map((run) => run.request)).toEqual(["add the feature"]);
-  } finally {
-    await b.close();
-  }
 });
 
 test("Stop takes back the question of a message that was still to be allowed", async () => {

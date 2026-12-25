@@ -97,8 +97,8 @@ All types are in `src/protocol/*.ts` (hand-edited; shared by the host and the cl
 | `lsp.send` | `{ id, messages }` | `null`; writes JSON-RPC messages to the server in order. Calls on a socket run concurrently, so a client sends its next batch only after the last one answered. The host fills in `initialize`'s `rootUri` and `workspaceFolders` with `root` |
 | `lsp.stop` | `{ id }` | `null` |
 | `usage.windows` | `{}` | `UsageWindow[]`. An `id` ends in `five_hour`, `seven_day` or `subscription_month`, after its model group's name when an agent has several. An `id` with a `/` (OpenCode Go's `opencode-go/five_hour`) counts only for the models whose id starts with what is before it, and a client warns about no other. A month's `windowDurationMins` is its own, or `null` when its reset does not say |
-| `intelligence.session` | `{ id }` | `{ advisor, review }`: the session's own advisor model (`{ harness, id }` or `null`), and its own say on completion review (`"none"`, `"auto"`, `{ harness, id }` or `null`). A host without completion review sends no `review`, and a client then offers no reviewer |
-| `intelligence.advisor` | `{ id, model, role? }`, `model` being `{ harness, id }` or `null` | `true`. Sets the model `ask_advisor` consults for one session; `null` follows the `advisor_model` setting, and with none set m4code picks. A model that is no longer usable falls back to that choice. With `role: "review"` it sets the session's reviewer instead, where `model` may also be `"none"` or `"auto"` and `null` follows the `review_model` setting (`"none"`, the default: off; `null`: automatic; or a model). Send it only to a host whose `intelligence.session` has `review` |
+| `intelligence.session` | `{ id }` | `{ advisor }`: the session's own advisor model (`{ harness, id }` or `null`) |
+| `intelligence.advisor` | `{ id, model }`, `model` being `{ harness, id }` or `null` | `true`. Sets the model `ask_advisor` consults for one session; `null` follows the `advisor_model` setting, and with none set m4code picks. A model that is no longer usable falls back to that choice |
 | `intelligence.nudge` | `{ id }` for a session, or `{ harness }` for a new one | `null`, or `{ kind, text, harness, model }`: one suggestion to use another agent. `kind` is `limit`, `cache`, `pace` or `unused` |
 | `settings.get` | `{}` | the environment settings object |
 | `settings.set` | `{ path: string, value }` or `{ updates: { path: string, value }[] }` (dot paths into the settings object, applied atomically) | `null` |
@@ -142,7 +142,7 @@ All types are in `src/protocol/*.ts` (hand-edited; shared by the host and the cl
 | `github.createIssue` | `{ cwd, repo?, title, body }` | `number`: the issue it opened |
 | `github.checkout` | `{ cwd, number }` (`gh pr checkout` in the folder) | `string`: the branch it left checked out |
 
-A message the host sends on its own says so in its `EntryOrigin`. `check` is the result of a tool call (`run_check`, `ask_advisor` and the other long ones) that went on after it answered, for an agent that could not wait for it.
+A message the host sends on its own says so in its `EntryOrigin`. `check` is the result of a tool call (`run_check`, `ask_advisor` and the other long ones) that went on after it answered, for an agent that could not wait for it. `startupResume` is the message m4code sends to carry on a session that was working when it last stopped.
 
 Opening a folder needs the `orchestrate` scope unless the host already works in it: `threads.create` and
 `projects.add` take a folder that must exist and must not be a filesystem root, the home folder itself or a system

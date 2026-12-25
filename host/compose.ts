@@ -16,7 +16,7 @@ import { LiveSessions } from "./core/live.ts";
 import { Notifier } from "./core/notify.ts";
 import { PeerBook } from "./core/peer-book.ts";
 import { Presence } from "./core/presence.ts";
-import { HOST_STOPPED, isBusy, newThread, Sessions } from "./core/sessions.ts";
+import { HOST_STOPPED, isBusy, isSubagent, newThread, Sessions } from "./core/sessions.ts";
 import { migrateScoutSetting, SettingsService } from "./core/settings.ts";
 import { Titles } from "./core/titles.ts";
 import type { Adapter } from "./harness/adapter.ts";
@@ -25,15 +25,13 @@ import type { Host, Network, Peers, Subagents, Worktrees } from "./host.ts";
 import { SubagentTools } from "./agents/subagents.ts";
 import { Advice } from "./insight/advice.ts";
 import { Observations } from "./insight/observations.ts";
-import { createReviews } from "./insight/review.ts";
 import { applyLimitPolicy, resumes } from "./jobs.ts";
 import { push } from "./push.ts";
 import { Auth } from "./server/auth.ts";
-import { requeueUnsent } from "./session/queue-state.ts";
+import { markResumeOnStartup, requeueUnsent } from "./session/queue-state.ts";
 import type { GithubSupport, LaunchSupport, SessionHost, SubagentSupport, WorkspaceSupport } from "./session/ports.ts";
 import { startSession } from "./session/start.ts";
 import { Db } from "./store/db.ts";
-import { HARNESSES } from "./store/wire.ts";
 import type { StoredWindow } from "./store/usage.ts";
 import { startQueuedHandoff } from "./threads/move.ts";
 import { Usage, type UsageNeeds } from "./usage/usage.ts";
@@ -121,6 +119,7 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
       live,
       fork,
       terminalsOpen: outside.terminalsOpen,
+      autoResumeOnStartup: () => settings.current.auto_resume_on_startup,
       spawn: (threadId, ahead) => startSession(sessionHost, threadId, ahead),
     });
     const harnesses: Harnesses = new Harnesses({
@@ -207,9 +206,7 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
       syncSkills: (extra) => later().syncSkills(extra),
       usageWindows: () => usage.windows(),
     };
-    const reviews = createReviews(host, { advice, targets: (parent) => HARNESSES.filter((known) => later().subagents.targets(parent).includes(known)) });
     const sessionHost: SessionHost = {
-      review: reviews,
       fork,
       db,
       settings: () => settings.current,
@@ -226,6 +223,9 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
       maybeTitle: (id, prompt) => titles.fromPrompt(id, prompt),
       newThread: (folder, projectId, harness) => newThread(folder, projectId, harness),
       sessions: {
+        get closing() {
+          return sessions.closing;
+        },
         start: (id) => sessions.start(id),
         retire: (id, last) => sessions.retire(id, last),
         startQueuedHandoff: (id, message) => startQueuedHandoff(host, id, message),
@@ -293,14 +293,16 @@ function settleNotices(db: Db, threadId: string): void {
  */
 export function recover(db: Db): void {
   for (const id of db.threadsWithOpeningTurn()) requeueUnsent(db, id);
-  // A review runs between turns, so no run of its own says it was cut off: its notice does.
+  // Operations run beside turns, so no run of their own says they were cut off: their notices do.
   const active = db.busyOrIdleThreads();
   for (const thread of active) if (isBusy(thread.status)) settleNotices(db, thread.id);
   const interrupted = new Set<string>();
   for (const [run, threadId] of db.interruptedRuns()) {
+    const thread = db.thread(threadId);
     db.endRun(run, "interrupted", null, ["host_stopped", "The host stopped during this turn."]);
     db.setStatus(threadId, "stopped", HOST_STOPPED, false);
     interrupted.add(threadId);
+    if (thread !== null && thread.closedAt === null && !isSubagent(thread)) markResumeOnStartup(db, threadId);
   }
   for (const thread of active) {
     if (!interrupted.has(thread.id)) db.setStatus(thread.id, "stopped", null, false);

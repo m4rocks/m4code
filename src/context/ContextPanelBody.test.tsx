@@ -363,58 +363,6 @@ describe("ContextPanelBody", () => {
     expect(options[0].querySelectorAll("svg")).toHaveLength(2);
   });
 
-  it("offers a reviewer only on a host that has completion review, and follows the setting until told otherwise", async () => {
-    useSelection.setState({ threadId: "t1" });
-    let session: Record<string, unknown> = { advisor: null };
-    host.callForSession.mockImplementation(async (method: string) => (method === "intelligence.session" ? session : null));
-    useAppStore.setState({
-      settings: { review_model: "none" },
-      threads: { t1: thread() },
-      harnesses: [harnessInfo({ models: [{ id: "astra", name: "6.3 Astra" }] })],
-      details: { t1: { entries: [], state: state() } },
-    });
-    const old = draw();
-    await waitFor(() => expect(host.callForSession).toHaveBeenCalledWith("intelligence.session", { id: "t1" }));
-    expect(screen.queryByRole("button", { name: "Completion reviewer" })).toBeNull();
-    old.unmount();
-
-    session = { advisor: null, review: null };
-    draw();
-    const chip = await screen.findByRole("button", { name: "Completion reviewer" });
-    expect(chip.textContent).toContain("None");
-    const pick = (name: RegExp | string) => {
-      if (screen.queryAllByRole("option").length === 0) fireEvent.click(chip);
-      fireEvent.click(screen.getByRole("option", { name }));
-    };
-    const saved = (model: unknown) => expect(host.callForSession).toHaveBeenLastCalledWith("intelligence.advisor", { id: "t1", model, role: "review" });
-    pick("Automatic");
-    saved("auto");
-    await waitFor(() => expect(chip.textContent).toContain("Automatic"));
-    pick(/6\.3 Astra/);
-    saved({ harness: "claude", id: "astra" });
-    // Back to what Settings says leaves no override behind.
-    pick("None");
-    saved(null);
-  });
-
-  it("shows the reviewer the setting chose, and can turn it off for the session", async () => {
-    useSelection.setState({ threadId: "t1" });
-    host.callForSession.mockImplementation(async (method: string) => (method === "intelligence.session" ? { advisor: null, review: null } : null));
-    useAppStore.setState({
-      settings: { review_model: { harness: "claude", id: "astra" } },
-      threads: { t1: thread() },
-      harnesses: [harnessInfo({ models: [{ id: "astra", name: "6.3 Astra" }] })],
-      details: { t1: { entries: [], state: state() } },
-    });
-    draw();
-    const chip = await screen.findByRole("button", { name: "Completion reviewer" });
-    expect(chip.textContent).toContain("6.3 Astra");
-    fireEvent.click(chip);
-    fireEvent.click(screen.getByRole("option", { name: "None" }));
-    expect(host.callForSession).toHaveBeenLastCalledWith("intelligence.advisor", { id: "t1", model: "none", role: "review" });
-    await waitFor(() => expect(chip.textContent).toContain("None"));
-  });
-
   it("shows subagents with harness icon, title, and live current step, and opens the subagent split pane", () => {
     useSelection.setState({ threadId: "t1" });
     useAppStore.setState({

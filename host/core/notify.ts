@@ -48,7 +48,7 @@ export class Notifier {
   notify(news: News): void {
     const { db, events, presence, settings, push } = this.#needs;
     if (!wanted(settings(), news.kind)) return;
-    // Only a top-level session's news reaches the user. Subagents, scouts, reviews, advisors and side chats report to the
+    // Only a top-level session's news reaches the user. Subagents, scouts, advisors and side chats report to the
     // session that started them, which notifies for itself.
     if (news.threadId !== null && (db.thread(news.threadId)?.parentId ?? null) !== null) return;
     // Decided once for both ways out. The desktop window follows its own rules about focus.

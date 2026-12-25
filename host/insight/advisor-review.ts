@@ -7,8 +7,7 @@ import { Effect } from "effect";
 import { Failure, failure } from "../base/errors.ts";
 import { at, list, text } from "../base/json.ts";
 import { git } from "../git/exec.ts";
-import { changesOf, coveragePrompt, isDocumentation } from "./review-context.ts";
-import { changedFiles, noteReview, repositoryRoot, revisionOf } from "./review-diff.ts";
+import { changedFiles, changesOf, coveragePrompt, isDocumentation, noteReview, repositoryRoot, revisionOf } from "./review-diff.ts";
 import { parseCoverage } from "./review-verdict.ts";
 
 export interface DiffQuestion {

@@ -167,7 +167,7 @@ beforeEach(() => {
   warmThread.mockReset().mockResolvedValue(null);
   checkpointValue = null;
   useComposerDraft.setState({ pending: {}, handoff: {} });
-  useNewSessionTarget.setState({ hostId: null, projectId: null, picked: {} });
+  useNewSessionTarget.setState({ hostId: null, projectId: null, explicitHost: false, explicitProject: false, attachmentHostId: null, picked: {} });
   useSelection.setState({ threadId: null });
   usePendingSends.setState({ byThread: {}, starting: null });
   useAppStore.setState({ threads: {}, details: {}, projects: [], harnesses: [], environments: {}, threadHosts: {}, primaryHostId: null });
@@ -1075,6 +1075,236 @@ describe("Composer", () => {
     expect(screen.getByRole("button", { name: "Continue fresh" })).toBeTruthy();
     expect(screen.queryByText("Switch agents")).toBeNull();
     callForSession.mockImplementation(() => Promise.resolve(null));
+  });
+
+  it("keeps the default project while a new session is composed when another session becomes recent", () => {
+    seed();
+    const p2 = { id: "p2", name: "Two", path: "/work/two", branch: null, remote: null, trusted: true, addedAt: 2 };
+    const environments = {
+      here: {
+        id: "here", name: "This computer", url: "", address: null, isLocal: true, status: "open" as const, welcome: null,
+        projects: [...useAppStore.getState().projects, p2],
+        threads: { t1: summary({ id: "t1", projectId: "p1", lastActivity: 10 }) },
+        harnesses: useAppStore.getState().harnesses, usage: [], settings: null, peers: [],
+      },
+    };
+    useAppStore.setState({
+      environments,
+      primaryHostId: "here",
+      projects: environments.here.projects,
+      threads: environments.here.threads,
+      threadHosts: { t1: "here" },
+    });
+    render(<Composer threadId={null} />);
+    expect(screen.getByRole("button", { name: "Project: One" })).toBeTruthy();
+
+    // Another device starts or updates a session in the other project while this message is being written.
+    act(() => {
+      useAppStore.getState().applyEnvironmentEvent("here", {
+        type: "thread",
+        seq: 1,
+        thread: summary({ id: "t2", projectId: "p2", cwd: "/work/two", lastActivity: 20 }),
+      });
+    });
+    expect(screen.getByRole("button", { name: "Project: One" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Project: Two" })).toBeNull();
+  });
+
+  it("keeps the default project and device when a peer connects and becomes primary", () => {
+    seed();
+    const p1 = useAppStore.getState().projects[0]!;
+    const p2 = { id: "p2", name: "Two", path: "/work/two", branch: null, remote: null, trusted: true, addedAt: 2 };
+    useAppStore.setState({
+      environments: {
+        "host-1": {
+          id: "host-1", name: "First", url: "", address: null, isLocal: false, status: "open", welcome: null,
+          projects: [p1], threads: { t1: summary({ id: "t1", projectId: "p1", lastActivity: 10 }) },
+          harnesses: useAppStore.getState().harnesses, usage: [], settings: null, peers: [],
+        },
+      },
+      primaryHostId: "host-1",
+      projects: [p1],
+      threads: { t1: summary({ id: "t1", projectId: "p1", lastActivity: 10 }) },
+      threadHosts: { t1: "host-1" },
+    });
+    render(<Composer threadId={null} />);
+    expect(screen.getByRole("button", { name: "Project: One" })).toBeTruthy();
+
+    // Another device comes online with its own project and takes over as the primary host.
+    act(() => {
+      useAppStore.setState({
+        environments: {
+          ...useAppStore.getState().environments,
+          "host-2": {
+            id: "host-2", name: "Second", url: "", address: null, isLocal: false, status: "open", welcome: null,
+            projects: [p2], threads: {}, harnesses: useAppStore.getState().harnesses, usage: [], settings: null, peers: [],
+          },
+        },
+        primaryHostId: "host-2",
+        projects: [p1, p2],
+        threadHosts: { ...useAppStore.getState().threadHosts, p2: "host-2" },
+      });
+    });
+    expect(screen.getByRole("button", { name: "Project: One" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Device: First/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Project: Two" })).toBeNull();
+  });
+
+  it("keeps the project and draft while composing when a peer connects and updates session activity", () => {
+    seed();
+    const p1 = useAppStore.getState().projects[0]!;
+    const p2 = { id: "p2", name: "Two", path: "/work/two", branch: null, remote: null, trusted: true, addedAt: 2 };
+    const p3 = { id: "p3", name: "Three", path: "/work/three", branch: null, remote: null, trusted: true, addedAt: 3 };
+    useAppStore.setState({
+      environments: {
+        "host-1": {
+          id: "host-1", name: "First", url: "", address: null, isLocal: false, status: "open", welcome: null,
+          projects: [p1, p2], threads: { t1: summary({ id: "t1", projectId: "p1", lastActivity: 10 }) },
+          harnesses: useAppStore.getState().harnesses, usage: [], settings: null, peers: [],
+        },
+      },
+      primaryHostId: "host-1",
+      projects: [p1, p2],
+      threads: { t1: summary({ id: "t1", projectId: "p1", lastActivity: 10 }) },
+      threadHosts: { t1: "host-1" },
+    });
+    render(<Composer threadId={null} />);
+    const box = screen.getByLabelText("First message");
+    type(box, "draft in progress");
+    expect(screen.getByRole("button", { name: "Project: One" })).toBeTruthy();
+
+    act(() => {
+      useAppStore.setState({
+        environments: {
+          ...useAppStore.getState().environments,
+          "host-2": {
+            id: "host-2", name: "Second", url: "", address: null, isLocal: false, status: "open", welcome: null,
+            projects: [p3], threads: {}, harnesses: useAppStore.getState().harnesses, usage: [], settings: null, peers: [],
+          },
+        },
+        primaryHostId: "host-2",
+        projects: [p1, p2, p3],
+        projectHosts: { ...useAppStore.getState().projectHosts, p2: "host-1", p3: "host-2" },
+        threadHosts: { ...useAppStore.getState().threadHosts, t2: "host-1" },
+      });
+      useAppStore.getState().applyEnvironmentEvent("host-1", {
+        type: "thread",
+        seq: 1,
+        thread: summary({ id: "t2", projectId: "p2", cwd: "/work/two", lastActivity: 100 }),
+      });
+    });
+    expect(screen.getByRole("button", { name: "Project: One" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Project: Two" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Device: First" })).toBeTruthy();
+    expect(editorOf(box).getText()).toBe("draft in progress");
+  });
+
+  it("falls back to another connected device when the automatically selected device disconnects", () => {
+    seed();
+    const p1 = useAppStore.getState().projects[0]!;
+    const p2 = { id: "p2", name: "Two", path: "/work/two", branch: null, remote: null, trusted: true, addedAt: 2 };
+    useAppStore.setState({
+      environments: {
+        "host-1": {
+          id: "host-1", name: "First", url: "", address: null, isLocal: false, status: "open", welcome: null,
+          projects: [p1], threads: {}, harnesses: useAppStore.getState().harnesses, usage: [], settings: null, peers: [],
+        },
+        "host-2": {
+          id: "host-2", name: "Second", url: "", address: null, isLocal: false, status: "open", welcome: null,
+          projects: [p2], threads: {}, harnesses: useAppStore.getState().harnesses, usage: [], settings: null, peers: [],
+        },
+      },
+      primaryHostId: "host-1",
+      projects: [p1, p2],
+      projectHosts: { p1: "host-1", p2: "host-2" },
+      threads: {},
+      threadHosts: {},
+    });
+    render(<Composer threadId={null} />);
+    expect(screen.getByRole("button", { name: "Device: First" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Project: One" })).toBeTruthy();
+
+    act(() => {
+      useAppStore.getState().removeEnvironment("host-1");
+    });
+    expect(screen.getByRole("button", { name: "Device: Second" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Project: Two" })).toBeTruthy();
+    expect(screen.queryByText("Device unavailable")).toBeNull();
+  });
+
+  it("keeps an explicitly picked device when it disconnects", () => {
+    seed();
+    const p1 = useAppStore.getState().projects[0]!;
+    const p2 = { id: "p2", name: "Two", path: "/work/two", branch: null, remote: null, trusted: true, addedAt: 2 };
+    useAppStore.setState({
+      environments: {
+        "host-1": {
+          id: "host-1", name: "First", url: "", address: null, isLocal: false, status: "open", welcome: null,
+          projects: [p1], threads: {}, harnesses: useAppStore.getState().harnesses, usage: [], settings: null, peers: [],
+        },
+        "host-2": {
+          id: "host-2", name: "Second", url: "", address: null, isLocal: false, status: "open", welcome: null,
+          projects: [p2], threads: {}, harnesses: useAppStore.getState().harnesses, usage: [], settings: null, peers: [],
+        },
+      },
+      primaryHostId: "host-1",
+      projects: [p1, p2],
+      projectHosts: { p1: "host-1", p2: "host-2" },
+      threads: {},
+      threadHosts: {},
+    });
+    render(<Composer threadId={null} />);
+    fireEvent.click(screen.getByRole("button", { name: "Device: First" }));
+    fireEvent.click(screen.getByRole("option", { name: /Second/ }));
+    expect(useNewSessionTarget.getState().explicitHost).toBe(true);
+
+    act(() => {
+      useAppStore.getState().removeEnvironment("host-2");
+    });
+    expect(useNewSessionTarget.getState().hostId).toBe("host-2");
+    expect(screen.getByText("Device unavailable")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Device: First" })).toBeNull();
+  });
+
+  it("keeps the selected device pinned while a new session holds uploaded attachments", async () => {
+    seed();
+    const p1 = useAppStore.getState().projects[0]!;
+    const p2 = { id: "p2", name: "Two", path: "/work/two", branch: null, remote: null, trusted: true, addedAt: 2 };
+    useAppStore.setState({
+      environments: {
+        "host-1": {
+          id: "host-1", name: "First", url: "", address: null, isLocal: false, status: "open", welcome: null,
+          projects: [p1], threads: {}, harnesses: useAppStore.getState().harnesses, usage: [], settings: null, peers: [],
+        },
+        "host-2": {
+          id: "host-2", name: "Second", url: "", address: null, isLocal: false, status: "open", welcome: null,
+          projects: [p2], threads: {}, harnesses: useAppStore.getState().harnesses, usage: [], settings: null, peers: [],
+        },
+      },
+      primaryHostId: "host-1",
+      projects: [p1, p2],
+      projectHosts: { p1: "host-1", p2: "host-2" },
+      threads: {},
+      threadHosts: {},
+    });
+    uploadAttachment.mockResolvedValue({ id: "a1", name: "notes.txt", mime: "text/plain", bytes: 1 });
+    const { container } = render(<Composer threadId={null} />);
+    expect(screen.getByRole("button", { name: "Device: First" })).toBeTruthy();
+
+    fireEvent.change(container.querySelector('input[type="file"]')!, {
+      target: { files: [new File(["x"], "notes.txt", { type: "text/plain" })] },
+    });
+    await screen.findByText("notes.txt");
+    await waitFor(() => expect(screen.queryByText(/Uploading/)).toBeNull());
+    expect(useNewSessionTarget.getState().attachmentHostId).toBe("host-1");
+
+    act(() => {
+      useAppStore.getState().removeEnvironment("host-1");
+    });
+    expect(useNewSessionTarget.getState().hostId).toBe("host-1");
+    expect(screen.getByText("Device unavailable")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Device: Second" })).toBeNull();
+    expect(screen.getByText("notes.txt")).toBeTruthy();
   });
 
   it("clears picked chip choices after a session is created", async () => {

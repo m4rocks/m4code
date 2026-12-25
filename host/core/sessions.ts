@@ -18,6 +18,7 @@ import type { LiveSessions } from "./live.ts";
 const WARM_FOR = "10 minutes";
 
 export const UPDATE_BUSY = "Finish active sessions, clear queued messages and close terminals before updating.";
+export const UPDATE_TERMINALS = "Close open terminals before updating.";
 
 /** Why a session whose turn the host's own end cut off says it stopped. */
 export const HOST_STOPPED = "The host stopped during the last turn. Send a message to continue.";
@@ -32,6 +33,8 @@ export interface SessionsNeeds {
   /** Start a thread's session; `ahead` starts its agent before there is anything to send it. */
   readonly spawn: (threadId: string, ahead: boolean) => SessionHandle;
   readonly terminalsOpen: () => boolean;
+  /** Whether a restarting host carries interrupted sessions on at its next start. */
+  readonly autoResumeOnStartup?: () => boolean;
 }
 
 /** The sessions running now, one for each thread at most. */
@@ -125,12 +128,27 @@ export class Sessions {
   }
 
   get busyCount(): number {
-    return this.#needs.db.threads().filter((thread) => isBusy(thread.status)).length;
+    return this.#needs.db.threads().filter((thread) => thread.closedAt === null && isBusy(thread.status)).length;
   }
 
   /** End every idle session so the app can be replaced, or say what is in the way. A session is asked too, not only its
-   * saved status: a send or an approval can race the click. */
+   * saved status: a send or an approval can race the click. With auto-resume on, the host stops every session where it
+   * stands and the next one carries its turns on. */
   readonly prepareUpdate: Effect.Effect<void, Failure> = Effect.suspend(() => {
+    if (this.#needs.autoResumeOnStartup?.() === true) {
+      if (this.#needs.terminalsOpen()) return failure(UPDATE_TERMINALS);
+      const reset = Effect.sync(() => {
+        this.#closing = false;
+      });
+      return Effect.flatMap(
+        Effect.onError(this.stopAll(5_000), () => reset),
+        (stopped): Effect.Effect<void, Failure> => {
+          const refused = !stopped || this.#running.size > 0 ? UPDATE_BUSY : this.#needs.terminalsOpen() ? UPDATE_TERMINALS : null;
+          if (refused === null) return Effect.void;
+          return Effect.andThen(reset, failure(refused));
+        },
+      );
+    }
     const busy = () => this.busyCount !== 0 || this.#needs.terminalsOpen();
     if (busy()) return failure(UPDATE_BUSY);
     const idle = Effect.forEach([...this.#running.values()], (handle) => handle.stopIfIdle, { concurrency: "unbounded" });
@@ -167,6 +185,11 @@ export class Sessions {
 
 /** A delegated worker of another session; a side chat has a parent too but is the user's. */
 export const isSubagent = (thread: ThreadSummary): boolean => thread.parentId !== null && !thread.side;
+
+/** Whether a thread was the user's own work that the host stopped on its way out: open, not a subagent, and not failed
+ * or limited. */
+export const resumesOnStartup = (thread: ThreadSummary): boolean =>
+  thread.closedAt === null && !isSubagent(thread) && thread.status !== "failed" && thread.status !== "limited";
 
 /** Whether `message` is a parent's follow-up to its subagent, which runs even after a turn of the child that failed. */
 export const isFromParent = (thread: ThreadSummary, message: QueuedMessage | undefined): boolean =>

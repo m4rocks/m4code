@@ -12,7 +12,6 @@ const ICON_COLORS: Record<NoticeKindKey, string> = {
   limit: "text-warning",
   stopped: "text-muted-foreground",
   subagent: "text-info",
-  review: "text-info",
   info: "text-info",
 };
 

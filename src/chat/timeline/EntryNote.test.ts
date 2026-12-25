@@ -11,6 +11,7 @@ describe("entryNote", () => {
       "Handed off to Codex after the usage limit",
     );
     expect(entryNote({ kind: "limitResume" })?.label).toBe("Resumed after the usage window reset");
+    expect(entryNote({ kind: "startupResume" })?.label).toBe("Resumed on startup");
   });
 
   it("handles legacy and unknown origins without breaking the message", () => {

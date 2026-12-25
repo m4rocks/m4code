@@ -162,7 +162,6 @@ export function SessionsSection() {
   const architecture = useModelSetting("architecture_model", null);
   const advisor = useModelSetting("advisor_model", "Automatic");
   const scout = useModelSetting("scout_model", "Automatic", { none: true });
-  const review = useModelSetting("review_model", "Automatic", { off: true });
 
   const threshold = compactThresholdK(settings);
   const auto = intelligenceConfig(settings);
@@ -325,10 +324,7 @@ export function SessionsSection() {
         } />
       </SettingsSection>
 
-      <SettingsSection
-        title="Background models"
-        footnote="Titles and commit messages come from the text model; Local summary keeps them on the host. The architecture model names a project's components from an outline of its source, so a mid-size model is enough. Advisor is the default for ask_advisor, and a session can set its own in the Context panel; Automatic picks a strong, permitted model with quota left. Context scout gathers a compact Context Pack for scout_context; Automatic picks a fast, smaller model, and None disables it. Completion review is new and provisional, and off until you choose it: once a request is done, a second model reads its changes, and the agent gets one round to fix what it finds. It costs that model's quota and takes a minute or more. Automatic picks a strong model other than the session's own, and a session can set its own in the Context panel."
-      >
+      <SettingsSection title="Background models">
         <ModelRow
           label="Titles and commit messages"
           name="Text generation model"
@@ -337,7 +333,6 @@ export function SessionsSection() {
         />
         <ModelRow label="Architecture" name="Architecture model" {...architecture} resetLabel="Clear the architecture model" />
         <ModelRow label="Advisor" name="Advisor model" {...advisor} resetLabel="Revert the advisor model to automatic" />
-        <ModelRow label="Completion review" name="Completion review model" {...review} resetLabel="Turn completion review off" />
         <ModelRow
           label="Context scout"
           name="Context scout model"

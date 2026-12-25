@@ -11,7 +11,7 @@ describe("HostMirror", () => {
   it("names the working, needsYou and starting sessions as rows come, change and go", () => {
     const mirror = new HostMirror();
     mirror.welcome({ threads: [row("a", "working"), row("b", "needsYou"), row("c", "starting"), row("d", "idle")], settings: {} });
-    expect(mirror.state).toEqual({ working: ["T a", "T b", "T c"], closeToTray: true });
+    expect(mirror.state).toEqual({ working: ["T a", "T b", "T c"], closeToTray: true, autoResumeOnStartup: false });
     expect(mirror.event(thread("d", "working"))).toBe(true);
     expect(mirror.state.working).toEqual(["T a", "T b", "T c", "T d"]);
     mirror.event({ type: "threadRemoved", seq: 2, id: "a" });
@@ -21,12 +21,14 @@ describe("HostMirror", () => {
     expect(mirror.state.working).toEqual([]);
   });
 
-  it("follows the close-to-tray setting and leaves other events alone", () => {
+  it("follows the close-to-tray and auto-resume settings and leaves other events alone", () => {
     const mirror = new HostMirror();
-    mirror.event({ type: "settings", settings: { close_to_tray: false } });
-    expect(mirror.state.closeToTray).toBe(false);
+    mirror.event({ type: "settings", settings: { close_to_tray: false, auto_resume_on_startup: true } });
+    expect([mirror.state.closeToTray, mirror.state.autoResumeOnStartup]).toEqual([false, true]);
     expect(mirror.event({ type: "usage", windows: [] })).toBe(false);
-    mirror.welcome({ threads: [], settings: { close_to_tray: true } });
-    expect(mirror.state.closeToTray).toBe(true);
+    mirror.welcome({ threads: [], settings: { close_to_tray: true, auto_resume_on_startup: true } });
+    expect([mirror.state.closeToTray, mirror.state.autoResumeOnStartup]).toEqual([true, true]);
+    mirror.event({ type: "settings", settings: { close_to_tray: true, auto_resume_on_startup: false } });
+    expect([mirror.state.closeToTray, mirror.state.autoResumeOnStartup]).toEqual([true, false]);
   });
 });

@@ -1,4 +1,5 @@
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
+import { isSubagentActive, subagentPhaseOfStatus } from "@/subagent/subagent.logic";
 
 /**
  * What the session list draws, in order: the sessions, then the shelves the tucked-away sessions live on
@@ -36,8 +37,8 @@ export type SessionThread = Pick<
 /** The attention a row's indicator shows. `starting` reads as working: both are a spinner. */
 export type SessionStatus = "working" | "needsYou" | "failed" | "limited" | "idle" | "stopped";
 
-export function sessionStatus(thread: Pick<SessionThread, "status">): SessionStatus {
-  switch (thread.status) {
+function ownSessionStatus(status: SessionThread["status"]): SessionStatus {
+  switch (status) {
     case "starting":
     case "working":
       return "working";
@@ -46,8 +47,61 @@ export function sessionStatus(thread: Pick<SessionThread, "status">): SessionSta
     case "limited":
     case "idle":
     case "stopped":
-      return thread.status;
+      return status;
   }
+}
+
+/**
+ * Every session with an open non-side active subagent somewhere below it. Closed and side-chat branches are ignored
+ * whole: neither a closed subagent nor anything under it is at work for the session above. Computed once per thread
+ * map so rows do not each scan the whole map.
+ */
+export function activeSubagentParents(
+  threads: Readonly<Record<string, SessionThread>>,
+): ReadonlySet<string> {
+  const parents = new Set<string>();
+  for (const thread of Object.values(threads)) {
+    if (
+      thread.parentId === null ||
+      thread.side ||
+      thread.closedAt !== null ||
+      !isSubagentActive(subagentPhaseOfStatus(thread.status, thread.statusReason))
+    ) {
+      continue;
+    }
+    const seen = new Set<string>([thread.id]);
+    let parentId: string | null = thread.parentId;
+    while (parentId !== null && !seen.has(parentId)) {
+      const parent: SessionThread | undefined = threads[parentId];
+      if (parent === undefined || parent.side || parent.closedAt !== null) break;
+      if (parents.has(parentId)) break;
+      parents.add(parentId);
+      seen.add(parentId);
+      parentId = parent.parentId;
+    }
+  }
+  return parents;
+}
+
+export function sessionStatus(thread: Pick<SessionThread, "status">): SessionStatus;
+export function sessionStatus(
+  thread: SessionThread,
+  activeParents: ReadonlySet<string> | Readonly<Record<string, SessionThread>>,
+): SessionStatus;
+export function sessionStatus(
+  thread: Pick<SessionThread, "status"> & Partial<Pick<SessionThread, "id" | "closedAt">>,
+  activeParents?: ReadonlySet<string> | Readonly<Record<string, SessionThread>>,
+): SessionStatus {
+  const own = ownSessionStatus(thread.status);
+  // A session's own attention state (waiting on the user, failed or limited) says more than a working child does.
+  if (own !== "idle" && own !== "stopped") return own;
+  if (thread.id === undefined || activeParents === undefined) return own;
+  if (thread.closedAt !== null && thread.closedAt !== undefined) return own;
+  const parents =
+    activeParents instanceof Set
+      ? activeParents
+      : activeSubagentParents(activeParents as Readonly<Record<string, SessionThread>>);
+  return parents.has(thread.id) ? "working" : own;
 }
 
 /** Where a session sits: the main list, a shelf, or nowhere (a side chat is a second conversation). */
@@ -88,9 +142,12 @@ export function isUnread(thread: Pick<SessionThread, "lastActivity" | "lastVisit
  * The unread dot is for a session that finished and nobody has looked at. A working, failed or waiting
  * session already says more with its indicator, so it gets no dot.
  */
-export function showsUnreadDot(thread: SessionThread, now: number): boolean {
+export function showsUnreadDot(
+  thread: SessionThread,
+  now: number,
+  status: SessionStatus = sessionStatus(thread),
+): boolean {
   if (sessionPlacement(thread, now) !== "inbox") return false;
-  const status = sessionStatus(thread);
   return (status === "idle" || status === "stopped") && isUnread(thread);
 }
 

@@ -11,7 +11,6 @@ import { OneShot } from "../base/one-shot.ts";
 import type { AgentNews } from "./agent.ts";
 import type { Mailbox } from "./mailbox.ts";
 import type { Answers } from "./rules.ts";
-import type { ReviewNews } from "./ports.ts";
 
 /** Who reads the answer to a request. */
 export type Asker =
@@ -63,9 +62,7 @@ export type SessionCommand =
   /** A subagent's report the parent should hear now: steered into the running turn where the harness can take it without
    * an interrupt, with `notice` as the line the timeline shows; queued like any message otherwise. */
   | { readonly type: "reportLive"; readonly message: QueuedMessage; readonly notice: string | null }
-  | { readonly type: "stop"; readonly reason: string | null }
-  /** Word from the completion review the session started. */
-  | { readonly type: "review"; readonly news: ReviewNews };
+  | { readonly type: "stop"; readonly reason: string | null };
 
 /** The conversation as a running session holds it, which is newer than the store by up to one save. */
 export interface Snapshot {

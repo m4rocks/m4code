@@ -1,9 +1,4 @@
-/** Reading what a completion reviewer answered. Anything but a clear verdict is no review at all. */
-
-export type Verdict =
-  | { readonly kind: "approved" }
-  | { readonly kind: "changes"; readonly findings: string; readonly count: number }
-  | { readonly kind: "incomplete"; readonly reason: string };
+/** Reading what a diff reviewer answered. Anything but a clear verdict is no review at all. */
 
 /** A line without the Markdown around it. */
 const plain = (line: string): string =>
@@ -14,15 +9,6 @@ const plain = (line: string): string =>
 
 /** `APPROVE`, `REQUEST_CHANGES`, or null for any other line. */
 const verdictOf = (line: string): string | null => /^verdict\s*:\s*(approve|request_changes)$/i.exec(plain(line))?.[1]?.toUpperCase() ?? null;
-
-/** The required fixes listed, as far as they are a list: its items at the left margin. */
-function countFindings(body: string): number {
-  const lines = body.split("\n");
-  const from = lines.findIndex((line) => /required fixes/i.test(line));
-  const rest = lines.slice(from + 1);
-  const to = rest.findIndex((line) => /optional improvements/i.test(line));
-  return rest.slice(0, to < 0 ? rest.length : to).filter((line) => /^(\d+[.)]|[-*+]|#{3,}\s*\d+[.)])\s+\S/.test(line)).length;
-}
 
 type Head =
   | { readonly kind: "approve" | "changes"; readonly body: string }
@@ -41,14 +27,6 @@ function headOf(reply: string): Head {
   if (body.split("\n").some((line) => (verdictOf(line) ?? verdict) !== verdict)) return incomplete("the reviewer gave two verdicts");
   if (verdict === "APPROVE") return { kind: "approve", body };
   return body === "" ? incomplete("the reviewer asked for changes without naming any") : { kind: "changes", body };
-}
-
-/** A completion review's verdict: an approval has to be all it says. */
-export function parseVerdict(reply: string): Verdict {
-  const head = headOf(reply);
-  if (head.kind === "incomplete") return head;
-  if (head.kind === "changes") return { kind: "changes", findings: head.body, count: countFindings(head.body) };
-  return head.body.split("\n").every((line) => plain(line) === "") ? { kind: "approved" } : incomplete("the reviewer approved and went on to say more");
 }
 
 export interface Coverage {

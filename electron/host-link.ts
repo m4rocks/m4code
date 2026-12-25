@@ -20,12 +20,15 @@ export interface HostState {
   /** The titles of the sessions that are working. */
   readonly working: readonly string[];
   readonly closeToTray: boolean;
+  /** Whether sessions stopped by quitting or updating carry on at the next start. */
+  readonly autoResumeOnStartup: boolean;
 }
 
 /** The part of the host's welcome and events the shell follows. */
 export class HostMirror {
   readonly #rows = new Map<string, Row>();
   #closeToTray = true;
+  #autoResumeOnStartup = false;
 
   welcome(welcome: { threads: readonly Row[]; settings: unknown }): void {
     this.#rows.clear();
@@ -44,14 +47,16 @@ export class HostMirror {
 
   #settings(settings: unknown): void {
     if (typeof settings !== "object" || settings === null) return;
-    this.#closeToTray = (settings as { close_to_tray?: unknown }).close_to_tray !== false;
+    const known = settings as { close_to_tray?: unknown; auto_resume_on_startup?: unknown };
+    this.#closeToTray = known.close_to_tray !== false;
+    this.#autoResumeOnStartup = known.auto_resume_on_startup === true;
   }
 
   get state(): HostState {
     const working = [...this.#rows.values()]
       .filter((row) => row.status === "working" || row.status === "needsYou" || row.status === "starting")
       .map((row) => row.title);
-    return { working, closeToTray: this.#closeToTray };
+    return { working, closeToTray: this.#closeToTray, autoResumeOnStartup: this.#autoResumeOnStartup };
   }
 }
 

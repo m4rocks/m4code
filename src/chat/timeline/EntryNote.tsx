@@ -35,6 +35,7 @@ const NOTES: { [K in EntryOrigin["kind"]]: (origin: Extract<EntryOrigin, { kind:
   githubCleanup: () => ({ icon: Play, label: "Cleaning up before closing" }),
   check: () => ({ icon: SquareTerminal, label: "Background call finished" }),
   limitResume: () => ({ icon: Play, label: "Resumed after the usage window reset" }),
+  startupResume: () => ({ icon: Play, label: "Resumed on startup" }),
   retry: (origin) => {
     const changes = [origin.model, origin.thinking ? `${origin.thinking} thinking` : null].filter(Boolean);
     return { icon: RefreshCw, label: changes.length > 0 ? `Retry with ${changes.join(" and ")}` : "Retry" };

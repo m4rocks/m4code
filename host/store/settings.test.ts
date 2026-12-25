@@ -84,7 +84,7 @@ describe("settings", () => {
     expect(JSON.stringify(defaultSettings())).toBe(
       '{"claude_path":null,"shell":null,"update_url":null,"editor":null,"scale":null,"chrome_default":false,"harness":"claude",' +
         '"limit_policy":{"kind":"pause"},"enabled_harnesses":null,"new_session":{"model":null,"effort":null,"permission_mode":null},' +
-        '"text_generation_model":null,"architecture_model":null,"advisor_model":null,"scout_model":null,"review_model":"none","m4code_tools_off":[],' +
+        '"text_generation_model":null,"architecture_model":null,"advisor_model":null,"scout_model":null,"m4code_tools_off":[],' +
         '"trimmed_tools":[],"applied_trims":[],"limits":{"skills_off":[]},"custom_subagents":{' +
         ["codex", "opencode", "antigravity", "vibe"]
           .map((a) => `"${a}":true,"${a}_models":[],"${a}_edits":true,"${a}_catalog":[],"${a}_cross_harness":true`)
@@ -94,7 +94,7 @@ describe("settings", () => {
         '"auto_compact":true,"idle_compact":true,"auto_compact_k":400,"usage_display":"used","usage_groups":{},"notify_model_on_limit":true,' +
         '"disable_agent_attribution":false,"notify_finished":true,"notify_needs_you":true,"notify_failed":true,"notify_limited":true,' +
         '"remove_merged_worktrees":true,"auto_close_github":true,"wake_lock":true,"close_to_tray":true,"tailscale_serve":true,' +
-        '"auto_update":true,"start_on_login":false}',
+        '"auto_update":true,"start_on_login":false,"auto_resume_on_startup":false}',
     );
   });
 

@@ -10,7 +10,6 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, test } from "vite-plus/test";
 
 import { refuses, type Client, type Json } from "./lib/client.ts";
-import { HOST } from "./lib/env.ts";
 import { eventually, Host, outsideDir } from "./lib/host.ts";
 
 const windows = process.platform === "win32";
@@ -33,7 +32,7 @@ describe("settings", () => {
       auto_compact: true, idle_compact: true, auto_compact_k: 400, usage_display: "used",
       notify_finished: true, notify_needs_you: true, notify_failed: true, notify_limited: true,
       remove_merged_worktrees: true, auto_close_github: true, wake_lock: true, close_to_tray: true, auto_update: true,
-      start_on_login: false, disable_agent_attribution: false, claude_path: null, shell: null,
+      start_on_login: false, auto_resume_on_startup: false, disable_agent_attribution: false, claude_path: null, shell: null,
     });
     expect(settings.client).toBeUndefined();
   });
@@ -303,13 +302,11 @@ describe("intelligence", () => {
   test("intelligence.advisor sets one session's model, and session reads it", async () => {
     const thread = await client.chat(host.work);
     const read = () => client.call("intelligence.session", { id: thread.id });
-    // The Rust host has no completion review, so says nothing of a reviewer.
-    const review = HOST === "node" ? { review: null } : {};
-    expect(await read()).toEqual({ advisor: null, ...review });
+    expect(await read()).toEqual({ advisor: null });
     expect(await client.call("intelligence.advisor", { id: thread.id, model: { harness: "codex", id: "m" } })).toBe(true);
-    expect(await read()).toEqual({ advisor: { harness: "codex", id: "m" }, ...review });
+    expect(await read()).toEqual({ advisor: { harness: "codex", id: "m" } });
     await client.call("intelligence.advisor", { id: thread.id, model: null });
-    expect(await read()).toEqual({ advisor: null, ...review });
+    expect(await read()).toEqual({ advisor: null });
   });
 
   test("malformed requests are refused", async () => {

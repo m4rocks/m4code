@@ -101,7 +101,7 @@ async function desktop(): Promise<void> {
   }
 
   let window: AppWindow | null = null;
-  let state: HostState = { working: [], closeToTray: true };
+  let state: HostState = { working: [], closeToTray: true, autoResumeOnStartup: false };
   let unfollow: (() => void) | null = null;
   /** The sessions are stopped or being stopped, and the app is on its way out. */
   let leaving: Promise<void> | null = null;
@@ -187,7 +187,7 @@ async function desktop(): Promise<void> {
   };
   /** Quit, asking first when it would stop running turns and naming them. */
   const quit = () => {
-    if (attached() || state.working.length === 0) return finish();
+    if (attached() || state.working.length === 0 || state.autoResumeOnStartup) return finish();
     if (asking) return;
     asking = true;
     show();
@@ -282,7 +282,23 @@ async function desktop(): Promise<void> {
       if (!["127.0.0.1", "[::1]"].includes(url.hostname)) throw new Error("Stop the separately bound m4code host before updating.");
       // A successful shutdown can close the socket before its answer arrives, so the folder's lock is the proof.
       const answer = await net.fetch(url.href, { method: "POST", headers: { authorization: `Bearer ${current.token}` }, signal: AbortSignal.timeout(8_000) }).catch(() => null);
-      if (answer !== null && answer.status === UPDATE_BUSY_STATUS) throw new Error("Stop the active sessions and terminals, then choose Restart and update again.");
+      if (answer !== null && answer.status === UPDATE_BUSY_STATUS) {
+        let detail = "";
+        try {
+          const body = (await answer.text()).trim();
+          if (body !== "") {
+            try {
+              const parsed = JSON.parse(body) as { error?: unknown };
+              detail = typeof parsed.error === "string" && parsed.error.trim() !== "" ? parsed.error.trim() : body;
+            } catch {
+              detail = body;
+            }
+          }
+        } catch {
+          // Keep the default message when the body cannot be read.
+        }
+        throw new Error(detail !== "" ? detail : "Stop the active sessions and terminals, then choose Restart and update again.");
+      }
       if (answer !== null && answer.status !== 204) throw new Error("Stop the older background host, then choose Restart and update again.");
       lockHeld = await acquireLock(data, 12_000);
       if (lockHeld === null) throw new Error("The background host is still running. Stop it and try again.");

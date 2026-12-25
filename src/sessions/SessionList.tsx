@@ -16,9 +16,11 @@ import { deleteSession, moveSession, runSessionMenuAction } from "./sessionActio
 import { SessionMenuEntries } from "./SessionMenu";
 import { buildSessionMenu } from "./sessionMenu.logic";
 import {
+  activeSubagentParents,
   buildSessionList,
   dropPlace,
   placementTime,
+  sessionStatus,
   type SessionShelf,
   type SessionThread,
 } from "./sessionList.logic";
@@ -176,6 +178,7 @@ export function SessionList({
 
   // The list moves with the clock only when a snooze runs out; each row keeps its own time (`useClock`).
   const placedAt = useClock((now) => placementTime(Object.values(threads), now));
+  const activeParents = useMemo(() => activeSubagentParents(threads), [threads]);
   const threadList = useDepartures(threads, placedAt);
   const { live, shelves } = useMemo(() => buildSessionList(threadList, placedAt), [threadList, placedAt]);
 
@@ -246,6 +249,7 @@ export function SessionList({
       <SessionRow
         key={thread.id}
         thread={thread}
+        status={sessionStatus(thread, activeParents)}
         renaming={renamingThreadId === thread.id}
         projectName={thread.projectId === null ? "" : (projectNames.get(thread.projectId) ?? "")}
         // With one device every row would name the same one.
@@ -264,7 +268,7 @@ export function SessionList({
     ) : (
       sessionRow
     );
-  }, [coarse, dragging, envMeta, handleEndRename, onOpenSession, projectNames, renamingThreadId, threadHosts]);
+  }, [activeParents, coarse, dragging, envMeta, handleEndRename, onOpenSession, projectNames, renamingThreadId, threadHosts]);
 
   return (
     <ContextMenu

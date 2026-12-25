@@ -8,7 +8,7 @@ import { beforeAll, describe, expect, test } from "vite-plus/test";
 
 import { refuses, type Client, type Json } from "./lib/client.ts";
 import { pictureAgent } from "./lib/agents.ts";
-import { eventually, git, Host, outsideDir } from "./lib/host.ts";
+import { eventually, git, Host, outsideDir, stopProcess } from "./lib/host.ts";
 
 let host: Host;
 let client: Client;
@@ -375,6 +375,20 @@ describe("restart recovery", () => {
     await c.until("delivered", () => c.said(thread.id).includes("waiting across the restart"));
     expect(fresh.sent("waiting across the restart")).toBe(1);
     expect(fresh.sent("please approve this")).toBe(1);
+  });
+
+  test("auto-resume carries on a session that was working when the host stopped cleanly", async () => {
+    const fresh = await Host.start();
+    let c = await fresh.connect();
+    await c.call("settings.set", { path: "auto_resume_on_startup", value: true });
+    const thread = await c.chat(fresh.work);
+    await c.send(thread.id, "slow work");
+    await c.until("working", () => c.status(thread.id) === "working" && fresh.sent("slow work") > 0);
+    await stopProcess(fresh.proc!, "SIGTERM");
+    await fresh.boot();
+    c = await fresh.connect();
+    await c.until("resumed", () => fresh.sent("Continue where you left off.") > 0, 30_000);
+    expect(fresh.sent("slow work")).toBe(1);
   });
 
   test("a pending request is gone after a restart, and its turn is marked interrupted", async () => {
