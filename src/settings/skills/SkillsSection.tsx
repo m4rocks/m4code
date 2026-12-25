@@ -324,8 +324,8 @@ export function SkillsSection() {
 
   return (
     <div className="flex flex-col">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 pb-2 md:px-6">
-        <div role="tablist" aria-label="Skills view" className="inline-flex items-center gap-1 rounded-lg bg-card p-1">
+      <div className="flex flex-col gap-1.5 px-4 pb-2 md:px-6">
+        <div role="tablist" aria-label="Skills view" className="inline-flex w-fit items-center gap-1 rounded-lg bg-card p-1">
           {(
             [
               ["installed", `Installed (${installed.length})`],
@@ -347,7 +347,7 @@ export function SkillsSection() {
             </button>
           ))}
         </div>
-        <span className="text-[13px] text-subtle-foreground">Shared with every agent</span>
+        <span className="text-[12.5px] text-subtle-foreground">Shared with every agent</span>
       </div>
 
       <SettingsSection title="Scope">
@@ -460,7 +460,7 @@ export function SkillsSection() {
           >
             <SearchInput
               label="Search skills.sh or GitHub owner/repo"
-              placeholder="Search skills.sh or enter owner/repo…"
+              placeholder="Search skills or repo"
               value={searchDraft}
               onChange={setSearchDraft}
             />

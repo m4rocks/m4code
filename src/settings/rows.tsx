@@ -39,7 +39,7 @@ export function SettingsSection({
   return (
     <section className="mt-5 first:mt-1">
       <div className="flex items-center justify-between gap-2 px-4 pb-2 md:px-6">
-        <h3 className="min-w-0 truncate text-[13px] font-medium text-muted-foreground">
+        <h3 className="min-w-0 text-[13px] leading-snug font-medium wrap-anywhere text-muted-foreground">
           {title}
         </h3>
         {action === undefined ? null : <div className="flex shrink-0 items-center gap-1.5">{action}</div>}
@@ -145,7 +145,7 @@ export function SwitchRow({
     <SettingRow
       {...row}
       label={label}
-      onReset={fallback !== undefined && checked !== fallback ? () => onChange(fallback) : undefined}
+      onReset={!disabled && fallback !== undefined && checked !== fallback ? () => onChange(fallback) : undefined}
       control={
         <>
           {beside}
@@ -188,6 +188,7 @@ export function SelectRow<T extends string>({
   choices,
   onPick,
   className,
+  disabled,
 }: {
   label: string;
   /** What the picker is called, when that is not the label. */
@@ -198,14 +199,15 @@ export function SelectRow<T extends string>({
   choices: { value: T; label: string }[];
   onPick: (value: T) => void;
   className?: string;
+  disabled?: boolean;
 }) {
   return (
     <SettingRow
       label={label}
       description={description}
-      onReset={fallback !== undefined && value !== fallback ? () => onPick(fallback) : undefined}
+      onReset={!disabled && fallback !== undefined && value !== fallback ? () => onPick(fallback) : undefined}
       control={
-        <Select value={value} onValueChange={(next) => onPick(next as T)}>
+        <Select value={value} onValueChange={(next) => onPick(next as T)} disabled={disabled}>
           <SelectTrigger size="sm" aria-label={name} className={cn("min-w-40 max-w-full bg-background hover:bg-row-hover max-sm:col-span-full max-sm:w-full", className)}>
             <SelectValue />
           </SelectTrigger>
@@ -256,6 +258,7 @@ export function TextRow({
   value,
   onCommit,
   placeholder,
+  disabled,
 }: {
   label: string;
   /** What the field is called, when that is not the label. */
@@ -264,18 +267,20 @@ export function TextRow({
   value: string;
   onCommit: (value: string) => void;
   placeholder: string;
+  disabled?: boolean;
 }) {
   return (
     <SettingRow
       label={label}
       description={description}
-      onReset={value !== "" ? () => onCommit("") : undefined}
+      onReset={!disabled && value !== "" ? () => onCommit("") : undefined}
       control={
         <DraftInput
           aria-label={name}
           className="h-8 w-56 max-w-full font-mono text-[13px] max-sm:col-span-full max-sm:w-full"
           placeholder={placeholder}
           value={value}
+          disabled={disabled}
           onCommit={(text) => {
             const next = text.trim();
             if (next !== value) onCommit(next);
@@ -345,9 +350,9 @@ export function DeviceScopeSelect({
       <SelectContent align="end">
         {envs.map((env) => (
           <SelectItem key={env.id} value={env.id} className="text-xs">
-            <span className="flex items-center gap-1.5">
+            <span className="flex min-w-0 items-center gap-1.5">
               <DeviceIcon hostId={env.id} name={env.name} className="size-[13px] shrink-0" />
-              <span className="truncate">{env.name}</span>
+              <span className="min-w-0 truncate">{env.name}</span>
             </span>
           </SelectItem>
         ))}

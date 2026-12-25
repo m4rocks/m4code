@@ -13,6 +13,7 @@ import {
   Settings2,
   Smartphone,
   Trash2,
+  TriangleAlert,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -27,7 +28,7 @@ import { isImeKey } from "@/lib/ime";
 import { cn } from "@/lib/utils";
 import { usePlatform } from "@/platform/usePlatform";
 import { api } from "@/runtime/api";
-import { orderEnvironments, useAppStore } from "@/runtime/store";
+import { hostOffline, orderEnvironments, useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/ui/dialog";
 import { Input } from "@/ui/input";
@@ -48,7 +49,7 @@ import { WorktreesSection } from "./WorktreesSection";
 
 const DevicesSection = lazy(() => import("./devices/DevicesSection").then((m) => ({ default: m.DevicesSection })));
 
-type PageScope = "synced" | "perDevice" | "local" | "mixed" | "none";
+type PageScope = "synced" | "perDevice" | "local" | "mixed" | "host" | "none";
 
 interface Page {
   id: PageId;
@@ -66,7 +67,7 @@ const PAGES: Page[] = [
   { id: "skills", label: "Skills", blurb: "Instructions your agents can load when a task needs them.", icon: LayoutGrid, scope: "synced" },
   { id: "notifications", label: "Notifications", blurb: "When m4code tells you about a session you are not looking at.", icon: Bell, scope: "synced" },
   { id: "devices", label: "Devices", blurb: "The computers, phones and browsers that share your sessions.", icon: Smartphone, scope: "none" },
-  { id: "about", label: "About", blurb: "Version, updates and this computer's details.", icon: Info, scope: "local" },
+  { id: "about", label: "About", blurb: "Version, updates, and details about this host and client.", icon: Info, scope: "host" },
 ];
 
 function pageScopeLabel(scope: PageScope, multiDevice: boolean): string | null {
@@ -78,6 +79,7 @@ function pageScopeLabel(scope: PageScope, multiDevice: boolean): string | null {
       return multiDevice ? "Synced to every device" : null;
     case "mixed":
       return multiDevice ? "Synced & local only" : null;
+    case "host":
     case "none":
       return null;
   }
@@ -202,7 +204,7 @@ function PageContent({ page, ...scope }: DeviceScope & { page: PageId }) {
           <DevicesSection {...scope} />
         </Suspense>
       );
-    case "about": return <AboutSection />;
+    case "about": return <AboutSection hostId={hostId} />;
   }
 }
 
@@ -214,7 +216,34 @@ function Scope({ scope, className, ...devices }: DeviceScope & { scope: PageScop
       </div>
     );
   }
+  if (scope === "host") {
+    return devices.envs.length > 1 ? (
+      <div className={cn("flex items-center gap-1.5", className)}>
+        <LocalScope {...devices} className="w-[160px] shrink-0" />
+      </div>
+    ) : null;
+  }
   return scope === "synced" && devices.envs.length > 1 ? <ScopeBadge synced={devices.envs.length} className={className} /> : null;
+}
+
+/** Keeps cached settings readable while making it clear they came from before the host went away. */
+function OfflineNotice({ name, page, cached }: { name: string; page: PageId; cached: boolean }) {
+  const detail = cached
+    ? `Showing ${page === "about" ? "information" : "settings"} from the last connection.`
+    : page === "about"
+      ? "No information from this host is available yet."
+      : "No settings from this host are available yet.";
+  return (
+    <div
+      role="status"
+      className="flex shrink-0 items-start gap-2 border-b border-border/60 bg-notice px-4 py-2.5 text-[12.5px] leading-snug text-warning md:px-6"
+    >
+      <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+      <p className="min-w-0">
+        <span className="font-medium">{name} is offline.</span> {detail}
+      </p>
+    </div>
+  );
 }
 
 export function SettingsDialogModal({
@@ -320,6 +349,16 @@ export function SettingsDialogBody({
     }));
   };
   const devices: DeviceScope = { envs: orderedEnvs, hostId: selectedHostId, onPickHost: setPickedHostId };
+  const primaryHost = primaryHostId !== null ? environments[primaryHostId] : undefined;
+  const scopedHost =
+    page === "general" || page === "harnesses" || page === "projects" || page === "about"
+      ? selectedHostId !== null
+        ? environments[selectedHostId]
+        : undefined
+      : page === "devices"
+        ? undefined
+        : (primaryHost ?? (selectedHostId !== null ? environments[selectedHostId] : undefined));
+  const offlineHost = scopedHost !== undefined && hostOffline(scopedHost.status) ? scopedHost : undefined;
   const content = <PageContent page={page} {...devices} />;
 
   if (narrow) {
@@ -343,6 +382,7 @@ export function SettingsDialogBody({
             <X aria-hidden className="size-5" />
           </Button>
         </header>
+        {!browsing && offlineHost !== undefined ? <OfflineNotice name={offlineHost.name} page={page} cached={offlineHost.welcome !== null} /> : null}
         <div
           className={cn(
             "scroll-thumb min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [touch-action:pan-y] pb-[calc(env(safe-area-inset-bottom)+1.5rem)]",
@@ -465,6 +505,7 @@ export function SettingsDialogBody({
           </div>
           <p className="text-[13px] text-muted-foreground">{current.blurb}</p>
         </header>
+        {offlineHost !== undefined ? <OfflineNotice name={offlineHost.name} page={page} cached={offlineHost.welcome !== null} /> : null}
 
         <div
           key={page}

@@ -15,6 +15,7 @@ interface SelectDrawerContextValue {
 }
 
 const SelectDrawerContext = React.createContext<SelectDrawerContextValue | null>(null)
+const SelectDisabledContext = React.createContext(false)
 
 /** Collects `SelectItem` value → label pairs from the JSX tree so `SelectValue` renders before the drawer opens. */
 function collectSelectLabels(nodes: React.ReactNode, map: Map<string, React.ReactNode>): void {
@@ -65,12 +66,17 @@ function Select({
     () => ({ value, disabled, labels, pick }),
     [value, disabled, labels, pick],
   )
+  const childrenWithDisabled = (
+    <SelectDisabledContext.Provider value={disabled === true}>
+      {children}
+    </SelectDisabledContext.Provider>
+  )
 
   if (narrow) {
     return (
       <SelectDrawerContext.Provider value={ctx}>
         <Drawer open={open} onOpenChange={setOpen}>
-          {children}
+          {childrenWithDisabled}
         </Drawer>
       </SelectDrawerContext.Provider>
     )
@@ -89,7 +95,7 @@ function Select({
         disabled={disabled}
         {...props}
       >
-        {children}
+        {childrenWithDisabled}
       </SelectPrimitive.Root>
     </SelectDrawerContext.Provider>
   )
@@ -104,7 +110,7 @@ function SelectValue({
   if (drawer !== null) {
     const label = drawer.value !== undefined ? drawer.labels.get(drawer.value) : undefined
     return (
-      <span data-slot="select-value" className="flex items-center gap-2 truncate">
+      <span data-slot="select-value" className="flex min-w-0 items-center gap-2 truncate">
         {children ?? label ?? placeholder ?? ""}
       </span>
     )
@@ -236,18 +242,21 @@ function SelectItem({
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Item>) {
   const drawer = React.useContext(SelectDrawerContext)
+  const selectDisabled = React.useContext(SelectDisabledContext)
+  const unavailable = disabled === true || selectDisabled
   if (drawer !== null) {
     const selected = drawer.value === value
+    const itemDisabled = unavailable || drawer.disabled === true
     return (
       <button
         type="button"
         role="option"
         aria-selected={selected}
-        disabled={disabled}
+        disabled={itemDisabled}
         data-slot="select-item"
         data-state={selected ? "checked" : "unchecked"}
         onClick={() => {
-          if (!disabled) drawer.pick(value)
+          if (!itemDisabled) drawer.pick(value)
         }}
         className={cn(
           "relative flex w-full cursor-default items-center gap-2.5 rounded-lg py-2.5 pr-9 pl-3 text-left text-sm outline-hidden select-none active:bg-accent active:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground",
@@ -272,7 +281,7 @@ function SelectItem({
     <SelectPrimitive.Item
       data-slot="select-item"
       value={value}
-      disabled={disabled}
+      disabled={unavailable}
       textValue={textValue}
       className={cn(
         "relative flex w-full cursor-default items-center gap-2 rounded-md py-2 pr-8 pl-2.5 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",

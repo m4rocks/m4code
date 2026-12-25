@@ -1,20 +1,23 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import type { Platform } from "@/platform";
 import { PlatformProvider } from "@/platform/usePlatform";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
+import type { Welcome } from "@/protocol/Welcome";
 import { api } from "@/runtime/api";
 import { useAppStore, type EnvironmentState } from "@/runtime/store";
 import { runCommand } from "@/shell/commands/registry";
 
 import { SettingsDialog } from "./SettingsDialog";
+import { checkUpdates } from "./updates";
 
-function renderDialog() {
+function renderDialog(platform: Platform | null = null) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <PlatformProvider platform={null}>
+      <PlatformProvider platform={platform}>
         <SettingsDialog />
       </PlatformProvider>
     </QueryClientProvider>,
@@ -24,7 +27,7 @@ function renderDialog() {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
-  useAppStore.setState({ settings: null, harnesses: [], environments: {}, primaryHostId: null });
+  useAppStore.setState({ welcome: null, settings: null, harnesses: [], environments: {}, primaryHostId: null });
   delete document.documentElement.dataset.theme;
 });
 
@@ -42,6 +45,29 @@ function env(overrides: Partial<EnvironmentState> & Pick<EnvironmentState, "id" 
     settings: null,
     peers: [],
     ...overrides,
+  };
+}
+
+function welcomeFor(id: string, name: string, version = "1.0.0-beta.7"): Welcome {
+  return {
+    host: {
+      environmentId: id,
+      hostName: name,
+      address: `https://${name.toLowerCase()}.example.ts.net:8734`,
+      protocolVersion: 2,
+      version,
+      capabilities: [],
+      pairingOpen: false,
+      machine: "laptop",
+    },
+    home: `/Users/${name.toLowerCase()}`,
+    projects: [],
+    threads: [],
+    harnesses: [],
+    usage: [],
+    settings: {},
+    peers: [],
+    seq: 1,
   };
 }
 
@@ -167,7 +193,7 @@ describe("SettingsDialog", () => {
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Sessions" })).toBeNull());
   });
 
-  it("names the device on per-device sections and pages while keeping About local only", async () => {
+  it("names the device on per-device sections and pages, including About", async () => {
     const setSpy = vi.spyOn(api, "setSettings").mockResolvedValue(null);
     useAppStore.setState({
       primaryHostId: "env-laptop",
@@ -182,9 +208,9 @@ describe("SettingsDialog", () => {
     runCommand("settings.open");
     await screen.findByRole("heading", { name: "General" });
 
-    // General header has no device selector; Appearance shows Synced, System & Terminal pick the device.
+    // General header has no device selector; Appearance and Commits show Synced, System & Terminal pick the device.
     expect(screen.queryByRole("combobox", { name: "Settings device scope" })).toBeNull();
-    expect(screen.getByText("Synced to 2 devices")).toBeDefined();
+    expect(screen.getAllByText("Synced to 2 devices")).toHaveLength(2);
     expect(screen.queryByText("Local only")).toBeNull();
     expect(screen.getAllByRole("combobox", { name: /^Device for/ })).toHaveLength(2);
     expect(screen.getByRole("switch", { name: "Prevent sleep" }).getAttribute("aria-checked")).toBe("true");
@@ -196,14 +222,14 @@ describe("SettingsDialog", () => {
     fireEvent.click(screen.getByRole("switch", { name: "Prevent sleep" }));
     expect(setSpy).toHaveBeenCalledWith("wake_lock", true, "env-desktop");
 
-    // Projects keeps the device picked in General; About is strictly Local only.
+    // Projects and About keep the device picked in General.
     fireEvent.click(screen.getAllByRole("button", { name: "Projects" })[0] as HTMLElement);
     expect(screen.queryByText("Local only")).toBeNull();
     expect(screen.getByRole("combobox", { name: "Settings device scope" }).textContent).toContain("Desktop");
 
     fireEvent.click(screen.getAllByRole("button", { name: "About" })[0] as HTMLElement);
-    expect(screen.getByText("Local only")).toBeDefined();
-    expect(screen.queryByRole("combobox", { name: "Settings device scope" })).toBeNull();
+    expect(screen.queryByText("Local only")).toBeNull();
+    expect(screen.getByRole("combobox", { name: "Settings device scope" }).textContent).toContain("Desktop");
 
     fireEvent.click(screen.getAllByRole("button", { name: "Sessions" })[0] as HTMLElement);
     expect(screen.getByText("Synced to 2 devices")).toBeDefined();
@@ -211,6 +237,167 @@ describe("SettingsDialog", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Devices" })[0] as HTMLElement);
     expect(screen.queryByText("Local only")).toBeNull();
     expect(screen.queryByText("Synced to 2 devices")).toBeNull();
+  });
+
+  it("shows the selected desktop in About and keeps native updates on the local desktop", async () => {
+    const buzzard = welcomeFor("env-buzzard", "Buzzard", "1.0.0-beta.7");
+    const osprey = welcomeFor("env-osprey", "Osprey", "1.0.0-beta.6");
+    const platform: Platform = {
+      kind: "desktop",
+      platformName: "macos",
+      checkUpdate: vi.fn(async () => "1.1.0"),
+      installUpdate: vi.fn(async () => undefined),
+      connection: vi.fn(async () => ({ url: "", token: null })),
+      openExternal: vi.fn(async () => undefined),
+      notify: vi.fn(async () => undefined),
+      pickFolder: null,
+      window: null,
+    };
+    useAppStore.setState({
+      welcome: buzzard,
+      settings: {},
+      primaryHostId: "env-buzzard",
+      environments: {
+        "env-buzzard": env({ id: "env-buzzard", name: "Buzzard", isLocal: true, welcome: buzzard, settings: {} }),
+        "env-osprey": env({ id: "env-osprey", name: "Osprey", isLocal: false, welcome: osprey, settings: {} }),
+      },
+    });
+    await checkUpdates("env-buzzard", platform.checkUpdate);
+
+    renderDialog(platform);
+    runCommand("settings.open");
+    await screen.findByRole("heading", { name: "General" });
+
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Device for system settings" }), { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "Osprey" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "About" })[0] as HTMLElement);
+    await screen.findByRole("heading", { name: "About" });
+
+    expect(screen.getByRole("combobox", { name: "Settings device scope" }).textContent).toContain("Osprey");
+    expect(screen.getAllByText("Osprey").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("m4code 1.0.0-beta.6").length).toBeGreaterThan(0);
+    expect(screen.getByText("Open the desktop app on Osprey to update m4code.")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Check for updates" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Automatic checks" })).toBeNull();
+    expect(screen.getByText("Running as")).toBeDefined();
+    expect(screen.getByText("macOS desktop")).toBeDefined();
+
+    act(() => {
+      useAppStore.getState().setEnvironmentStatus("env-osprey", "offline");
+    });
+    expect(await screen.findByText("Osprey is offline.")).toBeDefined();
+    expect(screen.getByText(/Showing information from the last connection/)).toBeDefined();
+
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Settings device scope" }), { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "Buzzard" }));
+    expect(await screen.findByRole("button", { name: "Check for updates" })).toBeDefined();
+    expect(screen.getByRole("switch", { name: "Automatic checks" })).toBeDefined();
+    expect(await screen.findByRole("button", { name: "Restart and update" })).not.toHaveProperty("disabled", true);
+    expect(screen.getAllByText("m4code 1.0.0-beta.7").length).toBeGreaterThan(0);
+
+    act(() => {
+      useAppStore.getState().setEnvironmentStatus("env-buzzard", "offline");
+    });
+    expect(await screen.findByText("Buzzard is offline.")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Check for updates" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Restart and update" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("switch", { name: "Automatic checks" })).toHaveProperty("disabled", true);
+  });
+
+  it("keeps shared-notification switches usable while any desktop is connected", async () => {
+    useAppStore.setState({
+      welcome: null,
+      settings: {},
+      primaryHostId: "env-a",
+      environments: {
+        "env-a": env({ id: "env-a", name: "Alpha", status: "reconnecting" }),
+        "env-b": env({ id: "env-b", name: "Beta", status: "open" }),
+      },
+    });
+
+    renderDialog();
+    runCommand("settings.open");
+    await screen.findByRole("heading", { name: "General" });
+    fireEvent.click(screen.getAllByRole("button", { name: "Notifications" })[0] as HTMLElement);
+
+    expect(screen.getByRole("switch", { name: "A session finishes" })).not.toHaveProperty("disabled", true);
+    act(() => {
+      useAppStore.getState().setEnvironmentStatus("env-b", "offline");
+    });
+    expect(screen.getByRole("switch", { name: "A session finishes" })).toHaveProperty("disabled", true);
+  });
+
+  it("keeps this client visible when the selected host has no cached frame", async () => {
+    const platform: Platform = {
+      kind: "desktop",
+      platformName: "windows",
+      checkUpdate: vi.fn(async () => null),
+      installUpdate: vi.fn(async () => undefined),
+      connection: vi.fn(async () => ({ url: "", token: null })),
+      openExternal: vi.fn(async () => undefined),
+      notify: vi.fn(async () => undefined),
+      pickFolder: null,
+      window: null,
+    };
+    useAppStore.setState({
+      welcome: null,
+      settings: {},
+      primaryHostId: "env-new",
+      environments: {
+        "env-new": env({ id: "env-new", name: "New", status: "offline", isLocal: true, welcome: null, settings: null }),
+      },
+    });
+
+    renderDialog(platform);
+    runCommand("settings.open");
+    await screen.findByRole("heading", { name: "General" });
+    expect(screen.getByText("New is offline.")).toBeDefined();
+    expect(screen.getByText(/No settings from this host are available yet/)).toBeDefined();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "About" })[0] as HTMLElement);
+    expect(screen.getByText("New is offline.")).toBeDefined();
+    expect(screen.getByText(/No information from this host is available yet/)).toBeDefined();
+    expect(screen.getByText("Waiting for the host's first frame")).toBeDefined();
+    expect(screen.getByText("Running as")).toBeDefined();
+    expect(screen.getByText("Windows desktop")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Check for updates" })).toBeNull();
+  });
+
+  it("marks an offline host and keeps its last known information readable", async () => {
+    const welcome = welcomeFor("env-buzzard", "Buzzard", "1.0.0-beta.6");
+    const offlineSettings = {
+      usage_display: "left",
+      wake_lock: false,
+      shell: "/bin/fish",
+      disable_agent_attribution: true,
+      client: { theme: "dark" },
+    };
+    useAppStore.setState({
+      welcome,
+      settings: offlineSettings,
+      primaryHostId: "env-buzzard",
+      environments: {
+        "env-buzzard": env({ id: "env-buzzard", name: "Buzzard", status: "offline", welcome, settings: offlineSettings }),
+      },
+    });
+
+    renderDialog();
+    runCommand("settings.open");
+    await screen.findByRole("heading", { name: "General" });
+    expect(screen.getByText("Buzzard is offline.")).toBeDefined();
+    expect(screen.getByText(/Showing settings from the last connection/)).toBeDefined();
+    expect(screen.getByRole("combobox", { name: "Theme" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("switch", { name: "Prevent sleep" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("textbox", { name: "Shell executable" })).toHaveProperty("disabled", true);
+    for (const label of ["Theme", "Usage meters", "Credit agents", "Prevent sleep", "Shell executable"]) {
+      expect(screen.queryByRole("button", { name: `Revert ${label} to default` })).toBeNull();
+    }
+
+    fireEvent.click(screen.getAllByRole("button", { name: "About" })[0] as HTMLElement);
+    expect(screen.getByText("Buzzard is offline.")).toBeDefined();
+    expect(screen.getByText(/Showing information from the last connection/)).toBeDefined();
+    expect(screen.getAllByText("m4code 1.0.0-beta.6").length).toBeGreaterThan(0);
+    expect(screen.getByText("Open the desktop app on Buzzard to update m4code.")).toBeDefined();
   });
 
   it("marks device-specific settings as local only even with a single device", async () => {

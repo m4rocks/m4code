@@ -1,7 +1,7 @@
 import { useAppStore } from "@/runtime/store";
 
 import { FlagRow, LocalScope, ScopeBadge, SelectRow, SettingsSection, SwitchRow, TextRow, type DeviceScope } from "./rows";
-import { settingChoice, settingFlag, settingText, themeSetting, THEMES, type Theme } from "./settings.logic";
+import { settingChoice, settingFlag, settingText, sharedSettingsAvailable, themeSetting, THEMES, type Theme } from "./settings.logic";
 import { chooseTheme, writeSetting } from "./writer";
 
 const THEME_LABELS: Record<Theme, string> = { system: "System", dark: "Dark", light: "Light" };
@@ -13,6 +13,9 @@ export function GeneralSection(scope: DeviceScope) {
   const hostSettings = useAppStore((state) =>
     hostId && state.environments[hostId] ? state.environments[hostId].settings : state.settings,
   );
+  const target = envs.find((env) => env.id === hostId);
+  const localDisabled = target !== undefined && target.status !== "open";
+  const sharedDisabled = !sharedSettingsAvailable(envs);
 
   return (
     <div>
@@ -24,6 +27,7 @@ export function GeneralSection(scope: DeviceScope) {
           fallback="system"
           choices={THEMES.map((value) => ({ value, label: THEME_LABELS[value] }))}
           onPick={chooseTheme}
+          disabled={sharedDisabled}
         />
         <SelectRow
           label="Usage meters"
@@ -35,15 +39,20 @@ export function GeneralSection(scope: DeviceScope) {
             { value: "left", label: "Left" },
           ]}
           onPick={(next) => writeSetting("usage_display", next)}
+          disabled={sharedDisabled}
         />
       </SettingsSection>
 
-      <SettingsSection title="Commits and pull requests">
+      <SettingsSection
+        title="Commits and pull requests"
+        action={envs.length > 1 ? <ScopeBadge synced={envs.length} /> : undefined}
+      >
         <SwitchRow
           label="Credit agents"
           description="Let agents add themselves as co-authors. Off removes those lines."
           checked={!settingFlag(sharedSettings, "disable_agent_attribution", false)}
           fallback
+          disabled={sharedDisabled}
           onChange={(next) => writeSetting("disable_agent_attribution", !next)}
         />
       </SettingsSection>
@@ -55,6 +64,7 @@ export function GeneralSection(scope: DeviceScope) {
           settings={hostSettings}
           path="wake_lock"
           hostId={hostId}
+          disabled={localDisabled}
         />
         <FlagRow
           label="Keep running in tray"
@@ -62,6 +72,7 @@ export function GeneralSection(scope: DeviceScope) {
           settings={hostSettings}
           path="close_to_tray"
           hostId={hostId}
+          disabled={localDisabled}
         />
         <FlagRow
           label="Start at sign-in"
@@ -70,6 +81,7 @@ export function GeneralSection(scope: DeviceScope) {
           path="start_on_login"
           hostId={hostId}
           fallback={false}
+          disabled={localDisabled}
         />
         <FlagRow
           label="Auto-resume on startup"
@@ -78,6 +90,7 @@ export function GeneralSection(scope: DeviceScope) {
           path="auto_resume_on_startup"
           hostId={hostId}
           fallback={false}
+          disabled={localDisabled}
         />
       </SettingsSection>
 
@@ -91,6 +104,7 @@ export function GeneralSection(scope: DeviceScope) {
           description="A name on PATH or a full path."
           value={settingText(hostSettings, "shell")}
           placeholder="/bin/zsh"
+          disabled={localDisabled}
           onCommit={(next) => writeSetting("shell", next === "" ? null : next, hostId)}
         />
       </SettingsSection>

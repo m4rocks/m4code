@@ -351,7 +351,7 @@ function HarnessDetail({
 
   return (
     <div className="mt-1">
-      <header className="flex flex-col gap-1.5 px-6">
+      <header className="flex flex-col gap-1.5 px-4 md:px-6">
         <div className="-ml-2 flex items-center gap-1 text-[13px] text-subtle-foreground">
           <Button
             variant="ghost"
@@ -361,10 +361,8 @@ function HarnessDetail({
             className="gap-1 px-2 text-[13px] font-medium text-subtle-foreground"
           >
             <ArrowLeft aria-hidden />
-            Agents
+            Back to agents
           </Button>
-          <span>/</span>
-          <span className="pl-1 text-muted-foreground">{name}</span>
         </div>
         <div className="flex items-center gap-2">
           <HarnessLogo harness={harness} size={16} className="text-primary" />
