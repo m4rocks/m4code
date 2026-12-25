@@ -33,7 +33,8 @@ beforeEach(async () => {
   vi.resetModules();
   highlight = await import("./highlight");
   ({ ChatMarkdown } = await import("./ChatMarkdown"));
-});
+  // The first import loads the whole renderer, which takes longer than the usual ten seconds on a busy machine.
+}, 60_000);
 afterEach(cleanup);
 
 const ask = (code: string, signal = new AbortController().signal) => highlight.highlightCode(code, "ts", "dark", signal);

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
@@ -185,6 +185,34 @@ describe("ContextPanelBody", () => {
         expect(screen.queryByText("Changes")).toBeNull();
   });
 
+  it("reads changes again once the host of a cached session is connected", async () => {
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({
+      threads: { t1: thread({ cwd: "/work/cached" }) },
+      details: { t1: { entries: [], state: state() } },
+      environments: {},
+      primaryHostId: "env-1",
+      threadHosts: { t1: "env-1" },
+    });
+    host.gitStatus.mockRejectedValueOnce(new Error("cannot call git.status: the host is not connected"));
+    host.gitStatus.mockResolvedValueOnce({
+      branch: "main",
+      upstream: "origin/main",
+      ahead: 0,
+      behind: 0,
+      files: [{ path: "a.ts", status: " M", added: 1, removed: 0 }],
+    } as never);
+    draw();
+    await waitFor(() => expect(host.gitStatus).toHaveBeenCalledWith("/work/cached", "env-1"));
+    act(() => {
+      useAppStore.setState({
+        environments: { "env-1": { id: "env-1", name: "This computer", status: "open", isLocal: true } as never },
+      });
+    });
+    await waitFor(() => expect(host.gitStatus).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByText("1 other change here")).toBeTruthy());
+  });
+
   it("commits only this session's files when others changed the folder too", async () => {
     useSelection.setState({ threadId: "t1" });
     const edit = { Tool: { id: "e", title: "Edit", kind: "edit", status: "Done", content: [], locations: [["/work/shared/src/mine.ts", null]], subagent: null } };
@@ -333,6 +361,58 @@ describe("ContextPanelBody", () => {
     expect(options.some((option) => /Settings default|Automatic/.test(option.textContent ?? ""))).toBe(false);
     expect(options[0].textContent).toContain("6.3 Astra");
     expect(options[0].querySelectorAll("svg")).toHaveLength(2);
+  });
+
+  it("offers a reviewer only on a host that has completion review, and follows the setting until told otherwise", async () => {
+    useSelection.setState({ threadId: "t1" });
+    let session: Record<string, unknown> = { advisor: null };
+    host.callForSession.mockImplementation(async (method: string) => (method === "intelligence.session" ? session : null));
+    useAppStore.setState({
+      settings: { review_model: "none" },
+      threads: { t1: thread() },
+      harnesses: [harnessInfo({ models: [{ id: "astra", name: "6.3 Astra" }] })],
+      details: { t1: { entries: [], state: state() } },
+    });
+    const old = draw();
+    await waitFor(() => expect(host.callForSession).toHaveBeenCalledWith("intelligence.session", { id: "t1" }));
+    expect(screen.queryByRole("button", { name: "Completion reviewer" })).toBeNull();
+    old.unmount();
+
+    session = { advisor: null, review: null };
+    draw();
+    const chip = await screen.findByRole("button", { name: "Completion reviewer" });
+    expect(chip.textContent).toContain("None");
+    const pick = (name: RegExp | string) => {
+      if (screen.queryAllByRole("option").length === 0) fireEvent.click(chip);
+      fireEvent.click(screen.getByRole("option", { name }));
+    };
+    const saved = (model: unknown) => expect(host.callForSession).toHaveBeenLastCalledWith("intelligence.advisor", { id: "t1", model, role: "review" });
+    pick("Automatic");
+    saved("auto");
+    await waitFor(() => expect(chip.textContent).toContain("Automatic"));
+    pick(/6\.3 Astra/);
+    saved({ harness: "claude", id: "astra" });
+    // Back to what Settings says leaves no override behind.
+    pick("None");
+    saved(null);
+  });
+
+  it("shows the reviewer the setting chose, and can turn it off for the session", async () => {
+    useSelection.setState({ threadId: "t1" });
+    host.callForSession.mockImplementation(async (method: string) => (method === "intelligence.session" ? { advisor: null, review: null } : null));
+    useAppStore.setState({
+      settings: { review_model: { harness: "claude", id: "astra" } },
+      threads: { t1: thread() },
+      harnesses: [harnessInfo({ models: [{ id: "astra", name: "6.3 Astra" }] })],
+      details: { t1: { entries: [], state: state() } },
+    });
+    draw();
+    const chip = await screen.findByRole("button", { name: "Completion reviewer" });
+    expect(chip.textContent).toContain("6.3 Astra");
+    fireEvent.click(chip);
+    fireEvent.click(screen.getByRole("option", { name: "None" }));
+    expect(host.callForSession).toHaveBeenLastCalledWith("intelligence.advisor", { id: "t1", model: "none", role: "review" });
+    await waitFor(() => expect(chip.textContent).toContain("None"));
   });
 
   it("shows subagents with harness icon, title, and live current step, and opens the subagent split pane", () => {

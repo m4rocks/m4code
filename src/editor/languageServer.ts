@@ -12,7 +12,7 @@ import { useEditor } from "./editorStore";
 
 /**
  * The editor's language servers: the host runs the server for a file's language in the project (`lsp.*` in
- * CONTRACT.md: TypeScript, Rust, Go, Python, C and C++ today) and Monaco's LSP client talks to it through the host
+ * `host/CONTRACT.md`: TypeScript, Rust, Go, Python, C and C++ today) and Monaco's LSP client talks to it through the host
  * socket, so imports, types, go-to-definition and real errors come from the project's own config and toolchain.
  *
  * One server per host and language family, started with the first file it serves. Monaco's client registers whatever

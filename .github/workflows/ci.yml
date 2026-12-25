@@ -1,92 +1,82 @@
 name: ci
 
+# No Rust toolchain, no protocol drift check (src/protocol/*.ts is edited by hand), and no macOS runner. Linux is not
+# a supported system: its job stands in for macOS, which shares its paths, processes and signals.
 on:
   push:
     branches: [main]
+    # The Markdown at the root alone: host/CONTRACT.md is read by a contract test. Pull requests always run, so that
+    # the `check` job they are gated on always reports.
+    paths-ignore: ["*.md"]
   pull_request:
   workflow_dispatch:
 
+# A newer run of a branch replaces the older one. Each commit on main keeps its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
-  # The host, protocol and web client: everything that does not need a window.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v4
+      - &vp
+        uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          version: 1.10.0
+          node-version-file: .node-version
+          run-install: false
+          cache: true
+      - uses: taiki-e/install-action@just
+      - &install
+        run: vp install --frozen-lockfile
+      - name: Browser for the layout tests (Linux)
+        if: runner.os == 'Linux'
+        run: vp exec playwright install --with-deps chromium-headless-shell
+      - name: Browser for the layout tests (Windows)
+        if: runner.os == 'Windows'
+        run: vp exec playwright install chromium-headless-shell
+      - name: Lint
+        run: just lint
+      - name: Tests (client, host, Electron shell, build, browser layout)
+        run: just test
+      - name: Host import rules
+        run: node scripts/host-edges.ts
+
+  # The slowest suite, Windows above all, so it is spread over several runners there.
+  contract:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, shard: 1/1 }
+          - { os: windows-latest, shard: 1/3 }
+          - { os: windows-latest, shard: 2/3 }
+          - { os: windows-latest, shard: 3/3 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - *checkout
+      - *vp
+      - *install
+      - name: Contract tests (TypeScript host against the fake agent)
+        run: vp test run --config tests/contract/vitest.config.ts --shard=${{ matrix.shard }}
+        env:
+          M4CODE_HOST: node
+          M4CODE_FAKE_AGENT: ts
+
+  # The one name for branch protection to require. It also runs after a failure: a skipped check counts as passed.
   check:
+    needs: [test, contract]
+    if: always()
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: voidzero-dev/setup-vp@v1.22.0
-        with:
-          version: 1.10.0
-          node-version-file: .node-version
-          run-install: false
-          cache: true
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-      - uses: taiki-e/install-action@just
-      - run: vp install --frozen-lockfile
-      - name: Rust lints and tests (no window)
-        run: just rust
-      - name: Web client
-        run: just web-check
-      - name: Protocol types match the Rust ones
-        run: just protocol-drift
-      - name: Host demo
-        run: just demo
-      - name: Module edges
-        run: node scripts/module-edges.ts
-
-  # The host builds and passes its tests on every OS it ships to.
-  rust:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-      - uses: taiki-e/install-action@just
-      - run: just rust
-
-  # The desktop shell compiles and bundles on all three OSes.
-  bundle:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: voidzero-dev/setup-vp@v1.22.0
-        with:
-          version: 1.10.0
-          node-version-file: .node-version
-          run-install: false
-          cache: true
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-      - uses: taiki-e/install-action@just
-      - name: WebKitGTK and friends (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
-      - run: vp install --frozen-lockfile
-      - name: Clippy with the window
-        run: just rust-gui
-      - name: Debug bundle
-        run: vp exec tauri build --debug --no-bundle
-        env:
-          # The Monaco and Shiki bundle needs more than Node's default heap.
-          NODE_OPTIONS: --max-old-space-size=8192
+      - run: test "${{ needs.test.result }} ${{ needs.contract.result }}" = "success success"

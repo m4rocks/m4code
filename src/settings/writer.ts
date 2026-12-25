@@ -7,7 +7,7 @@ import { useAppStore } from "@/runtime/store";
 import { applyTheme, type Theme } from "./settings.logic";
 
 /**
- * Settings that sync across every connected device (matches Rust `peers::SHARED_SETTINGS`).
+ * Settings that sync across every connected device (matches `SHARED_SETTINGS` in `host/peers/sync.ts`).
  * Machine-local settings (`shell`, `editor`, `claude_path`, harnesses) stay strictly on their own host.
  */
 const SHARED_SETTING_PATHS = new Set<string>([
@@ -23,6 +23,7 @@ const SHARED_SETTING_PATHS = new Set<string>([
   "architecture_model",
   "advisor_model",
   "scout_model",
+  "review_model",
   "auto_compact",
   "idle_compact",
   "auto_compact_k",

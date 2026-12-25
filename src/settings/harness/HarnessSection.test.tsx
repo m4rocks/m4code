@@ -8,7 +8,7 @@ import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import { useAppStore } from "@/runtime/store";
 
 import { HarnessSection } from "./HarnessSection";
-import { readHarness, refreshHarnesses, signOutHarness, writeHarness } from "./harnessApi";
+import { readHarness, readHarnessModels, refreshHarnesses, signOutHarness, writeHarness } from "./harnessApi";
 
 vi.mock("./harnessApi", () => ({
   readHarness: vi.fn(),
@@ -277,6 +277,58 @@ describe("HarnessSection", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Configure Claude Code" }));
     fireEvent.click(screen.getByRole("switch", { name: "Enable Claude Code" }));
     await waitFor(() => expect(writeHarness).toHaveBeenCalledWith("claude", "enabled_harnesses", ["codex"], "remote-mac"));
+  });
+
+  it("keeps known models on the list and in the picker while a check runs or failed, and offers Try again", async () => {
+    vi.mocked(readHarnessModels).mockResolvedValue([
+      { id: "opus", name: "Opus", picked: true, offered: true },
+      { id: "haiku", name: "Haiku", picked: true, offered: true },
+    ]);
+    setup([{ ...claude, checking: true, modelsError: null }, codex]);
+    expect(await screen.findByText("2 models · can start other agents · checking…")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Configure Claude Code" }));
+    expect(await screen.findByText("Checking Claude Code's models…")).toBeDefined();
+    const checkingPicker = screen.getByRole("button", { name: "Choose Claude Code's models" });
+    expect(checkingPicker).toHaveProperty("disabled", false);
+    fireEvent.click(checkingPicker);
+    expect(await screen.findByRole("option", { name: /Opus/ })).toBeDefined();
+    expect(screen.getByText("Checking models…")).toBeDefined();
+
+    cleanup();
+    vi.mocked(refreshHarnesses).mockClear();
+    vi.mocked(readHarnessModels).mockResolvedValue([
+      { id: "opus", name: "Opus", picked: true, offered: true },
+      { id: "haiku", name: "Haiku", picked: true, offered: true },
+    ]);
+    setup([{ ...claude, checking: false, modelsError: "claude-acp didn't answer within 60 seconds" }, codex]);
+    expect(
+      await screen.findByText("2 models · can start other agents · couldn't refresh (claude-acp didn't answer within 60 seconds)"),
+    ).toBeDefined();
+    const retry = await screen.findByRole("button", { name: "Try again for Claude Code" });
+    fireEvent.click(retry);
+    await waitFor(() => expect(refreshHarnesses).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Configure Claude Code" }));
+    expect(
+      await screen.findByText("Couldn't refresh Claude Code's models: claude-acp didn't answer within 60 seconds. Showing the last known list."),
+    ).toBeDefined();
+    const failedPicker = screen.getByRole("button", { name: "Choose Claude Code's models" });
+    expect(failedPicker).toHaveProperty("disabled", false);
+    fireEvent.click(failedPicker);
+    expect(await screen.findByRole("option", { name: /Opus/ })).toBeDefined();
+    expect(
+      screen.getByText("Couldn't refresh models: claude-acp didn't answer within 60 seconds. Showing the last known list."),
+    ).toBeDefined();
+  });
+
+  it("shows checking for an enabled agent with no models yet", async () => {
+    setup([{ ...claude, models: [], picked: null, checking: true, modelsError: null }, codex]);
+    expect(await screen.findByText("Checking models…")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Configure Claude Code" }));
+    expect(await screen.findByText("Checking Claude Code's models…")).toBeDefined();
+    const picker = screen.getByRole("button", { name: "Choose Claude Code's models" });
+    expect(picker).toHaveProperty("disabled", true);
+    expect(picker.textContent).toContain("Checking…");
   });
 
   it("loads each harness independently and disables turning off the last enabled harness", async () => {

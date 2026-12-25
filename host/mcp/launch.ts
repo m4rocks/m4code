@@ -1,0 +1,65 @@
+/** How a session's agent gets m4code's MCP server: which tools it has, its environment and its instructions. */
+import { resolve } from "node:path";
+
+import { Effect } from "effect";
+
+import type { Harness } from "@/protocol/Harness";
+
+import type { SubagentTools } from "../agents/subagents.ts";
+import type { Architecture } from "../architecture/architecture.ts";
+import type { Host } from "../host.ts";
+import { ownCommand } from "../platform/process.ts";
+import type { LaunchSupport } from "../session/ports.ts";
+import { SHORT_WAIT, toolsOff } from "./features.ts";
+import { promptGuidance, sessionInstructions } from "./instructions.ts";
+import { MCP_FLAG, PROFILE_ENV, RECORD_ENV, TARGETS_ENV, TOOLS_OFF_ENV, WORKSPACE_ENV } from "./server.ts";
+import { workspace } from "./workspace.ts";
+
+export interface McpNeeds {
+  readonly subagents: Pick<SubagentTools, "targets">;
+  readonly architecture: Pick<Architecture, "hasMap">;
+}
+
+export type McpSupport = Pick<LaunchSupport, "toolsOff" | "tools" | "promptGuidance" | "subagentTargets">;
+
+export const createMcp = (host: Host, needs: McpNeeds): McpSupport => ({
+  // Hides what could do nothing in this session, to keep the prompt lean.
+  toolsOff: ({ thread, folder }) =>
+    Effect.gen(function* () {
+      const { hasAvailableServer } = yield* Effect.promise(() => import("../lsp/pool.ts"));
+      const settings = host.settings.current;
+      const { mcpOff, toolTimeoutMs } = host.adapter(thread.harness);
+      const off = toolsOff(settings.m4code_tools_off, toolTimeoutMs === undefined ? mcpOff : [...mcpOff, SHORT_WAIT]);
+      const alone = host.db.peers().length === 0 && host.peerBook.discovered.length === 0;
+      const permission = thread.permission ?? settings.new_session.permission_mode ?? "auto";
+      const useless: readonly (readonly [string, boolean])[] = [
+        ["list_devices", alone],
+        ["set_session_device", alone],
+        ["architecture", !(yield* needs.architecture.hasMap(folder))],
+        ["lsp", !(yield* hasAvailableServer(folder))],
+        ["check", permission === "read-only"],
+      ];
+      return [...off, ...useless.flatMap(([name, yes]) => (yes && !off.includes(name) ? [name] : []))];
+    }),
+  tools: ({ thread, folder, profile, targets, off }) =>
+    Effect.sync(() => {
+      const own = ownCommand();
+      const context = JSON.stringify(workspace(folder, null));
+      const env: (readonly [string, string])[] = [
+        ...Object.entries(own.env),
+        [RECORD_ENV, thread.id],
+        [TOOLS_OFF_ENV, off.join(",")],
+        ["M4CODE_DATA_DIR", resolve(host.data)],
+        [TARGETS_ENV, targets.join(",")],
+        // Always said, so that a profile inherited from a parent agent never stands in for this session's.
+        [PROFILE_ENV, profile],
+        [WORKSPACE_ENV, context],
+      ];
+      return {
+        server: { command: own.program, args: [...own.args, MCP_FLAG], env },
+        instructions: sessionInstructions(off, profile, targets.length > 0, context),
+      };
+    }),
+  promptGuidance: (off, profile, hasTargets) => promptGuidance(off, profile, hasTargets),
+  subagentTargets: (harness: Harness) => needs.subagents.targets(harness),
+});

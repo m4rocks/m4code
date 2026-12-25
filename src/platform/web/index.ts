@@ -59,6 +59,4 @@ export const platform: Platform = {
   },
   pickFolder: null,
   window: null,
-  registerShortcuts: null,
-  onNativeShortcut: null,
 };

@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render as renderPlain, screen, waitFor } from "@testing-library/react";
+import { toast } from "sonner";
 import type { Editor } from "@tiptap/react";
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -8,10 +9,11 @@ import type { Attachment } from "@/protocol/Attachment";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useComposerDraft } from "@/composer/composerDraft";
+import { Home } from "@/home/Home";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { usePendingSends } from "@/runtime/pendingSends";
-import { useNewSessionTarget } from "@/sessions/newSession";
+import { useNewSessionTarget, startNewSession } from "@/sessions/newSession";
 import { registerCommand } from "@/shell/commands/registry";
 
 import { parseReferences } from "./editor/references.logic";
@@ -45,6 +47,8 @@ vi.mock("@/runtime/api", () => ({
     interruptThread: (...args: unknown[]) => interruptThread(...args),
     warmThread: (...args: unknown[]) => warmThread(...args),
     branches: () => Promise.resolve({ current: "main", local: ["main"] }),
+    triageThread: () => Promise.resolve(null),
+    unsubscribeThread: () => Promise.resolve(null),
   },
   callForSession: (...args: unknown[]) => callForSession(...args),
 }));
@@ -164,7 +168,10 @@ beforeEach(() => {
   checkpointValue = null;
   useComposerDraft.setState({ pending: {}, handoff: {} });
   useNewSessionTarget.setState({ hostId: null, projectId: null, picked: {} });
+  useSelection.setState({ threadId: null });
+  usePendingSends.setState({ byThread: {}, starting: null });
   useAppStore.setState({ threads: {}, details: {}, projects: [], harnesses: [], environments: {}, threadHosts: {}, primaryHostId: null });
+  localStorage.clear();
 });
 
 /** The TipTap editor behind the box: TipTap keeps it on the element it edits. */
@@ -352,6 +359,119 @@ describe("Composer", () => {
     await waitFor(() => expect(createThread).toHaveBeenCalledTimes(2));
     await act(async () => refuse(new Error("offline")));
     expect(box.textContent).toBe("next idea");
+  });
+
+  it("shows the first message in a starting session at once, and only once", async () => {
+    seed();
+    let made: (thread: { id: string }) => void = () => undefined;
+    createThread.mockReturnValueOnce(new Promise((resolve) => (made = resolve)));
+    render(<Home />);
+    const box = screen.getByLabelText("First message");
+    type(box, "build it");
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    await waitFor(() => expect(createThread).toHaveBeenCalledTimes(1));
+    expect(editorOf(box).isEmpty).toBe(true);
+    expect(screen.getByLabelText("First message")).toBe(box);
+    expect(screen.getByLabelText("Conversation")).toBeTruthy();
+    expect(usePendingSends.getState().starting).not.toBeNull();
+    expect(usePendingSends.getState().byThread[usePendingSends.getState().starting!.key]).toEqual([
+      expect.objectContaining({ text: "build it" }),
+    ]);
+    expect(useSelection.getState().threadId).toBeNull();
+    expect(localStorage.getItem("m4code.selection.threadId")).toBeNull();
+
+    // Typing the next idea and pressing Enter while the first session is being made must not start another.
+    type(box, "next idea");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(createThread).toHaveBeenCalledTimes(1);
+    expect(usePendingSends.getState().byThread).toHaveProperty(
+      usePendingSends.getState().starting!.key,
+      [expect.objectContaining({ text: "build it" })],
+    );
+
+    await act(async () => made({ id: "t2" }));
+    expect(useSelection.getState().threadId).toBe("t2");
+    expect(usePendingSends.getState().starting).toBeNull();
+    expect(usePendingSends.getState().byThread.t2).toEqual([expect.objectContaining({ text: "build it", threadId: "t2" })]);
+    expect(Object.values(usePendingSends.getState().byThread).flat()).toHaveLength(1);
+  });
+
+  it("returns a refused new session's text and files to the box and says why", async () => {
+    seed();
+    localStorage.clear();
+    let refuse: (error: Error) => void = () => undefined;
+    createThread.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+    uploadAttachment.mockResolvedValue({ id: "a1", name: "notes.txt", mime: "text/plain", bytes: 1 });
+    const errorToast = vi.spyOn(toast, "error").mockImplementation((() => "") as never);
+    try {
+      const { container } = render(<Home />);
+      const box = screen.getByLabelText("First message");
+      type(box, "first try");
+      fireEvent.change(container.querySelector('input[type="file"]')!, {
+        target: { files: [new File(["x"], "notes.txt", { type: "text/plain" })] },
+      });
+      await waitFor(() => expect(uploadAttachment).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(screen.queryByText(/Uploading/)).toBeNull());
+
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(createThread).toHaveBeenCalledTimes(1));
+      expect(usePendingSends.getState().starting).not.toBeNull();
+      expect(screen.getByLabelText("Conversation")).toBeTruthy();
+
+      await act(async () => refuse(new Error("disk full")));
+      expect(usePendingSends.getState().starting).toBeNull();
+      expect(usePendingSends.getState().byThread).toEqual({});
+      expect(useSelection.getState().threadId).toBeNull();
+      expect(localStorage.getItem("m4code.selection.threadId")).toBeNull();
+      expect(screen.queryByLabelText("Conversation")).toBeNull();
+      expect(editorOf(box).getText({ blockSeparator: "\n" })).toContain("first try");
+      expect(JSON.stringify(editorOf(box).getJSON())).toContain('"id":"a1"');
+      expect(errorToast).toHaveBeenCalledWith("Could not start the session", { description: "disk full" });
+    } finally {
+      errorToast.mockRestore();
+    }
+  });
+
+  it("keeps another session chosen while a new session is being made", async () => {
+    seed();
+    let made: (thread: { id: string }) => void = () => undefined;
+    createThread.mockReturnValueOnce(new Promise((resolve) => (made = resolve)));
+    render(<Home />);
+    const box = screen.getByLabelText("First message");
+    type(box, "first");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(createThread).toHaveBeenCalledTimes(1));
+    expect(usePendingSends.getState().starting).not.toBeNull();
+
+    useSelection.getState().select("t1");
+    await act(async () => made({ id: "t2" }));
+    expect(useSelection.getState().threadId).toBe("t1");
+    expect(usePendingSends.getState().starting).toBeNull();
+    expect(usePendingSends.getState().byThread.t2).toEqual([expect.objectContaining({ text: "first" })]);
+    expect(Object.keys(usePendingSends.getState().byThread)).toEqual(["t2"]);
+  });
+
+  it("starts a second new session right after the first", async () => {
+    seed();
+    localStorage.clear();
+    createThread.mockResolvedValueOnce({ id: "t2" }).mockResolvedValueOnce({ id: "t3" });
+    render(<Home />);
+    const box = screen.getByLabelText("First message");
+    type(box, "one");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(useSelection.getState().threadId).toBe("t2"));
+    expect(usePendingSends.getState().byThread.t2?.[0]?.text).toBe("one");
+
+    act(() => startNewSession(null));
+    expect(useSelection.getState().threadId).toBeNull();
+    type(box, "two");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(createThread).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(useSelection.getState().threadId).toBe("t3"));
+    expect(usePendingSends.getState().byThread.t3?.[0]?.text).toBe("two");
+    expect(usePendingSends.getState().byThread.t2?.[0]?.text).toBe("one");
+    expect(usePendingSends.getState().starting).toBeNull();
   });
 
   it("waits for an upload before sending", async () => {

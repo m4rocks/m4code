@@ -37,7 +37,7 @@ async function show(data: string, open: boolean): Promise<void> {
   await act(async () => {
     root.render(
       <QueryClientProvider client={client}>
-        <ToolCard call={call(data)} open={open} full={false} cwd={null} threadId="t1" onToggle={() => {}} />
+        <ToolCard call={call(data)} open={open} cwd={null} threadId="t1" onToggle={() => {}} />
       </QueryClientProvider>,
     );
   });
@@ -77,4 +77,12 @@ it("does not wait on a device that is offline", async () => {
   await show("", true);
   expect(ask).not.toHaveBeenCalled();
   expect(box.textContent).toContain("offline");
+});
+
+it("shows the whole output of an open step", async () => {
+  const lines = Array.from({ length: 40 }, (_, at) => `line ${at + 1}`).join("\n");
+  const step = { ...call("WFla"), content: [{ Text: `${lines}\n` }] } as unknown as ToolCall;
+  await act(async () => root.render(<ToolCard call={step} open cwd={null} threadId="t1" onToggle={() => {}} />));
+  expect(box.querySelector("pre")?.textContent).toBe(lines);
+  expect(box.textContent).not.toContain("more lines");
 });

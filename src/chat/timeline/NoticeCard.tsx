@@ -12,6 +12,7 @@ const ICON_COLORS: Record<NoticeKindKey, string> = {
   limit: "text-warning",
   stopped: "text-muted-foreground",
   subagent: "text-info",
+  review: "text-info",
   info: "text-info",
 };
 
@@ -21,6 +22,8 @@ export function NoticeCard({
   kind,
   text,
   wrap = false,
+  action,
+  children,
   className,
 }: {
   icon: ReactNode;
@@ -28,6 +31,10 @@ export function NoticeCard({
   text: string;
   /** Show all of a long notice on as many lines as it takes, rather than cutting it. */
   wrap?: boolean;
+  /** Sits after the words, as a link to what they are about. */
+  action?: ReactNode;
+  /** Sits under the line. */
+  children?: ReactNode;
   className?: string;
 }) {
   return (
@@ -46,8 +53,10 @@ export function NoticeCard({
           >
             {text}
           </span>
+          {action}
         </div>
       </div>
+      {children}
     </div>
   );
 }

@@ -40,8 +40,9 @@ export function ChatView({ threadId }: { threadId: string }) {
     [busy, offline, queued.length, hasPendingRequest, pendingSends.length, entries],
   );
   // The pane shows at once and the conversation just after, in a render that yields: building every visible message is
-  // the slowest part of opening a session, and in the tap itself it would hold the whole app still.
-  const showTimeline = useDeferredValue(true, false);
+  // the slowest part of opening a session, and in the tap itself it would hold the whole app still. A session with
+  // nothing but what was just sent has no such cost, and shows it from the first frame.
+  const showTimeline = useDeferredValue(true, entries.length === 0 && pendingSends.length > 0);
   // A phone stays lit while the open session works, so its turn can be watched through.
   useScreenAwake(status === "working");
 

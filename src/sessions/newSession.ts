@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { recentProjectId, type NewSessionDraft } from "@/composer/controls.logic";
 import type { Project } from "@/protocol/Project";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
+import { usePendingSends } from "@/runtime/pendingSends";
 import { useSelection } from "@/runtime/selection";
 import { orderEnvironments, useAppStore, type EnvironmentState } from "@/runtime/store";
 
@@ -117,5 +118,6 @@ export function resolveNewSessionTarget(input: {
 /** Shows Home with `projectId` (and optional `hostId`) as the destination; null is "pick there". */
 export function startNewSession(projectId: string | null, hostId?: string | null): void {
   useNewSessionTarget.getState().set(projectId, hostId);
+  usePendingSends.getState().leaveStart();
   useSelection.getState().select(null);
 }

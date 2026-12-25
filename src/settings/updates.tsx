@@ -118,8 +118,8 @@ export function useUpdateChecks(open: (page: "about" | "harnesses") => void) {
         });
       }
     };
-    const first = setTimeout(run, 15000);
-    const interval = setInterval(run, 6 * 60 * 60 * 1000);
+    const first = setTimeout(() => void run(), 15000);
+    const interval = setInterval(() => void run(), 6 * 60 * 60 * 1000);
     return () => {
       active = false;
       clearTimeout(first);
@@ -164,7 +164,7 @@ export function AppUpdatesSection({ hostId }: { hostId: string }) {
         description={!desktop ? "Open the desktop app on this device to update m4code."
           : report?.error ?? (report?.app ? `${report.app} is ready. Finish active sessions before restarting.`
             : report?.app === null ? "Up to date" : "Check for a signed desktop release.")}
-        control={desktop && report?.app && <Button size="sm" disabled={installing} onClick={restart}>Restart and update</Button>}
+        control={desktop && report?.app && <Button size="sm" disabled={installing} onClick={() => void restart()}>Restart and update</Button>}
       />
       {desktop && (
         <SwitchRow className="md:py-2" label="Automatic checks"

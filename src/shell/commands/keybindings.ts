@@ -1,6 +1,4 @@
-import { getPlatform } from "@/platform";
-
-import { commandList, runCommand, subscribeCommands, type Command } from "./registry";
+import { commandList, runCommand, type Command } from "./registry";
 
 /**
  * Keybindings for the command registry, on a plain `keydown` listener.
@@ -158,30 +156,7 @@ export function matchingCommand(event: KeyboardEvent): Command | undefined {
 }
 
 /**
- * A combo as the native shell spells it back (`mod+shift+p`): the registry's own strings, canonicalised so
- * the shell's lookup and this file's can never drift apart in ordering. Null for a chord with no `mod`,
- * which the shell never intercepts (every app chord carries one).
- */
-function nativeCombo(combo: string): string | null {
-  const parsed = parseCombo(combo);
-  if (!parsed.mod) return null;
-  const parts = ["mod"];
-  if (parsed.shift) parts.push("shift");
-  if (parsed.alt) parts.push("alt");
-  parts.push(parsed.key);
-  return parts.join("+");
-}
-
-/**
  * One listener for the whole app; returns its uninstaller.
- *
- * On the desktop (macOS today, the shell that registers shortcuts), the unconditional `mod` chords are also
- * handed to the native shell, which intercepts them before the webview and replays them here as keydowns:
- * WKWebView consumes some as text key equivalents (Cmd+J is justify to Cocoa) and no keydown ever reaches
- * this listener from an editable surface. Chords with a `when` stay page-level only, because swallowing
- * them natively would eat their fallthrough — Cmd+W must still close the window when no editor has focus,
- * Cmd+F must still reach the editor's own find. In a browser there is no shell to register with, and the
- * page listener is all there is.
  */
 export function installKeybindings(): () => void {
   if (typeof window === "undefined") return () => {};
@@ -193,33 +168,5 @@ export function installKeybindings(): () => void {
     runCommand(command.id);
   };
   window.addEventListener("keydown", handler);
-
-  let disposed = false;
-  let offRegistry: (() => void) | undefined;
-  let offNative: (() => void) | undefined;
-  void getPlatform()
-    .then((platform) => {
-      if (disposed || (platform.registerShortcuts === null && platform.onNativeShortcut === null)) return;
-      const sync = () => {
-        const combos = commandList().flatMap((command) => {
-          if (command.shortcut === undefined || command.when !== undefined) return [];
-          const combo = nativeCombo(command.shortcut);
-          return combo === null ? [] : [combo];
-        });
-        void platform.registerShortcuts?.(combos).catch(() => undefined);
-      };
-      sync();
-      offRegistry = subscribeCommands(sync);
-      offNative = platform.onNativeShortcut?.((key) => {
-        window.dispatchEvent(new KeyboardEvent("keydown", { ...key, bubbles: true, cancelable: true }));
-      });
-    })
-    .catch(() => undefined);
-
-  return () => {
-    disposed = true;
-    window.removeEventListener("keydown", handler);
-    offRegistry?.();
-    offNative?.();
-  };
+  return () => window.removeEventListener("keydown", handler);
 }

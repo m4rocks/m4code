@@ -5,8 +5,8 @@ import type { Permission } from "@/protocol/Permission";
 import type { JsonValue } from "@/protocol/serde_json/JsonValue";
 
 /**
- * Reading the host's settings object. The host owns it as the legacy `Settings` struct (`src-tauri/src/store/
- * settings.rs`) plus the client's own keys under `client`, and writes are dot paths into the same object, so the
+ * Reading the host's settings object. The host owns it as the `Settings` interface (`host/store/settings.ts`)
+ * plus the client's own keys under `client`, and writes are dot paths into the same object, so the
  * dialog reads through these helpers instead of assuming a shape.
  */
 

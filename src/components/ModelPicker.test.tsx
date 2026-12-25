@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
+import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import { useAppStore } from "@/runtime/store";
 
-import { ModelPicker, type PickerModel } from "./ModelPicker";
+import { ModelPicker, modelCatalog, type PickerModel } from "./ModelPicker";
 
 beforeAll(() => {
   vi.stubGlobal(
@@ -200,5 +201,65 @@ describe("ModelPicker favorites", () => {
     expect(screen.getByText("Favorites")).toBeTruthy();
     const removeButtons = screen.getAllByRole("button", { name: "Remove GPT-5.4 from favorites" });
     expect(removeButtons).toHaveLength(2);
+  });
+});
+
+describe("ModelPicker while an agent is checking or its last check failed", () => {
+  const info = (rest: Partial<HarnessInfo> = {}): HarnessInfo => ({
+    harness: "claude",
+    name: "Claude Code",
+    enabled: true,
+    problem: null,
+    models: [],
+    efforts: [],
+    permissions: [],
+    capabilities: [],
+    steering: "active",
+    steeringInterruptsTools: false,
+    steeringAcceptsAttachments: true,
+    commands: [],
+    ...rest,
+  });
+  const picker = (models: ReturnType<typeof modelCatalog>, onPickModel = vi.fn()): PickerModel => ({
+    models,
+    selected: { harness: "claude", model: "opus" },
+    modelName: "Opus",
+    effortName: null,
+    onPickModel,
+    thinking: null,
+  });
+
+  it("keeps the known models selectable and says the agent is checking", () => {
+    const choices = modelCatalog([
+      info({ models: [{ id: "opus", name: "Opus" }], checking: true, modelsError: null }),
+    ]);
+    expect(choices).toEqual([
+      { harness: "claude", harnessName: "Claude Code", id: "opus", name: "Opus", checking: true, modelsError: null },
+    ]);
+    const onPick = vi.fn();
+    render(<ModelPicker picker={picker(choices, onPick)} />);
+    fireEvent.click(screen.getByRole("button", { name: "Model: Opus" }));
+    expect(screen.getByText("checking…")).toBeDefined();
+    fireEvent.click(screen.getByRole("option", { name: /Opus/ }));
+    expect(onPick).toHaveBeenCalledWith(choices[0]);
+  });
+
+  it("keeps the known models selectable when the last check failed and marks them last known", () => {
+    const reason = "codex-acp didn't answer within 60 seconds";
+    const choices = modelCatalog([
+      info({ models: [{ id: "opus", name: "Opus" }], checking: false, modelsError: reason }),
+    ]);
+    expect(choices[0]).toMatchObject({ id: "opus", checking: false, modelsError: reason });
+    const onPick = vi.fn();
+    render(<ModelPicker picker={picker(choices, onPick)} />);
+    fireEvent.click(screen.getByRole("button", { name: "Model: Opus" }));
+    const stale = screen.getByText("last known");
+    expect(stale.getAttribute("title")).toBe(reason);
+    fireEvent.click(screen.getByRole("option", { name: /Opus/ }));
+    expect(onPick).toHaveBeenCalledWith(choices[0]);
+  });
+
+  it("leaves out an agent that cannot run", () => {
+    expect(modelCatalog([info({ problem: "Claude Code is not installed." })])).toEqual([]);
   });
 });

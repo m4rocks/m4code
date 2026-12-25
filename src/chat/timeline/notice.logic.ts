@@ -7,7 +7,7 @@ import type { NoticeEvent } from "@/protocol/NoticeEvent";
  * present; text patterns cover plain host notices (stops, handoffs, compactions, fresh sessions, rate limits).
  */
 
-export type NoticeKindKey = "error" | "handoff" | "compaction" | "fresh" | "limit" | "stopped" | "subagent" | "info";
+export type NoticeKindKey = "error" | "handoff" | "compaction" | "fresh" | "limit" | "stopped" | "subagent" | "review" | "info";
 
 interface Notice {
   text: string;
@@ -24,11 +24,13 @@ const KIND_BY_TEXT: readonly [NoticeKindKey, RegExp][] = [
   ["compaction", /^(Compacting|Compacted|Context compact(?:ion|ed))\b/i],
   ["fresh", /^Continued from\b/i],
   ["stopped", /^(Stopped\.?|Interrupted\.?|Turn stopped|Cancelled\.?)$/i],
-  ["subagent", /^(Spawned subagent\b|Context scout\b|Subagent\b.*(?:reported back|hit a usage limit))/i],
+  ["subagent", /^((?:Spawned|Resumed|Messaged) subagent\b|Context scout\b|Subagent\b.*(?:reported back|hit a usage limit))/i],
 ];
 
 export function classifyNotice({ text, error, event }: Notice): { kind: NoticeKindKey; active: boolean } {
   const trimmed = text.trim();
+  // A review's words are the reviewer's, which may speak of limits or errors in the code.
+  if (event?.kind === "Review") return { kind: "review", active: event.active };
   // The host reports a usage limit as a failed turn, so the limit check comes before the generic error.
   if (LIMIT_RE.test(trimmed)) return { kind: "limit", active: false };
   if (error) return { kind: "error", active: false };
@@ -38,7 +40,7 @@ export function classifyNotice({ text, error, event }: Notice): { kind: NoticeKi
 }
 
 /** `scouted` is a Context Scout: a hidden read-only side session, shown as a card that never opens a pane. */
-export type SubagentNoticeAction = "spawned" | "reported" | "limited" | "scouted";
+export type SubagentNoticeAction = "spawned" | "resumed" | "messaged" | "reported" | "limited" | "scouted";
 
 export interface ParsedSubagentNotice {
   action: SubagentNoticeAction;
@@ -51,6 +53,8 @@ export interface ParsedSubagentNotice {
 const SUBAGENT_NOTICES: readonly [SubagentNoticeAction, RegExp][] = [
   ["scouted", /^(Context scout)\s*\(([^()]+)\)\.?$/i],
   ["spawned", /^Spawned subagent\s+(.+?)\s*\(([^()]+)\)\.?$/i],
+  ["resumed", /^Resumed subagent\s+(.+?)\s*\(([^()]+)\)\.?$/i],
+  ["messaged", /^Messaged subagent\s+(.+?)\s*\(([^()]+)\)\.?$/i],
   ["reported", /^Subagent\s+(.+?)\s*\(([^()]+)\)\s+reported back\.?$/i],
   ["limited", /^Subagent\s+(.+?)\s*\(([^()]+)\)\s+hit a usage limit\.?$/i],
 ];
@@ -71,39 +75,29 @@ export function parseSubagentNotice(text: string): ParsedSubagentNotice | null {
   return null;
 }
 
-/** What an informational notice did, for its step inside a turn's trace and the summary above the collapsed trace. */
-export type NoticeStepKind = "compaction" | "handoff" | "worktree" | "advisor" | "pacing";
+/** A notice too small for a row of its own: it is a step of the work around it. */
+export type NoticeStepKind = "advisor" | "pacing";
 
 export interface NoticeStepInfo {
   kind: NoticeStepKind;
-  /** Lowercase words for the summary line (`compacted`, `moved into worktree`). */
+  /** Lowercase words for the summary line (`advisor nudged`). */
   label: string;
-  active: boolean;
-  /** Compactions, handoffs and worktree moves change what the agent works with, so they draw a divider in the trace. */
-  boundary: boolean;
 }
 
 /**
- * The step an informational notice becomes inside the turn's trace; null for one that stays in the conversation on its
- * own: errors, stops, blocking limits, fresh-session links and subagent cards. Structured `NoticeEvent` metadata wins;
- * the host's fixed wording covers the rest and every session saved before.
+ * The step a small notice becomes; null for one that stays in the conversation on its own: errors, stops, blocking
+ * limits, fresh-session links, reviews, and what changes what the agent works with (compactions, handoffs, worktree
+ * moves). It depends on the notice alone, so a notice never changes place.
  */
 export function noticeStep(row: Notice): NoticeStepInfo | null {
   if (row.error) return null;
-  const { kind, active } = classifyNotice(row);
+  const { kind } = classifyNotice(row);
   const text = row.text.trim();
-  if (kind === "compaction") return { kind, label: active ? "compacting" : "compacted", active, boundary: true };
-  if (kind === "handoff") return { kind, label: active ? "handing off" : "handed off", active, boundary: true };
   if (kind === "limit") {
-    // Only pacing and approaching-limit hints can move inside the trace.
+    // Only pacing and approaching-limit hints are small.
     if (!/^(Usage pacing is (ahead|running high)|Approaching\b.*\busage limit)/i.test(text)) return null;
-    return { kind: "pacing", label: /^Approaching\b/i.test(text) ? "near usage limit" : "usage pacing", active, boundary: false };
+    return { kind: "pacing", label: /^Approaching\b/i.test(text) ? "near usage limit" : "usage pacing" };
   }
-  if (kind !== "info") return null;
-  if (/^(Moved|Followed the agent)\b.*\b(worktree|main checkout)\b/i.test(text)) {
-    const label = /main checkout/i.test(text) ? "moved to main checkout" : "moved into worktree";
-    return { kind: "worktree", label, active, boundary: true };
-  }
-  if (/^Nudged the agent to consult the advisor\b/i.test(text)) return { kind: "advisor", label: "advisor nudged", active, boundary: false };
+  if (kind === "info" && /^Nudged the agent to consult the advisor\b/i.test(text)) return { kind: "advisor", label: "advisor nudged" };
   return null;
 }

@@ -27,7 +27,8 @@ it("asks before a web image in generated UI too, and never loads an avatar's", a
     },
   };
   const { container } = render(<ChatMarkdown text={`\`\`\`json-render\n${JSON.stringify(spec)}\n\`\`\``} />);
-  await screen.findByRole("button", { name: "Show image “plot” from ui.example" });
+  // The generated UI loads on first use, which can take longer than the default second on a busy machine.
+  await screen.findByRole("button", { name: "Show image “plot” from ui.example" }, { timeout: 10_000 });
   expect(await screen.findByText("AL")).toBeTruthy();
   expect(container.querySelector("img")).toBeNull();
 });

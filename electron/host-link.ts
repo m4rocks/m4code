@@ -1,0 +1,99 @@
+/**
+ * What the shell needs to know about the sessions: which are working (for the tray and before quitting) and whether
+ * closing the window keeps the app in the tray. It follows the host over its socket, as any client does.
+ */
+import type { Event } from "@/protocol/Event";
+import type { ThreadStatus } from "@/protocol/ThreadStatus";
+
+import type { Connection } from "./host-process.ts";
+
+const RETRY_MS = 1_000;
+const PROTOCOL_VERSION = 2;
+
+interface Row {
+  readonly id: string;
+  readonly title: string;
+  readonly status: ThreadStatus;
+}
+
+export interface HostState {
+  /** The titles of the sessions that are working. */
+  readonly working: readonly string[];
+  readonly closeToTray: boolean;
+}
+
+/** The part of the host's welcome and events the shell follows. */
+export class HostMirror {
+  readonly #rows = new Map<string, Row>();
+  #closeToTray = true;
+
+  welcome(welcome: { threads: readonly Row[]; settings: unknown }): void {
+    this.#rows.clear();
+    for (const row of welcome.threads) this.#rows.set(row.id, row);
+    this.#settings(welcome.settings);
+  }
+
+  /** Whether the event changed anything the shell shows. */
+  event(event: Event): boolean {
+    if (event.type === "thread") this.#rows.set(event.thread.id, event.thread);
+    else if (event.type === "threadRemoved") this.#rows.delete(event.id);
+    else if (event.type === "settings") this.#settings(event.settings);
+    else return false;
+    return true;
+  }
+
+  #settings(settings: unknown): void {
+    if (typeof settings !== "object" || settings === null) return;
+    this.#closeToTray = (settings as { close_to_tray?: unknown }).close_to_tray !== false;
+  }
+
+  get state(): HostState {
+    const working = [...this.#rows.values()].filter((row) => row.status === "working").map((row) => row.title);
+    return { working, closeToTray: this.#closeToTray };
+  }
+}
+
+/** Follows the host at `connection` until the returned function is called, connecting again when the socket drops. */
+export function followHost(connection: Connection, changed: (state: HostState) => void): () => void {
+  const mirror = new HostMirror();
+  let socket: WebSocket | null = null;
+  let retry: NodeJS.Timeout | null = null;
+  let stopped = false;
+
+  const open = () => {
+    const url = new URL(connection.url);
+    url.searchParams.set("protocol", String(PROTOCOL_VERSION));
+    url.searchParams.set("token", connection.token);
+    const opened = new WebSocket(url);
+    socket = opened;
+    let id = 0;
+    let asked = 0;
+    const hello = () => {
+      asked = ++id;
+      const params = { clientKind: "desktop", clientId: "shell", deviceName: "m4code shell", protocolVersion: PROTOCOL_VERSION };
+      opened.send(JSON.stringify({ jsonrpc: "2.0", id: asked, method: "host.hello", params }));
+    };
+    opened.addEventListener("open", hello);
+    opened.addEventListener("message", ({ data }) => {
+      const message = JSON.parse(String(data)) as { id?: number; method?: string; result?: never; params?: Event };
+      if (message.method === "resync") return hello();
+      if (message.method === "event") {
+        if (mirror.event(message.params!)) changed(mirror.state);
+      } else if (message.id === asked && message.result !== undefined) {
+        mirror.welcome(message.result);
+        changed(mirror.state);
+      }
+    });
+    opened.addEventListener("error", () => undefined);
+    opened.addEventListener("close", () => {
+      if (!stopped) retry = setTimeout(open, RETRY_MS);
+    });
+  };
+  open();
+
+  return () => {
+    stopped = true;
+    if (retry !== null) clearTimeout(retry);
+    socket?.close();
+  };
+}

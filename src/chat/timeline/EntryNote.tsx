@@ -6,6 +6,7 @@ import {
   MessagesSquare,
   Play,
   RefreshCw,
+  SquareTerminal,
   type LucideIcon,
 } from "lucide-react";
 
@@ -32,6 +33,7 @@ const NOTES: { [K in EntryOrigin["kind"]]: (origin: Extract<EntryOrigin, { kind:
   worktree: (origin) => ({ icon: FolderGit2, label: `Continued in ${origin.label}` }),
   limitHandoff: (origin) => ({ icon: ArrowLeftRight, label: `Handed off to ${origin.harness} after the usage limit` }),
   githubCleanup: () => ({ icon: Play, label: "Cleaning up before closing" }),
+  check: () => ({ icon: SquareTerminal, label: "Background call finished" }),
   limitResume: () => ({ icon: Play, label: "Resumed after the usage window reset" }),
   retry: (origin) => {
     const changes = [origin.model, origin.thinking ? `${origin.thinking} thinking` : null].filter(Boolean);

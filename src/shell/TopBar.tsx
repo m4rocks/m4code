@@ -115,9 +115,9 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
 
   return (
     <header
-      // Tauri's drag region maximizes on a double click of the bar itself; a handler here would also catch double
+      // The shell's drag region maximizes on a double click of the bar itself; a handler here would also catch double
       // clicks that bubble up from the buttons.
-      data-tauri-drag-region
+      data-drag-region
       // The padding eases on the session list's own curve (`[data-panes-moving]` in theme.css): switched at once, the
       // bar would run under macOS's window buttons until the list had grown in.
       className="relative flex shrink-0 select-none items-center gap-1.5 transition-[padding-left] duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)]"
@@ -154,7 +154,7 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
           app: the page itself never scrolls, so iOS has nothing to scroll there. */}
       <div
         className={cn("flex min-w-0 flex-1", narrow ? "flex-col justify-center" : "items-center gap-2")}
-        data-tauri-drag-region
+        data-drag-region
         onClick={narrow && mobilePane === null ? () => runCommand("conversation.top") : undefined}
       >
         <span className="min-w-0 shrink truncate text-[15px] leading-5 font-semibold text-foreground">{title}</span>

@@ -41,6 +41,9 @@ const DASHBOARDS: Partial<Record<Harness, string>> = {
   antigravity: "https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models",
 };
 
+/** Agents whose limits come with a plan the account may not have: without a reading they show their link only. */
+const PLAN_ONLY = new Set<Harness>(["opencode"]);
+
 /**
  * The marks a row's label column shows: the harness's own, or, for a model group of a split reading, the providers
  * the group runs (Antigravity's "Claude and GPT models" shows both), as the old footer drew them.
@@ -143,7 +146,7 @@ function useUsageSource() {
     .filter((info) => info.enabled)
     .map((info) => ({
       harness: info.harness,
-      bars: info.capabilities.includes("usage"),
+      bars: info.capabilities.includes("usage") && (!PLAN_ONLY.has(info.harness) || windows.some((window) => window.harness === info.harness)),
       dashboard: DASHBOARDS[info.harness] ?? null,
     }))
     .filter((row) => row.bars || row.dashboard !== null)
@@ -331,6 +334,7 @@ function AgentLine({ harness, dashboard, usage, popover, left, now }: { harness:
             )}
             <WindowDetails label="5-hour" window={pool.five} left={left} now={now} />
             <WindowDetails label="7-day" window={pool.seven} left={left} now={now} />
+            {pool.month === undefined ? null : <WindowDetails label="Monthly" window={pool.month} left={left} now={now} />}
           </div>
         ))}
         {checkedAt === null && dashboard === null ? null : (

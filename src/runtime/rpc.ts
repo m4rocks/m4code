@@ -1,7 +1,7 @@
 import type { ErrorCode } from "@/protocol/ErrorCode";
 
 /**
- * The transport: one WebSocket speaking JSON-RPC 2.0 to the host (see `src-tauri/src/host/CONTRACT.md`).
+ * The transport: one WebSocket speaking JSON-RPC 2.0 to the host (see `host/CONTRACT.md`).
  *
  * Requests in flight or made while the socket is down are kept and sent when it comes back: mutating
  * methods carry a `commandId`, so the host replays the first result instead of running the command twice.

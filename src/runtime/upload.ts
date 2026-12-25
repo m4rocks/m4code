@@ -36,7 +36,7 @@ export async function downloadAttachment(id: string, hostId?: string | null): Pr
 }
 
 /**
- * `POST /attachments` (CONTRACT.md, "HTTP besides /ws"). Uploads go to the target host — the owning host of the
+ * `POST /attachments` (`host/CONTRACT.md`, "HTTP besides /ws"). Uploads go to the target host — the owning host of the
  * selected session or the device chosen in the new-session composer.
  */
 export async function uploadAttachment(file: File, hostId?: string | null): Promise<Attachment> {

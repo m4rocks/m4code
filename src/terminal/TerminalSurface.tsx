@@ -98,7 +98,7 @@ interface TerminalSurfaceProps {
 }
 
 /**
- * Shared interactive xterm surface backed by a host PTY (`terminals.rs`). Used by both the shell `TerminalPane`
+ * Shared interactive xterm surface backed by a host PTY (`host/terminals/terminals.ts`). Used by both the shell `TerminalPane`
  * and `HarnessTerminalDialog` so shells, harness installers and sign-in prompts share the exact same terminal
  * implementation, theme, font, clipboard, link handling, resize sync and early-output buffering. On a touch screen
  * it carries a row of the keys a soft keyboard lacks (`TerminalKeys`).

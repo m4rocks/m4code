@@ -377,7 +377,7 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
           <PhaseState
             error={repoQuery.error}
             project={projectName}
-            onRetry={refresh}
+            onRetry={() => void refresh()}
             onOpenUrl={openUrl}
             onTerminal={() => openTerminalIn(cwd)}
           />

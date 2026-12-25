@@ -6,14 +6,16 @@ import "@fontsource-variable/geist-mono";
 import { warming } from "@/lib/warm";
 import "@/ui/theme.css";
 
+import { blocksBrowserMenu } from "@/lib/contextMenu";
+
 import { App } from "./App";
 
 // No browser menu on right click: it offers Reload and Inspect, which mean nothing in the app. Text fields keep it for
-// paste and spelling, and the app's own context menus open as before, since they handle the event first.
+// paste and spelling, and the app's own context menus open as before, since they handle the event first. The desktop
+// window leaves this to Electron, which builds the menu for fields, selections and links from `context-menu`.
+const desktop = "m4code" in window;
 document.addEventListener("contextmenu", (event) => {
-  const target = event.target;
-  if (target instanceof Element && target.closest("input, textarea, [contenteditable='true']")) return;
-  event.preventDefault();
+  if (blocksBrowserMenu(event.target, desktop)) event.preventDefault();
 });
 
 // On the Home Screen the app is an app, not a page: a pinch or a double tap must not zoom its window. `touch-action` in

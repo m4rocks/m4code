@@ -8,7 +8,7 @@
  * it (`--background`), whose cards are raised (`--card`); the open session's row is the sheet's colour and runs into it. The type is Geist. `data-theme` picks one; `system` follows `prefers-color-scheme`.
  */
 
-@import "tailwindcss";
+@import "tailwindcss" source("../");
 @source "../../node_modules/@json-render/shadcn/dist";
 
 @custom-variant dark {

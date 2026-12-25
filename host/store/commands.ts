@@ -1,0 +1,78 @@
+/** Events, and the receipts that make a retried command return the first result. */
+import { failure, messageOf } from "../base/errors.ts";
+import { type Base, number, text } from "./connection.ts";
+import { parseJson } from "./decode.ts";
+import { nowMs } from "./store.ts";
+
+export const withCommands = <T extends Base>(Parent: T) =>
+  class extends Parent {
+    /** Appends one event and returns its sequence. Runs inside the caller's transaction when there is one. */
+    appendEvent(stream: string, kind: string, payload: unknown): number {
+      const version = this.prepare("SELECT COALESCE(MAX(stream_version), 0) + 1 AS version FROM events WHERE stream = ?1").get(stream);
+      const added = this.prepare("INSERT INTO events (stream, stream_version, kind, payload, at) VALUES (?1, ?2, ?3, ?4, ?5)").run(
+        stream,
+        number(version?.["version"]),
+        kind,
+        JSON.stringify(payload),
+        nowMs(),
+      );
+      return Number(added.lastInsertRowid);
+    }
+
+    /** The result a command id already produced, or `null` while its call is still running (or never ran). */
+    receipt(commandId: string): [sequence: number, result: unknown] | null {
+      const row = this.row(
+        "SELECT result_sequence, result FROM command_receipts WHERE command_id = ?1 AND result_sequence > 0",
+        commandId,
+      );
+      return row === null ? null : [number(row["result_sequence"]), parseJson(text(row["result"])) ?? null];
+    }
+
+    /** Takes a command id for this call; false when another call already runs it or holds its result. */
+    claimCommand(commandId: string, threadId: string | null): boolean {
+      return (
+        this.write(
+          "INSERT OR IGNORE INTO command_receipts (command_id, thread_id, result_sequence, result, created_at) VALUES (?1, ?2, 0, 'null', ?3)",
+          commandId,
+          threadId,
+          nowMs(),
+        ) > 0
+      );
+    }
+
+    /** Drops a claim whose call did not finish, so a retry may run it. */
+    releaseCommand(commandId: string): void {
+      this.write("DELETE FROM command_receipts WHERE command_id = ?1 AND result_sequence = 0", commandId);
+    }
+
+    /** Drops every open claim, as the host starts: the calls that held them died with the last one. */
+    releaseAllCommands(): void {
+      this.write("DELETE FROM command_receipts WHERE result_sequence = 0");
+    }
+
+    /** Records a command's event and its receipt in one transaction, so a retry returns this result. Throws a `Failure`. */
+    commitCommand(commandId: string, threadId: string | null, kind: string, payload: unknown, result: unknown): number {
+      try {
+        return this.transaction(() => {
+          const sequence = this.appendEvent(threadId === null ? "workspace" : `thread:${threadId}`, kind, payload);
+          // The call claimed the id with a pending row first; this fills it in.
+          this.prepare(
+            `INSERT INTO command_receipts (command_id, thread_id, result_sequence, result, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(command_id) DO UPDATE SET thread_id = COALESCE(excluded.thread_id, command_receipts.thread_id),
+             result_sequence = excluded.result_sequence, result = excluded.result, created_at = excluded.created_at`,
+          ).run(commandId, threadId, sequence, JSON.stringify(result), nowMs());
+          return sequence;
+        });
+      } catch (error) {
+        throw failure(messageOf(error), error);
+      }
+    }
+
+    /**
+     * Drops the results of commands about no thread once nobody can still be retrying them. A thread's own receipts
+     * stay until it goes.
+     */
+    pruneReceipts(before: number): void {
+      this.write("DELETE FROM command_receipts WHERE thread_id IS NULL AND result_sequence > 0 AND created_at < ?1", before);
+    }
+  };

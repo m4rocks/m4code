@@ -1,9 +1,11 @@
 import { elementScroll, useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownToLine } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { shallow } from "zustand/shallow";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
+import { cn } from "@/lib/utils";
+import type { Harness } from "@/protocol/Harness";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import { deliverSends, NOTHING_DELIVERED, pendingFor, usePendingSends, type Delivered } from "@/runtime/pendingSends";
@@ -20,14 +22,14 @@ import { FindBar } from "../find/FindBar";
 import { withHarnessOptions } from "../message/retry.logic";
 import { SelectionQuote } from "../message/SelectionQuote";
 import { DockChip, overlayOpen } from "../parts";
-import { ActivityBlock, StartingRow } from "./ActivityBlock";
-import { INITIAL_EXPAND, expandReducer, isExpanded } from "./expand.logic";
-import { foldTurns, type FoldedItem, type LooseRow } from "./fold.logic";
+import { ActivityBlock } from "./ActivityBlock";
+import { timelineItems, type FoldedItem } from "./fold.logic";
 import { isHiddenPrompt } from "./report.logic";
-import { turnIsRunning } from "./status.logic";
+import { timelineStatus, turnIsRunning } from "./status.logic";
 import { SubagentNoticeGroup } from "./SubagentNoticeGroup";
 import { AgentMessageRow, NoticeRow, UserMessageRow } from "./TimelineRows";
-import { buildTimeline } from "./timeline.logic";
+import type { TimelineRow } from "./timeline.logic";
+import { TimelineStatus, TimelineStatusLine } from "./TimelineStatus";
 import { TurnChanges } from "./TurnChanges";
 
 /**
@@ -35,9 +37,8 @@ import { TurnChanges } from "./TurnChanges";
  *
  * The shape: a list in a 768px column (t3code's, a comfortable line at 15px) with roomy gutters, rows a step apart on
  * the spacing scale (more under the last), an 18px fade at the bottom and a "Jump to latest" pill at the end of the
- * composer's column once the reader leaves the end. A turn reads as its bubble, a header under it ("Working for 42s" while the agent works,
- * then "Worked for 42s"), and the agent's last words, with everything before them folded under the header once the
- * turn is over (`fold.logic.ts`).
+ * composer's column once the reader leaves the end. The rows are in the order things happened (`fold.logic.ts`), and
+ * what is going on now is one status under them, held to the bottom edge when its place is out of view.
  */
 
 // Keep the previous row outside the viewport when a user bubble is anchored (pb-4 below).
@@ -46,10 +47,8 @@ const COLUMN = "mx-auto w-full max-w-3xl";
 
 const EMPTY: never[] = [];
 
-type TimelineItem =
-  | FoldedItem
-  | { kind: "starting"; key: string }
-  | { kind: "changes"; key: string; ordinal: number };
+type TimelineItem = FoldedItem | { kind: "changes"; key: string; ordinal: number };
+type UserRow = Extract<TimelineRow, { kind: "user" }>;
 
 /**
  * How tall a row is likely to be before it is drawn. Close enough that opening a conversation draws a screenful of long
@@ -62,31 +61,39 @@ function estimatedHeight(item: TimelineItem, narrow: boolean): number {
 
 interface StepRowProps {
   threadId: string;
-  row: LooseRow;
+  row: TimelineRow;
   checkpoints: Checkpoint[];
   config: ConfigOption[];
   readOnly: boolean;
   streaming: boolean;
+  bare: boolean;
 }
 
 // The rows are built anew with every entry, so they are compared by what they hold.
 const StepRow = memo(
-  function StepRow({ row, checkpoints, config, streaming, ...shared }: StepRowProps) {
+  function StepRow({ row, checkpoints, config, streaming, bare, ...shared }: StepRowProps) {
     switch (row.kind) {
       case "user":
         return <UserMessageRow {...shared} row={row} checkpoints={checkpoints} config={config} />;
       case "agent":
-        return <AgentMessageRow {...shared} row={row} streaming={streaming} />;
+        return <AgentMessageRow {...shared} row={row} streaming={streaming} bare={bare} />;
       case "notice":
         return <NoticeRow row={row} />;
-      case "boundary":
-        return null;
     }
   },
   ({ row: before, ...prev }, { row: after, ...next }) => shallow(prev, next) && shallow(before, after),
 );
 
-export function ChatTimeline({ threadId, readOnly = false }: { threadId: string; readOnly?: boolean }) {
+export function ChatTimeline({
+  threadId,
+  readOnly = false,
+  starting = null,
+}: {
+  threadId: string;
+  readOnly?: boolean;
+  /** A new session whose thread the host is still making, with the agent it starts. */
+  starting?: { harness: Harness; name: string } | null;
+}) {
   const narrow = useNarrow();
   const entries = useAppStore((state) => state.details[threadId]?.entries) ?? EMPTY;
   const entryTimestamps = useAppStore((state) => state.details[threadId]?.entryTimestamps);
@@ -101,7 +108,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   const cwd = thread?.cwd ?? null;
   const waiting = state?.pending[0]?.kind ?? null;
 
-  const [expand, dispatch] = useReducer(expandReducer, INITIAL_EXPAND);
+  /** The steps and blocks the reader opened. */
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   const spans = state?.turns ?? EMPTY;
   const turnStartedAt = state?.turnStartedAt ?? null;
   const checkpoints = state?.checkpoints ?? EMPTY;
@@ -142,17 +150,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     if (held.size > 0) usePendingSends.getState().wait(threadId, held);
   }, [settled, held, threadId]);
 
-  const rows = useMemo(
-    () =>
-      buildTimeline(entries, entryTimestamps, entryOrigins).map((row) => {
-        const key = row.kind === "user" ? next.keys.get(row.index)?.key : undefined;
-        return key === undefined ? row : { ...row, key };
-      }),
-    [entries, entryTimestamps, entryOrigins, next],
-  );
-  // Drawn after the fold, not folded with the turns: a message sent while a turn runs waits for the host, and must not
-  // become the last turn and take the running one's header.
-  const pendingRows = useMemo<Extract<LooseRow, { kind: "user" }>[]>(
+  // Drawn after the conversation's own rows: a message sent while a turn runs waits for the host.
+  const pendingRows = useMemo<UserRow[]>(
     () =>
       [
         // Sent from another device, or before this conversation was opened here.
@@ -177,14 +176,16 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   const finding = findOpen && findQuery.trim().length > 0;
 
   const ended = thread?.status === "failed" || thread?.status === "limited" ? thread.status : null;
-  const items = useMemo(() => {
-    const folded: TimelineItem[] = foldTurns(rows, {
-      spans,
+  const { items, work } = useMemo(() => {
+    const folded: TimelineItem[] = timelineItems(entries, {
       timestamps: entryTimestamps,
+      origins: entryOrigins,
+      spans,
       running: busy,
       ended,
       turnStartedAt,
-      isOpen: (key) => isExpanded(expand, key),
+      userKeys: (index) => next.keys.get(index)?.key,
+      isOpen: (key) => opened.has(key),
       unfoldAll: finding,
     });
     // Only a turn that used a tool able to write is worth asking the host about.
@@ -194,13 +195,28 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
         step.kind === "tool" && step.index >= checkpoint.entryIndex && (step.call.kind === "edit" || step.call.kind === "execute")))) {
       folded.push({ kind: "changes", key: `changes-${checkpoint.ordinal}`, ordinal: checkpoint.ordinal });
     }
+    // The running turn's latest work is no row yet: the status shows it.
+    const last = folded.map((item) => item.kind === "activity" && item.block.live).lastIndexOf(true);
+    const latest = last < 0 ? null : folded.splice(last, 1)[0]!;
     for (const row of pendingRows) folded.push({ kind: "row", key: row.key, row });
-    // Until the host starts the turn (which can take seconds while the agent's CLI loads), say that something is
-    // happening; the turn's live Activity Block takes over at the exact same key once it starts.
-    const lastPending = pendingRows[pendingRows.length - 1];
-    if (lastPending !== undefined && !lastPending.origin && turnStartedAt === null) folded.push({ kind: "starting", key: `turn-${lastPending.index}` });
-    return folded;
-  }, [rows, pendingRows, spans, entryTimestamps, busy, ended, turnStartedAt, expand, finding, checkpoints, readOnly]);
+    return { items: folded, work: latest?.kind === "activity" ? latest.block : null };
+  }, [entries, pendingRows, next, spans, entryTimestamps, entryOrigins, busy, ended, turnStartedAt, opened, finding, checkpoints, readOnly]);
+
+  // Until the host starts the turn (which can take seconds while the agent's CLI loads), the status says so already.
+  const lastPending = pendingRows[pendingRows.length - 1];
+  const sending = lastPending !== undefined && !lastPending.origin;
+  const threads = useAppStore((store) => store.threads);
+  const status = useMemo(
+    () => timelineStatus(entries, { spans, running: busy, turnStartedAt, work, sending, waiting, threadId, threads }),
+    [entries, spans, busy, turnStartedAt, work, sending, waiting, threadId, threads],
+  );
+  const startingAgent = !sending
+    ? null
+    : thread === undefined
+      ? starting
+      : thread.status === "stopped" || thread.status === "starting"
+        ? { harness: thread.harness, name: harness?.name ?? thread.harness }
+        : null;
 
   // Matches are counted across both rows and activity blocks so Find in Session highlights and scrolls to either.
   const matchedRows = useMemo(
@@ -235,8 +251,9 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     });
   }
   const anchor = readOnly ? undefined : latestUserIndex;
-  // The sent bubble fades in once per turn: a row remounted by the virtualizer must not play it again.
-  const [animated, setAnimated] = useState<number | null>(null);
+  // The sent bubble fades in once per turn: a row remounted by the virtualizer must not play it again. One that was
+  // already sent when the conversation opened, as a new session's first message, is simply there.
+  const [animated, setAnimated] = useState<number | null>(turn.anchored ? turn.count : null);
 
   // A virtualizer correction can reach the end too. Only a user scroll or Jump to latest opts into following.
   const follow = useRef<"opening" | "sending" | "latest" | "idle">("opening");
@@ -328,6 +345,18 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   }, [findOpen, findCursor, matchKey, virtualizer]);
 
   const contentRef = useRef<HTMLDivElement>(null);
+  // Whether the status's own place is out of view, when it says its one line at the bottom edge instead.
+  const statusPlace = useRef<HTMLDivElement>(null);
+  const [statusAway, setStatusAway] = useState(false);
+  const hasStatus = status !== null;
+  useEffect(() => {
+    const place = statusPlace.current;
+    if (place === null || typeof IntersectionObserver === "undefined") return;
+    const seen = new IntersectionObserver(([entry]) => setStatusAway(entry!.intersectionRatio < 0.9), { root: scrollRef.current, threshold: [0, 0.9, 1] });
+    seen.observe(place);
+    return () => seen.disconnect();
+  }, [hasStatus]);
+  const pinned = status !== null && statusAway;
   // The way to the top of a long conversation, which a phone reaches by tapping its title.
   useEffect(
     () =>
@@ -372,19 +401,52 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     if (follow.current === "latest" || follow.current === "opening") pinToEnd();
   }, [height, loaded, pinToEnd]);
 
-  const onToggle = useCallback((key: string) => dispatch({ type: "toggle", key }), []);
-  const isStepOpen = useCallback((key: string) => isExpanded(expand, key), [expand]);
+  // A reader who scrolled up keeps the same line where it is when rows above it join, as they do when a run ends. Rows
+  // that only change size are the virtualizer's to correct. The view is held by the message being read, which stays:
+  // a work line takes in its neighbours, and a note goes into one.
+  const anchors = useRef<{ key: unknown; offset: number }[]>([]);
+  const shown = useRef(items);
+  const hold = useCallback(() => {
+    const scroller = scrollRef.current;
+    if (scroller === null) return;
+    const top = scroller.scrollTop;
+    const rank = (item: TimelineItem | undefined) => (item?.kind === "activity" ? 2 : item?.kind === "row" && item.bare === true ? 1 : 0);
+    anchors.current = virtualizer.getVirtualItems().filter((row) => row.end > top && row.start < top + scroller.clientHeight)
+      .sort((a, b) => rank(shown.current[a.index]) - rank(shown.current[b.index]))
+      .map((row) => ({ key: row.key, offset: row.start - top }));
+  }, [virtualizer]);
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (shown.current !== items && scroller !== null && follow.current === "idle") {
+      // The first of the rows in view that is still a row says where the view belongs.
+      for (const { key, offset } of anchors.current) {
+        const at = items.findIndex((item) => item.key === key);
+        const start = at < 0 ? undefined : virtualizer.measurementsCache[at]?.start;
+        if (start === undefined) continue;
+        if (Math.abs(start - offset - scroller.scrollTop) >= 1) scroller.scrollTop = start - offset;
+        break;
+      }
+    }
+    shown.current = items;
+    hold();
+  });
 
-  // Ctrl+O opens every step (and every folded output); Esc stops the turn, as the old app's chat scope did.
+  const onToggle = useCallback(
+    (key: string) =>
+      setOpened((keys) => {
+        const next = new Set(keys);
+        if (!next.delete(key)) next.add(key);
+        return next;
+      }),
+    [],
+  );
+  const isStepOpen = useCallback((key: string) => opened.has(key), [opened]);
+
+  // Esc closes the find bar, or stops the turn.
   useEffect(() => {
     if (readOnly) return;
     const onKey = (event: KeyboardEvent) => {
       const typing = takesTyping(event.target);
-      if (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === "o" && !event.defaultPrevented && !overlayOpen()) {
-        event.preventDefault();
-        dispatch({ type: "detail" });
-        return;
-      }
       if (event.key === "Escape" && !event.defaultPrevented && useFind.getState().open) {
         event.preventDefault();
         useFind.getState().close();
@@ -402,6 +464,27 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     return () => window.removeEventListener("keydown", onKey);
   }, [running, readOnly, threadId]);
 
+  const jumpToLatest = () => {
+    userScrolling.current = false;
+    follow.current = "latest";
+    pinToEnd();
+    setAtEnd(true);
+  };
+
+  const jump = (
+    // The composer's own column and gutter, so the pill lines up with the box's end rather than the pane's.
+    <div className="pointer-events-none flex px-4">
+      <div className="mx-auto flex w-full max-w-3xl justify-end [&>*]:pointer-events-auto">
+        <DockChip
+          lead={<ArrowDownToLine className="size-[13px]" aria-hidden />}
+          onClick={jumpToLatest}
+        >
+          Jump to latest
+        </DockChip>
+      </div>
+    </div>
+  );
+
   return (
     <InThread.Provider value={threadId}>
     <div className="flex min-h-0 flex-1 flex-col">
@@ -416,6 +499,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
             if (userScrolling.current && distance <= 1) follow.current = "latest";
             else if (userScrolling.current && scroller.scrollTop < lastTop.current) follow.current = "idle";
             lastTop.current = scroller.scrollTop;
+            hold();
             setAtEnd(distance <= 1);
             setAtStart(scroller.scrollTop <= 1);
           }}
@@ -461,12 +545,13 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
         >
           <div
             ref={contentRef}
-            className="relative w-full"
-            style={{ height, minHeight: anchorTarget === undefined ? undefined : `calc(100% + ${anchorTarget}px)` }}
+            className="flex w-full flex-col"
+            style={{ minHeight: anchorTarget === undefined ? undefined : `calc(100% + ${anchorTarget}px)` }}
           >
+          <div className="relative w-full shrink-0" style={{ height }}>
             {virtualizer.getVirtualItems().map((virtual) => {
               const item = items[virtual.index]!;
-              const lastEntryRow = virtual.index === items.length - 1;
+              const lastEntryRow = virtual.index === items.length - 1 && status === null;
               return (
                 <div
                   key={item.key}
@@ -484,7 +569,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                   onAnimationEnd={virtual.index === latestUserIndex ? (event) => {
                     if (event.animationName === "sent-message") setAnimated(turn.count);
                   } : undefined}
-                  className={`px-6 ${lastEntryRow ? "pb-8" : item.kind === "row" && (item.row.kind === "user" || items[virtual.index + 1]?.kind === "changes") ? "pb-0" : "pb-4"}`}
+                  className={`px-6 ${lastEntryRow ? "pb-8" : item.kind === "row" && (item.row.kind === "user" || items[virtual.index + 1]?.kind === "changes") ? "pb-0" : "pb-2"}`}
                 >
                   <div className={matchedRows.includes(virtual.index) ? `${COLUMN} rounded-[5px] bg-card` : COLUMN}>
                     {item.kind === "activity" ? (
@@ -494,28 +579,19 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                         threadId={threadId}
                         readOnly={readOnly}
                         harness={thread?.harness}
-                        full={expand.detail}
                         stepOpen={isStepOpen}
                         onToggle={onToggle}
-                        waiting={item.block.live ? waiting : null}
                       />
                     ) : item.kind === "subagents" ? (
                       <SubagentNoticeGroup threadId={threadId} group={item.group} forceOpen={finding} />
                     ) : item.kind === "changes" ? (
                       <TurnChanges threadId={threadId} ordinal={item.ordinal} />
-                    ) : item.kind === "starting" ? (
-                      thread ? (
-                        <StartingRow
-                          harness={thread.harness}
-                          name={harness?.name ?? thread.harness}
-                          starting={thread.status === "stopped" || thread.status === "starting"}
-                        />
-                      ) : null
                     ) : (
                       <StepRow
                         threadId={threadId}
                         row={item.row}
                         streaming={item.streaming === true}
+                        bare={item.bare === true}
                         checkpoints={item.row.kind === "user" ? checkpoints : EMPTY}
                         config={item.row.kind === "user" ? config : EMPTY}
                         readOnly={readOnly}
@@ -525,6 +601,15 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                 </div>
               );
             })}
+          </div>
+          {status === null ? null : (
+            <div className="relative shrink-0 px-6 pb-5">
+              <div ref={statusPlace} aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-7" />
+              <div className={COLUMN}>
+                <TimelineStatus status={status} cwd={cwd} threadId={threadId} harness={thread?.harness ?? starting?.harness} starting={startingAgent} readOnly={readOnly} stepOpen={isStepOpen} onToggle={onToggle} />
+              </div>
+            </div>
+          )}
           </div>
         </div>
 
@@ -547,24 +632,16 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
           style={{ backgroundImage: "linear-gradient(to bottom, transparent, var(--background))" }}
         />
 
-        {atEnd ? null : (
-          // The composer's own column and gutter, so the pill lines up with the box's end rather than the pane's.
-          <div className="pointer-events-none absolute inset-x-0 bottom-[10px] flex px-4">
-            <div className="mx-auto flex w-full max-w-3xl justify-end [&>*]:pointer-events-auto">
-              <DockChip
-                lead={<ArrowDownToLine className="size-[13px]" aria-hidden />}
-                onClick={() => {
-                  userScrolling.current = false;
-                  follow.current = "latest";
-                  pinToEnd();
-                  setAtEnd(true);
-                }}
-              >
-                Jump to latest
-              </DockChip>
+        {/* Over the text, so nothing moves as it comes and goes; the reader can scroll any line clear of it. */}
+        {pinned ? (
+          <div className="absolute inset-x-0 bottom-0 bg-background px-6 pb-0.5 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-3 before:bg-linear-to-t before:from-background">
+            <div className={COLUMN}>
+              <TimelineStatusLine status={status} cwd={cwd} starting={startingAgent} onClick={jumpToLatest} />
             </div>
           </div>
-        )}
+        ) : null}
+
+        {atEnd ? null : <div className={cn("absolute inset-x-0", pinned ? "bottom-10" : "bottom-[10px]")}>{jump}</div>}
       </div>
     </div>
     </InThread.Provider>

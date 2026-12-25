@@ -22,6 +22,8 @@ export function HarnessModelsPicker({
   picked,
   hostId,
   onChanged,
+  checking = false,
+  modelsError = null,
 }: {
   harness: Harness;
   /** The harness's name, for the empty note. */
@@ -30,6 +32,10 @@ export function HarnessModelsPicker({
   picked: string[] | null;
   hostId?: string | null;
   onChanged: () => void;
+  /** A background lookup of the agent's models is running now. */
+  checking?: boolean;
+  /** Why the last lookup failed, in words. The last known rows stay tickable. */
+  modelsError?: string | null;
 }) {
   // Asked again each time the picker opens.
   const { data, error } = useQuery({
@@ -69,18 +75,36 @@ export function HarnessModelsPicker({
     error !== null
       ? `Couldn't read the models: ${String(error)}`
       : data === undefined
-        ? "Loading models…"
+        ? modelsError === null
+          ? checking
+            ? "Checking models…"
+            : "Loading models…"
+          : null
         : data.length === 0
-          ? `${name} lists its models once it is enabled.`
+          ? modelsError === null
+            ? checking
+              ? "Checking models…"
+              : `${name} lists its models once it is enabled.`
+            : null
           : visible.length === 0
             ? "No models match."
             : null;
+  const reason = modelsError === null ? "" : modelsError.endsWith(".") ? modelsError : `${modelsError}.`;
+  const status =
+    modelsError !== null
+      ? `Couldn't refresh models: ${reason}${data !== undefined && data.length > 0 ? " Showing the last known list." : ""}`
+      : checking && data !== undefined && data.length > 0
+        ? "Checking models…"
+        : null;
 
   return (
     // The rows are filtered here (every word must match), so the list shows them as they come.
     <Command shouldFilter={false} aria-label={`${name} models`}>
       <CommandInput aria-label="Filter models" placeholder="Filter models…" value={query} onValueChange={setQuery} />
       <CommandList className="max-h-[260px]">
+        {status === null ? null : (
+          <p className={cn("px-3 py-2 text-[13px]", modelsError !== null ? "text-warning" : "text-subtle-foreground")}>{status}</p>
+        )}
         <CommandGroup heading="Models in the picker">
           {visible.map((row) => {
             const on = isTicked(ticked, row.id);

@@ -29,6 +29,10 @@ export interface ModelChoice {
   harnessName: string;
   id: string;
   name: string;
+  /** A background lookup of this agent's models is running now. */
+  checking?: boolean;
+  /** Why the last lookup failed, in words; these are still the last known models. */
+  modelsError?: string | null;
 }
 
 export interface Choice {
@@ -80,7 +84,9 @@ export function modelCatalog(
         own && own.harness === info.harness
           ? own.models
           : info.models.map((model) => [model.id, model.name] as [string, string]);
-      return models.map(([id, name]) => ({ harness: info.harness, harnessName: info.name, id, name }));
+      const checking = info.checking === true;
+      const modelsError = info.modelsError ?? null;
+      return models.map(([id, name]) => ({ harness: info.harness, harnessName: info.name, id, name, checking, modelsError }));
     });
 }
 
@@ -193,6 +199,8 @@ function AgentUsage({ harness, windows }: { harness: Harness; windows: UsageWind
   if (room === null) return null;
   return (
     <span className={cn("ms-auto font-normal tabular-nums", room.used >= 90 ? "text-destructive" : room.used >= 70 ? "text-warning" : "text-subtle-foreground")}>
+      {/* The heading stands over free models too, which this limit does not stop. */}
+      {harness === "opencode" ? "Go: " : null}
       {roomLabel(room, left, (time) => wakeTimeLabel(time, now))}
     </span>
   );
@@ -315,7 +323,8 @@ export function ModelPicker({
       ? `fav:${selectedKey}`
       : selectedKey;
   // A spent agent reads dim: picking it only waits for its reset.
-  const spent = (harness: Harness) => picker.usage !== undefined && (agentRoom(picker.usage, harness, openedAt)?.used ?? 0) >= 100;
+  const spent = (group: ModelChoice[]) =>
+    picker.usage !== undefined && group.every((model) => (agentRoom(picker.usage ?? [], model.harness, openedAt, model.id)?.used ?? 0) >= 100);
   const isComposer = appearance === "composer";
   const isDisabled = disabled || (picker.models.length === 0 && topOptions.length === 0 && picker.thinking === null);
 
@@ -418,10 +427,18 @@ export function ModelPicker({
               </>
             ) : null}
             {byHarness(picker.models).map((group) => (
-              <PickerGroup key={group[0].harness} className={cn(spent(group[0].harness) && "[&_[cmdk-group-items]]:opacity-55")} heading={
+              <PickerGroup key={group[0].harness} className={cn(spent(group) && "[&_[cmdk-group-items]]:opacity-55")} heading={
                 <span className="flex w-full items-center gap-1.5">
                   <HarnessLogo harness={group[0].harness} className="size-3.5 shrink-0" />
                   {group[0].harnessName}
+                  {group[0].checking === true ? (
+                    <span className="text-[11px] font-normal text-subtle-foreground">checking…</span>
+                  ) : null}
+                  {(group[0].modelsError ?? null) !== null ? (
+                    <span className="text-[11px] font-normal text-warning" title={group[0].modelsError ?? undefined}>
+                      last known
+                    </span>
+                  ) : null}
                   {picker.usage && <AgentUsage harness={group[0].harness} windows={picker.usage} />}
                 </span>
               }>

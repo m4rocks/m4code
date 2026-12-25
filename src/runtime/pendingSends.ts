@@ -1,5 +1,6 @@
 import { create } from "zustand";
 
+import type { Harness } from "@/protocol/Harness";
 import type { Entry } from "@/protocol/Entry";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 
@@ -9,6 +10,10 @@ import type { QueuedMessage } from "@/protocol/QueuedMessage";
  * takes it, which for a session whose agent is still starting can be seconds away; until then the timeline would show
  * nothing at all. A pending message gives way to the host's own entry, or to its place in the queue (which the queue
  * dock shows), as soon as either arrives, and goes away if the host refuses it.
+ *
+ * A new session's first message is kept under a provisional key from the moment Enter is pressed: Home draws it in a
+ * session view that is starting, before `threads.create` has answered. `land` hands it to the session the host made,
+ * the same way, so it is one bubble throughout.
  */
 
 export interface PendingSend {
@@ -23,21 +28,41 @@ export interface PendingSend {
   queuedId?: string;
 }
 
+/** A new session being started from Home, before the host has made its thread. */
+export interface StartingSession {
+  /** The key its first message is held under in `byThread`. */
+  key: string;
+  harness: Harness;
+  /** The agent's display name, for the "Starting …" line, as the session will name it. */
+  name: string;
+}
+
 interface PendingSends {
   byThread: Record<string, PendingSend[]>;
+  /** The new session Home is starting right now, if any. */
+  starting: StartingSession | null;
   add: (send: Omit<PendingSend, "id" | "at">) => string;
+  /** Draws a new session's first message at once, under a provisional key, and shows its starting view. */
+  begin: (send: { text: string; after: number; harness: Harness; name: string }) => string;
+  /** Hands a starting session's messages to the thread the host made; a finished start leaves Home. */
+  land: (key: string, threadId: string) => void;
+  /** Drops a refused start's bubble, and its starting view if it still owns Home. */
+  abandon: (key: string) => void;
+  /** Returns Home to a blank new session, keeping a create already on its way. */
+  leaveStart: () => void;
   remove: (threadId: string, ids: string[]) => void;
   /** Notes which queued message each send became. */
   wait: (threadId: string, queuedIds: ReadonlyMap<string, string>) => void;
 }
 
 let counter = 0;
+const nextId = (kind: string) => `${kind}-${Date.now()}-${++counter}`;
 
 export const usePendingSends = create<PendingSends>((set) => ({
   byThread: {},
+  starting: null,
   add: (send) => {
-    counter += 1;
-    const id = `pending-${Date.now()}-${counter}`;
+    const id = nextId("pending");
     set((state) => ({
       byThread: {
         ...state.byThread,
@@ -46,6 +71,34 @@ export const usePendingSends = create<PendingSends>((set) => ({
     }));
     return id;
   },
+  begin: ({ text, after, harness, name }) => {
+    const key = nextId("starting");
+    const id = nextId("pending");
+    const send: PendingSend = { id, threadId: key, text, after, at: Date.now() };
+    set((state) => ({
+      byThread: { ...state.byThread, [key]: [...(state.byThread[key] ?? []), send] },
+      starting: { key, harness, name },
+    }));
+    return key;
+  },
+  land: (key, threadId) =>
+    set((state) => {
+      const moved = state.byThread[key] ?? [];
+      const byThread = { ...state.byThread };
+      delete byThread[key];
+      if (moved.length > 0) {
+        byThread[threadId] = [...(byThread[threadId] ?? []), ...moved.map((send) => ({ ...send, threadId }))];
+      }
+      const starting = state.starting?.key === key ? null : state.starting;
+      return { byThread, starting };
+    }),
+  abandon: (key) =>
+    set((state) => {
+      const byThread = { ...state.byThread };
+      delete byThread[key];
+      return { byThread, starting: state.starting?.key === key ? null : state.starting };
+    }),
+  leaveStart: () => set((state) => (state.starting === null ? state : { starting: null })),
   remove: (threadId, ids) =>
     set((state) => {
       const list = state.byThread[threadId];

@@ -8,6 +8,7 @@ import {
   Gauge,
   Info,
   Minimize2,
+  SearchCheck,
   type LucideIcon,
 } from "lucide-react";
 import { useMemo, type ReactNode } from "react";
@@ -28,6 +29,7 @@ import { shownText } from "../message/retry.logic";
 import { keepLineBreaks } from "../markdown/markdown.logic";
 import { stripSuggestionsFences } from "../markdown/suggestions.logic";
 import { NoticeCard } from "./NoticeCard";
+import { ReviewNotice } from "./ReviewNotice";
 import { classifyNotice, type NoticeKindKey } from "./notice.logic";
 import type { TimelineRow } from "./timeline.logic";
 
@@ -167,6 +169,7 @@ export function UserMessageRow({
 
 export function AgentMessageRow({
   streaming,
+  bare,
   threadId,
   row,
   readOnly,
@@ -174,6 +177,8 @@ export function AgentMessageRow({
   threadId: string;
   row: Extract<TimelineRow, { kind: "agent" }>;
   streaming: boolean;
+  /** No time or buttons under it. */
+  bare: boolean;
   readOnly: boolean;
 }) {
   const visibleText = stripSuggestionsFences(row.text);
@@ -181,7 +186,7 @@ export function AgentMessageRow({
     <Message className="group">
       <MessageContent className="gap-2 px-[2px]">
       <ChatMarkdown text={visibleText} streaming={streaming} />
-      {visibleText.trim().length === 0 || readOnly ? null : (
+      {visibleText.trim().length === 0 || readOnly || bare ? null : (
         <MessageFooter timestamp={row.timestamp} side="start">
           <AgentMessageActions threadId={threadId} entryIndex={row.index} text={visibleText} />
         </MessageFooter>
@@ -199,11 +204,14 @@ const NOTICE_ICONS: Record<NoticeKindKey, LucideIcon> = {
   limit: Gauge,
   stopped: CircleStop,
   subagent: Bot,
+  review: SearchCheck,
   info: Info,
 };
 
 export function NoticeRow({ row }: { row: Extract<TimelineRow, { kind: "notice" }> }) {
   const { kind, active } = classifyNotice(row);
   const Icon = active ? Spinner : NOTICE_ICONS[kind];
-  return <NoticeCard icon={<Icon className="size-3.5" />} kind={kind} text={row.text} />;
+  const icon = <Icon className="size-3.5" />;
+  if (kind === "review") return <ReviewNotice icon={icon} text={row.text} threadId={row.threadId ?? null} />;
+  return <NoticeCard icon={icon} kind={kind} text={row.text} />;
 }

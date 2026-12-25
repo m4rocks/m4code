@@ -1,6 +1,6 @@
 /**
  * What a session's conversation holds beyond the user's own words: a hidden system prompt and a hand-off's
- * transcript. The text formats are fixed strings in `src-tauri/src/harness/thread.rs`; these parsers mirror them.
+ * transcript. The text formats are fixed strings in `host/harness/thread/prompt.ts`; these parsers mirror them.
  */
 
 const NOTICE_OPENINGS = ["[m4code notice]", "[m4code usage notice]", "[m4code subagent report]"] as const;

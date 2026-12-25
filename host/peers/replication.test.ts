@@ -1,0 +1,269 @@
+import { createHash } from "node:crypto";
+import { writeFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+
+import { Effect } from "effect";
+import { afterEach, expect, test } from "vite-plus/test";
+
+import type { CloseChange } from "@/protocol/CloseChange";
+import type { Replica } from "@/protocol/Replica";
+
+import { commitAll, repo, write } from "../git/test-repo.ts";
+import { closeTestHosts, testHost } from "../test-host.ts";
+import { createReplication, checkout } from "./replication.ts";
+import { failure } from "../base/errors.ts";
+
+afterEach(closeTestHosts);
+async function setup() {
+  const a = await testHost();
+  const b = await testHost();
+  b.host.db.upsertPeer({
+    hostId: a.host.environmentId,
+    hostName: "A",
+    address: "http://127.0.0.1:1",
+    token: "token",
+    returnDeviceId: null,
+    lastReachedAt: null,
+    lastError: null,
+  });
+  const t = a.add({ status: "idle" });
+  a.host.db.saveEntries(t.id, [[0, { User: "original" }]], 1);
+  const ra = createReplication(a.host);
+  const rb = createReplication(b.host);
+  const close = (row: Replica): CloseChange => ({
+    hostId: row.hostId,
+    id: row.id,
+    guard: row.guard,
+    order: 1,
+    op: "close",
+    closedAt: 12,
+    lastActivity: row.summary!.lastActivity,
+  });
+  return { a, b, t, ra, rb, close };
+}
+test("relay accepts late undo once; overwrite invalidates close and tombstones win", async () => {
+  const { a, b, t, ra, rb, close } = await setup();
+  const row = (await Effect.runPromise(ra.inventory({}))).rows[0]!;
+  const edit = close(row);
+  await Effect.runPromise(rb.apply({ rows: [row], changes: [edit, edit] }));
+  expect(b.events.filter((e) => e.type === "closeChange")).toHaveLength(1);
+  const phone = (await Effect.runPromise(rb.inventory({}))).changes;
+  await Effect.runPromise(ra.apply({ changes: phone }));
+  await Effect.runPromise(ra.apply({ changes: phone }));
+  expect(a.host.db.thread(t.id)?.closedAt).not.toBe(null);
+  const closed = (await Effect.runPromise(ra.inventory({}))).rows[0]!;
+  await Effect.runPromise(rb.apply({ rows: [closed], changes: [{ ...edit, order: 2, op: "undo", closedAt: null }] }));
+  await Effect.runPromise(ra.apply({ changes: (await Effect.runPromise(rb.inventory({}))).changes }));
+  await Effect.runPromise(ra.apply({ changes: [edit] }));
+  expect(a.host.db.thread(t.id)?.closedAt).toBe(null);
+  a.host.db.saveEntries(t.id, [[0, { Agent: "replacement" }]], 1);
+  expect(await Effect.runPromise(ra.apply({ changes: [{ ...edit, order: 3, op: "late" }] }))).toHaveProperty("stale", ["late"]);
+  a.host.db.deleteThread(t.id);
+  await Effect.runPromise(rb.apply(await Effect.runPromise(ra.inventory({}))));
+  await Effect.runPromise(rb.apply({ rows: [row] }));
+  expect((await Effect.runPromise(rb.inventory({}))).rows[0]?.summary).toBe(null);
+});
+
+test("direct pull fetches only the linked sender and publishes complete history", async () => {
+  const { a, b, t, ra } = await setup();
+  const seen: string[] = [];
+  const rb = createReplication(b.host, {
+    transport: {
+      request: (_method, url, token, body) => {
+        seen.push(url);
+        expect(token).toBe("token");
+        return ra.peerRead(b.host.environmentId, body).pipe(Effect.mapError((e) => failure(e.message)));
+      },
+    },
+  });
+  await Effect.runPromise(rb.pull(b.host.db.peer(a.host.environmentId)!));
+  const rows = (await Effect.runPromise(rb.inventory({}))).rows;
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.id).toBe(t.id);
+  expect(rows[0]?.checkpoint?.version).toBe(rows[0]?.contentVersion);
+  expect(seen).toHaveLength(3);
+  expect(seen.every((url) => url.endsWith("/session-sync/v2"))).toBe(true);
+  expect(b.agents).toEqual([]);
+});
+
+test("missing blocks roll back; a continuation is idempotent even after a newer checkpoint", async () => {
+  const { a, b, t, ra, rb, close } = await setup();
+  const control = b.add({ status: "idle" });
+  const edit = close((await Effect.runPromise(rb.inventory({}))).rows.find((r) => r.id === control.id)!);
+  a.host.db.saveEntries(t.id, [[1, { Agent: "📱".repeat(100000) }]], 2);
+  const version = (await Effect.runPromise(ra.inventory({}))).rows[0]!.contentVersion;
+  const cp = await Effect.runPromise(ra.snapshot(t.id, version));
+  expect(cp.blocks.length).toBeGreaterThan(1);
+  const rows = (await Effect.runPromise(ra.inventory({}))).rows;
+  const batch = { rows, changes: [edit] };
+  expect(await Effect.runPromise(rb.apply(batch).pipe(Effect.result))).toMatchObject({
+    _tag: "Failure",
+    failure: { code: "conflict" },
+  });
+  expect((await Effect.runPromise(rb.inventory({}))).rows).toHaveLength(1);
+  expect(b.host.db.thread(control.id)?.closedAt).toBe(null);
+  for (const hash of cp.blocks) await Effect.runPromise(rb.upload(hash, await Effect.runPromise(ra.block(hash))));
+  await Effect.runPromise(rb.apply(batch));
+  expect(b.host.db.thread(control.id)?.closedAt).not.toBe(null);
+  const projectId = b.host.db.addProject(b.folder, "project", true);
+  const request = { hostId: a.host.environmentId, id: t.id, version, projectId, confirmed: true };
+  const first = await Effect.runPromise(rb.continue(request));
+  expect(first).toHaveProperty("thread");
+  expect(await Effect.runPromise(rb.continue(request))).toEqual(first);
+  if (!("thread" in first)) throw new Error("warning");
+  expect(b.host.db.entries(first.thread.id)[1]).toEqual({ Agent: "📱".repeat(100000) });
+  expect(b.host.db.threadMeta(first.thread.id)["seedHistory"]).toBe(true);
+  expect(b.host.db.linkedSessions(first.thread.id)).toEqual([t.id]);
+  b.host.db.deleteThread(first.thread.id);
+  const replacement = await Effect.runPromise(rb.continue(request));
+  if (!("thread" in replacement)) throw new Error("warning");
+  expect(replacement.thread.id).not.toBe(first.thread.id);
+  a.host.db.saveEntries(t.id, [[2, { Agent: "later" }]], 3);
+  const nextVersion = (await Effect.runPromise(ra.inventory({}))).rows[0]!.contentVersion;
+  const next = await Effect.runPromise(ra.snapshot(t.id, nextVersion));
+  for (const hash of next.blocks) await Effect.runPromise(rb.upload(hash, await Effect.runPromise(ra.block(hash))));
+  await Effect.runPromise(rb.apply({ rows: (await Effect.runPromise(ra.inventory({}))).rows }));
+  expect(await Effect.runPromise(rb.continue(request))).toEqual(replacement);
+  expect(b.host.db.thread(control.id)).not.toBe(null);
+});
+
+test("a newer title accepts late history but rewind and unlink discard it", async () => {
+  const { a, b, t, ra, rb } = await setup();
+  const version = (await Effect.runPromise(ra.inventory({}))).rows[0]!.contentVersion;
+  const cp = await Effect.runPromise(ra.snapshot(t.id, version));
+  const hash = cp.blocks[0]!;
+  const earlier = (await Effect.runPromise(ra.inventory({}))).rows[0]!;
+  a.host.db.setTitle(t.id, "newer title");
+  const newer = (await Effect.runPromise(ra.inventory({}))).rows[0]!;
+  delete newer.checkpoint;
+  await Effect.runPromise(rb.apply({ rows: [newer] }));
+  await Effect.runPromise(rb.upload(hash, await Effect.runPromise(ra.block(hash))));
+  await Effect.runPromise(rb.apply({ rows: [earlier] }));
+  expect((await Effect.runPromise(rb.inventory({}))).rows[0]).toMatchObject({
+    summary: { title: "newer title" },
+    checkpoint: { version },
+  });
+  a.host.db.saveEntries(t.id, [], 0);
+  await Effect.runPromise(rb.apply(await Effect.runPromise(ra.inventory({}))));
+  await Effect.runPromise(rb.apply({ rows: [earlier] }));
+  expect((await Effect.runPromise(rb.inventory({}))).rows[0]).not.toHaveProperty("checkpoint");
+  expect(await Effect.runPromise(rb.block(hash).pipe(Effect.result))).toMatchObject({ _tag: "Failure" });
+  const next = await Effect.runPromise(ra.snapshot(t.id, (await Effect.runPromise(ra.inventory({}))).rows[0]!.contentVersion));
+  for (const blockHash of next.blocks) await Effect.runPromise(rb.upload(blockHash, await Effect.runPromise(ra.block(blockHash))));
+  await Effect.runPromise(rb.apply({ rows: (await Effect.runPromise(ra.inventory({}))).rows }));
+  b.host.db.removePeer(a.host.environmentId);
+  expect(await Effect.runPromise(rb.block(next.blocks[0]!).pipe(Effect.result))).toMatchObject({ _tag: "Failure" });
+  expect((await Effect.runPromise(rb.inventory({}))).rows).toEqual([]);
+});
+
+test("needsYou accepts offline close but working rejection advances guard", async () => {
+  const { a, t, ra, close } = await setup();
+  a.host.db.setStatus(t.id, "needsYou", null, false);
+  const row = (await Effect.runPromise(ra.inventory({}))).rows[0]!;
+  expect(await Effect.runPromise(ra.apply({ changes: [close(row)] }))).toHaveProperty("stale", []);
+  const other = a.add({ status: "working" });
+  const working = (await Effect.runPromise(ra.inventory({}))).rows.find((r) => r.id === other.id)!;
+  expect(await Effect.runPromise(ra.apply({ changes: [close(working)] }))).toHaveProperty("stale", ["close"]);
+  expect((await Effect.runPromise(ra.inventory({}))).rows.find((r) => r.id === other.id)!.guard).toBeGreaterThan(working.guard);
+});
+
+test("peer reads only own published blocks, rejects legacy versions, bad digests and store errors", async () => {
+  const { a, b, t, ra, rb } = await setup();
+  const version = (await Effect.runPromise(ra.inventory({}))).rows[0]!.contentVersion;
+  const cp = await Effect.runPromise(ra.snapshot(t.id, version));
+  const hash = cp.blocks[0]!;
+  const data = await Effect.runPromise(ra.block(hash));
+  expect(await Effect.runPromise(ra.peerRead(b.host.environmentId, { protocolVersion: 2, method: "block", hash }))).toBe(data);
+  await Effect.runPromise(rb.upload(hash, data));
+  expect(
+    await Effect.runPromise(rb.peerRead(a.host.environmentId, { protocolVersion: 2, method: "block", hash }).pipe(Effect.result)),
+  ).toMatchObject({ _tag: "Failure" });
+  expect(await Effect.runPromise(ra.peerRead("peer", { method: "list", known: {} }).pipe(Effect.result))).toMatchObject({
+    _tag: "Failure",
+    failure: { code: "unsupported", message: "Update m4code" },
+  });
+  expect(await Effect.runPromise(rb.upload("wrong", "data").pipe(Effect.result))).toMatchObject({
+    _tag: "Failure",
+    failure: { message: "Invalid conversation block." },
+  });
+  a.host.db.connection.exec(
+    "CREATE TRIGGER reject_close BEFORE UPDATE OF closed_at ON threads BEGIN SELECT RAISE(FAIL,'write refused'); END;",
+  );
+  const row = (await Effect.runPromise(ra.inventory({}))).rows[0]!;
+  expect(
+    await Effect.runPromise(
+      ra
+        .apply({
+          changes: [
+            {
+              hostId: row.hostId,
+              id: row.id,
+              guard: row.guard,
+              order: 1,
+              op: "close",
+              closedAt: 1,
+              lastActivity: row.summary!.lastActivity,
+            },
+          ],
+        })
+        .pipe(Effect.result),
+    ),
+  ).toMatchObject({ _tag: "Failure", failure: { message: expect.stringContaining("write refused") } });
+  expect(a.host.db.thread(t.id)?.closedAt).toBe(null);
+  expect(createHash("sha256").update(data).digest("hex")).toBe(hash);
+  expect(
+    await Effect.runPromise(
+      ra.peerHttp({ device: null, scopes: ["orchestrate"] }, { protocolVersion: 2, method: "list", known: {} }),
+    ),
+  ).toEqual({ status: 403, body: null });
+  const oversized = "x".repeat(256 * 1024 + 1);
+  expect(
+    await Effect.runPromise(rb.upload(createHash("sha256").update(oversized).digest("hex"), oversized).pipe(Effect.result)),
+  ).toMatchObject({ _tag: "Failure", failure: { message: "Invalid conversation block." } });
+});
+
+test("manifest limits reject unfinished or oversized transfers and link failures roll back continuation", async () => {
+  const { a, b, t, ra, rb } = await setup();
+  const version = (await Effect.runPromise(ra.inventory({}))).rows[0]!.contentVersion;
+  const cp = await Effect.runPromise(ra.snapshot(t.id, version));
+  for (const hash of cp.blocks) await Effect.runPromise(rb.upload(hash, await Effect.runPromise(ra.block(hash))));
+  const row = (await Effect.runPromise(ra.inventory({}))).rows[0]!;
+  expect(
+    await Effect.runPromise(
+      rb
+        .apply({ rows: [{ ...row, checkpoint: { ...cp, blocks: Array.from({ length: 257 }, () => cp.blocks[0]!) } }] })
+        .pipe(Effect.result),
+    ),
+  ).toMatchObject({ _tag: "Failure", failure: { message: "Invalid checkpoint." } });
+  await Effect.runPromise(rb.apply({ rows: [row] }));
+  const projectId = b.host.db.addProject(b.folder, "project", true);
+  b.host.db.connection.exec(
+    "CREATE TRIGGER reject_link BEFORE INSERT ON thread_links BEGIN SELECT RAISE(FAIL,'link refused'); END;",
+  );
+  const request = { hostId: a.host.environmentId, id: t.id, version, projectId, confirmed: true };
+  expect(await Effect.runPromise(rb.continue(request).pipe(Effect.result))).toMatchObject({
+    _tag: "Failure",
+    failure: { message: expect.stringContaining("link refused") },
+  });
+  expect(b.host.db.threads()).toEqual([]);
+  expect(b.host.db.prepare("SELECT COUNT(*) AS n FROM continuations").get()?.["n"]).toBe(0);
+});
+
+test("fresh-session legacy metadata does not break inventory; untracked files are dirty", async () => {
+  const { a, t, ra } = await setup();
+  a.host.db.updateThreadMeta(t.id, (m) => {
+    m["continuedFrom"] = "legacy";
+  });
+  expect((await Effect.runPromise(ra.inventory({}))).rows[0]).not.toHaveProperty("continuedFrom");
+  const dir = await repo(join(a.folder, "git"));
+  write(dir, { "tracked.txt": "one", ".gitignore": "*.log\n" });
+  await commitAll(dir, "init");
+  expect((await Effect.runPromise(checkout(dir))).dirty).toBe(false);
+  writeFileSync(join(dir, "new.txt"), "two");
+  expect((await Effect.runPromise(checkout(dir))).dirty).toBe(true);
+  rmSync(join(dir, "new.txt"));
+  writeFileSync(join(dir, "debug.log"), "ignored");
+  expect((await Effect.runPromise(checkout(dir))).dirty).toBe(false);
+  writeFileSync(join(dir, "tracked.txt"), "changed");
+  expect((await Effect.runPromise(checkout(dir))).dirty).toBe(true);
+});

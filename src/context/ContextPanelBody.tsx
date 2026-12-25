@@ -548,61 +548,102 @@ function contextCaption(used: number, size: number): string {
   return `${Math.trunc(used / 1000)}k of ${Math.trunc(size / 1000)}k tokens`;
 }
 
-type AdvisorModel = { harness: Harness; id: string };
+type ChosenModel = { harness: Harness; id: string };
+/** What a session or the setting can say: a model, or for the reviewer also off and automatic. */
+type SessionChoice = ChosenModel | "none" | "auto";
 
-/** The model picker for the session's advisor: its own choice, else the Settings default, else Automatic. */
-function useAdvisorPicker(threadId: string | null): PickerModel | null {
+interface SessionRoles {
+  advisor: ChosenModel | null;
+  /** Absent from a host without completion review. */
+  review?: SessionChoice | null;
+}
+
+const ROLES = {
+  advisor: { setting: "advisor_model", label: "advisor model" },
+  review: { setting: "review_model", label: "completion reviewer" },
+} as const;
+
+/**
+ * The model picker for one of the session's second models: its own choice, else the Settings one. The advisor's falls back
+ * to Automatic; review is off until chosen, so a session can also turn it off or leave the model to m4code.
+ */
+function useSessionModelPicker(threadId: string | null, role: keyof typeof ROLES): PickerModel | null {
   const settings = useAppStore((s) => s.settings);
   const infos = useAppStore((s) => s.harnesses);
   const queryClient = useQueryClient();
-  const key = ["advisor", threadId] as const;
+  const key = ["session-models", threadId] as const;
   const session = useQuery({
     queryKey: key,
     enabled: threadId !== null,
-    queryFn: () => callForSession<{ advisor: AdvisorModel | null }>("intelligence.session", { id: threadId }),
+    queryFn: () => callForSession<SessionRoles>("intelligence.session", { id: threadId }),
   });
-  if (threadId === null) return null;
+  const reviews = role === "review";
+  if (threadId === null || (reviews && session.data?.review === undefined)) return null;
 
-  const nameOf = (model: AdvisorModel) =>
+  const { setting, label } = ROLES[role];
+  const nameOf = (model: ChosenModel) =>
     infos.find((info) => info.harness === model.harness)?.models.find((m) => m.id === model.id)?.name ?? model.id;
-  const own = session.data?.advisor ?? null;
-  const inherited = modelSetting(settings, "advisor_model");
+  const own: SessionChoice | null = session.data?.[role] ?? null;
+  // Unset means off for review, and null automatic.
+  const saved = modelSetting(settings, setting);
+  const inherited: SessionChoice =
+    saved ?? (reviews && (settings as { review_model?: unknown } | null)?.review_model !== null ? "none" : "auto");
   const chosen = own ?? inherited;
-  const save = (model: AdvisorModel | null) => {
-    queryClient.setQueryData(key, { ...session.data, advisor: model });
-    void callForSession("intelligence.advisor", { id: threadId, model }).catch((cause: unknown) => {
-      toast.error("Could not set the advisor model", { description: messageOf(cause) });
+  const save = (model: SessionChoice | null) => {
+    queryClient.setQueryData(key, { ...session.data, [role]: model });
+    void callForSession("intelligence.advisor", { id: threadId, model, ...(reviews ? { role } : {}) }).catch((cause: unknown) => {
+      toast.error(`Could not set the ${label}`, { description: messageOf(cause) });
       void queryClient.invalidateQueries({ queryKey: key });
     });
   };
-  const isInherited = (choice: AdvisorModel) =>
-    inherited !== null && choice.harness === inherited.harness && choice.id === inherited.id;
+  const same = (a: SessionChoice, b: SessionChoice) =>
+    typeof a === "string" || typeof b === "string" ? a === b : a.harness === b.harness && a.id === b.id;
+  // Picking what Settings already says leaves no override behind, so the list keeps one checked entry.
+  const pick = (choice: SessionChoice) => save(same(choice, inherited) ? null : choice);
+  const model = typeof chosen === "string" ? null : chosen;
+  const settingsDefault = {
+    label: typeof inherited === "string" ? (inherited === "none" ? "None" : "Automatic") : "Settings default",
+    model: typeof inherited === "string" ? null : { harness: inherited.harness, name: nameOf(inherited) },
+    selected: false,
+    onPick: () => save(null),
+  };
   return {
     models: modelCatalog(infos),
-    selected: { harness: chosen?.harness ?? null, model: chosen?.id ?? null },
-    modelName: chosen === null ? "Automatic" : nameOf(chosen),
+    selected: { harness: model?.harness ?? null, model: model?.id ?? null },
+    modelName: model !== null ? nameOf(model) : chosen === "none" ? "None" : "Automatic",
     effortName: null,
-    // Only a session choice the Settings default cannot explain needs a way back; the checked model says the rest.
-    defaultOption:
-      own === null || isInherited(own)
+    defaultOption: reviews
+      ? [
+          { label: "None", selected: chosen === "none", onPick: () => pick("none") },
+          { label: "Automatic", selected: chosen === "auto", onPick: () => pick("auto") },
+          // None and Automatic are listed already; only a Settings model needs a way back of its own.
+          ...(own !== null && typeof inherited !== "string" ? [settingsDefault] : []),
+        ]
+      : // Only a session choice the Settings default cannot explain needs a way back; the checked model says the rest.
+        own === null || same(own, inherited)
         ? null
-        : {
-            label: inherited === null ? "Automatic" : "Settings default",
-            model: inherited === null ? null : { harness: inherited.harness, name: nameOf(inherited) },
-            selected: false,
-            onPick: () => save(null),
-          },
-    // Picking what Settings already runs leaves no override behind, so the list keeps one checked model.
-    onPickModel: (choice) => save(isInherited(choice) ? null : { harness: choice.harness, id: choice.id }),
+        : settingsDefault,
+    onPickModel: (choice) => pick({ harness: choice.harness, id: choice.id }),
     thinking: null,
   };
+}
+
+function SessionModelRow({ picker, label, name, title }: { picker: PickerModel | null; label: string; name: string; title: string }) {
+  if (picker === null) return null;
+  return (
+    <div className="flex items-center justify-between gap-2 pl-2.5" title={title}>
+      <span className="shrink-0 text-[13px] text-muted-foreground">{label}</span>
+      <ModelPicker picker={picker} side="bottom" align="end" ariaLabel={name} className="min-w-0 border-0 bg-transparent px-2 text-[13px] dark:bg-transparent" />
+    </div>
+  );
 }
 
 function Status() {
   const threadId = useSelection((s) => s.threadId);
   const thread = useAppStore((s) => (threadId === null ? undefined : s.threads[threadId]));
   const settings = useAppStore((s) => s.settings);
-  const advisor = useAdvisorPicker(threadId);
+  const advisor = useSessionModelPicker(threadId, "advisor");
+  const review = useSessionModelPicker(threadId, "review");
   const autoCompact = settingFlag(settings, "auto_compact", true);
   const threshold = compactThresholdK(settings);
   const context = thread?.context ?? null;
@@ -630,12 +671,8 @@ function Status() {
           className="w-full flex-none"
         />}
       </div>
-      {advisor !== null && (
-        <div className="flex items-center justify-between gap-2 pl-2.5" title="The model this session's agent asks when it wants a second opinion">
-          <span className="shrink-0 text-[13px] text-muted-foreground">Second opinion</span>
-          <ModelPicker picker={advisor} side="bottom" align="end" ariaLabel="Advisor model" className="min-w-0 border-0 bg-transparent px-2 text-[13px] dark:bg-transparent" />
-        </div>
-      )}
+      <SessionModelRow picker={advisor} label="Second opinion" name="Advisor model" title="The model this session's agent asks when it wants a second opinion" />
+      <SessionModelRow picker={review} label="Completion review" name="Completion reviewer" title="The model that reads this session's changes once a request is done" />
     </Panel>
   );
 }

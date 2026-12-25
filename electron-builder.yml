@@ -1,0 +1,48 @@
+appId: rocks.m4.code
+productName: m4code
+copyright: Copyright © m4rocks
+directories:
+  output: release
+  buildResources: build
+files:
+  - out/**
+  - dist/**
+  # For phones' home screens, which the window never is.
+  - "!dist/splash/**"
+  - build/icons/{icon.png,icon.ico,128x128.png}
+  - package.json
+  - "!node_modules/**"
+  - node_modules/node-pty/package.json
+  - node_modules/node-pty/lib/**
+  - "!node_modules/node-pty/lib/**/*.{map,test.js}"
+  # Only the system being packaged for, which `build/package.mjs` names: electron-builder's own `${platform}` is the
+  # building machine's. Not a `files` under `win` or `mac`: one of only exclusions takes in the whole project.
+  - node_modules/node-pty/prebuilds/${env.TARGET_PLATFORM}-${arch}/**
+  - "!**/*.pdb"
+asarUnpack:
+  - node_modules/node-pty/**
+npmRebuild: false
+electronLanguages: [en, en-US]
+# The host is this program run as Node.
+electronFuses:
+  runAsNode: true
+protocols:
+  - name: m4code
+    schemes: [m4code]
+win:
+  target: [{ target: nsis, arch: [x64] }]
+  icon: build/icons/icon.ico
+nsis:
+  oneClick: true
+  perMachine: false
+  differentialPackage: false
+  artifactName: m4code_${version}_x64-setup.${ext}
+  include: build/installer.nsh
+mac:
+  # The folder only: `build/package.mjs` signs it ad hoc and packs it as the updaters expect it.
+  target: [{ target: dir, arch: [arm64] }]
+  icon: build/icons/icon.icns
+  category: public.app-category.developer-tools
+  minimumSystemVersion: "12.0"
+  identity: null
+publish: null

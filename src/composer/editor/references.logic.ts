@@ -71,7 +71,8 @@ const FENCE = /(```[\s\S]*?(?:```|$))/;
 export function parseReferences(text: string, { attachmentsOnly = false }: { attachmentsOnly?: boolean } = {}): (string | InlineReference)[] {
   const out: (string | InlineReference)[] = [];
   const push = (part: string | InlineReference) => {
-    if (typeof part === "string" && typeof out[out.length - 1] === "string") out[out.length - 1] += part;
+    const last = out.at(-1);
+    if (typeof part === "string" && typeof last === "string") out[out.length - 1] = last + part;
     else if (part !== "") out.push(part);
   };
   text.split(FENCE).forEach((chunk, index) => {

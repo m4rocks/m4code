@@ -1,7 +1,6 @@
 /**
  * The only platform seam in the app. Everything that differs between the desktop window and a browser tab
- * lives behind {@link Platform}; `getPlatform()` is the one place that decides which implementation to load,
- * so `@tauri-apps/api` never reaches app code (ESLint enforces it).
+ * lives behind {@link Platform}; `getPlatform()` is the one place that decides which implementation to load.
  */
 
 export interface ConnectionInfo {
@@ -12,22 +11,13 @@ export interface ConnectionInfo {
 }
 
 export interface PlatformWindow {
-  minimize(): Promise<void>;
-  toggleMaximize(): Promise<void>;
-  close(): Promise<void>;
+  minimize: () => Promise<void>;
+  toggleMaximize: () => Promise<void>;
+  close: () => Promise<void>;
 }
 
 export type PlatformKind = "desktop" | "browser" | "mobile";
-export type PlatformName = "macos" | "windows" | "linux" | "web";
-
-/** A shortcut the native shell intercepted, as the key it was: enough to replay it as a `keydown`. */
-export interface NativeShortcutKey {
-  key: string;
-  code: string;
-  metaKey: boolean;
-  shiftKey: boolean;
-  altKey: boolean;
-}
+export type PlatformName = "macos" | "windows" | "web";
 
 export interface Platform {
   kind: PlatformKind;
@@ -46,27 +36,17 @@ export interface Platform {
   pickFolder: (() => Promise<string | null>) | null;
   /** Window controls when the app draws its own top bar, null in a browser. */
   window: PlatformWindow | null;
-  /**
-   * The shortcut combos (`mod+shift+p` and the like) the native shell intercepts before the webview and
-   * replays through `onNativeShortcut`: WKWebView consumes some chords as text key equivalents before the
-   * page can see a `keydown`, so the unconditional ones are guaranteed delivery natively. Null in a browser,
-   * where the page receives every keydown itself.
-   */
-  registerShortcuts: ((combos: string[]) => Promise<void>) | null;
-  /** Hears a shortcut the native shell intercepted; returns the unsubscribe. Null in a browser. */
-  onNativeShortcut: ((handler: (key: NativeShortcutKey) => void) => () => void) | null;
 }
 
 let cached: Promise<Platform> | null = null;
 
-function isDesktop(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+function loadPlatform(): Promise<{ platform: Platform }> {
+  if (typeof window !== "undefined" && "m4code" in window) return import("./electron");
+  return import("./web");
 }
 
 /** Resolves the platform once per page. */
 export function getPlatform(): Promise<Platform> {
-  cached ??= isDesktop()
-    ? import("./tauri").then((module) => module.platform)
-    : import("./web").then((module) => module.platform);
+  cached ??= loadPlatform().then((module) => module.platform);
   return cached;
 }

@@ -3,7 +3,7 @@ import type { SkillInfo } from "@/protocol/SkillInfo";
 
 /**
  * Pure rules for Settings → Skills: grouping installed packages by source repo, filtering, install-count formatting,
- * and catalog conflict detection (matching `src-tauri/src/skills/mod.rs`).
+ * and catalog conflict detection (matching `host/skills/skills.ts`).
  */
 
 export type CatalogEntryStatus =

@@ -452,6 +452,13 @@ export function Composer({
     if (!prompt) return void toast.error("Write the first message", { description: "A session starts from what you ask it." });
     // Emptied now, as for any message: what is written while the session is made belongs to the next one.
     cleared();
+    // Shown at once in a session view being started, before the host answers with the thread it made.
+    const startKey = usePendingSends.getState().begin({
+      text: prompt,
+      after: 0,
+      harness: newSession.harness,
+      name: harnesses.find((info) => info.harness === newSession.harness)?.name ?? newSession.harness,
+    });
     try {
       const payload = {
         cwd: project.path,
@@ -476,11 +483,13 @@ export function Composer({
         useAppStore.getState().applyEnvironmentEvent(targetHostId, { type: "thread", seq: 0, thread: created });
       }
       useNewSessionTarget.getState().clearPicked();
-      usePendingSends.getState().add({ threadId: created.id, text: prompt, after: 0 });
-      // Whoever opened another session meanwhile stays there.
-      if (useSelection.getState().threadId === null) useSelection.getState().select(created.id);
+      // Whoever opened another session, or started another new one, meanwhile stays where they went.
+      const ownsHome = usePendingSends.getState().starting?.key === startKey;
+      usePendingSends.getState().land(startKey, created.id);
+      if (ownsHome && useSelection.getState().threadId === null) useSelection.getState().select(created.id);
       onCreated?.(created.id);
     } catch (error) {
+      usePendingSends.getState().abandon(startKey);
       giveBack(doc);
       notifyFailure("Could not start the session", error);
     }
@@ -663,7 +672,8 @@ export function Composer({
   const otherAgents = summary?.status !== "limited" ? [] : modelCatalog(harnesses)
     .filter((model, at, all) => model.harness !== summary.harness && all.findIndex((other) => other.harness === model.harness) === at)
     .map((model) => {
-      const room = agentRoom(usage, model.harness, now);
+      // The model a press would switch to: its own limits, not those of the agent's other models.
+      const room = agentRoom(usage, model.harness, now, model.id);
       return {
         name: model.harnessName,
         room: room === null ? null : roomLabel(room, left, (time) => wakeTimeLabel(time, now)),

@@ -1,25 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-const platformMock = vi.hoisted(() => ({
-  registerShortcuts: vi.fn(async (_combos: string[]) => {}),
-  handler:
-    null as ((key: { key: string; code: string; metaKey: boolean; shiftKey: boolean; altKey: boolean }) => void) | null,
-}));
-
-vi.mock("@/platform", () => ({
-  getPlatform: async () => ({
-    registerShortcuts: platformMock.registerShortcuts,
-    onNativeShortcut: (
-      handler: (key: { key: string; code: string; metaKey: boolean; shiftKey: boolean; altKey: boolean }) => void,
-    ) => {
-      platformMock.handler = handler;
-      return () => {
-        platformMock.handler = null;
-      };
-    },
-  }),
-}));
-
 import { registerCommand } from "./registry";
 import {
   APP_SHORTCUTS,
@@ -27,7 +7,9 @@ import {
   formatShortcut,
   installKeybindings,
   isMac,
+  keyOfCode,
   matchesCombo,
+  parseCombo,
 } from "./keybindings";
 
 const MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15";
@@ -132,6 +114,32 @@ describe("the keys a focused shell keeps", () => {
   });
 });
 
+describe("combo and key names", () => {
+  it("spells the combos the client registers", () => {
+    expect(parseCombo("mod+j")).toEqual({ key: "j", mod: true, shift: false, alt: false });
+    expect(parseCombo("mod+shift+p")).toEqual({ key: "p", mod: true, shift: true, alt: false });
+    expect(parseCombo("mod+alt+b")).toEqual({ key: "b", mod: true, shift: false, alt: true });
+    expect(parseCombo("mod+alt+arrowdown")).toEqual({ key: "arrowdown", mod: true, shift: false, alt: true });
+    expect(parseCombo("mod+,")).toEqual({ key: ",", mod: true, shift: false, alt: false });
+  });
+
+  it("names typed keys by their code", () => {
+    expect(keyOfCode("KeyJ")).toBe("j");
+    expect(keyOfCode("Digit1")).toBe("1");
+    expect(keyOfCode("Comma")).toBe(",");
+    expect(keyOfCode("!")).toBeNull();
+    expect(keyOfCode("jj")).toBeNull();
+  });
+
+  it("names special keys by their code", () => {
+    expect(keyOfCode("ArrowDown")).toBe("arrowdown");
+    expect(keyOfCode("Enter")).toBe("enter");
+    for (const n of [8, 9, 10, 11, 12]) expect(keyOfCode(`F${n}`)).toBe(`f${n}`);
+    expect(keyOfCode("")).toBeNull();
+    expect(keyOfCode("SomeKey")).toBeNull();
+  });
+});
+
 describe("formatShortcut", () => {
   it("draws the chord the way the platform writes it", () => {
     onPlatform(MAC);
@@ -171,51 +179,5 @@ describe("installKeybindings", () => {
     window.dispatchEvent(press);
     expect(press.defaultPrevented).toBe(false);
     uninstall();
-  });
-});
-
-describe("native shortcut delivery", () => {
-  beforeEach(() => {
-    platformMock.registerShortcuts.mockClear();
-    platformMock.handler = null;
-  });
-
-  it("registers unconditional mod chords with the shell and keeps gated ones page-level", async () => {
-    onPlatform(MAC);
-    const offNative = registerCommand({ id: "test.native", title: "Native", shortcut: "mod+shift+p", run: vi.fn() });
-    const offGated = registerCommand({
-      id: "test.gated",
-      title: "Gated",
-      shortcut: "mod+f",
-      when: () => true,
-      run: vi.fn(),
-    });
-    const offSpace = registerCommand({ id: "test.space", title: "Space", shortcut: "mod+space", run: vi.fn() });
-    const uninstall = installKeybindings();
-
-    await vi.waitFor(() => expect(platformMock.registerShortcuts).toHaveBeenCalled());
-    const combos = platformMock.registerShortcuts.mock.calls.at(-1)?.[0] as string[];
-    expect(combos).toContain("mod+shift+p");
-    expect(combos).toContain("mod+ ");
-    expect(combos).not.toContain("mod+f");
-
-    uninstall();
-    offNative();
-    offGated();
-    offSpace();
-  });
-
-  it("replays a natively intercepted shortcut through the command listener", async () => {
-    onPlatform(MAC);
-    const run = vi.fn();
-    const off = registerCommand({ id: "test.native-j", title: "Native J", shortcut: "mod+j", run });
-    const uninstall = installKeybindings();
-
-    await vi.waitFor(() => expect(platformMock.handler).not.toBeNull());
-    platformMock.handler?.({ key: "j", code: "KeyJ", metaKey: true, shiftKey: false, altKey: false });
-    expect(run).toHaveBeenCalledTimes(1);
-
-    uninstall();
-    off();
   });
 });

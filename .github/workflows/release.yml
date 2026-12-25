@@ -1,59 +1,41 @@
 name: release
 
 # Push a tag like v1.0.0-alpha.2 to release m4code:
-# - installers for all three OSes go out as a published GitHub release, with signed updater bundles and the
-#   `latest.json` feed that installed copies poll (see `plugins.updater` in src-tauri/tauri.conf.json);
+# - the Windows installer and the Mac app (Apple Silicon) go out as a published GitHub release, signed for the
+#   updater, with the `latest.json` feed that installed copies poll (the Tauri app's among them);
 # - the web client is deployed to Vercel production.
-# The tag must match `version` in src-tauri/Cargo.toml, because that is the version the updater compares.
+# The tag must match `version` in package.json, which is the app's version. No job runs on a Mac: the Mac app is built
+# and signed ad hoc on Linux, so a release never waits for a Mac runner.
 #
-# Secrets: TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD (from `vp exec tauri signer generate`),
-# and VERCEL_TOKEN, VERCEL_ORG_ID and VERCEL_PROJECT_ID.
+# Secrets: TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD (the updater's key; only the job that signs
+# sees it), and VERCEL_TOKEN, VERCEL_ORG_ID and VERCEL_PROJECT_ID.
 on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: write
+# Each job asks for what it needs.
+permissions: {}
 
 jobs:
   version:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - name: The tag matches the app version
         run: |
-          version=$(grep -m1 '^version = ' src-tauri/Cargo.toml | cut -d'"' -f2)
+          version=$(node -p 'require("./package.json").version')
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in src-tauri/Cargo.toml"
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in package.json"
             exit 1
           fi
 
-  # One draft that every bundle job uploads into, made before any of them builds so a token that cannot create
-  # releases fails here in seconds rather than after the builds.
-  draft:
+  windows:
     needs: version
-    runs-on: ubuntu-latest
-    steps:
-      - run: |
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "m4code $GITHUB_REF_NAME"
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  bundle:
-    needs: draft
-    strategy:
-      fail-fast: false
-      matrix:
-        # macOS is Apple Silicon only: there is no x86_64 (Intel) build, and the updater feed has no darwin-x86_64 entry.
-        include:
-          - os: ubuntu-22.04
-            target: ""
-          - os: windows-latest
-            target: ""
-          - os: macos-latest
-            target: aarch64-apple-darwin
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: voidzero-dev/setup-vp@v1.22.0
@@ -62,46 +44,85 @@ jobs:
           node-version-file: .node-version
           run-install: false
           cache: true
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-          key: ${{ matrix.target }}
-      - name: WebKitGTK and friends (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
       - run: vp install --frozen-lockfile
-      - uses: tauri-apps/tauri-action@v0
+      - run: node build/package.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: release/*-setup.exe
+          if-no-files-found: error
+
+  mac:
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          version: 1.10.0
+          node-version-file: .node-version
+          run-install: false
+          cache: true
+      - name: rcodesign, which signs a Mac app without a Mac
+        run: |
+          url=https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
+          curl -fsSL "$url" -o "$RUNNER_TEMP/rcodesign.tar.gz"
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c
+          mkdir "$RUNNER_TEMP/rcodesign"
+          tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP/rcodesign" --strip-components=1
+          echo "$RUNNER_TEMP/rcodesign" >> "$GITHUB_PATH"
+      - run: vp install --frozen-lockfile
+      - run: node build/package.mjs --mac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-mac
+          path: release/*.app.tar.gz
+          if-no-files-found: error
+
+  # Signs, writes the feed and publishes, only once every package is there. A draft until all files are on it: the
+  # updater reads `releases/latest`, which must never be half a release.
+  publish:
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          version: 1.10.0
+          node-version-file: .node-version
+          run-install: false
+          cache: true
+      # For the signer alone, so no dependency's install script runs here.
+      - run: vp install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: artifacts
+      - name: Sign the updates and write latest.json
+        run: node build/release.mjs artifacts
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # The Monaco and Shiki bundle needs more than Node's default heap.
-          NODE_OPTIONS: --max-old-space-size=8192
-        with:
-          tauriScript: vp exec tauri
-          tagName: ${{ github.ref_name }}
-          releaseName: m4code ${{ github.ref_name }}
-          # Each job uploads into the draft `draft` made; `publish` makes it public once all of them have finished.
-          releaseDraft: true
-          prerelease: false
-          includeUpdaterJson: true
-          args: --config src-tauri/tauri.release.conf.json ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
-
-  publish:
-    needs: bundle
-    runs-on: ubuntu-latest
-    steps:
-      # Published, not a pre-release: the updater feed is `releases/latest`, which skips both.
-      - run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+      - name: Publish the release
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "m4code $GITHUB_REF_NAME"
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber artifacts/*
+          # Published, not a pre-release: `releases/latest` skips both.
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   web:
     needs: version
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     env:
       VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
       VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}

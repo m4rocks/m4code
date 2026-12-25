@@ -1,0 +1,198 @@
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { Effect, Exit, Scope } from "effect";
+
+import type { Event } from "@/protocol/Event";
+import type { Harness } from "@/protocol/Harness";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
+
+import { failure, type RpcError } from "./base/errors.ts";
+import { compose, type Composed, type Extensions, type Outside } from "./compose.ts";
+import { newThread } from "./core/sessions.ts";
+import type { Adapter } from "./harness/adapter.ts";
+import { resumeAtReset } from "./jobs.ts";
+import { deviceMethods, type HostMethodsNeeds, hostMethods, peerMethods, projectMethods, settingMethods } from "./rpc/host-methods.ts";
+import { type Area, makeDispatch } from "./rpc/dispatch.ts";
+import { talkMethods, threadMethods } from "./rpc/session-methods.ts";
+import type { Client } from "./server/client.ts";
+import { PlayedAgent, testAdapter } from "./session/bench.ts";
+import { HARNESSES } from "./store/wire.ts";
+
+/** A whole host on a throwaway folder, whose agents the test plays. What it would ask of the machine is written down. */
+export interface TestHost extends Composed {
+  readonly folder: string;
+  readonly events: Event[];
+  /** What was asked of parts the test host only pretends to have. */
+  readonly asked: string[];
+  readonly agents: PlayedAgent[];
+  /** Changes how the next agents answer. */
+  onConnect: (agent: PlayedAgent) => void;
+  readonly add: (rest?: Partial<ThreadSummary>) => ThreadSummary;
+  readonly client: (scopes?: readonly string[], device?: string | null) => Client & { gone: boolean };
+  /** A call's result, or the refusal. */
+  readonly call: (client: Client, method: string, params: unknown) => Promise<unknown>;
+  readonly areas: Map<string, Area>;
+  readonly close: () => Promise<void>;
+}
+
+export interface TestHostOptions {
+  readonly adapters?: Partial<Record<Harness, Partial<Adapter>>>;
+  readonly outside?: Partial<Outside>;
+  readonly extensions?: Partial<Extensions>;
+  readonly needs?: Partial<HostMethodsNeeds>;
+  /** Another test host's data folder, to start on what it left. */
+  readonly data?: string;
+}
+
+const open = new Set<TestHost>();
+
+/** Close every host a test made. */
+export async function closeTestHosts(): Promise<void> {
+  // Newest first: one started on another's data lets go of it before that one's folder is removed.
+  for (const host of [...open].reverse()) await host.close();
+}
+
+export async function testHost(options: TestHostOptions = {}): Promise<TestHost> {
+  const folder = realpathSync.native(mkdtempSync(join(tmpdir(), "m4code-host-")));
+  const scope = Effect.runSync(Scope.make());
+  const asked: string[] = [];
+  const note = (words: string) => void asked.push(words);
+  const agents: PlayedAgent[] = [];
+  const outside: Outside = {
+    data: options.data ?? join(folder, "data"),
+    hostName: "test host",
+    machine: () => "desktop",
+    fork: (effect) => void Effect.runFork(Effect.catchCause(effect, (cause) => Effect.logError("a background job broke", cause))),
+    adapters: HARNESSES.map((harness) => testAdapter(harness, options.adapters?.[harness])),
+    probe: () => Effect.fail(failure("not asked in tests")),
+    alone: (_harness, read) => read,
+    complete: () => Effect.fail(failure("no model in tests")),
+    fakeAgent: true,
+    wakeLock: () => undefined,
+    network: { address: () => null, port: () => null },
+    terminalsOpen: () => false,
+    ...options.outside,
+  };
+  const made: { onConnect: (agent: PlayedAgent) => void } = { onConnect: () => undefined };
+  const extend = (): Extensions => ({
+    worktrees: {
+      startIn: (at, name, base) => Effect.sync(() => (note(`worktree ${name} from ${base}`), join(at, name))),
+      create: (at) => Effect.sync(() => (note("new worktree"), join(at, "new"))),
+      removeIfMerged: (id) => Effect.sync(() => note(`remove if merged ${id}`)),
+    },
+    subagents: {
+      silence: (ids) => note(`silence ${ids.join(" ")}`),
+      targets: () => [],
+      notifyBlocked: () => undefined,
+      isStaleNotice: () => false,
+      gatherReports: (message, queue) => ({ message, queue, taken: [] }),
+      beginLive: () => true,
+      notLive: () => true,
+      readLive: () => undefined,
+      isReport: () => false,
+    },
+    peers: { schedulePush: () => note("tell linked desktops"), recordChange: (path) => note(`changed ${path}`) },
+    github: { observe: () => undefined, mentions: () => undefined, isViewed: () => false, defer: () => undefined, refresh: () => undefined },
+    launch: {
+      connect: (_how, emit) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            const agent = new PlayedAgent(emit);
+            made.onConnect(agent);
+            agents.push(agent);
+            return agent.connection;
+          }),
+          (connection) => connection.terminate,
+        ),
+      overrideServer: () => null,
+      environment: () => Effect.succeed({}),
+      syncSkills: () => undefined,
+      toolsOff: () => Effect.succeed([]),
+      tools: () => Effect.succeed({ server: { command: "m4code", args: [], env: [] }, instructions: "" }),
+      promptGuidance: () => "",
+      subagentTargets: () => [],
+    },
+    workspace: {
+      checkpoint: () => Effect.succeed(null),
+      mainCheckout: () => Effect.succeed(null),
+      isSameFolder: (a, b) => a === b,
+      cancelChecks: () => undefined,
+    },
+    canAdvise: () => false,
+    syncSkills: () => note("sync skills"),
+    ...options.extensions,
+  });
+  const composed = await Effect.runPromise(Scope.provide(compose(outside, extend), scope));
+  const { host, usage, advice } = composed;
+  const needs: HostMethodsNeeds = {
+    autostart: (on) => Effect.sync(() => note(`autostart ${on}`)),
+    peers: {
+      list: () => [],
+      link: () => Effect.die("not in tests"),
+      unlink: (id) => Effect.sync(() => note(`unlink ${id}`)),
+      sync: Effect.sync(() => note("sync")),
+      invite: () => Effect.die("not in tests"),
+      shares: (path) => path === "scale",
+    },
+    ...options.needs,
+  };
+  const talk = talkMethods(host);
+  const areas = new Map<string, Area>([
+    ["threads", threadMethods(host, { resumeAtReset: (id, on) => resumeAtReset(host, id, on) })],
+    ["message", talk],
+    ["queue", talk],
+    ["approval", talk],
+    ["question", talk],
+    ["host", hostMethods(host, needs)],
+    ["projects", projectMethods(host)],
+    ["settings", settingMethods(host, needs)],
+    ["devices", deviceMethods(host)],
+    ["push", deviceMethods(host)],
+    ["peers", peerMethods(needs)],
+    ["usage", usage.methods],
+    ["intelligence", advice.methods],
+  ]);
+  const dispatch = makeDispatch(host.db, areas);
+  const events: Event[] = [];
+  host.events.subscribe(({ event }) => void events.push(structuredClone(event)));
+  let clients = 0;
+  const result: TestHost = Object.assign(made, {
+    ...composed,
+    folder,
+    events,
+    asked,
+    agents,
+    areas,
+    add: (rest: Partial<ThreadSummary> = {}) => {
+      const thread = { ...newThread(folder, null, "claude"), ...rest };
+      host.db.insertThread(thread);
+      return thread;
+    },
+    client: (scopes: readonly string[] = ["read", "write", "orchestrate"], device: string | null = null) => {
+      const client = {
+        connection: `socket-${++clients}`,
+        identity: { device, scopes },
+        subscriptions: new Set<string>(),
+        appends: false,
+        lazyImages: false,
+        gone: false,
+        isGone: (): boolean => client.gone,
+      };
+      return client;
+    },
+    call: (client: Client, method: string, params: unknown) =>
+      Effect.runPromise(
+        Effect.match(dispatch(client, method, params), { onFailure: (error: RpcError): unknown => error, onSuccess: (value) => value ?? null }),
+      ),
+    close: async () => {
+      open.delete(result);
+      await Effect.runPromise(host.sessions.stopAll(5_000));
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+      rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    },
+  });
+  open.add(result);
+  return result;
+}

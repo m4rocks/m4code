@@ -61,6 +61,7 @@ function HarnessRow({
   canDisable,
   onOpen,
   onToggle,
+  onRetry,
   onAction,
   version,
 }: {
@@ -72,6 +73,8 @@ function HarnessRow({
   canDisable: boolean;
   onOpen: () => void;
   onToggle: () => void;
+  /** Ask the host to check this agent again now. */
+  onRetry: () => void;
   onAction: (action: HarnessTerminalAction) => void;
   /** The last update check's answer for this harness, from `updates.tsx`. */
   version: ReturnType<typeof agentUpdate>;
@@ -136,6 +139,11 @@ function HarnessRow({
           ) : version.update?.command ? (
             <HarnessActionButton {...action} kind="update" title={`Runs ${version.update.command}`} disabled={version.checking} />
           ) : null}
+          {(config.modelsError ?? null) !== null || config.problem !== null ? (
+            <Button variant="ghost" size="xs" aria-label={`Try again for ${name}`} onClick={onRetry}>
+              Try again
+            </Button>
+          ) : null}
           <Button variant="outline" size="xs" aria-label={`Configure ${name}`} onClick={onOpen}>
             Configure
           </Button>
@@ -159,20 +167,32 @@ function ModelsRow({
   name,
   hostId,
   onChanged,
+  onRetry,
 }: {
   config: HarnessConfig;
   name: string;
   hostId?: string | null;
   onChanged: () => void;
+  onRetry: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const unavailable = config.problem !== null || config.models.length === 0;
+  const modelsError = config.modelsError ?? null;
+  const reason = modelsError === null ? "" : modelsError.endsWith(".") ? modelsError : `${modelsError}.`;
   return (
     <SettingRow
       label="Models"
       description={
         <>
           <span className="block">{modelsDetail(config)}</span>
+          {config.checking === true ? (
+            <span className="block text-muted-foreground">Checking {name}'s models…</span>
+          ) : null}
+          {modelsError !== null ? (
+            <span className="block text-warning">
+              {`Couldn't refresh ${name}'s models: ${reason}${config.models.length > 0 ? " Showing the last known list." : ""}`}
+            </span>
+          ) : null}
           {config.problem === null ? null : (
             <span className="block text-warning">
               Couldn't load {name}'s models: {config.problem}
@@ -181,29 +201,38 @@ function ModelsRow({
         </>
       }
       control={
-        <Popover open={!unavailable && open} onOpenChange={setOpen}>
-          <PopoverTrigger asChild>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={unavailable}
-              aria-label={`Choose ${name}'s models`}
-              className="min-w-40 justify-between bg-card font-normal"
-            >
-              <span className="max-w-[200px] truncate">{modelsValue(config)}</span>
-              <ChevronDown aria-hidden className="text-muted-foreground" />
+        <>
+          {modelsError !== null || config.problem !== null ? (
+            <Button variant="ghost" size="xs" aria-label={`Try again for ${name}`} onClick={onRetry}>
+              Try again
             </Button>
-          </PopoverTrigger>
-          <PopoverContent align="end" className="w-[348px] max-w-[calc(100vw-2rem)] p-0">
-            <HarnessModelsPicker
-              harness={config.harness}
-              name={name}
-              picked={config.picked}
-              hostId={hostId}
-              onChanged={onChanged}
-            />
-          </PopoverContent>
-        </Popover>
+          ) : null}
+          <Popover open={!unavailable && open} onOpenChange={setOpen}>
+            <PopoverTrigger asChild>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={unavailable}
+                aria-label={`Choose ${name}'s models`}
+                className="min-w-40 justify-between bg-card font-normal"
+              >
+                <span className="max-w-[200px] truncate">{modelsValue(config)}</span>
+                <ChevronDown aria-hidden className="text-muted-foreground" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-[348px] max-w-[calc(100vw-2rem)] p-0">
+              <HarnessModelsPicker
+                harness={config.harness}
+                name={name}
+                picked={config.picked}
+                hostId={hostId}
+                onChanged={onChanged}
+                checking={config.checking === true}
+                modelsError={modelsError}
+              />
+            </PopoverContent>
+          </Popover>
+        </>
       }
     />
   );
@@ -271,6 +300,7 @@ function HarnessDetail({
   onBack,
   onChanged,
   onToggle,
+  onRetry,
   onWrite,
   onAction,
 }: {
@@ -283,6 +313,7 @@ function HarnessDetail({
   onBack: () => void;
   onChanged: () => void;
   onToggle: () => void;
+  onRetry: () => void;
   onWrite: Write;
   onAction: (action: HarnessTerminalAction) => void;
 }) {
@@ -429,7 +460,7 @@ function HarnessDetail({
           ? "Choosing a model or thinking level for a session or subagent can change Vibe's saved defaults."
           : undefined}
       >
-        <ModelsRow config={config} name={name} hostId={hostId} onChanged={onChanged} />
+        <ModelsRow config={config} name={name} hostId={hostId} onChanged={onChanged} onRetry={onRetry} />
       </SettingsSection>
 
       {claude === null ? null : (
@@ -487,7 +518,7 @@ const notSaved = (title: string) => (error: string) => void toast.error(title, {
 
 /**
  * Settings → Harnesses: which adapters run and what each one offers. The host holds
- * every rule (`workers/harnesses.rs`); this page names them and draws them.
+ * every rule (`host/harness/page.ts`); this page names them and draws them.
  */
 export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
   const infos = useAppStore((state) =>
@@ -559,6 +590,11 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
     return info === undefined ? configs[harness]?.enabled === true : info.enabled;
   });
   const nameOf = (harness: Harness) => harnessLabel(harness, infos.find((info) => info.harness === harness));
+  const retry = (harness: Harness) => {
+    void refreshHarnesses(hostId)
+      .then(() => client.invalidateQueries({ queryKey: ["harnessConfigs", host] }))
+      .catch((error: unknown) => toast.error(`Could not ask ${nameOf(harness)} again`, { description: messageOf(error) }));
+  };
 
   const write: Write = (harness, path, value, refused, saved) => {
     void writeHarness(harness, path, value, hostId)
@@ -584,6 +620,7 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
           onBack={() => setOpen(null)}
           onChanged={reload}
           onToggle={() => flipEnabled(open)}
+          onRetry={() => retry(open)}
           onWrite={write}
           onAction={setTerminalAction}
         />
@@ -604,6 +641,7 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
                 canDisable={enabled.length > 1}
                 onOpen={() => setOpen(harness)}
                 onToggle={() => flipEnabled(harness)}
+                onRetry={() => retry(harness)}
                 onAction={setTerminalAction}
                 version={agentUpdate(report, harness)}
               />

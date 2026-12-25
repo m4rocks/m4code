@@ -14,7 +14,7 @@ function text(name: string) {
   return {
     default: "",
     parseHTML: (element: HTMLElement) => element.getAttribute(`data-${name}`) ?? "",
-    renderHTML: (attrs: Record<string, unknown>) => ({ [`data-${name}`]: String(attrs[name] ?? "") }),
+    renderHTML: (attrs: Record<string, unknown>) => ({ [`data-${name}`]: (attrs[name] as string | null) ?? "" }),
   };
 }
 
@@ -26,7 +26,7 @@ function number(name: string) {
       return value === null || value === "" ? null : Number(value);
     },
     renderHTML: (attrs: Record<string, unknown>) =>
-      attrs[name] === null || attrs[name] === undefined ? {} : { [`data-${name}`]: String(attrs[name]) },
+      attrs[name] === null || attrs[name] === undefined ? {} : { [`data-${name}`]: String(attrs[name] as number) },
   };
 }
 
