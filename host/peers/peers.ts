@@ -352,7 +352,11 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
       if (id === "" || id === host.environmentId || token === "") return;
       const address = yield* normalizePeerOrigin(d.required(p, "address", d.string));
       const known = host.db.peer(id);
-      const raw = yield* post(known?.address ?? address, "/sync/v2", token, {
+      // Only trust a new address for an already-known peer when the caller proved ownership of that peer's own
+      // return device token (not some other device's token).
+      const ownsExisting = known !== null && pairing.replaced !== null && known.returnDeviceId === pairing.replaced;
+      const probe = known !== null && !ownsExisting ? known.address : address;
+      const raw = yield* post(probe, "/sync/v2", token, {
         protocolVersion: 2,
         fromEnvironmentId: "",
         fromHostName: "",

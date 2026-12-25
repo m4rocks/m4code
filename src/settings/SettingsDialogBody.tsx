@@ -20,6 +20,7 @@ import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { AddProjectDialog } from "@/components/AddProjectDialog";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { messageOf } from "@/lib/errors";
 import { isImeKey } from "@/lib/ime";
@@ -88,6 +89,7 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
   const projects = useAppStore((s) => (hostId && s.environments[hostId] ? s.environments[hostId].projects : s.projects));
   const failed = (title: string) => (cause: unknown) => void toast.error(title, { description: messageOf(cause) });
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
   const [addingRemote, setAddingRemote] = useState(false);
 
   const pickFolder = platform?.kind === "desktop" && local ? platform.pickFolder : null;
@@ -150,7 +152,7 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
                 <Button variant="ghost" size="icon-xs" aria-label={`Rename ${project.name}`} title="Rename" onClick={() => setRenaming({ id: project.id, name: project.name })}>
                   <Pencil aria-hidden />
                 </Button>
-                <Button variant="ghost" size="icon-xs" aria-label={`Remove ${project.name}`} title="Remove" onClick={() => remove(project.id, project.name)} className="hover:text-destructive">
+                <Button variant="ghost" size="icon-xs" aria-label={`Remove ${project.name}`} title="Remove" onClick={() => setRemoving({ id: project.id, name: project.name })} className="hover:text-destructive">
                   <Trash2 aria-hidden />
                 </Button>
               </>
@@ -165,6 +167,21 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
         </div>
       </SettingsSection>
       <WorktreesSection hostId={hostId} />
+      {removing && (
+        <ConfirmDialog
+          size="sm"
+          title={`Remove ${removing.name}?`}
+          action="Remove"
+          variant="destructive"
+          onConfirm={() => {
+            remove(removing.id, removing.name);
+            setRemoving(null);
+          }}
+          onCancel={() => setRemoving(null)}
+        >
+          This removes the folder from m4code. Files on disk and existing session transcripts stay untouched.
+        </ConfirmDialog>
+      )}
       <AddProjectDialog open={addingRemote} onOpenChange={setAddingRemote} defaultHostId={hostId} />
     </>
   );

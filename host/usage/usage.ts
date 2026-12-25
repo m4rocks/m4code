@@ -88,7 +88,9 @@ export class Usage {
   /** Read what is due, now and then, until the host ends. The first look waits, so startup's model lookups go first. */
   readonly poll: Effect.Effect<void> = Effect.suspend(() => {
     if (this.#needs.fakeAgent) return Effect.void;
-    const look = Effect.suspend(() => this.refresh(this.due(Date.now())));
+    const look = Effect.suspend(() => this.refresh(this.due(Date.now()))).pipe(
+      Effect.catchCause((cause) => Effect.logWarning("usage poll pass failed", { cause: String(cause) })),
+    );
     return Effect.forever(Effect.andThen(Effect.sleep(POLL), look));
   });
 

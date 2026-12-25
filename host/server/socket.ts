@@ -80,10 +80,27 @@ export class ClientSocket {
       isGone: () => this.#closed,
     };
     const unsubscribe = needs.events.subscribe((published) => this.#onEvent(published));
+    let missedPings = 0;
     const revalidate = setInterval(() => {
-      if (!needs.stillPaired()) this.#socket.close();
+      if (!needs.stillPaired()) {
+        this.#socket.close();
+        return;
+      }
+      // Drop dead sockets (such as a sleeping phone) after two unanswered pings so push notices are not suppressed.
+      if (typeof socket.ping === "function") {
+        if (missedPings >= 2) {
+          socket.terminate();
+          return;
+        }
+        missedPings += 1;
+        socket.ping();
+      }
     }, REVALIDATE_MS);
+    socket.on("pong", () => {
+      missedPings = 0;
+    });
     socket.on("message", (data, binary) => {
+      missedPings = 0;
       if (!binary) this.#onMessage((data as Buffer).toString("utf8"));
     });
     // A broken socket closes as well; without a listener its error would end the host.

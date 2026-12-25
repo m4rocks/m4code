@@ -1,13 +1,15 @@
 /** The long tool calls, other than `run_check`, of an agent that cancels one it waits on too long. */
-import { Effect } from "effect";
+import { Deferred, Effect, Exit } from "effect";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
+import { Checks } from "../checks/checks.ts";
 import { makeBench, testAdapter, warmBench } from "../session/bench.ts";
 import type { ReviewRequest } from "../session/ports.ts";
-import { closeTestHosts } from "../test-host.ts";
+import { closeTestHosts, testHost } from "../test-host.ts";
 import { setClosed } from "../threads/end.ts";
+import { backgroundCalls } from "./background.ts";
 import { answer, pending, type Side, side, started, WAIT } from "./test-side.ts";
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -200,4 +202,40 @@ test("Stop takes back the question of a message that was still to be allowed", a
   await settle();
   expect(agent.prompts).toHaveLength(1);
   expect(s.h.agents).toHaveLength(1);
+});
+
+test("a callAgain job that finishes before the next poll returns its result without running twice", async () => {
+  const h = await testHost();
+  const calls = backgroundCalls(h.host, new Checks());
+  try {
+    let runs = 0;
+    const gate = Deferred.makeUnsafe<void>();
+    const invoke = () =>
+      Effect.runPromise(
+        calls.run(
+          {
+            session: "s1",
+            id: `req-${runs}`,
+            key: ["check", "lint"],
+            label: "run_check",
+            callAgain: "Still running; call again.",
+            work: () =>
+              Effect.gen(function* () {
+                runs += 1;
+                yield* Deferred.await(gate);
+                return "PASSED (10 tests)";
+              }),
+          },
+          20,
+        ),
+      );
+    expect(await invoke()).toBe("Still running; call again.");
+    // Finish the work completely before the caller polls again.
+    Deferred.doneUnsafe(gate, Exit.void);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await invoke()).toBe("PASSED (10 tests)");
+    expect(runs).toBe(1);
+  } finally {
+    await Effect.runPromise(calls.close);
+  }
 });

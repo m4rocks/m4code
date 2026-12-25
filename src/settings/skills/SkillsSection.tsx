@@ -3,6 +3,7 @@ import { ChevronDown, Search } from "lucide-react";
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { toast } from "sonner";
 
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import type { SkillCatalogEntry } from "@/protocol/SkillCatalogEntry";
@@ -219,6 +220,7 @@ export function SkillsSection() {
   const [filterText, setFilterText] = useState("");
   const [searchDraft, setSearchDraft] = useState("");
   const [searchQuery, setSearchQuery] = useState<string | null>(null);
+  const [removingSkill, setRemovingSkill] = useState<string | null>(null);
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
 
   const projectId = scope !== GLOBAL_SCOPE && projects.some((p) => p.id === scope) ? scope : undefined;
@@ -419,7 +421,7 @@ export function SkillsSection() {
                         busyKeys={busyKeys}
                               onToggle={handleToggle}
                         onUpdate={handleUpdate}
-                        onUninstall={handleUninstall}
+                        onUninstall={(name) => setRemovingSkill(name)}
                       />
                     ))}
                   </SettingsSection>
@@ -542,6 +544,22 @@ export function SkillsSection() {
             </SettingsSection>
           )}
         </>
+      )}
+      {removingSkill && (
+        <ConfirmDialog
+          size="sm"
+          title={`Remove ${removingSkill}?`}
+          action="Remove"
+          variant="destructive"
+          onConfirm={() => {
+            const target = removingSkill;
+            setRemovingSkill(null);
+            handleUninstall(target);
+          }}
+          onCancel={() => setRemovingSkill(null)}
+        >
+          This uninstalls the skill and removes its symlinks across your enabled agents.
+        </ConfirmDialog>
       )}
     </div>
   );

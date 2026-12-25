@@ -519,6 +519,14 @@ describe("conversation", () => {
     expect(db.entries("t")).toEqual([{ User: "a" }, { Thought: "b" }]);
   });
 
+  it("throws on SQL errors from claimCommand instead of reporting a conflict", () => {
+    const db = memory();
+    expect(db.claimCommand("cmd-1", null)).toBe(true);
+    expect(db.claimCommand("cmd-1", null)).toBe(false);
+    db.connection.exec("DROP TABLE command_receipts");
+    expect(() => db.claimCommand("cmd-2", null)).toThrow();
+  });
+
   it("keeps how an entry arrived, and its time, across later saves", () => {
     const db = memory();
     const entries: Entry[] = [{ User: "steered" }, { Agent: "ok" }];

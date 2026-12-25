@@ -5,6 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { testKey } from "../test/sign.ts";
 import { Blake2b } from "./blake2b.ts";
 import { downloadRelease, findRelease, type UpdateSource } from "./download.ts";
+import { Updater } from "./updater.ts";
 import { compareVersions, newerRelease, targetsFor } from "./manifest.ts";
 import { Verifier } from "./minisign.ts";
 
@@ -146,5 +147,42 @@ describe("download", () => {
     await expect(findRelease(source(answering(500)))).rejects.toThrow("500");
     const feed = JSON.stringify({ version: "1.1.0", platforms: { "windows-x86_64": { url: release.url, signature: release.signature } } });
     await expect(findRelease(source(answering(200, feed)))).resolves.toEqual(release);
+  });
+
+  it("rechecks the feed when an update is pending and keeps it if the check fails", async () => {
+    const file2 = Buffer.from("newer-installer-bytes");
+    const sig2 = key.sign(file2, "1.2.0");
+    let currentFeed: string | Error | null = JSON.stringify({
+      version: "1.1.0",
+      platforms: { "windows-x86_64": { url: "https://x/1.1.0.exe", signature: release.signature } },
+    });
+    const fetcher: typeof globalThis.fetch = async (url) => {
+      const target = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+      if (target.endsWith("latest.json")) {
+        if (currentFeed instanceof Error) throw currentFeed;
+        if (currentFeed === null) return new Response(null, { status: 204 });
+        return new Response(currentFeed, { status: 200 });
+      }
+      return new Response(target.includes("1.2.0") ? file2 : file, { status: 200 });
+    };
+    const updater = new Updater({
+      source: () => source(fetcher),
+      stopForUpdate: async () => async () => undefined,
+      install: async () => undefined,
+      restart: () => undefined,
+    });
+    await expect(updater.check()).resolves.toBe("1.1.0");
+    // A transient feed error keeps the already-downloaded 1.1.0 ready.
+    currentFeed = new Error("offline");
+    await expect(updater.check()).resolves.toBe("1.1.0");
+    // A newer release replaces the pending download.
+    currentFeed = JSON.stringify({
+      version: "1.2.0",
+      platforms: { "windows-x86_64": { url: "https://x/1.2.0.exe", signature: sig2 } },
+    });
+    await expect(updater.check()).resolves.toBe("1.2.0");
+    // A clean empty feed (withdrawn update) clears the pending download.
+    currentFeed = null;
+    await expect(updater.check()).resolves.toBeNull();
   });
 });

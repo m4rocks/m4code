@@ -109,7 +109,8 @@ describe("Updater", () => {
     await expect(it.install()).rejects.toThrow("Check for updates again");
     expect(await Promise.all([it.check(), it.check()])).toEqual(["2.0.0", "2.0.0"]);
     expect(await it.check()).toBe("2.0.0");
-    expect(fetched).toHaveLength(2);
+    // Rechecks the feed on a later check, but downloads the same version's binary only once.
+    expect(fetched).toEqual(["https://x/latest.json", "https://x/a", "https://x/latest.json"]);
     await it.install();
     expect(steps).toEqual(["stop", "install", "restart"]);
   });
