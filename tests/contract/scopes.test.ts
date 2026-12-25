@@ -10,8 +10,6 @@ import { Host } from "./lib/host.ts";
 
 const contract = readFileSync(resolve(import.meta.dirname, "../../host/CONTRACT.md"), "utf8");
 const METHODS = contract.split(/\r?\n/).flatMap((line) => /^\| `([a-zA-Z]+\.[a-zA-Z]+)` \|/.exec(line)?.[1] ?? []);
-/** Routed by the host, but with no row in CONTRACT.md. */
-const UNLISTED = ["threads.continueFresh", "platform.checks", "platform.enableTailscaleHttps"];
 
 const READ = `host.hello host.visibility devices.list peers.list settings.get files.list files.read files.search files.symbols
   files.architecture fs.browse git.status git.diff git.branches git.checkpointDiff git.checkpointFiles worktrees.list
@@ -30,7 +28,6 @@ function scopeOf(method: string): string {
   return READ.includes(method) ? "read" : "write";
 }
 
-const ALL = [...METHODS, ...UNLISTED];
 const SCOPES = ["read", "write", "terminal", "orchestrate"];
 
 let host: Host;
@@ -57,13 +54,13 @@ async function forbidden(client: Client, method: string): Promise<string | undef
   return undefined;
 }
 
-test("CONTRACT.md lists 122 methods, none twice", () => {
-  expect(METHODS).toHaveLength(122);
+test("CONTRACT.md lists 125 methods, none twice", () => {
+  expect(METHODS).toHaveLength(125);
   expect(new Set(METHODS).size).toBe(METHODS.length);
 });
 
 test("a device with no scope is refused every method, by the name of the scope it lacks", async () => {
-  for (const method of ALL) {
+  for (const method of METHODS) {
     expect(await forbidden(devices.none, method)).toBe(`This device may not ${method} (needs the ${scopeOf(method)} scope).`);
   }
 });
@@ -72,7 +69,7 @@ for (const scope of SCOPES) {
   test(`a device with only ${scope} gets past the check for those methods and no others`, async () => {
     // Methods that would run a real program or reach the machine when given nothing are safe: none of these acts
     // without its parameters, except the reads, `peers.sync` with no peer and `devices.pair`.
-    for (const method of ALL) {
+    for (const method of METHODS) {
       const refused = (await forbidden(devices[scope], method)) !== undefined;
       expect([method, refused]).toEqual([method, scopeOf(method) !== scope]);
     }
@@ -84,5 +81,5 @@ test("every method in CONTRACT.md is called by some other test", () => {
     .filter((name) => name.endsWith(".test.ts") && name !== "scopes.test.ts")
     .map((name) => readFileSync(join(import.meta.dirname, name), "utf8"))
     .join("\n");
-  expect(ALL.filter((method) => !new RegExp(`["'\`]${method.replace(".", "\\.")}["'\`]`).test(sources))).toEqual([]);
+  expect(METHODS.filter((method) => !new RegExp(`["'\`]${method.replace(".", "\\.")}["'\`]`).test(sources))).toEqual([]);
 });
