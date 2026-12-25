@@ -91,7 +91,7 @@ describe("settings", () => {
           .join(",") +
         '},"claude_subagents":{"on":true,"edits":true,"cross_harness":true},"claude_models":[],"claude_picked":[],"harness_modes":{},' +
         '"harness_commands":{},"skills":{"installed":[],"global_enabled":[],"project_enabled":{}},"follow_up":"steer",' +
-        '"auto_compact":true,"idle_compact":true,"auto_compact_k":400,"usage_display":"used","notify_model_on_limit":true,' +
+        '"auto_compact":true,"idle_compact":true,"auto_compact_k":400,"usage_display":"used","usage_groups":{},"notify_model_on_limit":true,' +
         '"disable_agent_attribution":false,"notify_finished":true,"notify_needs_you":true,"notify_failed":true,"notify_limited":true,' +
         '"remove_merged_worktrees":true,"auto_close_github":true,"wake_lock":true,"close_to_tray":true,"tailscale_serve":true,' +
         '"auto_update":true,"start_on_login":false}',
@@ -139,6 +139,8 @@ describe("settings", () => {
     );
     expect(why("applied_trims", {})).toBe("invalid type: map, expected a sequence");
     expect(why("advisor_model", { id: "x" })).toBe("missing field `harness`");
+    expect(why("usage_groups", { antigravity: "gemini-models" })).toBeNull();
+    expect(why("usage_groups", { antigravity: 1 })).toBe('invalid type: integer `1`, expected a string');
     expect(why("scout_model", "off")).toBe("data did not match any variant of untagged enum ScoutModel");
     expect(why("unknown", 1)).toBeNull();
   });

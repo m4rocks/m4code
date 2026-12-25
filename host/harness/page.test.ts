@@ -88,6 +88,16 @@ test("a page only writes its own harness's settings", async () => {
   expect(await refused(settings, "claude", "chrome_default", 1)).toMatch(/^chrome_default: invalid type/);
 });
 
+test("each page picks its own usage model group, or all groups", async () => {
+  const settings = defaultSettings();
+  await write(settings, "antigravity", "usage_group", "gemini-models");
+  await write(settings, "claude", "usage_group", "claude");
+  expect(settings.usage_groups).toEqual({ antigravity: "gemini-models", claude: "claude" });
+  await write(settings, "antigravity", "usage_group", null);
+  expect(settings.usage_groups).toEqual({ claude: "claude" });
+  expect(await refused(settings, "antigravity", "usage_group", 1)).toMatch(/^usage_group: invalid type/);
+});
+
 test("claude's delegation switches are always written together", async () => {
   const settings = defaultSettings();
   await write(settings, "claude", "claude_subagents", { on: true, cross_harness: false, edits: false });

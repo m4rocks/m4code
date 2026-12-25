@@ -262,4 +262,28 @@ describe("ModelPicker while an agent is checking or its last check failed", () =
   it("leaves out an agent that cannot run", () => {
     expect(modelCatalog([info({ problem: "Claude Code is not installed." })])).toEqual([]);
   });
+
+  it("shows the chosen model group's usage beside the agent", () => {
+    const resetsAt = Date.now() + 60 * 60_000;
+    const group = (id: string, label: string, usedPct: number) => ({
+      harness: "antigravity" as const, id, label, usedPct, resetsAt, windowDurationMins: 300, checkedAt: Date.now(), pace: { kind: "unknown" as const },
+    });
+    render(
+      <ModelPicker
+        picker={{
+          models: [{ harness: "antigravity", harnessName: "Antigravity", id: "gemini-pro", name: "Gemini Pro" }],
+          usage: [group("claude-and-gpt-models-five_hour", "Claude and GPT models 5-hour", 10), group("gemini-models-five_hour", "Gemini Models 5-hour", 40)],
+          shownUsage: [group("gemini-models-five_hour", "Gemini Models 5-hour", 40)],
+          selected: { harness: "antigravity", model: "gemini-pro" },
+          modelName: "Gemini Pro",
+          effortName: null,
+          onPickModel: vi.fn(),
+          thinking: null,
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Model: Gemini Pro" }));
+    expect(screen.getByText("40% used")).toBeDefined();
+    expect(screen.queryByText("10% used")).toBeNull();
+  });
 });

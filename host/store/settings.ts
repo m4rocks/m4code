@@ -110,6 +110,8 @@ export interface Settings {
   idle_compact: boolean;
   auto_compact_k: number;
   usage_display: UsageDisplay;
+  /** The model group whose usage limits to show, per harness; absent means every group. */
+  usage_groups: Record<string, string>;
   notify_model_on_limit: boolean;
   disable_agent_attribution: boolean;
   notify_finished: boolean;
@@ -327,6 +329,7 @@ const FIELDS: { readonly [K in keyof Settings]: Field<Settings[K]> } = {
   idle_compact: flag(true),
   auto_compact_k: field(d.u64, () => DEFAULT_COMPACT_K),
   usage_display: field(d.variant<UsageDisplay>(["used", "left"]), () => "used"),
+  usage_groups: field(d.sortedMap(d.string), () => ({})),
   notify_model_on_limit: flag(true),
   disable_agent_attribution: flag(false),
   notify_finished: flag(true),

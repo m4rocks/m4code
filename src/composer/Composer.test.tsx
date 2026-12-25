@@ -790,6 +790,39 @@ describe("Composer", () => {
     expect(sendMessage.mock.calls[0][0].text).toBe("> use a map\n\nwhy?");
   });
 
+  it("shows the chosen usage model group in the model picker", async () => {
+    seed();
+    const resetsAt = Date.now() + 60 * 60_000;
+    const group = (id: string, label: string, usedPct: number) => ({
+      harness: "antigravity" as const, id, label, usedPct, resetsAt, windowDurationMins: 300, checkedAt: Date.now(), pace: { kind: "unknown" as const },
+    });
+    useAppStore.setState((current) => ({
+      settings: { usage_groups: { antigravity: "gemini-models" } },
+      usage: [group("claude-and-gpt-models-five_hour", "Claude and GPT models 5-hour", 10), group("gemini-models-five_hour", "Gemini Models 5-hour", 40)],
+      harnesses: [
+        ...current.harnesses,
+        {
+          harness: "antigravity",
+          name: "Antigravity",
+          enabled: true,
+          problem: null,
+          models: [{ id: "gemini-pro", name: "Gemini Pro", efforts: [] }],
+          efforts: [],
+          permissions: ["read-only", "auto", "full-access"],
+          capabilities: [],
+          steering: "active",
+          steeringInterruptsTools: false,
+          steeringAcceptsAttachments: true,
+          commands: [],
+        },
+      ],
+    }));
+    renderComposer();
+    fireEvent.click(screen.getByRole("button", { name: /^Model:/ }));
+    expect(await screen.findByText("40% used")).toBeDefined();
+    expect(screen.queryByText("10% used")).toBeNull();
+  });
+
   it("updates welcome effort choices for DeepSeek and keeps the model picker open", async () => {
     seed();
     useAppStore.setState((current) => ({

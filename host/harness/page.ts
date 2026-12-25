@@ -229,6 +229,14 @@ export const applyWrite = (
         settings.claude_subagents = { ...settings.claude_subagents, edits };
         return;
       }
+      case "usage_group": {
+        const chosen = yield* decoded(path, () => d.nullable(d.string)(value));
+        const groups = { ...settings.usage_groups };
+        if (chosen === null || chosen === "") delete groups[harness];
+        else groups[harness] = chosen;
+        settings.usage_groups = groups;
+        return;
+      }
     }
     if (!path.startsWith("custom_subagents.")) {
       return yield* Effect.fail(failure(`${path} is not a setting this page writes.`));

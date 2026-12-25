@@ -10,7 +10,7 @@ import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { ModelPicker, modelCatalog, type ModelChoice } from "@/components/ModelPicker";
-import { agentRoom, roomLabel } from "@/context/usage.logic";
+import { agentRoom, shownUsageWindows, roomLabel } from "@/context/usage.logic";
 import { config as intelligenceConfig } from "@/intelligence/config";
 import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
 import { rememberSentImages } from "@/composer/sentImages";
@@ -143,6 +143,7 @@ export function Composer({
   const projects = stickyHostMissing ? [] : targetEnv ? targetEnv.projects : allProjects;
   const harnesses = stickyHostMissing ? [] : targetEnv ? targetEnv.harnesses : allHarnesses;
   const settings = useAppStore((s) => (targetHostId !== null ? s.environments[targetHostId]?.settings : null) ?? s.settings);
+  const shownUsage = shownUsageWindows(usage, settings);
 
   useEffect(() => {
     if (threadId === null && targetHostId !== null) useAppStore.getState().setActiveSessionHost(targetHostId);
@@ -666,7 +667,7 @@ export function Composer({
     .filter((model, at, all) => model.harness !== summary.harness && all.findIndex((other) => other.harness === model.harness) === at)
     .map((model) => {
       // The model a press would switch to: its own limits, not those of the agent's other models.
-      const room = agentRoom(usage, model.harness, now, model.id);
+      const room = agentRoom(shownUsage, model.harness, now, model.id);
       return {
         name: model.harnessName,
         room: room === null ? null : roomLabel(room, left, (time) => wakeTimeLabel(time, now)),
@@ -866,7 +867,7 @@ export function Composer({
               }}
               className="flex items-center gap-2 px-2.5 py-1.5 tight:gap-0.5 md:px-3 md:py-2.5"
             >
-              <ModelPicker picker={{ ...picker, usage }} appearance="composer" />
+              <ModelPicker picker={{ ...picker, usage, shownUsage }} appearance="composer" />
               <PermissionChip
                 value={threadId === null ? newSession.permission : (summary?.permission ?? null)}
                 allowed={activeHarnessInfo?.permissions}

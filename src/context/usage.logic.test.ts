@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { UsageWindow } from "@/protocol/UsageWindow";
 
-import { agentRoom, roomLabel, windowElapsedShare, windowPace, windowPaceMark } from "./usage.logic";
+import { agentRoom, roomLabel, shownUsageWindows, tightestRoom, usagePools, windowElapsedShare, windowPace, windowPaceMark } from "./usage.logic";
 
 const MINUTE = 60_000;
 const NOW = 1_700_000_000_000;
@@ -77,6 +77,19 @@ describe("what an agent has left", () => {
     expect(agentRoom(windows, "claude", NOW)?.used).toBe(40);
   });
 
+  it("warns from the tightest model group, not the one with the most room", () => {
+    const windows = [
+      window("claude-and-gpt-models-five_hour", 0),
+      window("claude-and-gpt-models-seven_day", 10),
+      window("gemini-models-five_hour", 99),
+      window("gemini-models-seven_day", 26),
+      window("old-models-five_hour", 100, { resetsAt: NOW - 1 }),
+    ].map((found) => ({ ...found, harness: "antigravity" as const }));
+    expect(agentRoom(windows, "antigravity", NOW)?.used).toBe(10);
+    expect(tightestRoom(windows, "antigravity", NOW)).toMatchObject({ used: 99, window: { id: "gemini-models-five_hour" } });
+    expect(tightestRoom(windows, "vibe", NOW)).toBeNull();
+  });
+
   it("leaves a group's limits to the models it names", () => {
     const windows = [window("opencode-go/five_hour", 20), window("opencode-go/subscription_month", 100)].map((found) => ({ ...found, harness: "opencode" as const }));
     expect(agentRoom(windows, "opencode", NOW)?.used).toBe(100);
@@ -90,5 +103,35 @@ describe("what an agent has left", () => {
     expect(roomLabel({ used: 38, resetsAt: null }, true, at)).toBe("62% left");
     expect(roomLabel({ used: 100, resetsAt: NOW + 5 * MINUTE }, true, at)).toBe("At limit until t+5");
     expect(roomLabel({ used: 100, resetsAt: null }, false, at)).toBe("At limit");
+  });
+});
+
+describe("shown usage windows", () => {
+  it("names each model group so the settings list can offer every adapter's groups", () => {
+    const windows = [
+      makeWindow({ harness: "claude" }),
+      makeWindow({ harness: "opencode", id: "opencode-go/five_hour", label: "OpenCode Go 5-hour" }),
+      makeWindow({ harness: "antigravity", id: "gemini-models-five_hour", label: "Gemini Models 5-hour" }),
+    ];
+    expect(usagePools(windows).map((pool) => [pool.key, pool.name])).toEqual([
+      ["claude", null],
+      ["opencode-go", "OpenCode Go"],
+      ["gemini-models", "Gemini Models"],
+    ]);
+  });
+
+  it("keeps every group by default, and only the chosen group once one is picked", () => {
+    const windows = [
+      makeWindow({ harness: "antigravity", id: "claude-and-gpt-models-five_hour", label: "Claude and GPT models 5-hour", usedPct: 100 }),
+      makeWindow({ harness: "antigravity", id: "gemini-models-five_hour", label: "Gemini Models 5-hour", usedPct: 20 }),
+      makeWindow({ harness: "opencode", id: "opencode-go/five_hour", label: "OpenCode Go 5-hour", usedPct: 30 }),
+      makeWindow({ harness: "claude", usedPct: 40 }),
+    ];
+    expect(shownUsageWindows(windows, null)).toEqual(windows);
+    expect(
+      shownUsageWindows(windows, { usage_groups: { antigravity: "gemini-models", opencode: "opencode-go", claude: "claude" } }),
+    ).toEqual([windows[1], windows[2], windows[3]]);
+    // A group that is no longer reported does not hide every reading.
+    expect(shownUsageWindows(windows, { usage_groups: { antigravity: "retired-models" } })).toEqual(windows);
   });
 });

@@ -82,6 +82,12 @@ export function favoriteModelsSetting(settings: JsonValue | null): string[] {
   return keys;
 }
 
+/** Which model group's limits the usage displays show for `harness`; null when all groups are shown. */
+export function usageGroupSetting(settings: JsonValue | null, harness: Harness): string | null {
+  const value = readSetting(settings, `usage_groups.${harness}`);
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
 export function toggledFavoriteModel(current: readonly string[], key: string): string[] {
   return current.includes(key) ? current.filter((item) => item !== key) : [...current, key];
 }
