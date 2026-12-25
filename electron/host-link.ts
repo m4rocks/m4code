@@ -5,6 +5,7 @@
 import type { Event } from "@/protocol/Event";
 import type { ThreadStatus } from "@/protocol/ThreadStatus";
 
+import { type Attention } from "./attention.ts";
 import type { Connection } from "./host-process.ts";
 
 const RETRY_MS = 1_000;
@@ -60,18 +61,26 @@ export class HostMirror {
   }
 }
 
-/** Follows the host at `connection` until the returned function is called, connecting again when the socket drops. */
-export function followHost(connection: Connection, changed: (state: HostState) => void): () => void {
+/** Follows the host at `connection` until the returned function is called, connecting again when the socket drops.
+ * With `attention`, the shell also reports `host.visibility` on each socket and on every change, so the host routes
+ * notices to the desktop or the phone by whether the user is at the computer. `openSocket` is the seam a test uses. */
+export function followHost(
+  connection: Connection,
+  changed: (state: HostState) => void,
+  attention?: Attention,
+  openSocket: (url: URL) => WebSocket = (url) => new WebSocket(url),
+): () => void {
   const mirror = new HostMirror();
   let socket: WebSocket | null = null;
   let retry: NodeJS.Timeout | null = null;
   let stopped = false;
+  let unlistened: (() => void) | null = null;
 
   const open = () => {
     const url = new URL(connection.url);
     url.searchParams.set("protocol", String(PROTOCOL_VERSION));
     url.searchParams.set("token", connection.token);
-    const opened = new WebSocket(url);
+    const opened = openSocket(url);
     socket = opened;
     let id = 0;
     let asked = 0;
@@ -80,7 +89,16 @@ export function followHost(connection: Connection, changed: (state: HostState) =
       const params = { clientKind: "desktop", clientId: "shell", deviceName: "m4code shell", protocolVersion: PROTOCOL_VERSION };
       opened.send(JSON.stringify({ jsonrpc: "2.0", id: asked, method: "host.hello", params }));
     };
-    opened.addEventListener("open", hello);
+    // A new socket starts with no presence on the host, so each one says the attention again.
+    const report = () => {
+      if (attention === undefined || opened.readyState !== WebSocket.OPEN) return;
+      opened.send(JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "host.visibility", params: attention.current() }));
+    };
+    opened.addEventListener("open", () => {
+      hello();
+      report();
+      unlistened = attention?.onChange(report) ?? null;
+    });
     opened.addEventListener("message", ({ data }) => {
       const message = JSON.parse(String(data)) as { id?: number; method?: string; result?: never; params?: Event };
       if (message.method === "resync") return hello();
@@ -93,6 +111,8 @@ export function followHost(connection: Connection, changed: (state: HostState) =
     });
     opened.addEventListener("error", () => undefined);
     opened.addEventListener("close", () => {
+      unlistened?.();
+      unlistened = null;
       if (!stopped) retry = setTimeout(open, RETRY_MS);
     });
   };
@@ -100,6 +120,7 @@ export function followHost(connection: Connection, changed: (state: HostState) =
 
   return () => {
     stopped = true;
+    unlistened?.();
     if (retry !== null) clearTimeout(retry);
     socket?.close();
   };

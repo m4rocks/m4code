@@ -7,6 +7,8 @@ export class Presence {
   readonly #devices = new Map<string, string>();
   /** Windows in front, including unpaired local desktops. Peer sync sockets never report it. */
   readonly #visible = new Set<string>();
+  /** Connections whose user is at the computer: a desktop reports it from the OS idle and lock state. */
+  readonly #active = new Set<string>();
   /** Session id to the sockets showing it. */
   readonly #viewers = new Map<string, Set<string>>();
   /** Sessions whose automatic GitHub cleanup or close waits for those viewers to leave. */
@@ -26,6 +28,7 @@ export class Presence {
   disconnect(connection: string): void {
     this.#devices.delete(connection);
     this.#visible.delete(connection);
+    this.#active.delete(connection);
   }
 
   onlineDevices(): ReadonlySet<string> {
@@ -39,6 +42,16 @@ export class Presence {
 
   get anyVisible(): boolean {
     return this.#visible.size > 0;
+  }
+
+  /** Record that `connection`'s user is, or is no longer, actively at the computer. */
+  setActive(connection: string, active: boolean): void {
+    if (active) this.#active.add(connection);
+    else this.#active.delete(connection);
+  }
+
+  get anyActive(): boolean {
+    return this.#active.size > 0;
   }
 
   /** Record that `connection` is, or is no longer, showing `threadId`. */

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
@@ -11,6 +11,7 @@ import { SubagentTools } from "../agents/subagents.ts";
 import { createBridge } from "../bridge/bridge.ts";
 import { tempDir } from "../git/test-repo.ts";
 import { closeTestHosts, type TestHost, testHost } from "../test-host.ts";
+import { configPath, writeConfig } from "./config.ts";
 import { createMcp } from "./launch.ts";
 import { MCP_FLAG } from "./server.ts";
 
@@ -63,6 +64,7 @@ test("the helper a session is started with serves its tools and reaches the host
     M4CODE_MCP_PROFILE: "main",
     M4CODE_SUBAGENT_TARGETS: "codex",
     M4CODE_DATA_DIR: h.host.data,
+    M4CODE_CONFIG_FILE: join(h.host.data, "bridge", "config", `${thread.id}.json`),
   });
   expect(prepared.server.args.at(-1)).toBe(MCP_FLAG);
   expect(mcp.subagentTargets("claude")).toEqual(["codex"]);
@@ -111,4 +113,21 @@ test("the helper a session is started with serves its tools and reaches the host
       }),
     ),
   );
+});
+
+test("launch clears a stale config file from an earlier run", async () => {
+  const h = await testHost();
+  const thread = h.add({ title: "Lead" });
+  const mcp = support(h);
+  const request = { thread, folder: thread.cwd, profile: "main" as const, targets: ["codex" as const] };
+  const file = configPath(h.host.data, thread.id);
+
+  // A stale config from an earlier run exists.
+  writeConfig(h.host.data, thread.id, { targets: ["claude"], off: ["sessions"] });
+  expect(existsSync(file)).toBe(true);
+
+  // Launching clears it so the fresh env is not overridden on the first poll.
+  const off = await Effect.runPromise(mcp.toolsOff(request));
+  await Effect.runPromise(mcp.tools({ ...request, off }));
+  expect(existsSync(file)).toBe(false);
 });

@@ -122,6 +122,7 @@ export async function testHost(options: TestHostOptions = {}): Promise<TestHost>
     },
     canAdvise: () => false,
     syncSkills: () => note("sync skills"),
+    pushMcpConfig: () => undefined,
     ...options.extensions,
   });
   const composed = await Effect.runPromise(Scope.provide(compose(outside, extend), scope));

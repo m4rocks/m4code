@@ -6,6 +6,7 @@ import { expect, test } from "vite-plus/test";
 import type { McpProfile } from "../session/ports.ts";
 import { tempDir } from "../git/test-repo.ts";
 import { HARNESSES } from "../store/wire.ts";
+import { configPath, writeConfig } from "./config.ts";
 import { allowedTools, isAvailable, toolsOff } from "./features.ts";
 import type { Answer } from "./files.ts";
 import { promptGuidance, sessionInstructions } from "./instructions.ts";
@@ -26,6 +27,7 @@ interface Reply {
     }[];
     readonly instructions?: string;
     readonly protocolVersion?: string;
+    readonly capabilities?: { readonly tools?: { readonly listChanged?: boolean } };
   };
   readonly error?: { readonly code: number };
 }
@@ -46,6 +48,7 @@ const launchOf = (rest: Partial<Launch> = {}): Launch => ({
   profile: "main",
   workspace: null,
   targets: null,
+  configFile: null,
   ask: () => Promise.resolve({ ok: false, text: "no" }),
   ...rest,
 });
@@ -184,6 +187,7 @@ test("a launch exposes its workspace and only the subagent targets it was given"
   const [started, listed, here, spawned] = replies as [Reply, Reply, Reply, Reply];
   expect(started.result?.instructions).toContain(DELEGATION);
   expect(started.result?.protocolVersion).toBe("2025-06-18");
+  expect(started.result?.capabilities?.tools?.listChanged).toBe(true);
   const spawn = listed.result?.tools?.find((tool) => tool.name === "spawn_subagent");
   expect(spawn?.inputSchema.properties["harness"]?.enum).toEqual(["codex"]);
   expect(JSON.parse(here.result?.content?.[0]?.text ?? "")).toEqual(JSON.parse(context));
@@ -391,4 +395,164 @@ test("the instructions a session is started with are the ones its server gives",
   expect(started?.result?.instructions).toBe(expected);
   expect(expected).toContain("Your workspace at session start is");
   expect(expected).not.toContain("ask_user");
+});
+
+test("a pushed config updates the listed tools and sends list_changed, and a call uses the new targets", async () => {
+  const data = tempDir();
+  const file = configPath(data, "s1");
+  const out: (Reply | { method: string })[] = [];
+  let feed: (line: string | null) => void = () => undefined;
+  const queue: (string | null)[] = [];
+  async function* lines() {
+    for (;;) {
+      const line = queue.shift() ?? (await new Promise<string | null>((next) => (feed = next)));
+      if (line === null) return;
+      yield line;
+    }
+  }
+  const push = async (line: unknown) => {
+    feed(line === null ? null : JSON.stringify(line));
+    await new Promise((done) => setTimeout(done, 5));
+  };
+  const serving = serve(
+    lines(),
+    (line) => {
+      const parsed = JSON.parse(line) as Reply | { method: string };
+      out.push(parsed);
+    },
+    launchOf({
+      data,
+      targets: ["claude"],
+      configFile: file,
+      ask: () => Promise.resolve({ ok: true, text: "spawned" }),
+    }),
+  );
+  await new Promise((done) => setTimeout(done, 5));
+
+  // The launch targets are what tools/list shows first.
+  await push(list);
+  await new Promise((done) => setTimeout(done, 10));
+  const firstList = out.find((r) => "id" in r && r.id === 1) as Reply;
+  const firstSpawn = firstList.result?.tools?.find((tool) => tool.name === "spawn_subagent");
+  expect(firstSpawn?.inputSchema.properties["harness"]?.enum).toEqual(["claude"]);
+
+  // The host pushes a config that adds vibe; the server picks it up on its next poll.
+  writeConfig(data, "s1", { targets: ["claude", "vibe"], off: [] });
+  await new Promise((done) => setTimeout(done, 700));
+
+  // list_changed was sent, and a fresh tools/list shows the new enum.
+  expect(out.some((r) => "method" in r && r.method === "notifications/tools/list_changed")).toBe(true);
+  await push({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+  await new Promise((done) => setTimeout(done, 10));
+  const secondList = out.find((r) => "id" in r && r.id === 2) as Reply;
+  const secondSpawn = secondList.result?.tools?.find((tool) => tool.name === "spawn_subagent");
+  expect(secondSpawn?.inputSchema.properties["harness"]?.enum).toEqual(["claude", "vibe"]);
+
+  // A call with the new harness passes the server's own check and reaches the host.
+  await push(call(3, "spawn_subagent", { harness: "vibe", prompt: "do it" }));
+  await new Promise((done) => setTimeout(done, 10));
+  const spawned = out.find((r) => "id" in r && r.id === 3) as Reply;
+  expect(said(spawned)).toEqual([false, "spawned"]);
+
+  await push(null);
+  await serving;
+});
+
+test("a pushed config that turns tools off hides them and refuses their calls", async () => {
+  const data = tempDir();
+  const file = configPath(data, "s1");
+  const out: (Reply | { method: string })[] = [];
+  let feed: (line: string | null) => void = () => undefined;
+  const queue: (string | null)[] = [];
+  async function* lines() {
+    for (;;) {
+      const line = queue.shift() ?? (await new Promise<string | null>((next) => (feed = next)));
+      if (line === null) return;
+      yield line;
+    }
+  }
+  const push = async (line: unknown) => {
+    feed(line === null ? null : JSON.stringify(line));
+    await new Promise((done) => setTimeout(done, 5));
+  };
+  const serving = serve(
+    lines(),
+    (line) => void out.push(JSON.parse(line) as Reply | { method: string }),
+    launchOf({ data, targets: ["claude"], configFile: file, ask: () => Promise.resolve({ ok: true, text: "ok" }) }),
+  );
+  await new Promise((done) => setTimeout(done, 5));
+
+  // Initially sessions tools are listed.
+  await push(list);
+  await new Promise((done) => setTimeout(done, 10));
+  const firstList = out.find((r) => "id" in r && r.id === 1) as Reply;
+  expect(names(firstList)).toContain("spawn_subagent");
+
+  // The host pushes a config that turns the sessions group off.
+  writeConfig(data, "s1", { targets: ["claude"], off: ["sessions"] });
+  await new Promise((done) => setTimeout(done, 700));
+
+  expect(out.some((r) => "method" in r && r.method === "notifications/tools/list_changed")).toBe(true);
+  await push({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+  await new Promise((done) => setTimeout(done, 10));
+  const secondList = out.find((r) => "id" in r && r.id === 2) as Reply;
+  expect(names(secondList)).not.toContain("spawn_subagent");
+
+  // A call to a now-hidden tool is refused by the server itself.
+  await push(call(3, "spawn_subagent", { harness: "claude", prompt: "do it" }));
+  await new Promise((done) => setTimeout(done, 10));
+  const refused = out.find((r) => "id" in r && r.id === 3) as Reply;
+  expect(said(refused)).toEqual([true, "unknown tool"]);
+
+  await push(null);
+  await serving;
+});
+
+test("a pushed config preserves session-specific off flags merged by the host", async () => {
+  const data = tempDir();
+  const file = configPath(data, "s1");
+  const out: (Reply | { method: string })[] = [];
+  let feed: (line: string | null) => void = () => undefined;
+  const queue: (string | null)[] = [];
+  async function* lines() {
+    for (;;) {
+      const line = queue.shift() ?? (await new Promise<string | null>((next) => (feed = next)));
+      if (line === null) return;
+      yield line;
+    }
+  }
+  const push = async (line: unknown) => {
+    feed(line === null ? null : JSON.stringify(line));
+    await new Promise((done) => setTimeout(done, 5));
+  };
+  // Launch with check off (read-only session) and lsp off (no server).
+  const serving = serve(
+    lines(),
+    (line) => void out.push(JSON.parse(line) as Reply | { method: string }),
+    launchOf({ data, targets: ["claude"], off: ["check", "lsp"], configFile: file, ask: () => Promise.resolve({ ok: true, text: "ok" }) }),
+  );
+  await new Promise((done) => setTimeout(done, 5));
+
+  await push(list);
+  await new Promise((done) => setTimeout(done, 10));
+  const firstList = out.find((r) => "id" in r && r.id === 1) as Reply;
+  expect(names(firstList)).not.toContain("run_check");
+  expect(names(firstList)).not.toContain("lsp_hover");
+
+  // The host pushes a settings-only update: sessions off, but check and lsp must stay off too.
+  // (The host merges stored session-specific flags before writing; here we write the merged result.)
+  writeConfig(data, "s1", { targets: ["claude"], off: ["sessions", "check", "lsp"] });
+  await new Promise((done) => setTimeout(done, 700));
+
+  await push({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+  await new Promise((done) => setTimeout(done, 10));
+  const secondList = out.find((r) => "id" in r && r.id === 2) as Reply;
+  // Sessions tools are now hidden…
+  expect(names(secondList)).not.toContain("spawn_subagent");
+  // …and the session-specific flags are still honoured.
+  expect(names(secondList)).not.toContain("run_check");
+  expect(names(secondList)).not.toContain("lsp_hover");
+
+  await push(null);
+  await serving;
 });

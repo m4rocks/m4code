@@ -19,6 +19,8 @@ export interface SettingEffects {
   readonly recordChange: (path: string, value: unknown) => void;
   /** Something the list of harnesses is made of has changed. */
   readonly harnessesChanged: () => void;
+  /** Something a running session's MCP server lists or allows has changed. */
+  readonly mcpConfigChanged: () => void;
 }
 
 /** The settings the harness list is made of: a write to one of them changes the list a client sees. */
@@ -30,6 +32,14 @@ const HARNESS_KEYS: ReadonlySet<string> = new Set([
   "harness_modes",
   "harness_commands",
   "custom_subagents",
+]);
+
+/** The settings a running session's MCP server reads: a write to one of them changes what it lists or allows. */
+const MCP_KEYS: ReadonlySet<string> = new Set([
+  "enabled_harnesses",
+  "custom_subagents",
+  "claude_subagents",
+  "m4code_tools_off",
 ]);
 
 const CLIENT = "client.";
@@ -112,6 +122,8 @@ export class SettingsService {
     if (client !== null) this.#db.setSetting("environment", "client", client);
     if (shared) for (const [path, value] of updates) this.#effects.recordChange(path, value);
     this.#effects.publish({ type: "settings", settings: this.value });
+    // After the save and the publish, so a push error cannot prevent the setting from being saved or announced.
+    if (current !== null && changed.some((key) => MCP_KEYS.has(key))) this.#effects.mcpConfigChanged();
     return null;
   }
 

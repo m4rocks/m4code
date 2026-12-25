@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   getThread: vi.fn(),
   unsubscribeThread: vi.fn(),
   triageThread: vi.fn(),
+  setVisibility: vi.fn(),
   getPlatform: vi.fn(),
   notify: vi.fn(),
   nudgeRelay: vi.fn(),
@@ -29,7 +30,7 @@ vi.mock("@/runtime/api", () => ({
     getThread: (id: string) => mocks.getThread(id),
     unsubscribeThread: (id: string) => mocks.unsubscribeThread(id),
     triageThread: (id: string, action: string) => mocks.triageThread(id, action),
-    setVisibility: () => Promise.resolve(null),
+    setVisibility: (visible: boolean, hostId?: string | null) => mocks.setVisibility(visible, hostId),
   },
   registerConnection: () => undefined,
   rekeyConnection: () => undefined,
@@ -202,6 +203,7 @@ beforeEach(() => {
   mocks.getThread.mockReset().mockImplementation((id: string) => Promise.resolve(detail(id, [{ User: "hi" }])));
   mocks.unsubscribeThread.mockReset().mockResolvedValue(null);
   mocks.triageThread.mockReset().mockResolvedValue(null);
+  mocks.setVisibility.mockReset().mockResolvedValue(null);
   mocks.notify.mockReset();
   mocks.nudgeRelay.mockReset();
   useSelection.setState({ threadId: null });
@@ -408,6 +410,51 @@ describe("runtime wiring", () => {
     await settle();
 
     expect(mocks.notify).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("leaves the window's own host's visibility to the desktop shell and reports remote hosts", async () => {
+    const sockets: FakeSocket[] = [];
+    vi.stubGlobal("WebSocket", function () {
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      return socket;
+    });
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+    mocks.getPlatform.mockResolvedValue(fakePlatform("desktop"));
+    useHosts.setState({ hosts: [{ id: "env-remote", name: "studio", url: "ws://studio:8734/ws", token: "t" }] });
+    // The local host answers first (it mounts first), the remote host second, each with its own id.
+    mocks.hello
+      .mockResolvedValueOnce({ ...welcome(), host: { ...welcome().host, environmentId: "env-local" } })
+      .mockResolvedValueOnce({ ...welcome(), host: { ...welcome().host, environmentId: "env-remote" } });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const runtime = await startRuntime();
+    try {
+      sockets[0]!.open();
+      await settle();
+      sockets[1]!.open();
+      await settle();
+      // The renderer never reports the local host — the shell does, from the OS focus and idle state, which the
+      // page cannot see — but it reports the remote host on connect and on every attention change.
+      expect(mocks.setVisibility).toHaveBeenCalledTimes(1);
+      expect(mocks.setVisibility).toHaveBeenLastCalledWith(expect.any(Boolean), "env-remote");
+      window.dispatchEvent(new Event("focus"));
+      await settle();
+      expect(mocks.setVisibility).toHaveBeenCalledTimes(2);
+      expect(mocks.setVisibility).toHaveBeenLastCalledWith(expect.any(Boolean), "env-remote");
+    } finally {
+      visibility.mockRestore();
+      runtime.stop();
+      useHosts.setState({ hosts: [] });
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reports visibility for a browser client's hosts", async () => {
+    const { socket, stop } = await attach("browser");
+    socket.open();
+    await settle();
+    expect(mocks.setVisibility).toHaveBeenCalledWith(expect.any(Boolean), "env-1");
     stop();
   });
 

@@ -4,6 +4,7 @@ import type { Db } from "../store/db.ts";
 import type { Settings } from "../store/settings.ts";
 import type { EventBus } from "./events.ts";
 import type { Presence } from "./presence.ts";
+import { workingChildren } from "./sessions.ts";
 
 /** One piece of news for the user. */
 export interface News {
@@ -51,8 +52,11 @@ export class Notifier {
     // Only a top-level session's news reaches the user. Subagents, scouts, advisors and side chats report to the
     // session that started them, which notifies for itself.
     if (news.threadId !== null && (db.thread(news.threadId)?.parentId ?? null) !== null) return;
-    // Decided once for both ways out. The desktop window follows its own rules about focus.
-    const nativeOnly = news.kind !== "info" && presence.anyVisible;
+    // A parent whose subagents still work is not finished yet: their reports start new turns, each with its own news.
+    if (news.kind === "finished" && news.threadId !== null && workingChildren(db, news.threadId)) return;
+    // Decided once for both ways out. The desktop window follows its own rules about focus; a desktop whose user is
+    // at the computer shows the notice there, so the phone stays quiet while any window is in front or attended.
+    const nativeOnly = news.kind !== "info" && (presence.anyVisible || presence.anyActive);
     events.publishNative({ type: "notify", ...news }, nativeOnly);
     if (!nativeOnly && news.kind !== "info") push(news);
   }

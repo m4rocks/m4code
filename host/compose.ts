@@ -64,6 +64,8 @@ export interface Extensions {
   readonly workspace: Omit<WorkspaceSupport, "attachment">;
   readonly canAdvise: SessionHost["insight"]["canAdvise"];
   readonly syncSkills: Host["syncSkills"];
+  /** Push live MCP config (targets, off) to every running session's server. */
+  readonly pushMcpConfig: () => void;
 }
 
 /** The extensions, with what `compose` supplies itself filled in. */
@@ -111,6 +113,7 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
       wakeLock: outside.wakeLock,
       recordChange: (path, value) => later().peers.recordChange(path, value),
       harnessesChanged: () => harnesses.refresh(),
+      mcpConfigChanged: () => later().pushMcpConfig(),
     });
     const presence: Presence = new Presence(() => later().github.refresh());
     const live: LiveSessions = new LiveSessions(db, events, (thread) => resumes({ db, settings }, thread));

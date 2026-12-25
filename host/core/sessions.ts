@@ -186,6 +186,10 @@ export class Sessions {
 /** A delegated worker of another session; a side chat has a parent too but is the user's. */
 export const isSubagent = (thread: ThreadSummary): boolean => thread.parentId !== null && !thread.side;
 
+/** Whether a thread still has subagents working under it, whose reports would start turns of their own. */
+export const workingChildren = (db: Db, threadId: string): boolean =>
+  db.threads().some((thread) => thread.parentId === threadId && !thread.side && thread.closedAt === null && isBusy(thread.status));
+
 /** Whether a thread was the user's own work that the host stopped on its way out: open, not a subagent, and not failed
  * or limited. */
 export const resumesOnStartup = (thread: ThreadSummary): boolean =>

@@ -10,6 +10,7 @@ import { VERSION } from "../base/version.ts";
 import { dataDir } from "../datadir.ts";
 import { type McpProfile, parseProfile } from "../session/ports.ts";
 import { HARNESSES } from "../store/wire.ts";
+import { CONFIG_ENV, readConfig } from "./config.ts";
 import { isAvailable } from "./features.ts";
 import { type Answer, askHost, writeAttachment } from "./files.ts";
 import { sessionInstructions } from "./instructions.ts";
@@ -26,8 +27,11 @@ export const TOOLS_OFF_ENV = "M4CODE_TOOLS_OFF";
 export const PROFILE_ENV = "M4CODE_MCP_PROFILE";
 export const WORKSPACE_ENV = "M4CODE_WORKSPACE";
 export const TARGETS_ENV = "M4CODE_SUBAGENT_TARGETS";
+export { CONFIG_ENV };
 
 const MAX_IN_FLIGHT = 8;
+/** How often the server reads the host's pushed config file, in milliseconds. */
+const CONFIG_POLL_MS = 500;
 
 export interface Launch {
   readonly record: string;
@@ -38,6 +42,8 @@ export interface Launch {
   readonly workspace: string | null;
   /** Agents this session may start subagents on; null when the launch did not say, which means any. */
   readonly targets: readonly string[] | null;
+  /** The file the host writes live config updates to; null when the launch env is the whole config. */
+  readonly configFile: string | null;
   /** Carries a call to the host and waits for its answer. */
   readonly ask: (tool: string, args: unknown, signal: AbortSignal) => Promise<Answer>;
 }
@@ -77,11 +83,17 @@ function here(context: string) {
 
 /** Answers `lines` until they end, then waits for the calls still out. */
 export async function serve(lines: AsyncIterable<string>, write: (line: string) => void, launch: Launch): Promise<void> {
-  const { off, profile } = launch;
-  const targets = launch.targets ?? HARNESSES;
-  const available = (tool: string) => isAvailable(off, profile, tool, targets.length > 0);
-  const tools = allTools(targets).filter((tool) => available(tool.name));
-  if (launch.workspace !== null) tools.push(WORKSPACE);
+  const { profile } = launch;
+  // Live config: the launch env starts it, and the host's pushed config file updates it while the session runs.
+  let targets = launch.targets ?? HARNESSES;
+  let off = launch.off;
+  const computeTools = () => {
+    const available = (tool: string) => isAvailable(off, profile, tool, targets.length > 0);
+    const listed = allTools(targets).filter((tool) => available(tool.name));
+    if (launch.workspace !== null) listed.push(WORKSPACE);
+    return { available, listed };
+  };
+  let { available, listed: tools } = computeTools();
   const instructions = sessionInstructions(off, profile, targets.length > 0, launch.workspace);
   const answeredByHost = new Set(
     [...UNASKED_TOOLS, ...CHECK_TOOLS].filter((tool) => !(OWN_TOOLS as readonly string[]).includes(tool)),
@@ -91,6 +103,40 @@ export async function serve(lines: AsyncIterable<string>, write: (line: string) 
   const running = new Set<Promise<void>>();
   let closing = false;
   const send = (body: object) => write(JSON.stringify({ jsonrpc: "2.0", ...body }));
+
+  // Poll the host's config file for live updates to targets and off; send list_changed when what we list changes.
+  const configPoll = launch.configFile === null ? null : new AbortController();
+  if (configPoll !== null && launch.configFile !== null) {
+    const file = launch.configFile;
+    const signal = configPoll.signal;
+    void (async () => {
+      while (!signal.aborted) {
+        await new Promise<void>((done) => {
+          const timer = setTimeout(done, CONFIG_POLL_MS);
+          signal.addEventListener("abort", () => {
+            clearTimeout(timer);
+            done();
+          });
+        });
+        if (signal.aborted) break;
+        const config = await readConfig(file);
+        if (config === null) continue;
+        const targetsChanged =
+          config.targets.length !== targets.length || config.targets.some((t, i) => t !== targets[i]);
+        const offChanged = config.off.length !== off.length || config.off.some((t, i) => t !== off[i]);
+        if (!targetsChanged && !offChanged) continue;
+        targets = [...config.targets];
+        off = [...config.off];
+        const next = computeTools();
+        const listedChanged =
+          next.listed.length !== tools.length ||
+          next.listed.some((tool, i) => tool.name !== tools[i]?.name || tool !== tools[i]);
+        available = next.available;
+        tools = next.listed;
+        if (listedChanged) send({ method: "notifications/tools/list_changed" });
+      }
+    })();
+  }
 
   const forward = (id: unknown, tool: string, args: unknown) => {
     // Counted by the work still running: a cancelled call holds its place until it has let go.
@@ -118,7 +164,7 @@ export async function serve(lines: AsyncIterable<string>, write: (line: string) 
       const protocolVersion = text(at(params, "protocolVersion")) ?? "2025-06-18";
       return send({
         id,
-        result: { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "m4code", version: VERSION }, instructions },
+        result: { protocolVersion, capabilities: { tools: { listChanged: true } }, serverInfo: { name: "m4code", version: VERSION }, instructions },
       });
     }
     if (method === "ping") return send({ id, result: {} });
@@ -154,6 +200,7 @@ export async function serve(lines: AsyncIterable<string>, write: (line: string) 
     answer(method, message["id"], message["params"]);
   }
   closing = true;
+  configPoll?.abort();
   for (const call of calls.values()) call.abort();
   await Promise.all(running);
 }
@@ -178,6 +225,7 @@ export async function runMcp(): Promise<number> {
     profile: parseProfile(env[PROFILE_ENV]),
     workspace: env[WORKSPACE_ENV] ?? null,
     targets: targets === undefined ? null : list(targets),
+    configFile: env[CONFIG_ENV] ?? null,
     ask: (tool, args, signal) => askHost(data, `code:${record}`, tool, args, signal),
   });
   return 0;

@@ -35,6 +35,7 @@ const settingsOn = (database: Db): SettingsService =>
     wakeLock: () => undefined,
     recordChange: () => undefined,
     harnessesChanged: () => undefined,
+    mcpConfigChanged: () => undefined,
   });
 
 const onlyClaude = (settings: SettingsService): void => {

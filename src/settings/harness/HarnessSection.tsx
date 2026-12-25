@@ -373,7 +373,7 @@ function HarnessDetail({
       <SettingsSection title="Connection">
         <SwitchRow
           label={`Enable ${name}`}
-          description="Offer it for new sessions."
+          description="Offer it for new sessions and as a subagent target in running ones."
           checked={config.enabled}
           disabled={config.enabled && !canDisable}
           onChange={onToggle}

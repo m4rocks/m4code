@@ -216,7 +216,9 @@ async function reloadHost(entry: MountedHost, full = false): Promise<void> {
   }
   entry.name = welcome.host.hostName || entry.name;
   // Sync whether the app is in use immediately on (re)connect so a backgrounded mobile tab still receives web push.
-  if (typeof document !== "undefined") {
+  // The window's own host is the desktop shell's to report: it knows the OS focus and idle state, which the page
+  // cannot see, so the renderer never speaks for it.
+  if (typeof document !== "undefined" && !entry.isLocal) {
     void api.setVisibility(inUse(), entry.realId).catch(() => {});
   }
 
@@ -615,9 +617,11 @@ function rememberSessions(): () => void {
 }
 
 /**
- * Whether the user is looking at the app, which is what the host's `host.visibility` means: it holds web push back
- * while any client is in use. A desktop window stays `visible` behind other apps, so it counts only while focused;
- * otherwise an open desktop window would keep every notice off the phone.
+ * Whether the user is looking at the app, which is what the host's `host.visibility` means for the clients that
+ * report it: it holds web push back while any client is in use. A desktop window stays `visible` behind other apps,
+ * so it counts only while focused; otherwise an open desktop window would keep every notice off the phone. The
+ * window's own host is not reported from here at all — the desktop shell reports it from the OS focus and idle
+ * state, which the page cannot see — so this speaks only for remote hosts and browser clients.
  */
 export function inUse(): boolean {
   return document.visibilityState === "visible" && document.hasFocus();
@@ -679,7 +683,12 @@ async function start(): Promise<Runtime> {
   away.visible(document.visibilityState === "visible");
   const reportAttention = () => {
     const using = inUse();
-    for (const hostId of mounted.keys()) void api.setVisibility(using, hostId).catch(() => {});
+    for (const [hostId, entry] of mounted) {
+      // The desktop shell reports the window's own host itself, from the OS focus and idle state; the page only
+      // speaks for remote hosts and browser clients, whose hosts have no shell of theirs to ask.
+      if (entry.isLocal) continue;
+      void api.setVisibility(using, hostId).catch(() => {});
+    }
   };
   const reportVisibility = () => {
     const visible = document.visibilityState === "visible";

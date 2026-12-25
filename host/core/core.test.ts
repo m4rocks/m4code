@@ -105,6 +105,82 @@ describe("notifications", () => {
     notify(null, "finished");
     expect(heard).toHaveLength(1);
   });
+
+  it("hold a parent's finished while its subagents still work", () => {
+    const { notify, heard, pushed } = setup();
+    const parent = row();
+    const child = row({ parentId: parent.id, status: "working" });
+    notify(parent.id, "finished");
+    expect([heard, pushed]).toEqual([[], []]);
+    // The other kinds are the parent's own news and fire all the same.
+    notify(parent.id, "needsYou");
+    expect(heard).toHaveLength(1);
+    // A starting or waiting child holds it too, and a stopped one does not.
+    db.setStatus(child.id, "needsYou", null, false);
+    notify(parent.id, "finished");
+    expect(heard).toHaveLength(1);
+    db.setStatus(child.id, "stopped", null, false);
+    notify(parent.id, "finished");
+    expect(heard).toHaveLength(2);
+    expect(heard.at(-1)?.event).toMatchObject({ type: "notify", kind: "finished", threadId: parent.id });
+  });
+
+  it("not hold finished for a side chat or a closed child", () => {
+    const { notify, heard } = setup();
+    const parent = row();
+    row({ parentId: parent.id, side: true, status: "working" });
+    const closed = row({ parentId: parent.id, status: "working" });
+    db.setStamp(closed.id, "closed", 6);
+    notify(parent.id, "finished");
+    expect(heard).toHaveLength(1);
+  });
+
+  it("route to the desktop alone while its user is at the computer", () => {
+    const { notify, presence, heard, pushed } = setup();
+    const nativeOnly = (kind: NotifyKind) => {
+      notify(null, kind);
+      return heard.at(-1)?.nativeOnly;
+    };
+    // Out of focus but attended (idle under five minutes, screen unlocked): the desktop shows it, the phone stays quiet.
+    presence.setActive("shell", true);
+    expect(nativeOnly("finished")).toBe(true);
+    expect(pushed).toEqual([]);
+    // In focus as well: still nothing leaves for the phone; the shell itself stays silent while focused.
+    presence.setVisible("shell", true);
+    expect(nativeOnly("needsYou")).toBe(true);
+    expect(pushed).toEqual([]);
+    // Stepped away (idle five minutes or locked): the phone hears it.
+    presence.setVisible("shell", false);
+    presence.setActive("shell", false);
+    expect(nativeOnly("finished")).toBe(false);
+    expect(pushed).toEqual(["finished"]);
+    // No desktop connected at all: nothing is attended, so the phone hears it too.
+    presence.setActive("shell", true);
+    presence.disconnect("shell");
+    expect(presence.anyActive).toBe(false);
+    expect(nativeOnly("failed")).toBe(false);
+    expect(pushed).toEqual(["finished", "failed"]);
+    // Info goes to the desktop either way and never to the phone.
+    presence.setActive("shell", true);
+    expect(nativeOnly("info")).toBe(false);
+    expect(pushed).toEqual(["finished", "failed"]);
+  });
+
+  it("reach the phone when the user walks away from a window in front", () => {
+    const { notify, presence, heard, pushed } = setup();
+    // In front and active: the desktop shows it, the phone stays quiet.
+    presence.setVisible("shell", true);
+    presence.setActive("shell", true);
+    notify(null, "finished");
+    expect(heard.at(-1)?.nativeOnly).toBe(true);
+    expect(pushed).toEqual([]);
+    // Walked away (idle five minutes or locked): the shell reports visible false, active false, so the push fires.
+    presence.setVisible("shell", false);
+    presence.setActive("shell", false);
+    notify(null, "finished");
+    expect(heard.at(-1)?.nativeOnly).toBe(false);
+    expect(pushed).toEqual(["finished"]);
+  });
 });
 
 describe("settings", () => {
@@ -120,6 +196,7 @@ describe("settings", () => {
       harnessesChanged: () => {
         harnesses++;
       },
+      mcpConfigChanged: () => undefined,
     });
     return { service, events, recorded, wake, harnesses: () => harnesses };
   };
@@ -619,7 +696,7 @@ describe("the agents", () => {
   const setup = (probe: () => Effect.Effect<{ models: { efforts: null; id: string; name: string }[]; modes: [string, string][] }, ReturnType<typeof failure>>) => {
     const events: Event[] = [];
     let probes = 0;
-    const settings = new SettingsService(db, { publish: () => undefined, wakeLock: () => undefined, recordChange: () => undefined, harnessesChanged: () => undefined });
+    const settings = new SettingsService(db, { publish: () => undefined, wakeLock: () => undefined, recordChange: () => undefined, harnessesChanged: () => undefined, mcpConfigChanged: () => undefined });
     const adapters = [testAdapter("claude"), testAdapter("codex", { server: Effect.fail(failure("Codex is not installed.")) })];
     const make = (fork: (effect: Effect.Effect<unknown>) => void, fakeAgent = false) =>
       new Harnesses({

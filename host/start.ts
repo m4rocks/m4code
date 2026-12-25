@@ -38,7 +38,9 @@ import type { Host } from "./host.ts";
 import { jobs, resumeAtReset } from "./jobs.ts";
 import type { LanguageServers } from "./lsp/lsp.ts";
 import type { LspPool } from "./lsp/pool.ts";
-import { createMcp } from "./mcp/launch.ts";
+import { createMcp, SESSION_OFF_META } from "./mcp/launch.ts";
+import { writeConfig } from "./mcp/config.ts";
+import { SHORT_WAIT, toolsOff } from "./mcp/features.ts";
 import { createPeers, transport } from "./peers/peers.ts";
 import { createReplication } from "./peers/replication.ts";
 import { isSharedSetting } from "./peers/sync.ts";
@@ -282,6 +284,25 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
             },
             canAdvise: tools.canAdvise,
             syncSkills: (extra) => skillSync(extra),
+            pushMcpConfig: () => {
+              const settings = host.settings.current;
+              for (const threadId of host.sessions.ids) {
+                try {
+                  const thread = host.db.thread(threadId);
+                  if (thread === null) continue;
+                  const targets = subagents.targets(thread.harness);
+                  const { mcpOff, toolTimeoutMs } = host.adapter(thread.harness);
+                  const settingsOff = toolsOff(settings.m4code_tools_off, toolTimeoutMs === undefined ? mcpOff : [...mcpOff, SHORT_WAIT]);
+                  // Session-specific flags stored at launch; a settings push must never re-enable them.
+                  const stored = host.db.threadMeta(threadId)[SESSION_OFF_META];
+                  const sessionOff = Array.isArray(stored) ? stored.filter((x): x is string => typeof x === "string") : [];
+                  const off = [...new Set([...settingsOff, ...sessionOff])];
+                  writeConfig(host.data, threadId, { targets, off });
+                } catch (error) {
+                  logging.log("WARN", "pushing MCP config failed", { threadId, error: messageOf(error) });
+                }
+              }
+            },
           };
         }),
         stored,

@@ -6,11 +6,12 @@ import { spawn } from "node:child_process";
 import { enableCompileCache } from "node:module";
 import { join, resolve } from "node:path";
 
-import { app, BrowserWindow, dialog, Menu, net, Notification, protocol, screen, session, shell } from "electron";
+import { app, BrowserWindow, dialog, Menu, net, Notification, powerMonitor, protocol, screen, session, shell } from "electron";
 
 import { readAdvert } from "../host/core/advert.ts";
 import { acquireLock, appDataDir, type FolderLock } from "../host/datadir.ts";
 import { init as initLog, log } from "../host/logging.ts";
+import { Attention, IDLE_SECONDS, REFRESH_MS } from "./attention.ts";
 import { followHost, type HostState } from "./host-link.ts";
 import { type Connection, type HostNotice, HostSupervisor } from "./host-process.ts";
 import { identity, registersScheme } from "./identity.ts";
@@ -101,6 +102,8 @@ async function desktop(): Promise<void> {
   }
 
   let window: AppWindow | null = null;
+  /** Whether the user is at the computer, made once the window exists; `follow` reads it when it runs. */
+  let attention: Attention | null = null;
   let state: HostState = { working: [], closeToTray: true, autoResumeOnStartup: false };
   let unfollow: (() => void) | null = null;
   /** The sessions are stopped or being stopped, and the app is on its way out. */
@@ -114,6 +117,9 @@ async function desktop(): Promise<void> {
   /** Follows the host's sessions and settings; resolves once it has heard them. */
   const follow = (connection: Connection): Promise<void> => {
     unfollow?.();
+    // An attached window never receives the host's notices (they go to the process that runs the host), so it
+    // reports no attention: its `active` would hold the phone push back with nobody to show the notice.
+    const reported = connection.attached ? undefined : (attention ?? undefined);
     return new Promise((heard) => {
       unfollow = followHost(connection, (next) => {
         state = next;
@@ -121,12 +127,14 @@ async function desktop(): Promise<void> {
         if (connection.attached) tray(true, 0);
         else tray(next.closeToTray, next.working.length);
         heard();
-      });
+      }, reported);
     });
   };
 
   const notify = (notice: HostNotice) => {
-    if (window?.window.isFocused() === true) return;
+    // Suppress only while the window is in front *and* the user is active: walking away from a focused window
+    // (idle five minutes or locked) must still alert, here and on the phone.
+    if (attention?.current().visible === true) return;
     const shown = new Notification({ title: notice.title, body: notice.body });
     // Kept until it is gone, or its click is never heard.
     notices.add(shown);
@@ -260,6 +268,19 @@ async function desktop(): Promise<void> {
     event.preventDefault();
     onClose();
   });
+
+  // Whether the user is at the computer, which the host reads to route a notice to this desktop or to the phone. The
+  // idle state raises no event, so a timer reads it again; focus, blur and the lock events are immediate.
+  const tracked = new Attention({
+    focused: () => !main.isDestroyed() && main.isFocused(),
+    idleState: () => powerMonitor.getSystemIdleState(IDLE_SECONDS),
+  });
+  attention = tracked;
+  powerMonitor.on("lock-screen", () => tracked.lock(true));
+  powerMonitor.on("unlock-screen", () => tracked.lock(false));
+  main.on("focus", () => tracked.refresh());
+  main.on("blur", () => tracked.refresh());
+  setInterval(() => tracked.refresh(), REFRESH_MS);
 
   let lockHeld: FolderLock | null = null;
   const restartHost = async () => {

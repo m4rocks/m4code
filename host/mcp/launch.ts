@@ -1,5 +1,6 @@
 /** How a session's agent gets m4code's MCP server: which tools it has, its environment and its instructions. */
 import { resolve } from "node:path";
+import { rmSync } from "node:fs";
 
 import { Effect } from "effect";
 
@@ -11,9 +12,13 @@ import type { Host } from "../host.ts";
 import { ownCommand } from "../platform/process.ts";
 import type { LaunchSupport } from "../session/ports.ts";
 import { SHORT_WAIT, toolsOff } from "./features.ts";
+import { configPath, CONFIG_ENV } from "./config.ts";
 import { promptGuidance, sessionInstructions } from "./instructions.ts";
 import { MCP_FLAG, PROFILE_ENV, RECORD_ENV, TARGETS_ENV, TOOLS_OFF_ENV, WORKSPACE_ENV } from "./server.ts";
 import { workspace } from "./workspace.ts";
+
+/** Thread metadata key holding the session-specific off flags a settings push must preserve. */
+export const SESSION_OFF_META = "mcpSessionOff";
 
 export interface McpNeeds {
   readonly subagents: Pick<SubagentTools, "targets">;
@@ -29,7 +34,7 @@ export const createMcp = (host: Host, needs: McpNeeds): McpSupport => ({
       const { hasAvailableServer } = yield* Effect.promise(() => import("../lsp/pool.ts"));
       const settings = host.settings.current;
       const { mcpOff, toolTimeoutMs } = host.adapter(thread.harness);
-      const off = toolsOff(settings.m4code_tools_off, toolTimeoutMs === undefined ? mcpOff : [...mcpOff, SHORT_WAIT]);
+      const settingsOff = toolsOff(settings.m4code_tools_off, toolTimeoutMs === undefined ? mcpOff : [...mcpOff, SHORT_WAIT]);
       const alone = host.db.peers().length === 0 && host.peerBook.discovered.length === 0;
       const permission = thread.permission ?? settings.new_session.permission_mode ?? "auto";
       const useless: readonly (readonly [string, boolean])[] = [
@@ -39,10 +44,17 @@ export const createMcp = (host: Host, needs: McpNeeds): McpSupport => ({
         ["lsp", !(yield* hasAvailableServer(folder))],
         ["check", permission === "read-only"],
       ];
-      return [...off, ...useless.flatMap(([name, yes]) => (yes && !off.includes(name) ? [name] : []))];
+      // Session-specific flags a settings push must never re-enable; stored so pushMcpConfig can merge them back.
+      const sessionOff = useless.flatMap(([name, yes]) => (yes && !settingsOff.includes(name) ? [name] : []));
+      host.db.updateThreadMeta(thread.id, (meta) => {
+        meta[SESSION_OFF_META] = sessionOff;
+      });
+      return [...settingsOff, ...sessionOff];
     }),
   tools: ({ thread, folder, profile, targets, off }) =>
     Effect.sync(() => {
+      // A stale config file from an earlier run must not override this launch's env on the first poll.
+      rmSync(configPath(host.data, thread.id), { force: true });
       const own = ownCommand();
       const context = JSON.stringify(workspace(folder, null));
       const env: (readonly [string, string])[] = [
@@ -51,6 +63,7 @@ export const createMcp = (host: Host, needs: McpNeeds): McpSupport => ({
         [TOOLS_OFF_ENV, off.join(",")],
         ["M4CODE_DATA_DIR", resolve(host.data)],
         [TARGETS_ENV, targets.join(",")],
+        [CONFIG_ENV, configPath(host.data, thread.id)],
         // Always said, so that a profile inherited from a parent agent never stands in for this session's.
         [PROFILE_ENV, profile],
         [WORKSPACE_ENV, context],

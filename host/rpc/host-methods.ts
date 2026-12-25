@@ -59,8 +59,13 @@ export const hostMethods =
   (client, method, params) =>
     Effect.gen(function* () {
       if (method === "host.visibility") {
-        const visible = yield* read(params, (p) => d.required(p, "visible", d.boolean));
-        if (!client.isGone()) host.presence.setVisible(client.connection, visible);
+        // `active` is the desktop shell's report that its user is at the computer; a client that never sends it (a
+        // browser tab) leaves its connection's active state untouched.
+        const { visible, active } = yield* read(params, (p) => ({ visible: d.required(p, "visible", d.boolean), active: d.maybe(p, "active", d.boolean) }));
+        if (!client.isGone()) {
+          host.presence.setVisible(client.connection, visible);
+          if (active !== null) host.presence.setActive(client.connection, active);
+        }
         return null;
       }
       if (method !== "host.hello") return yield* refuse("unsupported", `Unknown method ${method}.`);

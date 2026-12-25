@@ -17,7 +17,7 @@ All types are in `src/protocol/*.ts` (hand-edited; shared by the host and the cl
 | Method | Params | Result |
 | --- | --- | --- |
 | `host.hello` | `{ clientKind: ClientKind, clientId: string, deviceName: string, protocolVersion: 2, appends?: boolean, lazyImages?: boolean }` | `Welcome`. With `appends`, growing messages arrive as `append` events. With `lazyImages`, pictures in tool results arrive with empty `data`; ask for each with `threads.toolImage`. The paired device keeps `clientKind` and `clientId`, the id the client gives every host it pairs with. A missing or different version is rejected with `Update m4code`; clients also reject a `Welcome` whose `host.protocolVersion` differs |
-| `host.visibility` | `{ visible: boolean }` | `null` |
+| `host.visibility` | `{ visible: boolean, active?: boolean }` | `null`. `visible` holds web push back while any client is in use; the desktop shell sends it only while also `active`, so walking away from a focused window still reaches the phone. `active` is the desktop shell's report that its user is at the computer running this host (OS idle under five minutes, screen unlocked); a client that omits it leaves its connection's active state untouched |
 | `replicas.list` | `{ known: { [hostId]: { [threadId]: [version, checkpointVersion] } } }` | `{ heads, rows: Replica[], changes: CloseChange[] }`. Heads have the same shape as known. Zero means no checkpoint. A null summary records a deletion. |
 | `replicas.snapshot` | `{ id, version }` | `ConversationCheckpoint` for a settled local thread at this content revision. |
 | `replicas.block` | `{ hash }` | UTF-8 string for a SHA-256 digest. Join blocks in order and decode the JSON array of `[Entry, timestamp or null, EntryOrigin or null]` tuples. |
