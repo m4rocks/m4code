@@ -25,7 +25,7 @@ const WAIT = { timeout: 20_000, interval: 20 };
 const soon = () => Date.now() + 60_000;
 
 /** A test host whose subagent tools are the real ones, telling a parent of a blocked child at once. */
-async function setup(graceMs = 0, adapters: TestHostOptions["adapters"] = {}, data?: string, nativeReleaseMs?: number) {
+async function setup(graceMs = 0, adapters: TestHostOptions["adapters"] = {}, data?: string, nativeReleaseMs?: number, settleMs = 50) {
   let made: SubagentTools | null = null;
   const tools = () => made!;
   const h = await testHost({
@@ -46,7 +46,7 @@ async function setup(graceMs = 0, adapters: TestHostOptions["adapters"] = {}, da
       },
     },
   });
-  made = new SubagentTools(h.host, graceMs, nativeReleaseMs);
+  made = new SubagentTools(h.host, graceMs, nativeReleaseMs, settleMs);
   const call = (asking: ThreadSummary, name: string, args: unknown = {}, deadline = soon()) =>
     Effect.runPromise(tools().tool(asking.id, name, args, deadline));
   const refusal = (asking: ThreadSummary, name: string, args: unknown = {}) =>
@@ -178,7 +178,8 @@ test("only a session's own children can be addressed", async () => {
 });
 
 test("a wait returns the report itself, so the parent does not get it twice", async () => {
-  const { h, call, spawn } = await setup();
+  // The production SETTLE_MS is kept here: the wait polls every 500 ms and must see the turn end before the watcher reports.
+  const { h, call, spawn } = await setup(0, {}, undefined, undefined, 1_000);
   const parent = parentOf(h);
   const child = await spawn(parent);
   const waiting = call(parent, "wait_subagent", { id: child.id });
@@ -262,7 +263,7 @@ test("stopping answers once the whole tree has stopped, and keeps it from report
   grandchild.agent.prompts[0]?.answer({ stopReason: "cancelled" });
   expect(await stopping).toBe(`Stopped ${child.id} and 1 under it. send_subagent_message resumes it.`);
   expect([status(child.id), status(grandchild.id)]).toEqual(["idle", "idle"]);
-  await new Promise((done) => setTimeout(done, 2_500));
+  await new Promise((done) => setTimeout(done, 200));
   expect(reportsSent(h)).toEqual([]);
 });
 
@@ -548,8 +549,8 @@ const busyParent = async (h: TestHost) => {
   await vi.waitFor(() => expect(h.agents[0]?.prompts).toHaveLength(1), WAIT);
   return { parent, agent: h.agents[0]! };
 };
-/** Longer than the watcher takes to see a turn end and send its report. */
-const settle = () => new Promise((done) => setTimeout(done, 2_500));
+/** Four times the 50 ms settleMs setup() injects: longer than the watcher takes to see a turn end and send its report. */
+const settle = () => new Promise((done) => setTimeout(done, 200));
 const queuedFor = (h: TestHost, id: string) => h.host.db.queued(id).map((message) => message.text);
 const steered = (agent: PlayedAgent) => agent.steers.map((steer) => JSON.stringify(steer.params));
 /** A follow-up to a child that is still at its first task. */
@@ -959,7 +960,8 @@ test("stopping, deleting or crashing a parent clears its held finish before its 
 });
 
 test("a held finish waits for a sibling's pending report before firing", async () => {
-  const { h, spawn } = await setup(0, {}, undefined, 20);
+  // The production SETTLE_MS is kept here: the point is that the m4code child's report is still waiting it out.
+  const { h, spawn } = await setup(0, {}, undefined, 20, 1_000);
   const notices = () => h.events.filter((event) => event.type === "notify");
   const parent = parentOf(h, { status: "idle" });
   const child = await spawn(parent);
@@ -1043,7 +1045,11 @@ test.each(["died", "was quit"])("a child still working when the host %s is repor
   const parent = parentOf(test.h);
   const child = await test.spawn(parent);
   child.agent.says("Half way.");
-  await settle();
+  // The restarted host reads the SQLite file, so wait for the periodic save to carry the words over, not a fixed time.
+  await vi.waitFor(
+    () => expect(test.h.host.db.entries(child.id).some((entry) => "Agent" in entry && entry.Agent.includes("Half way."))).toBe(true),
+    WAIT,
+  );
   if (how === "was quit") {
     await Effect.runPromise(test.h.host.sessions.stopAll(5_000));
     await settle();
@@ -1061,7 +1067,11 @@ test("a child whose queued follow-up runs after a restart is reported once, when
   const test = await setup();
   const { child } = await followUp(test);
   child.agent.says("Half way.");
-  await settle();
+  // The restarted host reads the SQLite file, so wait for the periodic save to carry the words over, not a fixed time.
+  await vi.waitFor(
+    () => expect(test.h.host.db.entries(child.id).some((entry) => "Agent" in entry && entry.Agent.includes("Half way."))).toBe(true),
+    WAIT,
+  );
   const next = await setup(0, {}, dataOf(test.h));
   // As the host does at startup, for every queue the user did not stop.
   next.h.host.sessions.start(child.id);

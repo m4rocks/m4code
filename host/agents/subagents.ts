@@ -32,7 +32,8 @@ import { failedBefore, lastSaid, Reports, saidInLastTurn, saidSince, type Turn }
  */
 
 const POLL_MS = 500;
-/** How long after a child's turn ends its report goes out: a wait on the child returns it instead, so that goes first. */
+/** How long after a child's turn ends its report goes out: a wait on the child returns it instead, so that goes first.
+ * Tests inject a shorter one through the constructor. */
 const SETTLE_MS = 1_000;
 /** How long a native child's adapter has to resume its parent on its own before a held finish is released. */
 const NATIVE_RELEASE_MS = 1_000;
@@ -100,15 +101,17 @@ export class SubagentTools implements Subagents, SubagentSupport {
   readonly #host: Host;
   readonly #graceMs: number;
   readonly #nativeReleaseMs: number;
+  readonly #settleMs: number;
   readonly reports = new Reports();
   /** Requests a wait already returned to the parent, so the notice that comes later is not sent as well. */
   readonly #returned = new Set<string>();
   readonly #watching = new Map<string, Watch>();
 
-  constructor(host: Host, graceMs = BLOCKED_GRACE_MS, nativeReleaseMs = NATIVE_RELEASE_MS) {
+  constructor(host: Host, graceMs = BLOCKED_GRACE_MS, nativeReleaseMs = NATIVE_RELEASE_MS, settleMs = SETTLE_MS) {
     this.#host = host;
     this.#graceMs = graceMs;
     this.#nativeReleaseMs = nativeReleaseMs;
+    this.#settleMs = settleMs;
     host.events.subscribe(({ event }) => {
       if (event.type === "thread") this.#changed(event.thread);
       else if (event.type === "state") this.#look(event.threadId);
@@ -444,7 +447,7 @@ export class SubagentTools implements Subagents, SubagentSupport {
     watch.due = true;
     this.#host.fork(
       Effect.andThen(
-        Effect.sleep(SETTLE_MS),
+        Effect.sleep(this.#settleMs),
         Effect.sync(() => {
           watch.due = false;
           const { turn } = watch;
