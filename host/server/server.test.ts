@@ -24,7 +24,7 @@ import { Db } from "../store/db.ts";
 import { devicesEpoch } from "../store/devices.ts";
 import { ALL_SCOPES, Auth, hashToken, MAX_OPEN_CODES, type NewDevice } from "./auth.ts";
 import type { Client, Dispatch } from "./client.ts";
-import { identify, isSafeBind, type Paired, serve, type ServerNeeds } from "./http.ts";
+import { identify, isSafeBind, type Paired, serve, type ServerNeeds, WINDOW_ORIGIN, windowOrigins } from "./http.ts";
 import { Outbox, OUTBOX_LIMIT, SentText } from "./outbox.ts";
 import { ClientSocket, laneOf, type SocketNeeds } from "./socket.ts";
 import { locateIn, readStatus } from "./tailscale.ts";
@@ -370,6 +370,28 @@ describe("who may call", () => {
     expect((await fetch(`${http}/pair`)).status).toBe(405);
     expect((await fetch(`${http}/ws?protocol=1`)).status).toBe(426);
   });
+
+  it("cookie auth allows dev server origins only in dev builds, and upgrade errors use standard HTTP status lines", async () => {
+    const { http, auth } = await host();
+    const release = windowOrigins(false);
+    const dev = windowOrigins(true);
+    expect(release.has(WINDOW_ORIGIN)).toBe(true);
+    expect(release.has("http://localhost:1420")).toBe(false);
+    expect(release.has("http://127.0.0.1:1420")).toBe(false);
+    expect(dev.has("http://localhost:1420")).toBe(true);
+    expect(() =>
+      identify(auth, { headers: { origin: "http://localhost:1420", host: "127.0.0.1:8734", cookie: `m4code_token=${auth.bootstrap}` } }, null, release),
+    ).toThrow("That origin may not connect to this host.");
+    expect(
+      identify(auth, { headers: { origin: "http://localhost:1420", host: "127.0.0.1:8734", cookie: `m4code_token=${auth.bootstrap}` } }, null, dev).token,
+    ).toBe(auth.bootstrap);
+
+    const socket = new WebSocket(`${http.replace("http", "ws")}/ws?protocol=1&token=${auth.bootstrap}`);
+    const seen = await new Promise<{ status: number | undefined; message: string | undefined }>((resolve) =>
+      socket.on("error", () => undefined).once("unexpected-response", (_request, answer) => resolve({ status: answer.statusCode, message: answer.statusMessage })),
+    );
+    expect(seen).toEqual({ status: 426, message: "Upgrade Required" });
+  });
 });
 
 describe("pairing over HTTP", () => {
@@ -409,8 +431,15 @@ describe("files over HTTP", () => {
     await upload(http, auth.bootstrap, "hello");
     expect(readdirSync(join(folder, "blobs"))).toHaveLength(1);
     const back = await fetch(`${http}/attachments/${stored.id}?token=${auth.bootstrap}`);
-    expect([await back.text(), back.headers.get("x-file-name"), back.headers.get("content-type")]).toEqual(["hello", "a+b%2B.txt", "text/plain"]);
+    expect([
+      await back.text(),
+      back.headers.get("x-file-name"),
+      back.headers.get("content-type"),
+      back.headers.get("content-security-policy"),
+      back.headers.get("x-content-type-options"),
+    ]).toEqual(["hello", "a+b%2B.txt", "text/plain", "sandbox", "nosniff"]);
     expect(back.headers.get("cache-control")).toContain("immutable");
+    expect((await fetch(`${http}/attachments/%E0%A4%A`, { headers: bearer(auth.bootstrap) })).status).toBe(400);
     rmSync(join(folder, "blobs"), { recursive: true });
     expect((await fetch(`${http}/attachments/${stored.id}`, { headers: bearer(auth.bootstrap) })).status).toBe(410);
     expect((await fetch(`${http}/attachments/none`, { headers: bearer(auth.bootstrap) })).status).toBe(404);
@@ -455,7 +484,11 @@ describe("files over HTTP", () => {
     writeFileSync(join(folder, "a.SVG"), "<svg/>");
     writeFileSync(join(folder, "a.txt"), "x");
     const image = await get(join(folder, "a.SVG"));
-    expect([image.headers.get("content-type"), image.headers.get("content-security-policy")]).toEqual(["image/svg+xml", "sandbox"]);
+    expect([image.headers.get("content-type"), image.headers.get("content-security-policy"), image.headers.get("x-content-type-options")]).toEqual([
+      "image/svg+xml",
+      "sandbox",
+      "nosniff",
+    ]);
     expect((await get(join(folder, "a.txt"))).status).toBe(415);
     expect((await get(join(folder, "none.png"))).status).toBe(404);
     const refused = await get("/secret.png");

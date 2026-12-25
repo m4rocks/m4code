@@ -165,11 +165,19 @@ export const run = (program: string, args: readonly string[], options: RunOption
       return yield* Effect.callback<Output, Failure>((resume) => {
         const out: Buffer[] = [];
         const err: Buffer[] = [];
+        let drain: NodeJS.Timeout | undefined;
+        let settled = false;
         child.stdout?.on("data", (chunk: Buffer) => out.push(chunk));
         child.stderr?.on("data", (chunk: Buffer) => err.push(chunk));
-        child.once("error", (error) => resume(Effect.fail(failure(error.message, error))));
-        let drain: NodeJS.Timeout | undefined;
+        child.once("error", (error) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(drain);
+          resume(Effect.fail(failure(error.message, error)));
+        });
         const ended = (code: number | null) => {
+          if (settled) return;
+          settled = true;
           clearTimeout(drain);
           child.stdout?.destroy();
           child.stderr?.destroy();
@@ -184,6 +192,7 @@ export const run = (program: string, args: readonly string[], options: RunOption
           child.stdin?.on("error", () => undefined);
           child.stdin?.end(options.input);
         }
+        return Effect.sync(() => clearTimeout(drain));
       });
     }),
   );

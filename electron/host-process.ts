@@ -7,6 +7,7 @@ import { createInterface } from "node:readline";
 
 import type { NotifyKind } from "@/protocol/NotifyKind";
 
+import { killTree } from "../host/platform/command.ts";
 import { RecoveryBudget } from "./recovery.ts";
 
 export interface HostNotice {
@@ -160,7 +161,7 @@ export class HostSupervisor {
       this.#running = running;
       const late = setTimeout(() => {
         failureWords = "The host took too long to start.";
-        killTree(child);
+        void killTree(child);
       }, this.#timings.readyMs);
       const settle = (): boolean => {
         if (settled) return false;
@@ -183,7 +184,7 @@ export class HostSupervisor {
         const token = this.#needs.token();
         if (token === null) {
           failureWords = "The host did not say how to sign in to it.";
-          killTree(child);
+          void killTree(child);
           return;
         }
         if (!settle()) return;
@@ -263,22 +264,6 @@ export class HostSupervisor {
     clearTimeout(late);
     if (ended) return;
     this.#needs.log("WARN", "the host did not end in time, so it was ended");
-    killTree(running.child);
-    await running.exited;
-  }
-}
-
-/** The process and everything it started. On Windows that is `taskkill`'s tree; elsewhere the child's process group. */
-export function killTree(child: ChildProcess): void {
-  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-  if (process.platform === "win32") {
-    const taskkill = `${process.env["SystemRoot"] ?? "C:\\Windows"}\\System32\\taskkill.exe`;
-    spawn(taskkill, ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => child.kill("SIGKILL"));
-  } else {
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch {
-      child.kill("SIGKILL");
-    }
+    await Promise.all([killTree(running.child), running.exited]);
   }
 }

@@ -87,7 +87,12 @@ export function parseCoverage(reply: string, scope: readonly string[]): Coverage
     const opened = SECTION.exec(plain(line));
     if (opened) section = (opened[1] ?? "").toLowerCase() as "covered" | "evidence";
     const words = opened ? (opened[2] ?? "") : line;
-    if (section === "covered") for (const item of words.split(",")) covered.add(pathOf(item));
+    if (section === "covered") {
+      for (const item of words.split(",")) {
+        const path = pathOf(item);
+        if (path !== "") covered.add(path);
+      }
+    }
     else if (words.trim() !== "") rest.push(section === null ? line : words);
     // Words before either heading are the findings of a change request, and no part of a clean approval.
     if (section === null && head.kind === "approve" && plain(line) !== "") {

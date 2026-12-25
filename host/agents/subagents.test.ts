@@ -735,19 +735,23 @@ test("a report queued during a turn does not wait out its being held open", asyn
   await wakes();
 });
 
-test("a report steered into a turn that fails starts another", async () => {
+test("a report steered into a turn that fails starts another, even after more output arrived", async () => {
   const { lead, report, wakes } = await reporting();
   await report();
   lead.agent.steers[0]!.answer(INJECTED);
+  await settle();
+  lead.agent.says("still talking");
   await settle();
   lead.agent.prompts[0]!.refuse("boom");
   await wakes();
 });
 
-test("a report steered into an agent that exits reaches the one that takes over", async () => {
+test("a report steered into an agent that exits reaches the one that takes over, even after more output arrived", async () => {
   const { h, lead, report, wakes } = await reporting();
   await report();
   lead.agent.steers[0]!.answer(INJECTED);
+  await settle();
+  lead.agent.says("still talking");
   await settle();
   lead.agent.emit({ type: "processExited", code: 1, message: "bang" });
   await vi.waitFor(() => expect(h.agents[2]?.prompts).toHaveLength(1), WAIT);

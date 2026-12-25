@@ -26,6 +26,7 @@ describe("what a diff review's answer clears", () => {
     ["", "the reviewer gave an empty answer", scope],
     ["Here is my plan: first I will read the files.", "the reviewer's answer did not start with a verdict", scope],
     ["VERDICT: APPROVE", "the reviewer did not say what it covered", scope],
+    ["VERDICT: APPROVE\nCOVERED:\n", "the reviewer did not say what it covered", scope],
     ["VERDICT: APPROVE\nCOVERED: src/a.ts", "the reviewer approved only part of the change", ["src/b.ts"]],
     ["VERDICT: APPROVE\nHowever this is broken\nCOVERED: src/a.ts, src/b.ts", "the reviewer approved and went on to say more", scope],
     ["VERDICT: APPROVE\nCOVERED: src/a.ts, src/b.ts\nEVIDENCE: Required fixes: the lock.", "the reviewer approved and objected at once", []],

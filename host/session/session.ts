@@ -521,7 +521,7 @@ export class Session {
       this.#questions.clear();
       // The agents its own agent started go with it; nobody else would ever say they ended.
       this.#settleRunningTools(true);
-      this.#settleSteered([]);
+      this.#settleSteered(null);
       this.#flushPublish();
       this.#save();
       const ending = this.#agent.end();
@@ -1045,7 +1045,7 @@ export class Session {
       // the answer it eventually gets cannot mark the reopened thread failed.
       if (this.#turn !== null) host.db.endRun(this.#turn.run, "cancelled", null, null);
       this.#turn = null;
-      this.#settleSteered([]);
+      this.#settleSteered(null);
       this.#limitsDue = null;
       this.#endCompaction("the conversation was rewound.");
       this.#brief?.reply.drop();
@@ -1139,10 +1139,10 @@ export class Session {
   }
 
   /** The agent can read no more of the turn: a report it did not take up goes to the queue. `unread` are those it says it
-   * never read; one it did nothing after accepting it cannot have read either. */
-  #settleSteered(unread: readonly string[]): void {
+   * never read; null means the turn did not finish normally, so nothing steered into it counts as read. */
+  #settleSteered(unread: readonly string[] | null): void {
     for (const { message, heard } of this.#unread.splice(0)) {
-      if (heard && !unread.includes(message.text)) this.#host.subagents.readLive(message.id);
+      if (unread !== null && heard && !unread.includes(message.text)) this.#host.subagents.readLive(message.id);
       else if (this.#host.subagents.notLive(message.id)) this.#enqueue(message);
     }
   }
@@ -1665,7 +1665,7 @@ export class Session {
           this.#gone = true;
           return Effect.void;
         }
-        this.#settleSteered([]);
+        this.#settleSteered(null);
         return this.#finishTurn(result);
       }
       this.#settleSteered(list(at(result.value, "_meta", "m4code", "unreadSteers")).flatMap((words) => text(words) ?? []));

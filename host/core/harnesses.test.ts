@@ -294,4 +294,47 @@ describe("the agents' model checks", () => {
         }),
     );
   });
+
+  it("do not loop retries when the agent is not installed or needs sign-in", async () => {
+    const signInAdapter = testAdapter("claude");
+    await withAgents(
+      () => Effect.fail(failure(signInAdapter.signIn.runHint)),
+      (agents, { probes }) =>
+        Effect.gen(function* () {
+          agents.refreshModelsOf("claude");
+          yield* waitFor(() => probes() === 1);
+          yield* TestClock.adjust("5 minutes");
+          yield* flush();
+          expect(probes()).toBe(1);
+        }),
+    );
+
+    const events: Event[] = [];
+    let probes = 0;
+    const settings = settingsOn(db);
+    onlyClaude(settings);
+    const missingAdapter: Adapter = { ...testAdapter("claude"), server: Effect.fail(failure("not installed")) };
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const services = yield* Effect.context<never>();
+        const agents = new Harnesses({
+          adapters: [missingAdapter],
+          settings,
+          publish: (event) => void events.push(event),
+          fork: (effect) => void Effect.runForkWith(services)(effect),
+          fakeAgent: false,
+          probe: () =>
+            Effect.suspend(() => {
+              probes++;
+              return Effect.fail(failure("not installed"));
+            }),
+        });
+        agents.refreshModelsOf("claude");
+        yield* waitFor(() => probes === 1);
+        yield* TestClock.adjust("5 minutes");
+        yield* flush();
+        expect(probes).toBe(1);
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+  });
 });

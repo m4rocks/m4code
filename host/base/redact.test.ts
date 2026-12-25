@@ -33,6 +33,13 @@ test("a password in an address goes, and the rest of the address stays", () => {
   expect(redact("postgres://app:hunter2@db:5432/x")).toBe("postgres://app:[redacted]@db:5432/x");
 });
 
+test("escaped quotes and truncated quoted secrets stay hidden", () => {
+  const escaped = redact('password="abc\\"def" and on');
+  expect(escaped).toBe("password=[redacted] and on");
+  const truncated = redact('password="unclosed-secret\nnext line');
+  expect(truncated).toBe("password=[redacted]\nnext line");
+});
+
 test("ordinary output stays as it is", () => {
   const said =
     "42 passed, 0 failed. max_tokens: 4096, input_tokens=12. Bypass: true. https://github.com/a/b git@github.com:a/b " +

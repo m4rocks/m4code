@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, renameSync } from "node:fs";
 import { rm, stat } from "node:fs/promises";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse, STATUS_CODES } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, join } from "node:path";
 import { Transform } from "node:stream";
@@ -19,6 +19,7 @@ import { v7 } from "../base/uuid.ts";
 import type { Attachments } from "../core/attachments.ts";
 import type { EventBus } from "../core/events.ts";
 import { type Address, isLoopback, showAddress } from "../core/options.ts";
+import { DEV } from "../datadir.ts";
 import type { Db } from "../store/db.ts";
 import { allowsScope, type Auth, type Identity } from "./auth.ts";
 import type { Dispatch } from "./client.ts";
@@ -36,12 +37,10 @@ const COOKIE = "m4code_token";
 
 /** Where the desktop window's pages come from. */
 export const WINDOW_ORIGIN = "m4code-window://app";
-/** The window's origin and the Vite dev server's, which may use the cookie from elsewhere. */
-const WINDOW_ORIGINS: ReadonlySet<string> = new Set([
-  WINDOW_ORIGIN,
-  "http://localhost:1420",
-  "http://127.0.0.1:1420",
-]);
+/** The window's origin, plus the Vite dev server's in dev builds, which may use the cookie from elsewhere. */
+export const windowOrigins = (dev: boolean): ReadonlySet<string> =>
+  new Set(dev ? [WINDOW_ORIGIN, "http://localhost:1420", "http://127.0.0.1:1420"] : [WINDOW_ORIGIN]);
+const WINDOW_ORIGINS: ReadonlySet<string> = windowOrigins(DEV);
 
 /** A refusal, in words. */
 class Refused extends Error {
@@ -121,11 +120,16 @@ export function cookieIn(header: string | undefined, name: string): string | nul
  * host's own origin or a window's, since a browser sends it along for any page; a token somebody passes on purpose is good
  * from anywhere, so hosted web clients reach a desktop over the tailnet.
  */
-export function identify(auth: Auth, request: Pick<IncomingMessage, "headers">, query: string | null): { readonly identity: Identity; readonly token: string } {
+export function identify(
+  auth: Auth,
+  request: Pick<IncomingMessage, "headers">,
+  query: string | null,
+  allowedOrigins: ReadonlySet<string> = WINDOW_ORIGINS,
+): { readonly identity: Identity; readonly token: string } {
   const { authorization, origin, host, cookie } = request.headers;
   let token = query ?? (authorization?.startsWith("Bearer ") ? authorization.slice("Bearer ".length) : null);
   if (token === null) {
-    if (origin !== undefined && origin.split("://")[1] !== (host ?? "") && !WINDOW_ORIGINS.has(origin)) {
+    if (origin !== undefined && origin.split("://")[1] !== (host ?? "") && !allowedOrigins.has(origin)) {
       throw new Refused(403, "That origin may not connect to this host.");
     }
     token = cookieIn(cookie, COOKIE);
@@ -177,8 +181,10 @@ class HostServer {
           if (identity.device !== null) connected(client.connection, identity.device);
         });
       } catch (error) {
-        const { status, message } = error instanceof Refused ? error : new Refused(500, messageOf(error));
-        socket.end(`HTTP/1.1 ${status} ${message}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(message)}\r\n\r\n${message}`);
+        if (!(error instanceof Refused)) needs.fork(Effect.logError("a websocket upgrade broke", { path: request.url?.split("?")[0] }, error));
+        const { status, message } = error instanceof Refused ? error : new Refused(500, "Something went wrong in m4code.");
+        const phrase = STATUS_CODES[status] ?? "Error";
+        socket.end(`HTTP/1.1 ${status} ${phrase}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(message)}\r\n\r\n${message}`);
       }
     });
   }
@@ -268,7 +274,13 @@ class HostServer {
     }
     if (gets) {
       this.#allow(request, token, "read");
-      return this.#download(response, decodeURIComponent(path.slice("/attachments/".length)));
+      let id: string;
+      try {
+        id = decodeURIComponent(path.slice("/attachments/".length));
+      } catch {
+        throw new Refused(400, "Invalid attachment id.");
+      }
+      return this.#download(response, id);
     }
     const caller = this.#allow(request, null, "orchestrate", "This device lacks orchestrate permission.");
     const body = await readJson(request, MAX_PEER_JSON);
@@ -344,6 +356,8 @@ class HostServer {
     if (found === null) throw new Refused(404, "No such attachment.");
     const headers = {
       "Content-Type": found.mime,
+      "Content-Security-Policy": "sandbox",
+      "X-Content-Type-Options": "nosniff",
       // The name goes back the way it came in, so a queued message can be put back in the composer whole.
       [FILE_NAME]: new URLSearchParams({ n: found.name }).toString().slice(2),
       // An attachment's id never names other bytes, so the client that fetched it once keeps it.
@@ -359,7 +373,7 @@ class HostServer {
     if (typeof found !== "string") throw found;
     const type = IMAGE_TYPES[extname(found).toLowerCase()];
     if (type === undefined) throw new Refused(415, "Not a supported image file.");
-    await sendFile(response, found, { "Content-Type": type, "Content-Security-Policy": "sandbox" }, new Refused(404, "Image not found."));
+    await sendFile(response, found, { "Content-Type": type, "Content-Security-Policy": "sandbox", "X-Content-Type-Options": "nosniff" }, new Refused(404, "Image not found."));
   }
 
   /**

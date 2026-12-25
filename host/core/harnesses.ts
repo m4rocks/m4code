@@ -215,7 +215,7 @@ export class Harnesses {
       this.#needs.probe(adapter).pipe(
         Effect.matchEffect({
           onSuccess: (catalog) => this.#found(harness, catalog),
-          onFailure: (error) => this.#notFound(harness, error),
+          onFailure: (error) => this.#notFound(harness, adapter, error),
         }),
         Effect.ensuring(Effect.sync(() => void this.#probing.delete(harness))),
         Effect.andThen(this.refreshed),
@@ -242,12 +242,16 @@ export class Harnesses {
     });
   }
 
-  #notFound(harness: Harness, error: Failure): Effect.Effect<void> {
+  #notFound(harness: Harness, adapter: Adapter, error: Failure): Effect.Effect<void> {
     const attempt = this.#failures.get(harness) ?? 0;
     return Effect.gen({ self: this }, function* () {
       this.#lookupErrors.set(harness, error.message);
       yield* Effect.logWarning("a harness did not list its models", { harness, why: error.message, attempt });
       if (this.#needs.fakeAgent) return;
+      // Non-transient local state (not installed or not signed in) is re-checked on install, sign-in or doctor.
+      if (error.message === adapter.signIn.runHint) return;
+      const missing = yield* Effect.match(adapter.server, { onFailure: () => true, onSuccess: () => false });
+      if (missing) return;
       this.#failures.set(harness, attempt + 1);
       const delay = retryWait(attempt);
       const token = (this.#retryToken.get(harness) ?? 0) + 1;

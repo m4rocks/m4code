@@ -6,8 +6,8 @@
 
 const HIDDEN = "[redacted]";
 
-/** A value as written: quoted, also inside JSON that was quoted again, or the run up to the next space. */
-const VALUE = String.raw`(?:(\\?["'])(?:(?!\2)[^\n])*\2|[^\s"'\\]+)`;
+/** A value as written: quoted (including escaped quotes or truncated at line end), also inside JSON that was quoted again, or the run up to the next space. */
+const VALUE = String.raw`(?:(\\?["'])(?:(?!\2)(?:\\.|[^\n]))*(?:\2|(?=\n)|$)|[^\s"'\\]+)`;
 /** Names that say their value is secret, as a part of a longer one too (`DB_PASSWORD`, `x-api-key`). */
 const NAME = String.raw`(?:pass(?:word|wd|phrase)|pwd|secret|token(?!s)|api[-_]?key|access[-_]?key|private[-_]?key|credentials?|cookie|authorization|_pass\b|_key\b)`;
 
