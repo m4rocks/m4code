@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { Effect } from "effect";
 
 import type { Event } from "@/protocol/Event";
@@ -18,6 +20,8 @@ export interface Published {
 
 /** Everything the host tells its clients goes through here, in the order it happened. */
 export class EventBus {
+  /** Per-process identity paired with `seq` so conditional `host.hello` never mistakes a restarted host. */
+  readonly bootId = randomUUID();
   readonly #listeners = new Set<(published: Published) => void>();
   #seq = 0;
 

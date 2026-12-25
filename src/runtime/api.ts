@@ -234,8 +234,20 @@ function forSkills<T>(method: string, params: { projectId?: string; [name: strin
 }
 
 export const api = {
-  hello: async (identity: ClientIdentity, hostId?: string | null) => {
-    const welcome = await call<Welcome>("host.hello", { ...identity, appends: true, lazyImages: true, protocolVersion: PROTOCOL_VERSION }, hostId);
+  hello: async (
+    identity: ClientIdentity,
+    hostId?: string | null,
+    conditional?: { ifBootId?: string | null; ifSeq?: number | null },
+  ) => {
+    const cond =
+      conditional?.ifBootId && conditional.ifSeq !== undefined && conditional.ifSeq !== null
+        ? { ifBootId: conditional.ifBootId, ifSeq: conditional.ifSeq }
+        : {};
+    const welcome = await call<Welcome>(
+      "host.hello",
+      { ...identity, ...cond, appends: true, lazyImages: true, protocolVersion: PROTOCOL_VERSION },
+      hostId,
+    );
     if (welcome.host.protocolVersion !== PROTOCOL_VERSION) throw new ProtocolMismatchError(welcome.host.protocolVersion);
     return welcome;
   },

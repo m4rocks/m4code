@@ -18,4 +18,8 @@ peers: Array<PeerSummary>,
 /**
  * The sequence of the last workspace event, so a reconnect can ask for what it missed.
  */
-seq: number, };
+seq: number,
+/** Per-process boot token paired with `seq` for conditional reconnects (`ifBootId` + `ifSeq`). */
+bootId?: string,
+/** True when `ifBootId`/`ifSeq` matched the host's current state and `threads`/`projects` were omitted. */
+threadsUnchanged?: boolean, };

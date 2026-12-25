@@ -40,30 +40,7 @@ export function isCompleteCode(code: string): boolean {
   return normalizeCode(code).length === 6;
 }
 
-/** What a user agent names itself by, most telling first: an Edge or Opera agent also says Chrome, and Chrome says Safari. */
-const BROWSERS: [RegExp, string][] = [
-  [/Edg\//, "Edge"],
-  [/OPR\//, "Opera"],
-  [/Firefox\//, "Firefox"],
-  [/Chrome\//, "Chrome"],
-  [/Safari\//, "Safari"],
-];
-const SYSTEMS: [RegExp, string][] = [
-  [/iPhone/, "iPhone"],
-  [/iPad/, "iPad"],
-  [/Android/, "Android"],
-  [/Macintosh|Mac OS X/, "macOS"],
-  [/Windows/, "Windows"],
-  [/CrOS/, "ChromeOS"],
-  [/Linux/, "Linux"],
-];
-
-/** A device row the user recognises in Settings → Devices, from the browser's user agent. */
-export function deviceNameFromUserAgent(agent: string): string {
-  const named = (names: [RegExp, string][]) => names.find(([pattern]) => pattern.test(agent))?.[1];
-  const system = named(SYSTEMS);
-  return `${named(BROWSERS) ?? "Browser"}${system === undefined ? "" : ` on ${system}`}`;
-}
+export { deviceNameFromUserAgent } from "@/runtime/hosts";
 
 /**
  * Whether this browser holds no device. The host answers an unauthenticated request with 401; a refused WebSocket

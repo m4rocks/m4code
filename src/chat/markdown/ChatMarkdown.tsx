@@ -332,24 +332,32 @@ export const ChatMarkdown = memo(function ChatMarkdown({
         onClick={(event) => handleLinkClick(event, inThread)}
         className={cn("min-w-0 text-[15px] leading-[1.6] break-words text-foreground select-text", className)}
       >
-        <Streaming.Provider value={streaming}>
-          {blocks.map((block, index) => (
-            <MarkdownBlock key={index} text={block} sent={sent} />
-          ))}
-        </Streaming.Provider>
+        {blocks.map((block, index) => (
+          <MarkdownBlock key={index} text={block} sent={sent} streaming={streaming && index === blocks.length - 1} />
+        ))}
       </div>
     </SentIn.Provider>
   );
 });
 
-const MarkdownBlock = memo(function MarkdownBlock({ text, sent }: { text: string; sent: boolean }) {
+const MarkdownBlock = memo(function MarkdownBlock({
+  text,
+  sent,
+  streaming,
+}: {
+  text: string;
+  sent: boolean;
+  streaming: boolean;
+}) {
   return (
-    <ReactMarkdown
-      remarkPlugins={REMARK_PLUGINS}
-      components={sent ? sentComponents : components}
-      urlTransform={sent ? sentUrlTransform : markdownUrlTransform}
-    >
-      {text}
-    </ReactMarkdown>
+    <Streaming.Provider value={streaming}>
+      <ReactMarkdown
+        remarkPlugins={REMARK_PLUGINS}
+        components={sent ? sentComponents : components}
+        urlTransform={sent ? sentUrlTransform : markdownUrlTransform}
+      >
+        {text}
+      </ReactMarkdown>
+    </Streaming.Provider>
   );
 });

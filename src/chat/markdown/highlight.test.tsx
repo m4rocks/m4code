@@ -87,3 +87,11 @@ it("keeps streaming code highlighted while its next version is worked out, and n
   expect(view.container.querySelector("b")).toBeNull();
   expect(view.container.textContent).toContain("const z");
 });
+
+it("only animates reply words in the last growing block during streaming, leaving finalized blocks plain", () => {
+  const view = render(<ChatMarkdown text={"First paragraph finalized.\n\nSecond block streaming now"} streaming />);
+  const paragraphs = view.container.querySelectorAll("p");
+  expect(paragraphs).toHaveLength(2);
+  expect(paragraphs[0]!.querySelectorAll(".reply-word")).toHaveLength(0);
+  expect(paragraphs[1]!.querySelectorAll(".reply-word").length).toBeGreaterThan(0);
+});

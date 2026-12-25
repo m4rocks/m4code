@@ -173,13 +173,15 @@ export default defineConfig({
   },
   build: {
     outDir: "dist",
-    // Keep critical boot to a handful of requests instead of dozens of 1-3 KiB micro-chunks on 3G.
+    // Keep critical boot to a handful of cacheable chunks instead of dozens of micro-chunks on slow networks.
     rolldownOptions: {
       output: {
         codeSplitting: {
           groups: [
             { name: "react", test: /\/node_modules\/(?:\.pnpm\/)?(?:react|react-dom|scheduler|zustand|react-compiler-runtime)(?:@|\/)/ },
-            { name: "runtime", test: /\/src\/runtime\/(?:api|appBadge|boot|details|eventBatch|hosts|push|relay|replicaDb|rpc|selection|sessionCache|sessionMigration|store)\.ts$/ },
+            { name: "runtime", test: /\/src\/runtime\/(?:api|boot|details|eventBatch|hosts|rpc|selection|sessionCache|store)\.ts$/ },
+            { name: "composer-editor", test: /\/node_modules\/(?:\.pnpm\/)?(?:@tiptap|prosemirror-)(?:@|\/)/ },
+            { name: "markdown", test: /\/node_modules\/(?:\.pnpm\/)?(?:react-markdown|remark-gfm|micromark|mdast-|hast-|unified|vfile|unist-)(?:@|\/)/ },
           ],
         },
       },

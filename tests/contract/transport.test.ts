@@ -171,6 +171,30 @@ describe("host.hello", () => {
     expect(later.welcome.threads.map((t: Json) => t.id)).toContain(thread.id);
     expect(later.welcome.projects[0]).toMatchObject({ path: host.work, name: "work", trusted: true, branch: "main" });
     expect(later.welcome.seq).toBeGreaterThan(client.welcome.seq);
+    expect(typeof later.welcome.bootId).toBe("string");
+
+    // Conditional host.hello with matching bootId + seq omits threads and projects.
+    const unchanged = await later.call("host.hello", {
+      clientKind: "browser",
+      deviceName: "phone",
+      protocolVersion: PROTOCOL,
+      ifBootId: later.welcome.bootId,
+      ifSeq: later.welcome.seq,
+    });
+    expect(unchanged.threadsUnchanged).toBe(true);
+    expect(unchanged.threads).toEqual([]);
+    expect(unchanged.projects).toEqual([]);
+
+    // Mismatched bootId or stale seq returns the full threads and projects list.
+    const stale = await later.call("host.hello", {
+      clientKind: "browser",
+      deviceName: "phone",
+      protocolVersion: PROTOCOL,
+      ifBootId: "wrong-boot",
+      ifSeq: later.welcome.seq,
+    });
+    expect(stale.threadsUnchanged).toBeUndefined();
+    expect(stale.threads.map((t: Json) => t.id)).toContain(thread.id);
   });
 
   test("host.visibility answers null and needs a boolean", async () => {

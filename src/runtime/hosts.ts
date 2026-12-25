@@ -119,6 +119,31 @@ export function desktopLinkName(hostName: string): string {
   return `m4code Desktop (${hostName})`;
 }
 
+/** What a user agent names itself by, most telling first: an Edge or Opera agent also says Chrome, and Chrome says Safari. */
+const BROWSERS: [RegExp, string][] = [
+  [/Edg\//, "Edge"],
+  [/OPR\//, "Opera"],
+  [/Firefox\//, "Firefox"],
+  [/Chrome\//, "Chrome"],
+  [/Safari\//, "Safari"],
+];
+const SYSTEMS: [RegExp, string][] = [
+  [/iPhone/, "iPhone"],
+  [/iPad/, "iPad"],
+  [/Android/, "Android"],
+  [/Macintosh|Mac OS X/, "macOS"],
+  [/Windows/, "Windows"],
+  [/CrOS/, "ChromeOS"],
+  [/Linux/, "Linux"],
+];
+
+/** A device row the user recognises in Settings → Devices, from the browser's user agent. */
+export function deviceNameFromUserAgent(agent: string): string {
+  const named = (names: [RegExp, string][]) => names.find(([pattern]) => pattern.test(agent))?.[1];
+  const system = named(SYSTEMS);
+  return `${named(BROWSERS) ?? "Browser"}${system === undefined ? "" : ` on ${system}`}`;
+}
+
 /** Whether this page may open a host's socket: an HTTPS page cannot open a plain one, except on loopback. */
 export function pageCanReach(wsUrl: string): boolean {
   if (typeof location === "undefined" || location.protocol !== "https:") return true;

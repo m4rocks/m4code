@@ -52,6 +52,9 @@ export interface EnvironmentState {
   usage: UsageWindow[];
   settings: JsonValue | null;
   peers: PeerSummary[];
+  /** Per-process host boot token and latest workspace sequence number for conditional `host.hello`. */
+  bootId?: string | null;
+  lastSeq?: number | null;
 }
 
 /**
@@ -386,6 +389,8 @@ export function createAppStore() {
         const realId = welcome.host.environmentId || hostId;
         const existing = state.environments[realId] ?? state.environments[hostId] ?? emptyEnvironment(realId);
         const isLocal = meta?.isLocal ?? existing.isLocal;
+        const keepWorkspace = welcome.threadsUnchanged === true && existing.welcome !== null;
+        const nextPeers = welcome.peers ?? [];
         const updated: EnvironmentState = {
           ...existing,
           id: realId,
@@ -394,12 +399,14 @@ export function createAppStore() {
           address: welcome.host.address ?? meta?.address ?? existing.address,
           isLocal,
           welcome,
-          projects: welcome.projects,
-          threads: indexThreads(welcome.threads),
+          projects: keepWorkspace ? existing.projects : welcome.projects,
+          threads: keepWorkspace ? existing.threads : indexThreads(welcome.threads),
           harnesses: welcome.harnesses,
           usage: welcome.usage,
           settings: welcome.settings,
-          peers: welcome.peers ?? [],
+          peers: nextPeers,
+          bootId: welcome.bootId ?? null,
+          lastSeq: welcome.seq,
         };
         const environments = { ...(hostId === realId ? state.environments : without(state.environments, hostId)), [realId]: updated };
         const nextPrimary = isLocal
@@ -408,7 +415,11 @@ export function createAppStore() {
             ? realId
             : state.primaryHostId;
         const nextActive = state.activeSessionHostId === hostId ? realId : state.activeSessionHostId;
-        return { activeSessionHostId: nextActive, ...projectEnvironments(state, environments, {}, nextPrimary) };
+        const rebuild =
+          keepWorkspace && hostId === realId
+            ? { threads: peersAffectThreads(existing.peers, nextPeers), projects: false }
+            : {};
+        return { activeSessionHostId: nextActive, ...projectEnvironments(state, environments, rebuild, nextPrimary) };
       }),
 
     applyEnvironmentEvent: (hostId, event) => set((state) => reduceEvent(state, hostId, event)),
@@ -472,9 +483,10 @@ export function createAppStore() {
 }
 
 /** One session's summary put into its host's list and the merged one. */
-function withThread(state: AppState, hostId: string, thread: ThreadSummary): Partial<AppState> {
+function withThread(state: AppState, hostId: string, thread: ThreadSummary, seq?: number): Partial<AppState> {
   const env = state.environments[hostId] ?? emptyEnvironment(hostId);
-  const environments = { ...state.environments, [hostId]: { ...env, threads: { ...env.threads, [thread.id]: thread } } };
+  const lastSeq = seq !== undefined && seq > 0 ? Math.max(env.lastSeq ?? 0, seq) : env.lastSeq;
+  const environments = { ...state.environments, [hostId]: { ...env, lastSeq, threads: { ...env.threads, [thread.id]: thread } } };
   const sameOwner = state.threadHosts[thread.id] === hostId;
   if (!sameOwner && Object.keys(environments).length > 1) return projectEnvironments(state, environments, { projects: false });
   return {
@@ -482,6 +494,36 @@ function withThread(state: AppState, hostId: string, thread: ThreadSummary): Par
     threads: { ...state.threads, [thread.id]: thread },
     ...(sameOwner ? {} : { threadHosts: { ...state.threadHosts, [thread.id]: hostId } }),
   };
+}
+
+/** Whether a peer list update changed anything `projectEnvironments` reads when merging remote threads. */
+function peersAffectThreads(prev: readonly PeerSummary[], next: readonly PeerSummary[]): boolean {
+  if (prev === next) return false;
+  if (prev.length !== next.length) return true;
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i]!;
+    const b = next[i]!;
+    if (a.hostId !== b.hostId || a.hostName !== b.hostName || a.reachable !== b.reachable || a.address !== b.address) return true;
+    const at = a.threads ?? [];
+    const bt = b.threads ?? [];
+    if (at.length !== bt.length) return true;
+    for (let j = 0; j < at.length; j++) {
+      const ta = at[j]!;
+      const tb = bt[j]!;
+      if (
+        ta.id !== tb.id ||
+        ta.status !== tb.status ||
+        ta.lastActivity !== tb.lastActivity ||
+        ta.closedAt !== tb.closedAt ||
+        ta.title !== tb.title ||
+        ta.snoozedUntil !== tb.snoozedUntil ||
+        ta.pinnedAt !== tb.pinnedAt
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function reduceEvent(state: AppState, hostId: string, event: Event): Partial<AppState> {
@@ -536,10 +578,11 @@ function reduceEvent(state: AppState, hostId: string, event: Event): Partial<App
 
   switch (event.type) {
     case "thread":
-      return withThread(state, hostId, event.thread);
+      return withThread(state, hostId, event.thread, event.seq);
     case "threadRemoved": {
       const threads = without(env.threads, event.id);
-      const environments = { ...state.environments, [hostId]: { ...env, threads } };
+      const lastSeq = event.seq > 0 ? Math.max(env.lastSeq ?? 0, event.seq) : env.lastSeq;
+      const environments = { ...state.environments, [hostId]: { ...env, lastSeq, threads } };
       return {
         details: without(state.details, event.id),
         openThreads: state.openThreads.includes(event.id)
@@ -551,7 +594,7 @@ function reduceEvent(state: AppState, hostId: string, event: Event): Partial<App
       };
     }
     case "projects":
-      return update({ projects: event.projects }, { projects: true });
+      return update({ projects: event.projects, lastSeq: event.seq > 0 ? Math.max(env.lastSeq ?? 0, event.seq) : env.lastSeq }, { projects: true });
     case "harnesses":
       return update({ harnesses: event.harnesses });
     case "usage":
@@ -559,8 +602,8 @@ function reduceEvent(state: AppState, hostId: string, event: Event): Partial<App
     case "settings":
       return update({ settings: event.settings });
     case "peers":
-      // A peer list carries the sessions of the hosts it names.
-      return update({ peers: event.peers }, { threads: true });
+      // A peer list carries the sessions of the hosts it names; skip full rebuild on heartbeat-only updates.
+      return update({ peers: event.peers }, { threads: env.peers.length === 0 || peersAffectThreads(env.peers, event.peers) });
     default:
       return {};
   }

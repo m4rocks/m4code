@@ -82,17 +82,22 @@ const hello = (host: Host, needs: HostMethodsNeeds, client: Client, params: unkn
     client.appends = said["appends"] === true;
     client.lazyImages = said["lazyImages"] === true;
     // Read before the rows, so an event numbered past it may hold something they do not.
-    const { seq } = events;
+    const { seq, bootId } = events;
+    const ifBootId = typeof said["ifBootId"] === "string" ? said["ifBootId"] : null;
+    const ifSeq = typeof said["ifSeq"] === "number" ? said["ifSeq"] : null;
+    const unchanged = ifBootId !== null && ifBootId === bootId && ifSeq !== null && ifSeq === seq;
     return {
       host: descriptorOf(host),
       home: homeDir() ?? "",
-      projects: projectsOf(host),
-      threads: db.threads().map((thread) => live.decorate(thread)),
+      projects: unchanged ? [] : projectsOf(host),
+      threads: unchanged ? [] : db.threads().map((thread) => live.decorate(thread)),
       harnesses: [...harnesses.atOnce],
       usage: [...host.usageWindows()],
       settings: settings.value,
       peers: [...needs.peers.list()],
       seq,
+      bootId,
+      ...(unchanged ? { threadsUnchanged: true } : {}),
     };
   });
 

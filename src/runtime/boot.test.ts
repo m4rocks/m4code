@@ -24,7 +24,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/runtime/api", () => ({
   api: {
-    hello: (identity: unknown) => mocks.hello(identity),
+    hello: (identity: unknown, _hostId?: unknown, conditional?: unknown) =>
+      conditional === undefined ? mocks.hello(identity) : mocks.hello(identity, conditional),
     getThread: (id: string) => mocks.getThread(id),
     unsubscribeThread: (id: string) => mocks.unsubscribeThread(id),
     triageThread: (id: string, action: string) => mocks.triageThread(id, action),
@@ -310,6 +311,44 @@ describe("runtime wiring", () => {
       FakeSocket.prototype.send = origSend;
       visibility.mockRestore();
       dateNow.mockRestore();
+      runtime.stop();
+      useHosts.setState({ hosts: [] });
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("sends ifBootId/ifSeq on reconnect and omits them on forced resync", async () => {
+    const sockets: FakeSocket[] = [];
+    vi.stubGlobal("WebSocket", function () {
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      return socket;
+    });
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+    mocks.getPlatform.mockResolvedValue(fakePlatform("browser"));
+    useHosts.setState({ hosts: [{ id: "env-1", name: "studio", url: "ws://studio:8734/ws", token: "t" }] });
+    mocks.hello.mockResolvedValueOnce({ ...welcome(), bootId: "b-1", seq: 7, threads: [detail("t1", []).summary] });
+    const runtime = await startRuntime();
+    try {
+      sockets[0]!.open();
+      await settle();
+      expect(mocks.hello).toHaveBeenLastCalledWith(expect.objectContaining({ clientKind: "browser" }));
+
+      // Reconnect opens a new socket, sends conditional ifBootId + ifSeq, and keeps existing threads when unchanged.
+      mocks.hello.mockResolvedValueOnce({ ...welcome(), bootId: "b-1", seq: 7, threads: [], projects: [], threadsUnchanged: true });
+      runtime.reconnectAll();
+      sockets[1]!.open();
+      await settle();
+      expect(mocks.hello).toHaveBeenLastCalledWith(expect.anything(), { ifBootId: "b-1", ifSeq: 7 });
+      expect(useAppStore.getState().threads.t1).toBeDefined();
+
+      // Forced resync omits conditional parameters so a full snapshot is always fetched.
+      mocks.hello.mockResolvedValueOnce({ ...welcome(), bootId: "b-1", seq: 9, threads: [detail("t1", []).summary] });
+      sockets[1]!.receive({ jsonrpc: "2.0", method: "resync", params: {} });
+      await settle();
+      expect(mocks.hello).toHaveBeenLastCalledWith(expect.objectContaining({ clientKind: "browser" }));
+      expect(mocks.hello.mock.lastCall).toHaveLength(1);
+    } finally {
       runtime.stop();
       useHosts.setState({ hosts: [] });
       vi.unstubAllGlobals();

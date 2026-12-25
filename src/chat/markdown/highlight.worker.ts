@@ -1,5 +1,8 @@
-import { bundledLanguages, getSingletonHighlighter, type BundledLanguage } from "shiki/bundle/full";
+import { createHighlighterCore, type HighlighterCore } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
+import { bundledLanguages, type BundledLanguage } from "shiki/langs";
+import githubDark from "shiki/dist/themes/github-dark.mjs";
+import githubLight from "shiki/dist/themes/github-light.mjs";
 
 import type { HighlightAnswer, HighlightRequest } from "./highlight";
 
@@ -7,13 +10,25 @@ import type { HighlightAnswer, HighlightRequest } from "./highlight";
 
 const THEMES = { dark: "github-dark", light: "github-light" } as const;
 
-// The JavaScript engine needs no wasm binary, so highlighting works in every webview.
+// Use shiki/core with the JS regex engine and only our two themes so the worker never bundles Oniguruma WASM
+// or unused themes, while still loading any language grammar dynamically on demand.
 const engine = createJavaScriptRegexEngine({ forgiving: true });
+let highlighterPromise: Promise<HighlighterCore> | null = null;
+const getHighlighter = () =>
+  (highlighterPromise ??= createHighlighterCore({
+    themes: [githubDark, githubLight],
+    langs: [],
+    engine,
+  }));
 
 async function render({ code, language, theme }: HighlightRequest): Promise<string> {
-  const lang = language in bundledLanguages ? (language as BundledLanguage) : ("text" as BundledLanguage);
-  const highlighter = await getSingletonHighlighter({ themes: [THEMES.dark, THEMES.light], engine });
-  if (!highlighter.getLoadedLanguages().includes(lang)) await highlighter.loadLanguage(lang);
+  const highlighter = await getHighlighter();
+  const isBundled = Object.hasOwn(bundledLanguages, language);
+  const lang = isBundled ? (language as BundledLanguage) : "text";
+  if (isBundled && !highlighter.getLoadedLanguages().includes(lang)) {
+    const loader = bundledLanguages[lang as BundledLanguage];
+    await highlighter.loadLanguage(await loader());
+  }
   return highlighter.codeToHtml(code, { lang, theme: THEMES[theme] });
 }
 

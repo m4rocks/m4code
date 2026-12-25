@@ -388,4 +388,52 @@ describe("workspace store", () => {
     expect(store.getState().threadHosts).toBe(initial.threadHosts);
     expect(store.getState().threads.t1?.title).toBe("Updated");
   });
+
+  it("preserves threads and projects on conditional threadsUnchanged welcomes and skips thread rebuild on heartbeat-only peer updates", () => {
+    const store = createAppStore();
+    const peer = {
+      hostId: "env-2",
+      hostName: "Beta",
+      address: "https://beta.tail.ts.net:8734",
+      linked: true,
+      reachable: true,
+      lastReachedAt: 100,
+      lastError: null,
+      viaHostId: null,
+      machine: null,
+      clients: [],
+      threads: [thread({ id: "t2", title: "On Beta" })],
+    };
+    store.getState().applyEnvironmentWelcome("env-1", {
+      ...welcome(),
+      bootId: "boot-1",
+      seq: 4,
+      peers: [peer],
+    });
+    const afterFull = store.getState();
+    expect(afterFull.environments["env-1"]?.bootId).toBe("boot-1");
+    expect(afterFull.environments["env-1"]?.lastSeq).toBe(4);
+
+    // Heartbeat-only peer event (only lastReachedAt changed) must NOT rebuild merged threads.
+    store.getState().applyEnvironmentEvent("env-1", {
+      type: "peers",
+      peers: [{ ...peer, lastReachedAt: 200 }],
+    });
+    expect(store.getState().threads).toBe(afterFull.threads);
+
+    // Conditional welcome with threadsUnchanged=true keeps existing threads & projects intact without rebuilding.
+    store.getState().applyEnvironmentWelcome("env-1", {
+      ...welcome(),
+      projects: [],
+      threads: [],
+      peers: [{ ...peer, lastReachedAt: 300 }],
+      bootId: "boot-1",
+      seq: 4,
+      threadsUnchanged: true,
+    });
+    expect(store.getState().threads).toBe(afterFull.threads);
+    expect(store.getState().projects).toBe(afterFull.projects);
+    expect(store.getState().threads.t1?.title).toBe("Thread one");
+    expect(store.getState().projects).toHaveLength(1);
+  });
 });
