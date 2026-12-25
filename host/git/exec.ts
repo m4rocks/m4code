@@ -46,14 +46,42 @@ export const gitProgram: Effect.Effect<string, Failure> = Effect.suspend(() => {
 
 let known: { program: string; searched: string | undefined } | null = null;
 
+/** The exit code Windows gives a program it could not load, before the program ran at all (STATUS_DLL_INIT_FAILED). */
+const STATUS_DLL_INIT_FAILED = 0xc0000142;
+/** How many times a git Windows failed to load is started, and how long to wait between tries. */
+const STARTUP_TRIES = 3;
+const STARTUP_RETRY_MS = 50;
+
+/** Whether Windows failed to load git before it ran: nothing changed, so starting it again is safe. */
+const unstarted = (out: Output, windows: boolean): boolean =>
+  windows && out.code === STATUS_DLL_INIT_FAILED && out.stdout.length === 0 && out.stderr.trim() === "";
+
+/** Runs git, trying again when Windows failed to initialize it before any of it ran. */
+export const retryStartup = (
+  attempt: Effect.Effect<Output, Failure>,
+  windows: boolean = process.platform === "win32",
+): Effect.Effect<Output, Failure> => {
+  const tries = (left: number): Effect.Effect<Output, Failure> =>
+    attempt.pipe(
+      Effect.flatMap((out) =>
+        left > 0 && unstarted(out, windows)
+          ? Effect.andThen(Effect.sleep(STARTUP_RETRY_MS), tries(left - 1))
+          : Effect.succeed(out),
+      ),
+    );
+  return tries(STARTUP_TRIES - 1);
+};
+
 /** What git printed and how it ended. Fails only when it could not run. */
 export const gitOutput = (cwd: string, args: readonly string[], options: GitOptions = {}): Effect.Effect<Output, Failure> =>
   Effect.flatMap(gitProgram, (program) =>
-    run(program, args, {
-      cwd,
-      env: { ...GIT_ENV, ...options.env },
-      ...(options.input === undefined ? {} : { input: options.input }),
-    }).pipe(Effect.mapError((error) => failure(`could not run git: ${error.message}`, error))),
+    retryStartup(
+      run(program, args, {
+        cwd,
+        env: { ...GIT_ENV, ...options.env },
+        ...(options.input === undefined ? {} : { input: options.input }),
+      }).pipe(Effect.mapError((error) => failure(`could not run git: ${error.message}`, error))),
+    ),
   );
 
 /** Why git failed, in its own words, or by how it ended when it said nothing, as a git that crashed does. */
