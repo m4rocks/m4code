@@ -47,6 +47,7 @@ All types are in `src/protocol/*.ts` (hand-edited; shared by the host and the cl
 | `threads.entryAttachments` | `{ id, entryIndex }` | `string[]`: the ids of the files that user message went out with |
 | `threads.toolImage` | `{ id, toolId, part }`, where `part` is the picture's place in the tool call's `content` | `string`: the picture's base64 |
 | `threads.fork` | `{ id, entryIndex }` | `ThreadSummary` |
+| `threads.continueFresh` | `{ id }` | `ThreadSummary`. Summarizes the session into a linked fresh session |
 | `message.send` | `SendMessage` (with optional `handoff` to move to another harness on send; while a turn runs, or while others wait for another harness, it queues, and the session moves when its turn comes, and optional `origin`, of which only `retry` is kept). One socket's messages to a session are taken in the order they were sent | `{ queued: boolean }` |
 | `queue.remove` | `{ threadId, id }` | `null` |
 | `queue.sendNow` | `{ threadId, id }` | `null`. Promote the queued message if it is still waiting. |
@@ -121,6 +122,8 @@ All types are in `src/protocol/*.ts` (hand-edited; shared by the host and the cl
 | `peers.sync` | `{}` | `PeerSummary[]`; triggers an immediate bi-directional settings and skills sync with every linked peer |
 | `peers.invite` | `{ hostId }` | `PeerInvite`; asks a linked (or transitively discovered) peer for a fresh one-time pairing code |
 | `platform.editors` | `{}` | `EditorChoice[]`: VS Code and Zed with `available`, and which one a click opens |
+| `platform.checks` | `{}` | `SystemChecks`: availability of Git, Node.js, GitHub CLI, Tailscale and editors for first-time setup |
+| `platform.enableTailscaleHttps` | `{}` | `TailscaleCheck`: enables `tailscale serve` HTTPS for remote access (updated address in `httpsUrl`) |
 | `platform.reveal` | `{ path }` | `null`; shows the folder in the machine's file manager |
 | `platform.openEditor` | `{ path, editor? }` | `null`; opens the folder in `editor` (else the remembered one) and remembers it |
 | `skills.list` | `{ projectId?: string }` | `SkillInfo[]` (enabled reflects `projectId` if given, else global; `globalEnabled` always reflects global) |

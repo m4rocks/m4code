@@ -163,6 +163,9 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
       options={EDITOR_OPTIONS}
       loading={<LoadingRows label="Loading editor…" rows={8} />}
       onMount={(editor, instance) => {
+        // Go to definition / references can create a Monaco model before the tab opens, and @monaco-editor/react
+        // reuses that model without applying defaultValue; sync it to the fresh disk text when there is no draft.
+        if (draft === undefined && editor.getValue() !== text) editor.setValue(text);
         editor.addCommand(instance.KeyMod.CtrlCmd | instance.KeyCode.KeyS, () => save(editor.getValue()));
       }}
       onChange={(value) => {

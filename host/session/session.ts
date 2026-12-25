@@ -441,6 +441,7 @@ export class Session {
         if (command.type === "sendQueued") {
           // It names what goes first, so it moves to the front before the queue's head is sent.
           host.db.promoteQueued(id, message.id);
+          setQueueStopped(host.db, id, false);
           this.#queue.unshift(message);
           sends = true;
         } else {
@@ -449,8 +450,19 @@ export class Session {
         }
         return false;
       });
-      if (sends) yield* this.#sendNext();
-      for (const command of rest) yield* this.#onCommand(command);
+      const stopping = () => this.#mailbox.hasCommand((c) => c.type === "interrupt" || c.type === "stop");
+      const before: SessionCommand[] = [];
+      const after: SessionCommand[] = [];
+      for (const command of rest) {
+        if (command.type === "setPermission" || command.type === "setOption") before.push(command);
+        else after.push(command);
+      }
+      for (const command of before) {
+        if (stopping()) break;
+        yield* this.#onCommand(command);
+      }
+      if (sends && !stopping()) yield* this.#sendNext();
+      for (const command of after) yield* this.#onCommand(command);
     });
 
   readonly #loop = () =>
@@ -1867,17 +1879,19 @@ export class Session {
       yield* this.#followWorktree(turn.from);
       host.usage.refreshAfterTurn(harness);
       this.#save();
+      const stopped = was.cancelled || this.#interrupted;
+      this.#interrupted = false;
       // Stop leaves unsent messages editable in the queue, including deferred steers.
-      if (was.cancelled && !steered && !was.moving && this.#queue.length > 0) this.#stopQueue();
-      if (was.cancelled && !steered) this.#request = null;
+      if (stopped && !steered && !was.moving && this.#queue.length > 0) this.#stopQueue();
+      if (stopped && !steered) this.#request = null;
       // A queued message starts before the status is touched, so the session goes from one turn straight to the next
       // instead of reading idle, or finished, in between.
-      if (!was.cancelled || steered) yield* this.#sendNext();
+      if (!stopped || steered) yield* this.#sendNext();
       if (this.#turn !== null) return;
       // Reviewed first: the session stays working, and is announced as finished once.
-      if (was.completed && !was.compacted && !was.automatic && this.#reviewDue()) return yield* this.#startReview(turn, regular);
+      if (was.completed && !stopped && !was.compacted && !was.automatic && this.#reviewDue()) return yield* this.#startReview(turn, regular);
       this.#rest();
-      if (was.automatic || was.cancelled || this.#queue.length > 0 || !this.#questions.isEmpty) return;
+      if (was.automatic || stopped || this.#queue.length > 0 || !this.#questions.isEmpty) return;
       yield* this.#announce(turn, was.completed, regular);
     });
 

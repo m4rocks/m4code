@@ -561,9 +561,12 @@ export const createLspPool = (host: LspPoolHost): Effect.Effect<LspPool, never, 
         return yield* mapLock.withPermit(
           Effect.gen(function* () {
             const raced = clients.get(key);
-            if (raced !== undefined && raced.client.isAlive()) {
-              yield* Scope.close(clientScope, Exit.void);
-              return raced.client;
+            if (raced !== undefined) {
+              if (raced.client.isAlive()) {
+                yield* Scope.close(clientScope, Exit.void);
+                return raced.client;
+              }
+              yield* Scope.close(raced.scope, Exit.void);
             }
             clients.set(key, { client: created, scope: clientScope });
             return created;

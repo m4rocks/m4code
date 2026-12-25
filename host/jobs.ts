@@ -87,6 +87,8 @@ export function applyLimitPolicy(host: Host, id: string): void {
   const policy = host.settings.current.limit_policy;
   if (policy.kind !== "handoff") return;
   const harness: Harness = policy.harness;
+  // Handing off to the same spent harness and model would just resend "Continue" on the same exhausted quota.
+  if (harness === thread.harness && (policy.model === null || policy.model === thread.model)) return;
   host.fork(
     handoff(host, id, { harness, model: policy.model, effort: null }).pipe(
       Effect.map(() => {
@@ -160,7 +162,7 @@ export const jobs = (host: Host): Effect.Effect<void> =>
             resumeLimited(host);
           }),
         ),
-        every(SWEEP, sweep(host)),
+        every(SWEEP, Effect.suspend(() => sweep(host))),
       ],
       { concurrency: "unbounded" },
     ),

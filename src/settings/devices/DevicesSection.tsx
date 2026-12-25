@@ -1,5 +1,5 @@
 import { LoadingRows } from "@/ui/loading-rows";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Link2,
   List,
@@ -216,6 +216,7 @@ export function DevicesSection(scope: DeviceScope) {
   const networkQuery = useQuery<NetworkScanSnapshot>({
     queryKey: ["network-device-map", envSignature],
     queryFn: () => scanNetwork(useAppStore.getState().environments),
+    placeholderData: keepPreviousData,
     staleTime: RESCAN_MS / 2,
     refetchInterval: RESCAN_MS,
     refetchOnWindowFocus: true,

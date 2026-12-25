@@ -57,7 +57,7 @@ function StatusBadge({ ok, warn, label }: { ok: boolean; warn?: boolean; label: 
   return (
     <Badge
       variant={!ok && warn ? "outline" : "secondary"}
-      className={cn("gap-1", ok ? "text-state-open" : warn ? "border-amber-500/40 text-amber-500" : "text-muted-foreground")}
+      className={cn("gap-1", ok ? "text-state-open" : warn ? "border-warning/40 text-warning" : "text-muted-foreground")}
     >
       {ok ? <CheckCircle2 aria-hidden className="size-3" /> : <CircleAlert aria-hidden className="size-3" />}
       {label}

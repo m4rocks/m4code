@@ -93,6 +93,19 @@ function modMatches(event: KeyboardEvent, mod: boolean): boolean {
 }
 
 export function matchesCombo(event: KeyboardEvent, combo: string): boolean {
+  // AltGr on Windows/Linux reports Ctrl+Alt and rewrites event.key to a composed character (e.g. "ń" on KeyN);
+  // never hijack character composition as an app shortcut.
+  if (
+    !isMac() &&
+    event.ctrlKey &&
+    event.altKey &&
+    typeof event.getModifierState === "function" &&
+    event.getModifierState("AltGraph") &&
+    event.key.length === 1 &&
+    event.key.toLowerCase() !== keyOfCode(event.code)
+  ) {
+    return false;
+  }
   const parsed = parseCombo(combo);
   if (parsed.shift !== event.shiftKey) return false;
   if (parsed.alt !== event.altKey) return false;

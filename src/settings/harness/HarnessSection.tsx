@@ -361,7 +361,7 @@ function HarnessDetail({
             className="gap-1 px-2 text-[13px] font-medium text-subtle-foreground"
           >
             <ArrowLeft aria-hidden />
-            Harnesses
+            Agents
           </Button>
           <span>/</span>
           <span className="pl-1 text-muted-foreground">{name}</span>

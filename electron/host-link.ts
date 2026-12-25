@@ -48,7 +48,9 @@ export class HostMirror {
   }
 
   get state(): HostState {
-    const working = [...this.#rows.values()].filter((row) => row.status === "working").map((row) => row.title);
+    const working = [...this.#rows.values()]
+      .filter((row) => row.status === "working" || row.status === "needsYou" || row.status === "starting")
+      .map((row) => row.title);
     return { working, closeToTray: this.#closeToTray };
   }
 }

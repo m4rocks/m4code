@@ -123,7 +123,14 @@ export async function installMac(archive: Buffer, target: string, execute: Run =
     } catch (error) {
       if (!denied(error)) throw error;
       const script = `do shell script ${appleString(privilegedCommand(target, staged, backup))} with administrator privileges`;
-      await execute("/usr/bin/osascript", ["-e", script]);
+      try {
+        await execute("/usr/bin/osascript", ["-e", script]);
+      } catch (adminError) {
+        if (/\(-128\)|User canceled/i.test(adminError instanceof Error ? adminError.message : String(adminError))) {
+          throw new Error("Update cancelled.", { cause: adminError });
+        }
+        throw adminError;
+      }
     }
     await execute("/usr/bin/touch", [target]).catch(() => "");
   } catch (error) {

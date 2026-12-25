@@ -38,7 +38,7 @@ export interface TrayNeeds {
 export function createTray(needs: TrayNeeds): (visible: boolean, working: number) => void {
   let tray: Tray | null = null;
   const items: MenuItemConstructorOptions[] = [
-    { label: "Show m4code", click: needs.show },
+    { label: `Show ${needs.name}`, click: needs.show },
     { label: "Quit", click: () => app.quit() },
   ];
   return (visible, working) => {

@@ -433,6 +433,7 @@ export class Connection {
   /** The socket went away: keep what was in flight for the next socket, and retry. */
   private drop(): void {
     this.clearConnectTimer();
+    this.clearCheck();
     this.socket = null;
     this.stopPing();
     this.requeueSent();

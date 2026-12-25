@@ -21,6 +21,12 @@ async function memory(pid: number): Promise<number> {
     if (!Number.isFinite(bytes) || bytes <= 0) throw new Error(`Invalid working set for PID ${pid}: ${stdout}`);
     return bytes / 1024 / 1024;
   }
+  if (process.platform === "darwin") {
+    const { stdout } = await exec("ps", ["-o", "rss=", "-p", String(pid)]);
+    const kb = Number(stdout.trim());
+    if (!Number.isFinite(kb) || kb <= 0) throw new Error(`No working set for PID ${pid}: ${stdout}`);
+    return kb / 1024;
+  }
   if (process.platform === "linux") {
     const status = readFileSync(`/proc/${pid}/status`, "utf8");
     const kb = Number(status.match(/^VmRSS:\s+(\d+)/m)?.[1]);

@@ -266,7 +266,6 @@
   --accent-foreground: #f0f0f0;
   --row-hover: oklch(1 0 0 / 5%);
   --row-active: oklch(1 0 0 / 9%);
-  --current: #2a211d;
   --input: #303034;
 
   /* Lines. */
@@ -355,7 +354,6 @@
     --accent-foreground: #141416;
     --row-hover: oklch(0 0 0 / 4.5%);
     --row-active: oklch(0 0 0 / 8%);
-    --current: oklch(0 0 0 / 7%);
     --input: #e2e2e6;
 
     --border: #e6e6ea;
@@ -468,7 +466,6 @@
   --color-subtle-foreground: var(--subtle-foreground);
   --color-row-hover: var(--row-hover);
   --color-row-active: var(--row-active);
-  --color-current: var(--current);
   --color-panel-border: var(--panel-border);
   --color-resize-handle: var(--resize-handle);
   --color-resize-handle-hover: var(--resize-handle-hover);
@@ -551,10 +548,6 @@
 }
 
 @layer utilities {
-  .drag-region {
-    -webkit-app-region: drag;
-  }
-
   .no-drag {
     -webkit-app-region: no-drag;
   }

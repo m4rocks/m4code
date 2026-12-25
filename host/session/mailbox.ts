@@ -19,6 +19,10 @@ export class Mailbox<Command, News> {
     return this.#commands.length > 0;
   }
 
+  hasCommand(test: (command: Command) => boolean): boolean {
+    return this.#commands.some(({ item }) => test(item));
+  }
+
   get isEmpty(): boolean {
     return this.#commands.length === 0 && this.#news.length === 0;
   }

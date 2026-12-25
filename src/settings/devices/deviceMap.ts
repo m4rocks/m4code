@@ -3,6 +3,7 @@ import type { Device } from "@/protocol/Device";
 import type { PeerSummary } from "@/protocol/PeerSummary";
 import { api } from "@/runtime/api";
 import { clientId, displayHostAddress } from "@/runtime/hosts";
+import { isLoopbackHost, isTailscaleHost } from "@/runtime/hosts";
 import type { EnvironmentState } from "@/runtime/store";
 
 export interface ScannedHost {
@@ -73,8 +74,8 @@ function classifyTransport(address: string | null, isLocal: boolean): string {
   const host = cleaned.startsWith("[")
     ? cleaned.slice(1, cleaned.indexOf("]") > 0 ? cleaned.indexOf("]") : cleaned.length)
     : cleaned.split(":")[0] ?? cleaned;
-  if (host === "localhost" || host === "127.0.0.1" || host === "::1") return "local";
-  if (host.endsWith(".ts.net") || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return "tailscale";
+  if (isLoopbackHost(host)) return "local";
+  if (isTailscaleHost(host)) return "tailscale";
   if (
     host.endsWith(".local") ||
     host.startsWith("10.") ||

@@ -138,13 +138,18 @@ async function desktop(): Promise<void> {
     shown.show();
   };
 
+  const relaunchVisible = () => {
+    // Strip --hidden so a user-requested restart (update or crash recovery) always opens a window even if started at sign-in.
+    app.relaunch({ args: process.argv.slice(1).filter((arg) => arg !== HIDDEN_FLAG) });
+  };
+
   const giveUp = (why: string) => {
     // Nothing runs any more, so quitting has nothing to ask about.
     state = { ...state, working: [] };
     void dialog
       .showMessageBox({ type: "error", title: identity.name, message: "m4code keeps stopping.", detail: why, buttons: ["Restart m4code", "Quit"] })
       .then(({ response }) => {
-        if (response === 0) app.relaunch();
+        if (response === 0) relaunchVisible();
         app.quit();
       });
   };
@@ -254,6 +259,17 @@ async function desktop(): Promise<void> {
   });
 
   let lockHeld: FolderLock | null = null;
+  const restartHost = async () => {
+    lockHeld?.release();
+    lockHeld = null;
+    try {
+      void follow(await supervisor.start());
+      main.webContents.reload();
+    } catch (error) {
+      // Said on its own, so that why the update failed still reaches the page.
+      giveUp(error instanceof Error ? error.message : String(error));
+    }
+  };
   /** End the host for an update: by its pipe, or over HTTP when another process runs it. */
   const stopForUpdate = async (): Promise<() => Promise<void>> => {
     const current = supervisor.connection;
@@ -265,26 +281,16 @@ async function desktop(): Promise<void> {
       const answer = await net.fetch(url.href, { method: "POST", headers: { authorization: `Bearer ${current.token}` }, signal: AbortSignal.timeout(8_000) }).catch(() => null);
       if (answer !== null && answer.status === UPDATE_BUSY_STATUS) throw new Error("Stop the active sessions and terminals, then choose Restart and update again.");
       if (answer !== null && answer.status !== 204) throw new Error("Stop the older background host, then choose Restart and update again.");
-      lockHeld = await acquireLock(data, 5_000);
+      lockHeld = await acquireLock(data, 12_000);
       if (lockHeld === null) throw new Error("The background host is still running. Stop it and try again.");
-      return async () => {
-        lockHeld?.release();
-        lockHeld = null;
-      };
+      unfollow?.();
+      return restartHost;
     }
     const why = await supervisor.prepareUpdate();
     if (why !== null) throw new Error(why);
     unfollow?.();
     await supervisor.stop();
-    return async () => {
-      try {
-        void follow(await supervisor.start());
-        main.webContents.reload();
-      } catch (error) {
-        // Said on its own, so that why the update failed still reaches the page.
-        giveUp(error instanceof Error ? error.message : String(error));
-      }
-    };
+    return restartHost;
   };
 
   const updater = new Updater({
@@ -303,7 +309,7 @@ async function desktop(): Promise<void> {
     },
     restart: () => {
       // The Windows installer starts the app again itself.
-      if (process.platform !== "win32") app.relaunch();
+      if (process.platform !== "win32") relaunchVisible();
       app.exit(0);
     },
   });

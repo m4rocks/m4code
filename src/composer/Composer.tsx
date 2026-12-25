@@ -694,6 +694,20 @@ export function Composer({
   const cacheExpired = state?.cacheExpired === true && !working && staged === null && !dismissed.includes(cacheNotice);
   const dismiss = (key: string) => setDismissed((keys) => [...keys, key]);
 
+  // Prevent a file dropped just outside the message box from navigating the browser tab away from the app.
+  useEffect(() => {
+    const cancelFileDrop = (event: DragEvent) => {
+      if (!Array.from(event.dataTransfer?.types ?? []).includes("Files")) return;
+      event.preventDefault();
+    };
+    window.addEventListener("dragover", cancelFileDrop);
+    window.addEventListener("drop", cancelFileDrop);
+    return () => {
+      window.removeEventListener("dragover", cancelFileDrop);
+      window.removeEventListener("drop", cancelFileDrop);
+    };
+  }, []);
+
   // On a phone the strip under the box gives its room to the message while it is being typed.
   const hideContextStrip = narrow && focused;
 
@@ -716,7 +730,7 @@ export function Composer({
             }}
             className={cn(
               "relative rounded-[14px] bg-card transition-colors ",
-              dragging && "border-ring bg-accent/40",
+              dragging && "ring-1 ring-ring bg-accent/40",
             )}
           >
             {threadId !== null && state?.pending.length ? (

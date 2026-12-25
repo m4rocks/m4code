@@ -3,7 +3,7 @@ import { existsSync, utimesSync, writeFileSync } from "node:fs";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { resetDeadline, resumeAtReset, resumeLimited, sweep, wakeSnoozed } from "./jobs.ts";
+import { applyLimitPolicy, resetDeadline, resumeAtReset, resumeLimited, sweep, wakeSnoozed } from "./jobs.ts";
 import { closeTestHosts, testHost, type TestHost } from "./test-host.ts";
 
 afterEach(closeTestHosts);
@@ -78,6 +78,16 @@ describe("a session at its limit", () => {
     window(h, "five_hour", 100, Date.now() + 1_000);
     resumeLimited(h.host, Date.now() + 2_000);
     expect(h.host.sessions.ids).toEqual([main?.id]);
+  });
+
+  it("does not hand off back to the same spent harness", async () => {
+    const h = await testHost();
+    h.host.settings.set([["limit_policy", { kind: "handoff", harness: "claude", model: null }]], false);
+    const thread = limited(h, { harness: "claude" });
+    applyLimitPolicy(h.host, thread.id);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(h.host.sessions.ids).toEqual([]);
+    expect(h.host.db.thread(thread.id)?.status).toBe("limited");
   });
 });
 
