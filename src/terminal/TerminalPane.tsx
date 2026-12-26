@@ -1,10 +1,11 @@
 import { Plus, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 
 import { cn } from "@/lib/utils";
-import { activeSessionHostId, api } from "@/runtime/api";
+import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
+import { useNewSessionTarget } from "@/sessions/newSession";
 import { Button } from "@/ui/button";
 
 import {
@@ -38,13 +39,12 @@ function TerminalView({
   scope: string;
   active: boolean;
 }) {
-  const { key, cwd } = tab;
-  const [owner] = useState(() => (scope === HOME_SCOPE ? null : useAppStore.getState().threadHosts[scope]) ?? activeSessionHostId());
+  const { key, cwd, ownerHostId: owner } = tab;
   const connected = useAppStore((s) => (owner ? s.environments[owner]?.status : s.status) === "open");
   return (
     <>
       <TerminalSurface
-        key={`${key}:${cwd}:${scope}`}
+        key={`${key}:${cwd}:${scope}:${owner ?? ""}`}
         open={({ cols, rows }) => {
           // The shell runs on the host of the session it belongs to, which need not be the one on screen: a session in
           // the background that moves into a worktree opens its shell again there.
@@ -119,16 +119,25 @@ export function TerminalPane() {
   const { tabs, activeKey } = scopeIn({ scopes }, scope);
   const threadId = useSelection((state) => state.threadId);
   const threads = useAppStore((state) => state.threads);
+  const threadHosts = useAppStore((state) => state.threadHosts);
   const threadHost = useAppStore((state) => (threadId === null ? null : (state.threadHosts[threadId] ?? null)));
   const activeHost = useAppStore((state) => state.activeSessionHostId);
   const primaryHost = useAppStore((state) => state.primaryHostId);
+  const newSessionHostId = useNewSessionTarget((state) => state.hostId);
+  const newSessionExplicitHost = useNewSessionTarget((state) => state.explicitHost);
+  const newSessionEnv = useAppStore((state) =>
+    newSessionHostId !== null ? state.environments[newSessionHostId] : undefined,
+  );
   const closed = threadId !== null && threads[threadId]?.closedAt != null;
   const paneOpen = useTerminalOpen();
 
   // The host a new shell in this scope would run on, resolved the way TerminalView resolves it, so the folder and
   // the connection always belong to the same desktop: the merged project list can lead with another desktop's
-  // folder, and the primary's home is not every host's home.
-  const ownerHostId = (threadId === null ? null : threadHost) ?? activeHost ?? primaryHost;
+  // folder, and the primary's home is not every host's home. On Home the picked device wins over the active
+  // host, which can still show a session's desktop until the composer syncs the pick.
+  const ownerHostId = threadId === null
+    ? (newSessionHostId ?? activeHost ?? primaryHost)
+    : (threadHost ?? activeHost ?? primaryHost);
   const ownerEnv = useAppStore((state) => (ownerHostId !== null ? state.environments[ownerHostId] : undefined));
 
   const cwd = closed ? null : preferredCwd({
@@ -144,17 +153,42 @@ export function TerminalPane() {
     );
   }, [threads]);
 
+  // A scope whose host explicitly changes takes its shells with it: a session re-homed to another desktop
+  // (threadHosts), or a different device picked in the new-session composer (useNewSessionTarget). Selecting a
+  // session changes activeSessionHostId but neither of these, so hidden shells stay on their own host. An
+  // auto-latched Home host (a disconnect fallback) does not move shells either — only an explicit pick does,
+  // so a dropped connection leaves the scrollback on screen instead of discarding it. A moved Home scope also
+  // gets a folder on the new host: the old host's path may not exist there. Until the new host's environment
+  // has loaded, its folders are unknown and the tabs stay put; the effect reruns when it arrives.
+  useEffect(() => {
+    const owners: Record<string, string | null> = { ...threadHosts };
+    const cwds: Record<string, string | null> = {};
+    if (newSessionHostId !== null && newSessionExplicitHost && newSessionEnv !== undefined) {
+      const home = preferredCwd({
+        threadCwd: null,
+        projects: newSessionEnv.projects ?? [],
+        home: newSessionEnv.welcome?.home ?? null,
+      });
+      // Until a folder on the new host is known, the tabs stay put; the effect reruns when one arrives.
+      if (home !== null) {
+        owners[HOME_SCOPE] = newSessionHostId;
+        cwds[HOME_SCOPE] = home;
+      }
+    }
+    useTerminals.getState().followHosts(owners, cwds);
+  }, [threadHosts, newSessionHostId, newSessionExplicitHost, newSessionEnv]);
+
   // A session's first shell opens when its pane is first shown, in the session's folder; the runtime answers
   // `host.hello` first. The pane stays mounted while hidden, so it must not start a shell nobody asked for.
   useEffect(() => {
     if (!paneOpen || cwd === null) return;
     if (scopeIn(useTerminals.getState(), scope).tabs.length > 0) return;
-    useTerminals.getState().add(scope, cwd);
-  }, [cwd, paneOpen, scope]);
+    useTerminals.getState().add(scope, cwd, ownerHostId);
+  }, [cwd, paneOpen, scope, ownerHostId]);
 
   const openTab = () => {
     if (cwd === null) return;
-    useTerminals.getState().add(scope, cwd);
+    useTerminals.getState().add(scope, cwd, ownerHostId);
   };
 
   return (

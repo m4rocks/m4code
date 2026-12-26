@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { Project } from "@/protocol/Project";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore, type EnvironmentState } from "@/runtime/store";
+import { useNewSessionTarget } from "@/sessions/newSession";
 
 import { HOME_SCOPE, useTerminals } from "./tabs.logic";
 import { TerminalPane } from "./TerminalPane";
@@ -123,6 +124,14 @@ beforeAll(() => {
 beforeEach(() => {
   mocks.openTerminal.mockClear();
   useSelection.setState({ threadId: null });
+  useNewSessionTarget.setState({
+    hostId: null,
+    projectId: null,
+    explicitHost: false,
+    explicitProject: false,
+    attachmentHostId: null,
+    picked: {},
+  });
   useTerminals.getState().reset();
   useTerminals.getState().setOpen(HOME_SCOPE, true);
   useAppStore.setState({
@@ -174,5 +183,96 @@ describe("TerminalPane", () => {
     await waitFor(() =>
       expect(mocks.openTerminal).toHaveBeenCalledWith("/work/app", 80, 24, "local"),
     );
+  });
+
+  it("reopens the Home terminal on the new host, in the new host's folder, when a device is picked", async () => {
+    // The two desktops have different folders: the shell must follow both the host and the folder.
+    let nextId = 0;
+    mocks.openTerminal.mockImplementation((_cwd, _cols, _rows, owner) =>
+      Promise.resolve({ id: `term-${owner}-${++nextId}` }),
+    );
+    useAppStore.setState({
+      primaryHostId: "local",
+      environments: {
+        local: environment("local", [project("p-local", "C:\\work\\app")]),
+        remote: environment("remote", [project("p-remote", "/Users/dev/app")]),
+      },
+    });
+    render(<TerminalPane />);
+    await screen.findByRole("tab", { name: "Terminal 1" });
+
+    // The first shell opens on the primary host, in its folder.
+    await waitFor(() =>
+      expect(mocks.openTerminal).toHaveBeenCalledWith("C:\\work\\app", 80, 24, "local"),
+    );
+    expect(mocks.openTerminal).toHaveBeenCalledTimes(1);
+
+    // The user picks the other desktop in the new-session composer.
+    useNewSessionTarget.getState().setHost("remote");
+
+    // The old shell is closed and a new one opens on the new host, in the new host's folder.
+    await waitFor(() =>
+      expect(mocks.openTerminal).toHaveBeenCalledWith("/Users/dev/app", 80, 24, "remote"),
+    );
+    expect(mocks.openTerminal).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(mocks.closeTerminal).toHaveBeenCalledWith("term-local-1"));
+  });
+
+  it("keeps the Home terminal on its host when a session on another host is selected", async () => {
+    // Regression guard: selecting a session sets activeSessionHostId, which must not move hidden Home shells.
+    let nextId = 0;
+    mocks.openTerminal.mockImplementation((_cwd, _cols, _rows, owner) =>
+      Promise.resolve({ id: `term-${owner}-${++nextId}` }),
+    );
+    useAppStore.setState({
+      primaryHostId: "local",
+      environments: {
+        local: environment("local", [project("p-local", "/work/app")]),
+        remote: environment("remote", [project("p-remote", "/work/app")]),
+      },
+    });
+    render(<TerminalPane />);
+    await screen.findByRole("tab", { name: "Terminal 1" });
+
+    await waitFor(() =>
+      expect(mocks.openTerminal).toHaveBeenCalledWith("/work/app", 80, 24, "local"),
+    );
+    expect(mocks.openTerminal).toHaveBeenCalledTimes(1);
+
+    // Selecting a session on the other host sets activeSessionHostId (selection.ts) — the Home shell must stay put.
+    useSelection.setState({ threadId: "t-remote" });
+    useAppStore.setState({ activeSessionHostId: "remote", threadHosts: { "t-remote": "remote" } });
+
+    // Give the effect a chance to fire if it were wrongly wired to activeSessionHostId.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(mocks.openTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the Home terminal when the host auto-latches without an explicit pick", async () => {
+    // Regression guard: an auto-latched host (disconnect fallback) must not move shells or discard scrollback.
+    let nextId = 0;
+    mocks.openTerminal.mockImplementation((_cwd, _cols, _rows, owner) =>
+      Promise.resolve({ id: `term-${owner}-${++nextId}` }),
+    );
+    useAppStore.setState({
+      primaryHostId: "local",
+      environments: {
+        local: environment("local", [project("p-local", "/work/app")]),
+        remote: environment("remote", [project("p-remote", "/work/app")]),
+      },
+    });
+    render(<TerminalPane />);
+    await screen.findByRole("tab", { name: "Terminal 1" });
+
+    await waitFor(() =>
+      expect(mocks.openTerminal).toHaveBeenCalledWith("/work/app", 80, 24, "local"),
+    );
+    expect(mocks.openTerminal).toHaveBeenCalledTimes(1);
+
+    // The host auto-latches to "remote" (explicitHost: false) — shells must stay on "local".
+    useNewSessionTarget.setState({ hostId: "remote", explicitHost: false });
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(mocks.openTerminal).toHaveBeenCalledTimes(1);
   });
 });

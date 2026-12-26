@@ -6,8 +6,8 @@ describe("terminal tabs", () => {
   it("closes the tab whose shell exits, activating the tab that took its place", () => {
     const tabs = createTerminalTabs();
     const { add, attach, exit } = tabs.getState();
-    const first = add("session", "/repo");
-    const second = add("session", "/repo");
+    const first = add("session", "/repo", null);
+    const second = add("session", "/repo", null);
     attach(first, "pty-1");
     attach(second, "pty-2");
 
@@ -24,7 +24,7 @@ describe("terminal tabs", () => {
   it("keeps the tab, ended, when its shell is lost with the connection", () => {
     const tabs = createTerminalTabs();
     const { add, attach, disconnect } = tabs.getState();
-    const only = add("session", "/repo");
+    const only = add("session", "/repo", null);
     attach(only, "pty-1");
 
     disconnect("pty-1");
@@ -36,8 +36,8 @@ describe("terminal tabs", () => {
   it("puts a new shell in the place of one that was lost", () => {
     const tabs = createTerminalTabs();
     const { add, attach, disconnect, restart } = tabs.getState();
-    const lost = add("session", "/repo");
-    add("session", "/other");
+    const lost = add("session", "/repo", null);
+    add("session", "/other", null);
     attach(lost, "pty-1");
     disconnect("pty-1");
     restart(lost);
@@ -50,8 +50,8 @@ describe("terminal tabs", () => {
   it("hands the keyboard to the tab that takes the active tab's place", () => {
     const tabs = createTerminalTabs();
     const { add, close, setOpen, takeFocus } = tabs.getState();
-    const first = add(HOME_SCOPE, "/repo");
-    const second = add(HOME_SCOPE, "/repo");
+    const first = add(HOME_SCOPE, "/repo", null);
+    const second = add(HOME_SCOPE, "/repo", null);
     setOpen(HOME_SCOPE, true);
 
     close(second);
@@ -63,8 +63,8 @@ describe("terminal tabs", () => {
   it("leaves no stale focus behind when a background tab closes", () => {
     const tabs = createTerminalTabs();
     const { add, close, takeFocus } = tabs.getState();
-    const first = add("session", "/repo");
-    const second = add("session", "/repo");
+    const first = add("session", "/repo", null);
+    const second = add("session", "/repo", null);
     expect(takeFocus(second)).toBe(true);
 
     close(second);
@@ -75,9 +75,9 @@ describe("terminal tabs", () => {
   it("closes every terminal for a closed session and keeps other shells alive", () => {
     const tabs = createTerminalTabs();
     const { add, follow } = tabs.getState();
-    add("session", "/repo");
-    add("session", "/repo");
-    const other = add("other", "/repo");
+    add("session", "/repo", null);
+    add("session", "/repo", null);
+    const other = add("other", "/repo", null);
     follow({ session: null, other: "/repo" });
     expect(tabs.getState().scopes.session).toBeUndefined();
     expect(tabs.getState().scopes.other?.tabs[0]?.key).toBe(other);
@@ -86,7 +86,7 @@ describe("terminal tabs", () => {
   it("un-ends a tab when its session moves folder", () => {
     const tabs = createTerminalTabs();
     const { add, attach, disconnect, follow } = tabs.getState();
-    const only = add("session", "/repo");
+    const only = add("session", "/repo", null);
     attach(only, "pty-1");
     follow({ session: "/repo" });
     disconnect("pty-1");
@@ -101,10 +101,98 @@ describe("terminal tabs", () => {
   it("ignores an exit for a terminal no tab owns", () => {
     const tabs = createTerminalTabs();
     const { add, exit } = tabs.getState();
-    const only = add("session", "/repo");
+    const only = add("session", "/repo", null);
 
     exit("pty-unknown");
 
     expect(tabs.getState().scopes.session?.tabs.map((tab) => tab.key)).toEqual([only]);
+  });
+
+  it("moves a tab to a new host when its scope's host changes", () => {
+    const tabs = createTerminalTabs();
+    const { add, attach, followHosts } = tabs.getState();
+    const only = add("session", "/repo", "host-a");
+    attach(only, "pty-1");
+
+    followHosts({ session: "host-b" });
+
+    expect(tabs.getState().scopes.session?.tabs[0]).toMatchObject({
+      key: only,
+      ownerHostId: "host-b",
+      hostId: null,
+      ended: false,
+    });
+  });
+
+  it("un-ends a tab when its scope's host changes", () => {
+    const tabs = createTerminalTabs();
+    const { add, attach, disconnect, followHosts } = tabs.getState();
+    const only = add("session", "/repo", "host-a");
+    attach(only, "pty-1");
+    disconnect("pty-1");
+    expect(tabs.getState().scopes.session?.tabs[0]?.ended).toBe(true);
+
+    followHosts({ session: "host-b" });
+
+    expect(tabs.getState().scopes.session?.tabs[0]).toMatchObject({
+      key: only,
+      ownerHostId: "host-b",
+      ended: false,
+      hostId: null,
+    });
+  });
+
+  it("leaves tabs alone for scopes not in the hosts map", () => {
+    const tabs = createTerminalTabs();
+    const { add, attach, followHosts } = tabs.getState();
+    const only = add("session", "/repo", "host-a");
+    attach(only, "pty-1");
+
+    followHosts({ other: "host-b" });
+
+    expect(tabs.getState().scopes.session?.tabs[0]).toMatchObject({
+      key: only,
+      ownerHostId: "host-a",
+      hostId: "pty-1",
+    });
+  });
+
+  it("moves a tab's folder when the hosts map carries a new cwd", () => {
+    const tabs = createTerminalTabs();
+    const { add, attach, followHosts } = tabs.getState();
+    const only = add(HOME_SCOPE, "C:\\work\\app", "host-a");
+    attach(only, "pty-1");
+
+    followHosts({ [HOME_SCOPE]: "host-b" }, { [HOME_SCOPE]: "/Users/dev/app" });
+
+    expect(tabs.getState().scopes[HOME_SCOPE]?.tabs[0]).toMatchObject({
+      key: only,
+      ownerHostId: "host-b",
+      cwd: "/Users/dev/app",
+      hostId: null,
+      ended: false,
+    });
+  });
+
+  it("never restarts a tab whose host did not change, even when a cwd is offered", () => {
+    // A tab opened in a subfolder via "Open terminal here" keeps its folder and its running shell when the
+    // effect reruns (e.g. on a threadHosts update) and re-offers the default folder for the same host.
+    const tabs = createTerminalTabs();
+    const { add, attach, followHosts } = tabs.getState();
+    const custom = add(HOME_SCOPE, "C:\\work\\app\\subfolder", "host-a");
+    attach(custom, "pty-1");
+
+    // The effect reruns: Home is in the owners map (same host) with the default folder offered.
+    followHosts(
+      { [HOME_SCOPE]: "host-a", "some-thread": "host-b" },
+      { [HOME_SCOPE]: "C:\\work\\app" },
+    );
+
+    expect(tabs.getState().scopes[HOME_SCOPE]?.tabs[0]).toMatchObject({
+      key: custom,
+      ownerHostId: "host-a",
+      cwd: "C:\\work\\app\\subfolder",
+      hostId: "pty-1",
+    });
   });
 });

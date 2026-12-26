@@ -3,7 +3,9 @@ import { create } from "zustand";
 import { NARROW_QUERY } from "@/hooks/useMediaQuery";
 import { neighbourOf } from "@/lib/neighbour";
 import { readStoredJson, writeStored } from "@/lib/storage";
+import { activeSessionHostId } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
+import { useAppStore } from "@/runtime/store";
 
 /**
  * The terminal pane's tabs, kept per session. Every tab is a shell process on the host; this is the list the strip
@@ -25,6 +27,11 @@ export interface TerminalTab {
   /** The folder the shell started in. */
   cwd: string;
   /**
+   * The desktop host this tab's shell runs on, latched when the tab opens. `followHosts` moves it when the
+   * scope's host explicitly changes; selecting a different session never moves it.
+   */
+  ownerHostId: string | null;
+  /**
    * The shell is gone with its connection: the tab stays, dimmed, scrollback and all, until the user closes
    * it. A shell that exits on its own closes its tab instead (see `exit`).
    */
@@ -42,7 +49,7 @@ export interface TerminalTabsState {
   /** The scopes whose pane is open. */
   open: Record<string, true>;
   /** Opens a tab in `scope` and makes it active; returns its key. */
-  add: (scope: string, cwd: string) => string;
+  add: (scope: string, cwd: string, ownerHostId: string | null) => string;
   close: (key: string) => void;
   activate: (key: string) => void;
   /** Records the host id `terminal.open` answered with. */
@@ -61,6 +68,14 @@ export interface TerminalTabsState {
    * with it.
    */
   follow: (cwds: Record<string, string | null>) => void;
+  /**
+   * Hears every scope's owning host. When one changes — a session re-homed to another desktop, or a different
+   * device picked in the new-session composer — the shells that were on the old host start again on the new
+   * one. Selecting a different session does not move any shell: only explicit host changes for the scope do.
+   * `cwds` carries the folder a moved scope's shells should start in on the new host; scopes absent from it
+   * keep their folder.
+   */
+  followHosts: (owners: Record<string, string | null>, cwds?: Record<string, string | null>) => void;
   /** Whether `key`'s shell should take the keyboard now: once after the user opened, picked or added it. */
   takeFocus: (key: string) => boolean;
   reset: () => void;
@@ -153,7 +168,7 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
       scopes: {},
       open: persist ? readOpen() : {},
 
-      add: (scope, cwd) => {
+      add: (scope, cwd, ownerHostId) => {
         counter += 1;
         const key = `terminal-${counter}`;
         const current = scopeIn(get(), scope);
@@ -162,6 +177,7 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
           hostId: null,
           title: nextTitle(current.tabs.map((existing) => existing.title)),
           cwd,
+          ownerHostId,
           ended: false,
         };
         set((state) => ({ scopes: { ...state.scopes, [scope]: { tabs: [...current.tabs, tab], activeKey: key } } }));
@@ -270,6 +286,29 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
         });
       },
 
+      followHosts: (owners, cwds = {}) => {
+        set((state) => {
+          const scopes = { ...state.scopes };
+          let changed = false;
+          for (const [id, owner] of Object.entries(owners)) {
+            const scope = scopes[id];
+            if (scope === undefined) continue;
+            const newCwd = cwds[id];
+            const tabs = scope.tabs.map((tab) => {
+              // Only a host change moves a tab; a cwd entry alone never restarts a shell that kept its host.
+              if (tab.ownerHostId === owner) return tab;
+              changed = true;
+              // A new host is a new shell: the old one ends when its xterm sees the tab's host change.
+              return { ...tab, ownerHostId: owner, cwd: newCwd ?? tab.cwd, hostId: null, ended: false };
+            });
+            if (tabs.some((tab, i) => tab !== scope.tabs[i])) {
+              scopes[id] = { ...scope, tabs };
+            }
+          }
+          return changed ? { scopes } : {};
+        });
+      },
+
       takeFocus: (key) => {
         if (focusKey !== key) return false;
         focusKey = null;
@@ -317,6 +356,8 @@ export function hideTerminals(): void {
 /** Opens a new shell in `cwd` for the session on screen, and shows its terminal. */
 export function openTerminalIn(cwd: string): void {
   const scope = currentScope();
-  useTerminals.getState().add(scope, cwd);
+  const state = useAppStore.getState();
+  const owner = scope === HOME_SCOPE ? null : (state.threadHosts[scope] ?? null);
+  useTerminals.getState().add(scope, cwd, owner ?? activeSessionHostId());
   useTerminals.getState().setOpen(scope, true);
 }
