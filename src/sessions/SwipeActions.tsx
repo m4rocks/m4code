@@ -13,16 +13,13 @@ const COMMIT_PX = 88;
 /** Movement that counts as a swipe rather than a tap or a scroll. */
 const START_PX = 10;
 
-/** Swipe right to close the session (or not), swipe left to snooze it for an hour (or wake it). */
+/** Swipe left to close the session (or not), swipe right to snooze it for an hour (or wake it). */
 function actionsFor(thread: SessionThread) {
   const now = clockNow();
   const snoozed = isSnoozed(thread, now);
   const firstPreset = snoozePresets(now)[0];
   return {
-    right: isClosed(thread)
-      ? { id: "reopen", label: "Reopen", icon: MessageSquareReply, tone: "bg-muted text-foreground" }
-      : { id: "close", label: "Close", icon: MessageSquareX, tone: "bg-warning text-warning-foreground" },
-    left: snoozed
+    right: snoozed
       ? { id: "unsnooze", label: "Unsnooze", icon: AlarmClockOff, tone: "bg-muted text-foreground" }
       : {
           id: firstPreset ? snoozeEntryId(firstPreset) : "unsnooze",
@@ -30,6 +27,9 @@ function actionsFor(thread: SessionThread) {
           icon: AlarmClock,
           tone: "bg-info text-info-foreground",
         },
+    left: isClosed(thread)
+      ? { id: "reopen", label: "Reopen", icon: MessageSquareReply, tone: "bg-muted text-foreground" }
+      : { id: "close", label: "Close", icon: MessageSquareX, tone: "bg-warning text-warning-foreground" },
   };
 }
 
