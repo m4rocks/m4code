@@ -313,10 +313,12 @@ export class SubagentTools implements Subagents, SubagentSupport {
       const child = yield* this.#child(asking, args);
       const asked = Math.min(Math.max(count(at(args, "timeout_seconds")) ?? 240, 1), 240) * 1000;
       const turn = this.reports.current(child.id);
-      const ended = yield* this.#turnEnded(child.id, turn.at, Math.max(Math.min(asked, timeLeft(deadline)), 1_000), true);
+      const ended = yield* this.#turnEnded(child.id, turn.at, Math.max(Math.min(asked, timeLeft(deadline)), 1_000), asking);
       const latest = db.thread(child.id) ?? child;
       if (!ended) {
         const request = live.state(child.id).pending[0];
+        if (request === undefined && live.isUnheard(asking))
+          return `A message for you arrived while you were waiting; read it first. ${child.id} is still working (${shown(latest.status)}). Its report arrives as a message when its turn ends.`;
         if (request === undefined)
           return `${child.id} is still working (${shown(latest.status)}). Its report arrives as a message when its turn ends.`;
         // Take back a notice the parent has not read. The final report is still owed, so the turn is not claimed.
@@ -555,27 +557,28 @@ export class SubagentTools implements Subagents, SubagentSupport {
 
   /** Whether the turn that began at entry `since` of any session ended within `patienceMs`. */
   turnEnded(id: string, since: number, patienceMs: number): Effect.Effect<boolean> {
-    return this.#turnEnded(id, since, patienceMs, false);
+    return this.#turnEnded(id, since, patienceMs, null);
   }
 
   /**
    * Whether the turn that began at entry `since` ended in time. A message just sent may not have started its turn yet, so it
-   * counts as over only once it was seen running, or once the session answered. `orAsks` also stops the wait when the child
-   * needs somebody.
+   * counts as over only once it was seen running, or once the session answered. A `waiter`'s wait also stops when the
+   * child needs somebody, or a message was steered to the waiter, whose agent reads it only once this call returns.
    */
-  #turnEnded(id: string, since: number, patienceMs: number, orAsks: boolean): Effect.Effect<boolean> {
+  #turnEnded(id: string, since: number, patienceMs: number, waiter: string | null): Effect.Effect<boolean> {
     return Effect.gen({ self: this }, function* () {
       const { db, live } = this.#host;
       let began = false;
       for (let waited = 0; ; waited += POLL_MS) {
         const status = db.thread(id)?.status ?? null;
         if (status === null) return true;
-        if (orAsks && status === "needsYou" && live.state(id).pending.length > 0) return false;
+        if (waiter !== null && status === "needsYou" && live.state(id).pending.length > 0) return false;
         // Not `starting`: a session is idle for a moment between its agent's start and its first message.
         began ||= status === "working" || status === "needsYou";
         // A child that failed with its parent's follow-up still to send, as its session restarts for it, is not done.
         // A child that never starts counts as over once it had the time to.
         if (this.#over(id, since, { began: began || (waited >= START_PATIENCE_MS && !isBusy(status)), ran: false })) return true;
+        if (waiter !== null && live.isUnheard(waiter)) return false;
         if (waited >= patienceMs) return false;
         yield* Effect.sleep(Math.min(POLL_MS, patienceMs - waited));
       }

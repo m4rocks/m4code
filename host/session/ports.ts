@@ -54,6 +54,8 @@ export interface SessionHost {
 
   readonly setCurrentStep: (threadId: string, step: string | null) => void;
   readonly setLiveState: (threadId: string, state: ThreadState) => void;
+  /** A message was steered into the running turn (true), or the agent took a step since. */
+  readonly setUnheard: (threadId: string, unheard: boolean) => void;
   readonly setCacheDeadline: (threadId: string, deadline: number | null) => void;
   /** Name a thread from its first prompt, in the background. */
   readonly maybeTitle: (threadId: string, prompt: string) => void;

@@ -135,6 +135,7 @@ export const claude: Adapter = {
   steering: "active",
   steeringInterruptsTools: false,
   steeringAcceptsAttachments: true,
+  reportsSteersRead: true,
   steeringReason: null,
   mcpOff: [],
   provider: null,

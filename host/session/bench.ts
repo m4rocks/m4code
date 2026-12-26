@@ -148,6 +148,8 @@ export interface Bench {
   readonly host: SessionHost;
   readonly published: Event[];
   readonly notified: { threadId: string; title: string; body: string; kind: NotifyKind }[];
+  /** Threads with a steered message their agent has taken no step since. */
+  readonly unheard: Set<string>;
   readonly calls: string[];
   readonly agents: PlayedAgent[];
   settings: Settings;
@@ -181,6 +183,7 @@ export function makeBench(adapter: Adapter, override: Partial<SessionHost> = {})
     db,
     published: [] as Event[],
     notified: [] as Bench["notified"],
+    unheard: new Set<string>(),
     calls,
     agents: [] as PlayedAgent[],
     settings: defaultSettings(),
@@ -213,6 +216,10 @@ export function makeBench(adapter: Adapter, override: Partial<SessionHost> = {})
     clearHeld: (threadId) => void calls.push(`clearHeld ${threadId}`),
     setCurrentStep: () => undefined,
     setLiveState: () => undefined,
+    setUnheard: (threadId, unheard) => {
+      if (unheard) bench.unheard.add(threadId);
+      else bench.unheard.delete(threadId);
+    },
     setCacheDeadline: () => undefined,
     maybeTitle: note("maybeTitle"),
     newThread: (cwd, projectId, harness) => newRow({ cwd, projectId, harness }),

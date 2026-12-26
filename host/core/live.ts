@@ -22,6 +22,8 @@ export class LiveSessions {
   readonly #cacheDeadlines = new Map<string, number>();
   /** What each running session is doing: a tool's title or "Thinking…". */
   readonly #steps = new Map<string, string>();
+  /** Sessions with a message steered into their turn that their agent has taken no step since. */
+  readonly #unheard = new Set<string>();
 
   constructor(db: Db, events: EventBus, resumes: (thread: ThreadSummary) => boolean) {
     this.#db = db;
@@ -57,6 +59,15 @@ export class LiveSessions {
     if (step === null ? !this.#steps.delete(id) : this.#steps.get(id) === step) return;
     if (step !== null) this.#steps.set(id, step);
     this.publishRow(id);
+  }
+
+  setUnheard(id: string, unheard: boolean): void {
+    if (unheard) this.#unheard.add(id);
+    else this.#unheard.delete(id);
+  }
+
+  isUnheard(id: string): boolean {
+    return this.#unheard.has(id);
   }
 
   state(id: string): ThreadState {
