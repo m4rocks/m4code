@@ -16,10 +16,10 @@ const READ = `host.hello host.visibility devices.list peers.list settings.get fi
   worktrees.inspect worktrees.stored github.items github.choices github.detail github.repo harness.config
   harness.checkUpdate harness.models harness.doctor platform.checks platform.editors skills.list skills.repo skills.catalog
   threads.get threads.entryAttachments threads.toolImage threads.unsubscribe usage.windows
-  intelligence.nudge push.subscribe push.unsubscribe`.split(/\s+/);
+  intelligence.nudge push.subscribe push.unsubscribe update.status`.split(/\s+/);
 const ORCHESTRATE = `devices.pair devices.revoke peers.link peers.unlink peers.sync peers.invite settings.set projects.update
   harness.set harness.setModels harness.install harness.signIn harness.signOut platform.enableTailscaleHttps
-  platform.openEditor platform.reveal`.split(/\s+/);
+  platform.openEditor platform.reveal update.report update.check update.install update.cancel update.checkAll update.installAll`.split(/\s+/);
 
 function scopeOf(method: string): string {
   if (method.startsWith("replicas.")) return "orchestrate";
@@ -54,8 +54,8 @@ async function forbidden(client: Client, method: string): Promise<string | undef
   return undefined;
 }
 
-test("CONTRACT.md lists 123 methods, none twice", () => {
-  expect(METHODS).toHaveLength(123);
+test("CONTRACT.md lists 130 methods, none twice", () => {
+  expect(METHODS).toHaveLength(130);
   expect(new Set(METHODS).size).toBe(METHODS.length);
 });
 

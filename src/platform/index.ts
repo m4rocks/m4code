@@ -21,8 +21,6 @@ export type PlatformName = "macos" | "windows" | "web";
 
 export interface Platform {
   kind: PlatformKind;
-  checkUpdate?: () => Promise<string | null>;
-  installUpdate?(): Promise<void>;
   platformName: PlatformName;
   /** How to reach the host's WebSocket, and whether a token or the cookie authenticates it. */
   connection(): Promise<ConnectionInfo>;

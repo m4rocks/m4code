@@ -25,6 +25,7 @@ import type { SystemChecks } from "@/protocol/SystemChecks";
 import type { TailscaleCheck } from "@/protocol/TailscaleCheck";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
+import type { UpdateActionResult, UpdateState } from "@/protocol/UpdateState";
 import type { UsageWindow } from "@/protocol/UsageWindow";
 import type { Welcome } from "@/protocol/Welcome";
 import type { StoredWorktree } from "@/protocol/StoredWorktree";
@@ -493,6 +494,24 @@ export const api = {
     callForSession<null>("platform.reveal", { path }, hostId),
   openEditor: (path: string, editor?: string, hostId?: string | null) =>
     callForSession<null>("platform.openEditor", { path, editor }, hostId),
+
+  /** App update state as the host's desktop shell last reported it. */
+  updateStatus: (hostId?: string | null) => call<UpdateState>("update.status", {}, hostId),
+  /** Asks a host to check for a newer m4code release; `targetHostId` routes through a linked peer. */
+  checkUpdate: (hostId?: string | null, targetHostId?: string) =>
+    call<UpdateState>("update.check", targetHostId ? { hostId: targetHostId } : {}, hostId),
+  /** Asks a host to download and install a ready update; `targetHostId` routes through a linked peer. */
+  installUpdate: (hostId?: string | null, targetHostId?: string) =>
+    call<UpdateState>("update.install", targetHostId ? { hostId: targetHostId } : {}, hostId),
+  /** Cancels a deferred install waiting for idle; `targetHostId` routes through a linked peer. */
+  cancelUpdate: (hostId?: string | null, targetHostId?: string) =>
+    call<UpdateState>("update.cancel", targetHostId ? { hostId: targetHostId } : {}, hostId),
+  /** Checks every host this one knows, linked peers included; results keyed by host id. */
+  checkAllUpdates: (hostId?: string | null) =>
+    call<Record<string, UpdateActionResult>>("update.checkAll", {}, hostId),
+  /** Installs ready updates on every host this one knows, linked peers first and the local host last. */
+  installAllUpdates: (hostId?: string | null) =>
+    call<Record<string, UpdateActionResult>>("update.installAll", {}, hostId),
 
   skills: (projectId?: string, hostId?: string | null) =>
     forSkills<SkillInfo[]>("skills.list", { projectId }, hostId),

@@ -384,3 +384,156 @@ test("a peer discovered through another desktop keeps the reachability it was gi
   await Effect.runPromise(p.syncPeer("B"));
   expect(p.list().find((peer) => peer.hostId === "C")).toMatchObject({ reachable: false });
 });
+
+test("update state syncs from a peer and appears in list and build", async () => {
+  const h = await testHost();
+  const device = h.host.auth.mintDevice("B");
+  h.host.db.upsertPeer({
+    hostId: "B",
+    hostName: "B",
+    address: "http://127.0.0.1:1",
+    token: "t",
+    returnDeviceId: device.deviceId,
+    lastReachedAt: Date.now(),
+    lastError: null,
+  });
+  const update = {
+    canUpdate: true,
+    version: "1.0.0",
+    status: "ready",
+    availableVersion: "1.1.0",
+    waitingSessions: 0,
+    error: null,
+    checkedAt: 1700000000000,
+  };
+  const p = createPeers(h.host, {
+    lock: Effect.runSync(Semaphore.make(1)),
+    targets: [],
+    home: () => h.folder,
+    syncSkills: () => undefined,
+    transport: {
+      request: () =>
+        Effect.succeed({
+          protocolVersion: 2,
+          fromEnvironmentId: "B",
+          fromHostName: "B",
+          fromUpdate: update,
+        }),
+    },
+  });
+  await Effect.runPromise(p.syncPeer("B"));
+  expect(p.list().find((peer) => peer.hostId === "B")?.update).toEqual(update);
+  expect(h.host.peerBook.updateOf("B")).toEqual(update);
+});
+
+test("/peer-update runs a command on the local shell and reports the result", async () => {
+  const h = await testHost();
+  const p = createPeers(h.host, {
+    lock: Effect.runSync(Semaphore.make(1)),
+    targets: [],
+    home: () => h.folder,
+    syncSkills: () => undefined,
+  });
+  const identity = { device: null, scopes: ["orchestrate"] };
+
+  // No shell has reported: the command is refused as unsupported.
+  const refused = await Effect.runPromise(p.peer("/peer-update", identity, { action: "check" }));
+  expect(refused.status).toBe(422);
+  expect(refused.body).toMatchObject({ ok: false });
+
+  // A shell reports, then the command is published to its socket and answered by a report.
+  const shell = h.client(["read", "write", "orchestrate"], null);
+  h.host.updates.report(shell.connection, {
+    canUpdate: true,
+    version: "1.0.0",
+    status: "idle",
+    availableVersion: null,
+    waitingSessions: 0,
+    error: null,
+    checkedAt: null,
+  });
+  const commandPromise = new Promise<{ requestId: string }>((resolve) => {
+    const unsubscribe = h.host.events.subscribe(({ event }) => {
+      if (event.type === "updateCommand") {
+        unsubscribe();
+        resolve({ requestId: event.requestId });
+      }
+    });
+  });
+  const pending = Effect.runPromise(p.peer("/peer-update", identity, { action: "check" }));
+  const command = await commandPromise;
+  h.host.updates.report(
+    shell.connection,
+    { canUpdate: true, version: "1.0.0", status: "ready", availableVersion: "1.1.0", waitingSessions: 0, error: null, checkedAt: null },
+    command.requestId,
+  );
+  const answered = await pending;
+  expect(answered.status).toBe(200);
+  expect(answered.body).toMatchObject({ ok: true, state: { status: "ready", availableVersion: "1.1.0" } });
+});
+
+test("updatePeer posts to the peer and records the returned state", async () => {
+  const h = await testHost();
+  const device = h.host.auth.mintDevice("B");
+  h.host.db.upsertPeer({
+    hostId: "B",
+    hostName: "B",
+    address: "http://127.0.0.1:1",
+    token: "secret",
+    returnDeviceId: device.deviceId,
+    lastReachedAt: Date.now(),
+    lastError: null,
+  });
+  const state = {
+    canUpdate: true,
+    version: "1.0.0",
+    status: "ready",
+    availableVersion: "1.1.0",
+    waitingSessions: 0,
+    error: null,
+    checkedAt: null,
+  };
+  const seen: { url: string; body: unknown }[] = [];
+  const p = createPeers(h.host, {
+    lock: Effect.runSync(Semaphore.make(1)),
+    targets: [],
+    home: () => h.folder,
+    syncSkills: () => undefined,
+    transport: {
+      request: (_method, url, _token, body) => {
+        seen.push({ url, body });
+        return Effect.succeed({ ok: true, state });
+      },
+    },
+  });
+  const result = await Effect.runPromise(p.updatePeer("B", "install"));
+  expect(result).toEqual(state);
+  expect(seen).toEqual([{ url: "http://127.0.0.1:1/peer-update", body: { action: "install" } }]);
+  expect(h.host.peerBook.updateOf("B")).toEqual(state);
+
+  // An unknown host is refused.
+  const missing = await Effect.runPromise(Effect.result(p.updatePeer("nobody", "check")));
+  expect(missing._tag).toBe("Failure");
+});
+
+test("PeerBook.recordUpdate ignores stale update states with an older updatedAt stamp", async () => {
+  const h = await testHost();
+  const newer = {
+    canUpdate: true,
+    version: "1.0.0",
+    status: "installing" as const,
+    availableVersion: "1.1.0",
+    waitingSessions: 0,
+    error: null,
+    checkedAt: 1000,
+    updatedAt: 2000,
+  };
+  const older = {
+    ...newer,
+    status: "ready" as const,
+    updatedAt: 1500,
+  };
+  expect(h.host.peerBook.recordUpdate("B", newer)).toBe(true);
+  expect(h.host.peerBook.recordUpdate("B", older)).toBe(false);
+  expect(h.host.peerBook.updateOf("B")).toEqual(newer);
+});

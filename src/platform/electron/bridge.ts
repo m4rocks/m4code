@@ -8,8 +8,6 @@ export const BRIDGE_NAME = "m4code";
 
 export interface DesktopBridge {
   connection: () => Promise<ConnectionInfo>;
-  checkUpdate: () => Promise<string | null>;
-  installUpdate: () => Promise<void>;
   openExternal: (url: string) => Promise<void>;
   notify: (title: string, body: string) => Promise<void>;
   pickFolder: () => Promise<string | null>;
@@ -20,8 +18,6 @@ export interface DesktopBridge {
 
 export const BRIDGE_CALLS: readonly (keyof DesktopBridge)[] = [
   "connection",
-  "checkUpdate",
-  "installUpdate",
   "openExternal",
   "notify",
   "pickFolder",

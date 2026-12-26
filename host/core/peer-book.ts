@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Device } from "@/protocol/Device";
 import type { MachineKind } from "@/protocol/MachineKind";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
+import type { UpdateState } from "@/protocol/UpdateState";
 
 /** A host heard of through one this host is linked to. */
 export interface DiscoveredPeer {
@@ -23,6 +24,7 @@ export class PeerBook {
   readonly #clients = new Map<string, readonly Device[]>();
   readonly #threads = new Map<string, readonly ThreadSummary[]>();
   readonly #machines = new Map<string, MachineKind>();
+  readonly #updates = new Map<string, UpdateState>();
 
   constructor(isLinked: (hostId: string) => boolean) {
     this.#isLinked = isLinked;
@@ -61,6 +63,7 @@ export class PeerBook {
     this.#discovered.delete(hostId);
     this.#clients.delete(hostId);
     this.#threads.delete(hostId);
+    this.#updates.delete(hostId);
   }
 
   recordClients(hostId: string, clients: readonly Device[]): boolean {
@@ -86,6 +89,29 @@ export class PeerBook {
 
   machineOf(hostId: string): MachineKind | null {
     return this.#machines.get(hostId) ?? null;
+  }
+
+  recordUpdate(hostId: string, update: UpdateState | null): boolean {
+    if (update === null) {
+      const had = this.#updates.has(hostId);
+      this.#updates.delete(hostId);
+      return had;
+    }
+    // A state older than the one already recorded (by its monotonic stamp) is stale: a sync that left before a
+    // newer report must not roll the recorded state back.
+    const existing = this.#updates.get(hostId);
+    if (
+      existing !== undefined &&
+      typeof existing.updatedAt === "number" &&
+      typeof update.updatedAt === "number" &&
+      update.updatedAt < existing.updatedAt
+    )
+      return false;
+    return replace(this.#updates, hostId, update);
+  }
+
+  updateOf(hostId: string): UpdateState | null {
+    return this.#updates.get(hostId) ?? null;
   }
 }
 

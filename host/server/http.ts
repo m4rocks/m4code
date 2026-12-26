@@ -55,7 +55,7 @@ class Refused extends Error {
 
 /** What a linked host may ask over plain HTTP. */
 export type PeerPath =
-  | "/sync" | "/sync/v2" | "/session-sync" | "/session-sync/v2" | "/peer-code" | "/peer-invite" | "/peer-unlink" | "/peer-bridge";
+  | "/sync" | "/sync/v2" | "/session-sync" | "/session-sync/v2" | "/peer-code" | "/peer-invite" | "/peer-unlink" | "/peer-bridge" | "/peer-update";
 
 export interface PeerAnswer {
   readonly status: number;
@@ -93,7 +93,7 @@ export interface ServerNeeds {
 }
 
 const PEER_PATHS: ReadonlySet<string> = new Set<PeerPath>([
-  "/sync", "/sync/v2", "/session-sync", "/session-sync/v2", "/peer-code", "/peer-invite", "/peer-unlink", "/peer-bridge",
+  "/sync", "/sync/v2", "/session-sync", "/session-sync/v2", "/peer-code", "/peer-invite", "/peer-unlink", "/peer-bridge", "/peer-update",
 ]);
 const VERSIONED: ReadonlySet<string> = new Set(["/sync", "/sync/v2", "/session-sync", "/session-sync/v2"]);
 

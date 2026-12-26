@@ -139,6 +139,7 @@ export function createSharedSync(host: Host, needs: SyncNeeds) {
       fromHostName: host.hostName,
       fromAddress: host.network.address(),
       fromMachine: host.machine,
+      fromUpdate: host.updates.state,
       settings: Object.fromEntries([...settings].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
       skills: syncedSkills,
       peers: host.db.peers().map((p) => ({
@@ -149,6 +150,7 @@ export function createSharedSync(host: Host, needs: SyncNeeds) {
         machine: host.peerBook.machineOf(p.hostId),
         clients: host.peerBook.clientsOf(p.hostId),
         threads: host.peerBook.threadsOf(p.hostId),
+        update: host.peerBook.updateOf(p.hostId),
       })),
       devices,
       threads,

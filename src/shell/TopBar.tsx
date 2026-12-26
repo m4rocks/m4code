@@ -11,6 +11,7 @@ import { toggleTerminal, useTerminalOpen } from "@/terminal/tabs.logic";
 
 import { runCommand } from "./commands/registry";
 import { hidesLeft, useShellLayout } from "./layout";
+import { UpdateIndicator } from "./UpdateIndicator";
 
 /**
  * The strip above the panels: the sessions toggle and the open session's title and folder on the left, the toggles for
@@ -170,6 +171,7 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
       <div className="no-drag flex items-center gap-1">
         {mobilePane === null ? (
           <>
+            <UpdateIndicator narrow={narrow} />
             <BarButton
               label={narrow ? "Open context" : "Toggle context"}
               active={!narrow && rightOpen && split === null}

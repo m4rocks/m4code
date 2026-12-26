@@ -54,6 +54,7 @@ import { harnessMethods } from "./rpc/harness-methods.ts";
 import { type Area, makeDispatch } from "./rpc/dispatch.ts";
 import { descriptorOf, deviceMethods, hostMethods, peerMethods, projectMethods, settingMethods } from "./rpc/host-methods.ts";
 import { platformMethods } from "./rpc/platform-methods.ts";
+import { updateMethods } from "./rpc/update-methods.ts";
 import { talkMethods, threadMethods } from "./rpc/session-methods.ts";
 import { createSkillMethods } from "./rpc/skill-methods.ts";
 import { worktreeMethods } from "./rpc/worktree-methods.ts";
@@ -413,6 +414,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
         ],
         ["skills", skills!.area],
         ["terminal", opened.area],
+        ["update", updateMethods(host, hostNeeds.peers)],
         ["lsp", (client, method, params) => Effect.flatMap(languageReady, (servers) => servers.call(method, params, client))],
       ]);
 
@@ -429,6 +431,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
           Effect.suspend(() => {
             host.presence.disconnect(connection);
             host.presence.clearViewing(connection);
+            host.updates.disconnect(connection);
             return Effect.andThen(
               opened.closeOf(connection),
               Effect.suspend(() => (languageServers === null ? Effect.void : languageServers.closeOf(connection))),

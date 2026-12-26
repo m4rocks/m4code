@@ -4,12 +4,16 @@
  */
 import type { Event } from "@/protocol/Event";
 import type { ThreadStatus } from "@/protocol/ThreadStatus";
+import type { UpdateState } from "@/protocol/UpdateState";
 
 import { type Attention } from "./attention.ts";
 import type { Connection } from "./host-process.ts";
+import type { ShellUpdater } from "./update/updater.ts";
 
 const RETRY_MS = 1_000;
 const PROTOCOL_VERSION = 2;
+/** How long a update.report waits for the host's answer before giving up and letting the install proceed. */
+const REPORT_TIMEOUT_MS = 1_500;
 
 interface Row {
   readonly id: string;
@@ -63,18 +67,22 @@ export class HostMirror {
 
 /** Follows the host at `connection` until the returned function is called, connecting again when the socket drops.
  * With `attention`, the shell also reports `host.visibility` on each socket and on every change, so the host routes
- * notices to the desktop or the phone by whether the user is at the computer. `openSocket` is the seam a test uses. */
+ * notices to the desktop or the phone by whether the user is at the computer. With `updates`, the shell reports its
+ * update state on each socket and on every change, and answers the host's `updateCommand` events. `openSocket` is the
+ * seam a test uses. */
 export function followHost(
   connection: Connection,
   changed: (state: HostState) => void,
   attention?: Attention,
   openSocket: (url: URL) => WebSocket = (url) => new WebSocket(url),
+  updates?: ShellUpdater,
 ): () => void {
   const mirror = new HostMirror();
   let socket: WebSocket | null = null;
   let retry: NodeJS.Timeout | null = null;
   let stopped = false;
   let unlistened: (() => void) | null = null;
+  let unsubscribedUpdates: (() => void) | null = null;
 
   const open = () => {
     const url = new URL(connection.url);
@@ -84,6 +92,7 @@ export function followHost(
     socket = opened;
     let id = 0;
     let asked = 0;
+    const pending = new Map<number, (error?: Error) => void>();
     const hello = () => {
       asked = ++id;
       const params = { clientKind: "desktop", clientId: "shell", deviceName: "m4code shell", protocolVersion: PROTOCOL_VERSION };
@@ -94,25 +103,140 @@ export function followHost(
       if (attention === undefined || opened.readyState !== WebSocket.OPEN) return;
       opened.send(JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "host.visibility", params: attention.current() }));
     };
+    const sendUpdateReport = (params: { state: UpdateState; replyTo?: string; replyError?: string | null }): void => {
+      if (opened.readyState !== WebSocket.OPEN) return;
+      opened.send(JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "update.report", params }));
+    };
+    /**
+     * Sends `update.report` and resolves only once the host answers cleanly. Fails closed: rejects when the socket is
+     * not open, when it closes before the answer, when the answer carries a JSON-RPC error, and on timeout. On success
+     * it yields one macrotask so the host flushes its reply before the install stops it.
+     */
+    const reportAndWait = (params: { state: UpdateState; replyTo?: string; replyError?: string | null }, timeoutMs = REPORT_TIMEOUT_MS): Promise<void> => {
+      if (opened.readyState !== WebSocket.OPEN) return Promise.reject(new Error("The host socket is not open."));
+      const requestId = ++id;
+      return new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(requestId);
+          reject(new Error("The host did not answer the update report in time."));
+        }, timeoutMs);
+        pending.set(requestId, (error?: Error) => {
+          clearTimeout(timer);
+          if (error !== undefined) {
+            reject(error);
+          } else {
+            setImmediate(() => resolve());
+          }
+        });
+        opened.send(JSON.stringify({ jsonrpc: "2.0", id: requestId, method: "update.report", params }));
+      });
+    };
+    const handleUpdateCommand = async (command: "check" | "install" | "cancel", requestId: string): Promise<void> => {
+      if (updates === undefined) return;
+      if (command === "check") {
+        try {
+          const state = await updates.check();
+          sendUpdateReport({ state, replyTo: requestId });
+        } catch (error) {
+          sendUpdateReport({
+            state: updates.current(),
+            replyTo: requestId,
+            replyError: error instanceof Error ? error.message : String(error),
+          });
+        }
+        return;
+      }
+      if (command === "cancel") {
+        sendUpdateReport({ state: updates.cancel(), replyTo: requestId });
+        return;
+      }
+      // command === "install"
+      let hookCalled = false;
+      try {
+        const state = await updates.install(async (installingState) => {
+          hookCalled = true;
+          await reportAndWait({ state: installingState, replyTo: requestId });
+        });
+        // The hook already acknowledged when the install started; a deferred or already-running install has not.
+        if (!hookCalled) sendUpdateReport({ state, replyTo: requestId });
+      } catch (error) {
+        sendUpdateReport({
+          state: updates.current(),
+          replyTo: requestId,
+          replyError: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
     opened.addEventListener("open", () => {
       hello();
       report();
+      if (updates !== undefined) {
+        sendUpdateReport({ state: updates.current() });
+        updates.setBeforeInstall((state) => reportAndWait({ state }));
+        unsubscribedUpdates = updates.onChange((state) => sendUpdateReport({ state }));
+      }
       unlistened = attention?.onChange(report) ?? null;
     });
     opened.addEventListener("message", ({ data }) => {
-      const message = JSON.parse(String(data)) as { id?: number; method?: string; result?: never; params?: Event };
+      const message = JSON.parse(String(data)) as {
+        id?: number;
+        method?: string;
+        result?: unknown;
+        error?: unknown;
+        params?: unknown;
+      };
+      // An answer to a update.report that is waiting for it.
+      if (message.id !== undefined && pending.has(message.id)) {
+        const done = pending.get(message.id)!;
+        pending.delete(message.id);
+        if (message.error !== undefined && message.error !== null) {
+          const rpcError = message.error as { message?: unknown };
+          const text =
+            typeof rpcError === "object" && rpcError !== null && typeof rpcError.message === "string"
+              ? rpcError.message
+              : typeof message.error === "string"
+                ? message.error
+                : JSON.stringify(message.error);
+          done(new Error(text));
+        } else {
+          done();
+        }
+        return;
+      }
       if (message.method === "resync") return hello();
       if (message.method === "event") {
-        if (mirror.event(message.params!)) changed(mirror.state);
+        const event = message.params as Event;
+        if (event?.type === "updateCommand") {
+          // Validate at the boundary: never trust the command string or requestId from the wire.
+          const raw = event as unknown as { command?: unknown; requestId?: unknown };
+          const requestId = typeof raw.requestId === "string" && raw.requestId !== "" ? raw.requestId : null;
+          if (requestId === null || updates === undefined) return;
+          if (raw.command === "check" || raw.command === "install" || raw.command === "cancel") {
+            return void handleUpdateCommand(raw.command, requestId);
+          }
+          // Unknown command: reject without mutating any state.
+          sendUpdateReport({ state: updates.current(), replyTo: requestId, replyError: "Unknown update command." });
+          return;
+        }
+        if (mirror.event(event)) {
+          changed(mirror.state);
+          updates?.onHostState(mirror.state);
+        }
       } else if (message.id === asked && message.result !== undefined) {
-        mirror.welcome(message.result);
+        mirror.welcome(message.result as { threads: readonly Row[]; settings: unknown });
         changed(mirror.state);
+        updates?.onHostState(mirror.state);
       }
     });
     opened.addEventListener("error", () => undefined);
     opened.addEventListener("close", () => {
       unlistened?.();
       unlistened = null;
+      unsubscribedUpdates?.();
+      unsubscribedUpdates = null;
+      updates?.setBeforeInstall(null);
+      for (const done of pending.values()) done(new Error("The host socket closed before answering."));
+      pending.clear();
       if (!stopped) retry = setTimeout(open, RETRY_MS);
     });
   };
@@ -121,6 +245,7 @@ export function followHost(
   return () => {
     stopped = true;
     unlistened?.();
+    unsubscribedUpdates?.();
     if (retry !== null) clearTimeout(retry);
     socket?.close();
   };

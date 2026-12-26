@@ -16,6 +16,7 @@ import { resumeAtReset } from "./jobs.ts";
 import { deviceMethods, type HostMethodsNeeds, hostMethods, peerMethods, projectMethods, settingMethods } from "./rpc/host-methods.ts";
 import { type Area, makeDispatch } from "./rpc/dispatch.ts";
 import { talkMethods, threadMethods } from "./rpc/session-methods.ts";
+import { updateMethods } from "./rpc/update-methods.ts";
 import type { Client } from "./server/client.ts";
 import { PlayedAgent, testAdapter } from "./session/bench.ts";
 import { HARNESSES } from "./store/wire.ts";
@@ -135,6 +136,7 @@ export async function testHost(options: TestHostOptions = {}): Promise<TestHost>
       sync: Effect.sync(() => note("sync")),
       invite: () => Effect.die("not in tests"),
       shares: (path) => path === "scale",
+      updatePeer: (id, action) => Effect.sync(() => note(`update ${action} on ${id}`)).pipe(Effect.flatMap(() => Effect.die("not in tests"))),
     },
     ...options.needs,
   };
@@ -151,6 +153,7 @@ export async function testHost(options: TestHostOptions = {}): Promise<TestHost>
     ["devices", deviceMethods(host)],
     ["push", deviceMethods(host)],
     ["peers", peerMethods(needs)],
+    ["update", updateMethods(host, needs.peers)],
     ["usage", usage.methods],
     ["intelligence", advice.methods],
   ]);

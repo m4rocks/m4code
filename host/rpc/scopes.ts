@@ -45,6 +45,7 @@ const READS: ReadonlySet<string> = new Set([
   "threads.unsubscribe",
   "usage.windows",
   "intelligence.nudge",
+  "update.status",
   // A device says where its own notices go: what reaches it is what it may read already.
   "push.subscribe",
   "push.unsubscribe",
@@ -72,6 +73,12 @@ const ORCHESTRATES: ReadonlySet<string> = new Set([
   "peers.invite",
   "settings.set",
   "projects.update",
+  "update.report",
+  "update.check",
+  "update.install",
+  "update.cancel",
+  "update.checkAll",
+  "update.installAll",
 ]);
 
 export function scopeOf(method: string): Scope {

@@ -119,6 +119,13 @@ All types are in `src/protocol/*.ts` (hand-edited; shared by the host and the cl
 | `peers.unlink` | `{ hostId }` | `null`; removes the peer link, revokes its return token, and notifies the peer best-effort |
 | `peers.sync` | `{}` | `PeerSummary[]`; triggers an immediate bi-directional settings and skills sync with every linked peer |
 | `peers.invite` | `{ hostId }` | `PeerInvite`; asks a linked (or transitively discovered) peer for a fresh one-time pairing code |
+| `update.status` | `{}` | `UpdateState`; this host's current app update state as reported by its desktop shell |
+| `update.report` | `{ state: UpdateState, replyTo?: string, replyError?: string \| null }` | `null`; local desktop shell only (bootstrap token, `device === null`). Reports shell update state and acknowledges host-issued `updateCommand` events |
+| `update.check` | `{ hostId?: string }` | `UpdateState`; checks for signed desktop updates on this host (default) or a linked peer via `/peer-update` |
+| `update.install` | `{ hostId?: string }` | `UpdateState`; installs a ready update immediately when idle or `auto_resume_on_startup` is on, otherwise enters `waitingForIdle` until running sessions finish |
+| `update.cancel` | `{ hostId?: string }` | `UpdateState`; cancels a deferred (`waitingForIdle`) update on this host or a linked peer |
+| `update.checkAll` | `{}` | `Record<string, UpdateActionResult>`; checks this host (if updatable) and reachable linked peers in parallel |
+| `update.installAll` | `{}` | `Record<string, UpdateActionResult>`; installs ready updates on reachable linked peers first, then triggers this host last |
 | `platform.editors` | `{}` | `EditorChoice[]`: VS Code and Zed with `available`, and which one a click opens |
 | `platform.checks` | `{}` | `SystemChecks`: availability of Git, Node.js, GitHub CLI, Tailscale and editors for first-time setup |
 | `platform.enableTailscaleHttps` | `{}` | `TailscaleCheck`: enables `tailscale serve` HTTPS for remote access (updated address in `httpsUrl`) |
@@ -162,6 +169,7 @@ HTTP besides `/ws`:
 - `POST /peer-invite` (orchestrate bearer auth) with `{ "hostId", "hops" }` → `PeerInvite`. Transitive peer invite relay (up to 3 hops).
 - `POST /peer-unlink` (orchestrate bearer auth) with `{ "environmentId" }` → `{ "ok": true }`. Revokes the caller's token, and removes the peer link when that token is the one the link gave the caller.
 - `POST /peer-bridge` (orchestrate bearer auth) with `{ "tool", "args", "origin"?, "fromHarness"?, "fromHost"?, "deadline"? }` → `{ "ok": boolean, "text": string }`. Runs a cross-session MCP bridge action on a linked peer host (listing, searching, reading, starting, messaging, model switching, closing, or transferring a session across devices). The receiving host does not ask anyone: a sender whose session is Read Only asks its own user before it forwards a call that starts, writes to or runs a session.
+- `POST /peer-update` (orchestrate bearer auth) with `{ "action": "check" | "install" | "cancel" }` → `{ "ok": true, "state": UpdateState }` or `{ "ok": false, "error": string }`. Runs a centralized app update action on a linked peer's desktop shell.
 - `POST /attachments` with the file as the raw body, headers `Content-Type` and `X-File-Name` → `Attachment` JSON. Auth as above.
 - `GET /attachments/<id>` → the bytes, with the file name form-encoded in `X-File-Name`.
 - `GET /files/image?path=<path>` → an image file under a guarded host path, with `Content-Type` and `Content-Security-Policy: sandbox`.

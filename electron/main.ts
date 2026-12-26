@@ -21,10 +21,10 @@ import { backupDatabase, Moved, storageScript, tauriWindowState } from "./migrat
 import { allowsPermission, isExternal, originOf } from "./security.ts";
 import { readTauriStorage, removeStorageCopy } from "./storage-import.ts";
 import { createTray } from "./tray.ts";
-import { updateFeed } from "./update/config.ts";
+import { canUpdateFeed, updateFeed } from "./update/config.ts";
 import { bundleOf, installMac } from "./update/install-mac.ts";
 import { targetsFor } from "./update/manifest.ts";
-import { cleanOldUpdateFolders, runWindowsInstaller, Updater } from "./update/updater.ts";
+import { cleanOldUpdateFolders, runWindowsInstaller, ShellUpdater, Updater } from "./update/updater.ts";
 import { webFiles } from "./web.ts";
 import { type AppWindow, clientFolder, createWindow, saveWindowState } from "./window.ts";
 import { onScreen, scaled } from "./window-state.ts";
@@ -104,6 +104,8 @@ async function desktop(): Promise<void> {
   let window: AppWindow | null = null;
   /** Whether the user is at the computer, made once the window exists; `follow` reads it when it runs. */
   let attention: Attention | null = null;
+  /** The shell's own update state machine, made once the updater exists; `follow` reads it when it runs. */
+  let shellUpdater: ShellUpdater | null = null;
   let state: HostState = { working: [], closeToTray: true, autoResumeOnStartup: false };
   let unfollow: (() => void) | null = null;
   /** The sessions are stopped or being stopped, and the app is on its way out. */
@@ -127,7 +129,7 @@ async function desktop(): Promise<void> {
         if (connection.attached) tray(true, 0);
         else tray(next.closeToTray, next.working.length);
         heard();
-      }, reported);
+      }, reported, undefined, shellUpdater ?? undefined);
     });
   };
 
@@ -354,13 +356,17 @@ async function desktop(): Promise<void> {
     },
   });
 
+  shellUpdater = new ShellUpdater({
+    updater,
+    version: app.getVersion(),
+    canUpdate: canUpdateFeed(identity, app.isPackaged, process.env.M4CODE_UPDATE_ENDPOINT, process.env.M4CODE_UPDATE_KEY),
+  });
+
   const handlers: Handlers = {
     connection: async () => {
       const current = supervisor.connection ?? (await hostReady);
       return { url: current.url, token: current.token };
     },
-    checkUpdate: () => updater.check(),
-    installUpdate: () => updater.install(),
     openExternal: async (url) => {
       const asked = textArgument(url);
       if (!isExternal(asked)) throw new Error(`Refusing to open ${asked}`);

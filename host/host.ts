@@ -18,6 +18,7 @@ import type { Presence } from "./core/presence.ts";
 import type { Sessions } from "./core/sessions.ts";
 import type { SettingsService } from "./core/settings.ts";
 import type { Titles } from "./core/titles.ts";
+import type { UpdateController } from "./core/updates.ts";
 import type { Adapter } from "./harness/adapter.ts";
 import type { Auth } from "./server/auth.ts";
 import type { Db } from "./store/db.ts";
@@ -53,6 +54,7 @@ export interface Host {
   readonly places: PlaceLocks;
   readonly peerBook: PeerBook;
   readonly auth: Auth;
+  readonly updates: UpdateController;
 
   readonly adapter: (harness: Harness) => Adapter;
   /** Ask a model for a short text, with no tools. */

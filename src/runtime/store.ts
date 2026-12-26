@@ -11,6 +11,7 @@ import type { JsonValue } from "@/protocol/serde_json/JsonValue";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
+import type { UpdateState } from "@/protocol/UpdateState";
 import type { UsageWindow } from "@/protocol/UsageWindow";
 import type { Welcome } from "@/protocol/Welcome";
 import { without } from "@/lib/utils";
@@ -52,6 +53,8 @@ export interface EnvironmentState {
   usage: UsageWindow[];
   settings: JsonValue | null;
   peers: PeerSummary[];
+  /** App update state reported by this host's desktop shell (or null when unknown). */
+  update?: UpdateState | null;
   /** Per-process host boot token and latest workspace sequence number for conditional `host.hello`. */
   bootId?: string | null;
   lastSeq?: number | null;
@@ -183,6 +186,7 @@ function emptyEnvironment(id: string): EnvironmentState {
     usage: [],
     settings: null,
     peers: [],
+    update: null,
   };
 }
 
@@ -432,6 +436,7 @@ export function createAppStore() {
           usage: welcome.usage,
           settings: welcome.settings,
           peers: nextPeers,
+          update: welcome.update ?? null,
           bootId: welcome.bootId ?? null,
           lastSeq: welcome.seq,
         };
@@ -666,6 +671,8 @@ function reduceEvent(state: AppState, hostId: string, event: Event): Partial<App
     case "peers":
       // A peer list carries the sessions of the hosts it names; skip full rebuild on heartbeat-only updates.
       return update({ peers: event.peers }, { threads: env.peers.length === 0 || peersAffectThreads(env.peers, event.peers) });
+    case "update":
+      return update({ update: event.update });
     default:
       return {};
   }

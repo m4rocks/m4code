@@ -4,6 +4,7 @@ import {
   Link2,
   List,
   Monitor,
+  MoreHorizontal,
   Network,
   Plus,
   QrCode as QrCodeIcon,
@@ -12,6 +13,8 @@ import {
   Smartphone,
   TriangleAlert,
   Unplug,
+  Download,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import { useMemo, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
@@ -34,11 +37,32 @@ import { useAppStore } from "@/runtime/store";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/ui/dropdown-menu";
 import { Input } from "@/ui/input";
 import { Label } from "@/ui/label";
 import { Spinner } from "@/ui/spinner";
 
 import { DeviceScopeSelect, FlagRow, SettingsSection, type DeviceScope } from "../rows";
+import {
+  UPDATE_TONE_CLASS,
+  cancelDeviceUpdate,
+  checkAllFleetUpdates,
+  checkDeviceUpdate,
+  fleetUpdateCounts,
+  installAllFleetUpdates,
+  installDeviceUpdate,
+  primaryDeviceAction,
+  updateStatusSummary,
+  useFleetUpdates,
+  usePendingActions,
+  type FleetDeviceUpdate,
+} from "../fleetUpdates";
 import { formatPairCode, momentLabel, remainingLabel, settingFlag } from "../settings.logic";
 import { DevicesMap, type SelectedMapTarget } from "./DevicesMap";
 import { QrCode } from "./QrCode";
@@ -206,6 +230,11 @@ export function DevicesSection(scope: DeviceScope) {
   const isDesktop = platformKind === "desktop";
   const queryClient = useQueryClient();
   const primaryHostId = useAppStore((s) => s.primaryHostId);
+  const environments = useAppStore((s) => s.environments);
+  const fleetUpdates = useFleetUpdates();
+  const fleetByHostId = useMemo(() => new Map(fleetUpdates.map((d) => [d.hostId, d])), [fleetUpdates]);
+  const fleetCounts = useMemo(() => fleetUpdateCounts(fleetUpdates), [fleetUpdates]);
+  const { isBusy, run } = usePendingActions();
 
   const localEnv = envs.find((e) => e.isLocal) ?? null;
   const tailnet = useMemo(
@@ -231,17 +260,35 @@ export function DevicesSection(scope: DeviceScope) {
   >(null);
   const [showConnectForm, setShowConnectForm] = useState(false);
   const [pairingState, setPairingState] = useState<Paired | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
   const [remoteHost, setRemoteHost] = useState("");
   const [remoteCode, setRemoteCode] = useState("");
   const [remoteError, setRemoteError] = useState<string | null>(null);
 
   const selfLabel = deviceNameFromUserAgent(navigator.userAgent);
 
-  /** Runs one operation under the `key` whose button shows it. */
-  const run = (key: string, work: Promise<unknown>) => {
-    setBusy(key);
-    void work.finally(() => setBusy(null));
+  const runFleetCheck = () => {
+    void run("fleet-check", () =>
+      checkAllFleetUpdates(fleetUpdates, environments, primaryHostId).then((results) => {
+        const ok = Object.values(results).filter((r) => r.ok).length;
+        if (ok > 0 && Object.keys(results).length === ok) toast.success(`Checked ${ok} device${ok === 1 ? "" : "s"}`);
+      }),
+    );
+  };
+
+  const runFleetInstall = () => {
+    void run("fleet-install", () => installAllFleetUpdates(fleetUpdates, environments, primaryHostId));
+  };
+
+  const runDeviceCheck = (device: FleetDeviceUpdate) => {
+    void run(`update-check:${device.hostId}`, () => checkDeviceUpdate(device));
+  };
+
+  const runDeviceInstall = (device: FleetDeviceUpdate) => {
+    void run(`update-install:${device.hostId}`, () => installDeviceUpdate(device));
+  };
+
+  const runDeviceCancel = (device: FleetDeviceUpdate) => {
+    void run(`update-cancel:${device.hostId}`, () => cancelDeviceUpdate(device));
   };
 
   const rescanNetwork = () => void queryClient.invalidateQueries({ queryKey: ["network-device-map"] });
@@ -262,7 +309,7 @@ export function DevicesSection(scope: DeviceScope) {
   };
 
   const normalizedRemote = normalizeHostUrl(remoteHost, tailnet);
-  const canConnectRemote = busy !== "connect-remote" && normalizedRemote !== null && isCompleteCode(remoteCode);
+  const canConnectRemote = !isBusy("connect-remote") && normalizedRemote !== null && isCompleteCode(remoteCode);
 
   const connectRemote = (event: FormEvent) => {
     event.preventDefault();
@@ -282,11 +329,11 @@ export function DevicesSection(scope: DeviceScope) {
         }
         rescanNetwork();
       });
-      run("connect-remote", link.catch((err: unknown) => setRemoteError(messageOf(err))));
+      void run("connect-remote", () => link.catch((err: unknown) => setRemoteError(messageOf(err))));
       return;
     }
 
-    run("connect-remote", pair(normalizedRemote.wsUrl, remoteCode, selfLabel).then((outcome) => {
+    void run("connect-remote", () => pair(normalizedRemote.wsUrl, remoteCode, selfLabel).then((outcome) => {
       if (!outcome.ok) return setRemoteError(outcome.message);
       useHosts.getState().addHost(outcome.host);
       connectSavedHost(outcome.host);
@@ -319,7 +366,7 @@ export function DevicesSection(scope: DeviceScope) {
     const viaHostId = host.viaHostId ?? localEnv?.id ?? primaryHostId;
     if (!viaHostId) return;
     useHosts.getState().undismissPeer(host.id);
-    run(`peer:${host.id}`, connectDiscoveredPeer(host.id, viaHostId).then((ok) => {
+    void run(`peer:${host.id}`, () => connectDiscoveredPeer(host.id, viaHostId).then((ok) => {
       if (!ok) return;
       toast.success(`Connected to ${host.name}`);
       window.setTimeout(rescanNetwork, 500);
@@ -327,7 +374,7 @@ export function DevicesSection(scope: DeviceScope) {
   };
 
   const startPairing = (hostId: string, hostName: string) =>
-    run(`pair:${hostId}`, api
+    void run(`pair:${hostId}`, () => api
       .pairDevice(hostId)
       .then((pairing) => setPairingState({ hostId, hostName, pairing }))
       .catch((err: unknown) => toast.error("Cannot start a pairing", { description: messageOf(err) })));
@@ -336,7 +383,7 @@ export function DevicesSection(scope: DeviceScope) {
     // On every host this window reaches; the others keep theirs until it reaches them too.
     const revocable = client.pairings.filter((p) => p.canRevoke);
     const kept = client.pairings.filter((p) => !p.canRevoke);
-    run(`revoke:${client.key}`, Promise.allSettled(revocable.map((p) => api.revokeDevice(p.deviceId, p.hostId)))
+    void run(`revoke:${client.key}`, () => Promise.allSettled(revocable.map((p) => api.revokeDevice(p.deviceId, p.hostId)))
       .then((results) => {
         const failed = results.flatMap((result, i) => (result.status === "rejected" ? [revocable[i]!] : []));
         if (failed.length === revocable.length) throw (results[0] as PromiseRejectedResult).reason;
@@ -362,23 +409,129 @@ export function DevicesSection(scope: DeviceScope) {
   const connectedHostsCount = snapshot.hosts.filter((h) => h.connected && h.status === "open").length;
   const defaultPairHost = hostId ? envs.find((e) => e.id === hostId) : localEnv ?? envs.find((e) => e.status === "open");
 
-  const pairButton = ({ id, name }: { id: string; name: string }, before?: () => void) => {
-    const env = envs.find((e) => e.id === id);
-    const canPair = env?.status === "open" && settingFlag(env.settings, "tailscale_serve", true);
-    return (
-      <ActionButton icon={QrCodeIcon} busy={busy === `pair:${id}`} disabled={!canPair || busy === `pair:${id}`}
-        onClick={() => {
-          before?.();
-          startPairing(id, name);
-        }}>
-        Pair a device
-      </ActionButton>
-    );
-  };
-
   const hostCard = (host: ScannedHost, row: boolean) => {
     const paired = snapshot.clients.filter((c) => c.pairings.some((p) => p.hostId === host.id)).length;
     const connecting = host.status === "connecting";
+    const fleetDevice = fleetByHostId.get(host.id);
+    const updateSummary = fleetDevice ? updateStatusSummary(fleetDevice.update, fleetDevice.reachable) : null;
+    const version = fleetDevice?.update.version || null;
+    const primaryAction = fleetDevice ? primaryDeviceAction(fleetDevice) : null;
+    const isOpen = host.connected && host.status === "open";
+
+    // One contextual primary action: connection state first, then the single mutually-exclusive update action.
+    let primaryButton: ReactNode = null;
+    if (host.connected && host.status !== "open") {
+      primaryButton = (
+        <ActionButton icon={RefreshCw} busy={connecting} disabled={connecting}
+          onClick={() => {
+            reconnectHost(host.id);
+            window.setTimeout(rescanNetwork, 500);
+          }}>
+          Reconnect
+        </ActionButton>
+      );
+    } else if (!host.connected) {
+      primaryButton = (
+        <ActionButton icon={Plus} busy={isBusy(`peer:${host.id}`)} disabled={isBusy(`peer:${host.id}`) || !host.reachable}
+          onClick={() => handleConnectDiscovered(host)}>
+          Connect
+        </ActionButton>
+      );
+    } else if (fleetDevice) {
+      if (primaryAction === "install" || primaryAction === "retry") {
+        primaryButton = (
+          <ActionButton
+            icon={primaryAction === "retry" ? RefreshCw : Download}
+            busy={isBusy(`update-install:${host.id}`)}
+            disabled={isBusy(`update-install:${host.id}`)}
+            onClick={() => runDeviceInstall(fleetDevice)}
+          >
+            {primaryAction === "retry" ? "Retry" : "Update"}
+          </ActionButton>
+        );
+      } else if (primaryAction === "cancel") {
+        primaryButton = (
+          <ActionButton
+            icon={X}
+            busy={isBusy(`update-cancel:${host.id}`)}
+            disabled={isBusy(`update-cancel:${host.id}`)}
+            onClick={() => runDeviceCancel(fleetDevice)}
+          >
+            Cancel
+          </ActionButton>
+        );
+      } else if (primaryAction === "check") {
+        primaryButton = (
+          <ActionButton
+            icon={RefreshCw}
+            busy={isBusy(`update-check:${host.id}`)}
+            disabled={isBusy(`update-check:${host.id}`)}
+            onClick={() => runDeviceCheck(fleetDevice)}
+          >
+            Check
+          </ActionButton>
+        );
+      } else if (fleetDevice.update.status === "checking" || fleetDevice.update.status === "installing") {
+        primaryButton = <Spinner className="size-[15px] text-muted-foreground" />;
+      }
+    }
+
+    // Overflow menu: pairing, manual recheck, and disconnect live here so the row stays clean.
+    const hostEnv = envs.find((e) => e.id === host.id);
+    const canPair = isOpen && settingFlag(hostEnv?.settings ?? null, "tailscale_serve", true);
+    const showOverflowCheck =
+      fleetDevice?.update.canUpdate === true &&
+      fleetDevice.update.status !== "checking" &&
+      fleetDevice.update.status !== "installing" &&
+      fleetDevice.update.status !== "waitingForIdle";
+    const showDisconnect = host.connected && !host.isLocal;
+    const hasOverflow = canPair || showOverflowCheck || showDisconnect;
+
+    const overflowMenu = hasOverflow ? (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-muted-foreground" aria-label={`Actions for ${host.name}`}>
+            <MoreHorizontal className="size-[15px]" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {canPair && (
+            <DropdownMenuItem
+              disabled={isBusy(`pair:${host.id}`)}
+              onClick={() => {
+                setSelected(null);
+                startPairing(host.id, host.name);
+              }}
+            >
+              <QrCodeIcon className="size-[14px]" />
+              Pair a device
+            </DropdownMenuItem>
+          )}
+          {showOverflowCheck && fleetDevice && (
+            <DropdownMenuItem
+              disabled={isBusy(`update-check:${host.id}`)}
+              onClick={() => runDeviceCheck(fleetDevice)}
+            >
+              <RefreshCw className="size-[14px]" />
+              Check for updates
+            </DropdownMenuItem>
+          )}
+          {showDisconnect && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="destructive"
+                onClick={() => setPendingAction({ kind: "disconnect", host })}
+              >
+                <Unplug className="size-[14px]" />
+                Disconnect
+              </DropdownMenuItem>
+            </>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    ) : null;
+
     return (
       <DetailCard
         row={row}
@@ -387,45 +540,30 @@ export function DevicesSection(scope: DeviceScope) {
           host.status === "open" ? "bg-state-open" : connecting || host.status === "reconnecting" ? "bg-warning" : "bg-muted-foreground/50"
         }
         name={host.name}
-        tags={[host.isLocal && "this computer"]}
+        tags={[host.isLocal && "this computer", version ? `v${version}` : false]}
         status={hostStatusText(host)}
         detail={
-          <span className="flex flex-wrap items-center gap-1.5">
-            {host.address && (
-              <span className="flex min-w-0 max-w-full items-center gap-1.5">
-                <code className="truncate font-mono text-[12.5px]">{host.address}</code>
-                <CopyButton value={host.address} label="Copy address" className={cn(copyClass, "max-md:-my-2")} />
+          <span className="flex flex-col gap-0.5">
+            <span className="flex flex-wrap items-center gap-1.5">
+              {host.address && (
+                <span className="flex min-w-0 max-w-full items-center gap-1.5">
+                  <code className="truncate font-mono text-[12.5px]">{host.address}</code>
+                  <CopyButton value={host.address} label="Copy address" className={cn(copyClass, "max-md:-my-2")} />
+                </span>
+              )}
+              {paired > 0 && <span className="text-subtle-foreground">{paired} paired</span>}
+            </span>
+            {updateSummary && updateSummary.label && (
+              <span className={cn("text-[12.5px]", UPDATE_TONE_CLASS[updateSummary.tone])}>
+                {updateSummary.label}
               </span>
             )}
-            {paired > 0 && <span className="text-subtle-foreground">{paired} paired</span>}
           </span>
         }
         actions={
           <>
-            {host.connected && host.status === "open" ? (
-              // The only computer in the list is the one the button above the list pairs with.
-              row && snapshot.hosts.length === 1 ? null : pairButton(host, () => setSelected(null))
-            ) : host.connected ? (
-              <ActionButton icon={RefreshCw} busy={connecting} disabled={connecting}
-                onClick={() => {
-                  reconnectHost(host.id);
-                  window.setTimeout(rescanNetwork, 500);
-                }}>
-                Reconnect
-              </ActionButton>
-            ) : (
-              <ActionButton icon={Plus} busy={busy === `peer:${host.id}`} disabled={busy === `peer:${host.id}` || !host.reachable}
-                onClick={() => handleConnectDiscovered(host)}>
-                Connect
-              </ActionButton>
-            )}
-            {host.connected && !host.isLocal && (
-              <ActionButton icon={Unplug} variant="ghost" disabled={busy === `disconnect:${host.id}`}
-                onClick={() => setPendingAction({ kind: "disconnect", host })}
-                className="gap-1 px-2 text-muted-foreground hover:text-destructive">
-                Disconnect
-              </ActionButton>
-            )}
+            {primaryButton}
+            {overflowMenu}
           </>
         }
       />
@@ -434,7 +572,7 @@ export function DevicesSection(scope: DeviceScope) {
 
   const clientCard = (client: ScannedClient, row: boolean) => {
     const label = CLIENT_LABELS[client.kind];
-    const revoking = busy === `revoke:${client.key}`;
+    const revoking = isBusy(`revoke:${client.key}`);
     return (
       <DetailCard
         row={row}
@@ -505,7 +643,7 @@ export function DevicesSection(scope: DeviceScope) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div role="group" aria-label="View" className="flex rounded-md bg-inset p-0.5">
           {([["list", List, "List"], ["map", Network, "Map"]] as const).map(([value, Icon, name]) => (
-            <button key={value} type="button" data-touch="off" aria-pressed={view === value} onClick={() => setView(value)}
+            <button key={value} type="button" aria-pressed={view === value} onClick={() => setView(value)}
               className={cn(
                 "flex h-7 items-center gap-1.5 rounded-[5px] px-2.5 text-[13px] outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
                 view === value ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
@@ -516,10 +654,29 @@ export function DevicesSection(scope: DeviceScope) {
           ))}
         </div>
 
-        <div className="flex items-center gap-1.5">
-          {defaultPairHost && pairButton(defaultPairHost)}
-          <ActionButton icon={Link2} onClick={() => setShowConnectForm(true)}>Link a desktop</ActionButton>
-        </div>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" size="sm" variant="secondary" className="h-7 gap-1.5 px-2.5 text-xs">
+              <Plus className="size-[15px]" />
+              Add
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {defaultPairHost && (
+              <DropdownMenuItem
+                disabled={isBusy(`pair:${defaultPairHost.id}`)}
+                onClick={() => startPairing(defaultPairHost.id, defaultPairHost.name)}
+              >
+                <QrCodeIcon className="size-[14px]" />
+                Pair a device ({defaultPairHost.name})
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem onClick={() => setShowConnectForm(true)}>
+              <Link2 className="size-[14px]" />
+              Link a desktop
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
 
       <Dialog
@@ -573,7 +730,7 @@ export function DevicesSection(scope: DeviceScope) {
               />
             </div>
             <Button type="submit" disabled={!canConnectRemote} className="gap-1.5">
-              {busy === "connect-remote" ? <Spinner className="size-[15px]" /> : <Link2 className="size-[15px]" />}
+              {isBusy("connect-remote") ? <Spinner className="size-[15px]" /> : <Link2 className="size-[15px]" />}
               Link
             </Button>
             {remoteError && (
@@ -595,7 +752,7 @@ export function DevicesSection(scope: DeviceScope) {
           onConfirm={() => {
             const target = pendingAction.host;
             setPendingAction(null);
-            run(`disconnect:${target.id}`, handleDisconnectHost(target));
+            void run(`disconnect:${target.id}`, () => handleDisconnectHost(target));
           }}
           onCancel={() => setPendingAction(null)}
         >
@@ -625,7 +782,7 @@ export function DevicesSection(scope: DeviceScope) {
               key={pairingState.pairing.code}
               hostName={pairingState.hostName}
               pairing={pairingState.pairing}
-              busy={busy === `pair:${pairingState.hostId}`}
+              busy={isBusy(`pair:${pairingState.hostId}`)}
               onRenew={() => startPairing(pairingState.hostId, pairingState.hostName)}
             />
           )}
@@ -652,7 +809,34 @@ export function DevicesSection(scope: DeviceScope) {
         </>
       ) : (
         <div className="-mx-4 md:-mx-6">
-          <SettingsSection title="Computers" footnote="Each one runs its own agents and sessions.">
+          <SettingsSection
+            title="Computers"
+            footnote="Each one runs its own agents and sessions."
+            action={
+              <>
+                {fleetCounts.checkableCount >= 2 && (
+                  <ActionButton
+                    icon={RefreshCw}
+                    busy={isBusy("fleet-check")}
+                    disabled={isBusy("fleet-check")}
+                    onClick={runFleetCheck}
+                  >
+                    Check all
+                  </ActionButton>
+                )}
+                {fleetCounts.readyCount >= 2 && (
+                  <ActionButton
+                    icon={Download}
+                    busy={isBusy("fleet-install")}
+                    disabled={isBusy("fleet-install")}
+                    onClick={runFleetInstall}
+                  >
+                    Update all ({fleetCounts.readyCount})
+                  </ActionButton>
+                )}
+              </>
+            }
+          >
             {snapshot.hosts.map((host) => <div key={host.id} className="px-4 py-3">{hostCard(host, true)}</div>)}
           </SettingsSection>
           <SettingsSection title="Phones and browsers" footnote="Paired with a code. Revoking one signs it out at once.">

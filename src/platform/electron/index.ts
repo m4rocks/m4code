@@ -13,8 +13,6 @@ function platformName(): PlatformName {
 export const platform: Platform = {
   kind: "desktop",
   platformName: platformName(),
-  checkUpdate: () => bridge.checkUpdate(),
-  installUpdate: () => bridge.installUpdate(),
   connection: () => bridge.connection(),
   openExternal: (url) => bridge.openExternal(url),
   notify: (title, body) => bridge.notify(title, body),

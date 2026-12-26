@@ -7,6 +7,9 @@ import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import type { UpdateState } from "@/protocol/UpdateState";
+
+import type { HostState } from "../host-link.ts";
 import { type Downloaded, downloadRelease, findRelease, type UpdateSource } from "./download.ts";
 
 /** What electron-builder's installer takes to update in place, showing its progress, and to start the app again. */
@@ -121,5 +124,199 @@ export class Updater {
     } finally {
       this.#installing = false;
     }
+  }
+}
+
+/** Whether an install refusal means sessions are busy (and waiting may clear) rather than a hard failure. */
+const BUSY_SESSION_PATTERN = /session/i;
+
+/** The shell's view of its own update: a state machine around the updater that the host drives over the socket. */
+export class ShellUpdater {
+  readonly #updater: Pick<Updater, "check" | "install">;
+  readonly #canUpdate: boolean;
+  readonly #now: () => number;
+  #state: UpdateState;
+  #hostState: HostState = { working: [], closeToTray: true, autoResumeOnStartup: false };
+  #listeners = new Set<(state: UpdateState) => void>();
+  #beforeInstall: ((state: UpdateState) => Promise<void>) | null = null;
+  #checking: Promise<UpdateState> | null = null;
+  #installTask: Promise<void> | null = null;
+  #lastStamp = 0;
+
+  constructor(options: {
+    updater: Pick<Updater, "check" | "install">;
+    version: string;
+    canUpdate: boolean;
+    now?: () => number;
+  }) {
+    this.#updater = options.updater;
+    this.#canUpdate = options.canUpdate;
+    this.#now = options.now ?? Date.now;
+    this.#state = {
+      canUpdate: options.canUpdate,
+      version: options.version,
+      status: "idle",
+      availableVersion: null,
+      waitingSessions: 0,
+      error: null,
+      checkedAt: null,
+    };
+  }
+
+  current(): UpdateState {
+    return this.#state;
+  }
+
+  onChange(listener: (state: UpdateState) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  setBeforeInstall(hook: ((state: UpdateState) => Promise<void>) | null): void {
+    this.#beforeInstall = hook;
+  }
+
+  /** Resolves when any background install has finished, for deterministic tests. */
+  whenSettled(): Promise<void> {
+    return this.#installTask ?? Promise.resolve();
+  }
+
+  /** A monotonic timestamp for ordering reports: never repeats, never goes back. */
+  #nextStamp(): number {
+    return (this.#lastStamp = Math.max(this.#now(), this.#lastStamp + 1));
+  }
+
+  #emit(): void {
+    for (const listener of this.#listeners) listener(this.#state);
+  }
+
+  #set(next: Partial<UpdateState>): UpdateState {
+    this.#state = { ...this.#state, ...next, updatedAt: this.#nextStamp() };
+    this.#emit();
+    return this.#state;
+  }
+
+  onHostState(next: HostState): void {
+    this.#hostState = next;
+    if (this.#state.status !== "waitingForIdle") return;
+    if (next.autoResumeOnStartup || next.working.length === 0) {
+      void this.#startInstall();
+    } else if (next.working.length !== this.#state.waitingSessions) {
+      this.#set({ waitingSessions: next.working.length });
+    }
+  }
+
+  check(): Promise<UpdateState> {
+    if (!this.#canUpdate) throw new Error("Check for updates from an installed desktop build.");
+    if (this.#state.status === "installing" || this.#state.status === "waitingForIdle") {
+      return Promise.resolve(this.#state);
+    }
+    this.#checking ??= this.#runCheck().finally(() => {
+      this.#checking = null;
+    });
+    return this.#checking;
+  }
+
+  async #runCheck(): Promise<UpdateState> {
+    this.#set({ status: "checking", error: null });
+    try {
+      const next = await this.#updater.check();
+      // A concurrent install may have moved the state on while the check was in flight; never clobber it.
+      if (this.#state.status === "waitingForIdle" || this.#state.status === "installing") return this.#state;
+      return this.#set({
+        status: next !== null ? "ready" : "idle",
+        availableVersion: next,
+        waitingSessions: 0,
+        error: null,
+        checkedAt: this.#now(),
+      });
+    } catch (error) {
+      if (this.#state.status === "waitingForIdle" || this.#state.status === "installing") return this.#state;
+      return this.#set({
+        status: "error",
+        error: error instanceof Error ? error.message : String(error),
+        checkedAt: this.#now(),
+      });
+    }
+  }
+
+  async install(beforeInstall?: (state: UpdateState) => Promise<void>): Promise<UpdateState> {
+    if (!this.#canUpdate) throw new Error("Install updates from an installed desktop build.");
+    if (this.#state.status === "installing") return this.#state;
+    // A check in flight may still deliver an update; wait for it, then re-evaluate from the top.
+    const checking = this.#checking;
+    if (checking !== null) {
+      await checking;
+      const after = this.current();
+      if (after.status === "installing" || after.status === "waitingForIdle") return after;
+    }
+    if (this.#state.availableVersion === null) {
+      throw new Error("No downloaded update is ready. Check for updates first.");
+    }
+    if (this.#hostState.autoResumeOnStartup || this.#hostState.working.length === 0) {
+      return this.#startInstall(beforeInstall);
+    }
+    return this.#set({
+      status: "waitingForIdle",
+      waitingSessions: this.#hostState.working.length,
+      error: null,
+    });
+  }
+
+  cancel(): UpdateState {
+    if (this.#state.status !== "waitingForIdle") return this.#state;
+    return this.#set({
+      status: this.#state.availableVersion !== null ? "ready" : "idle",
+      waitingSessions: 0,
+      error: null,
+    });
+  }
+
+  async #startInstall(beforeInstall?: (state: UpdateState) => Promise<void>): Promise<UpdateState> {
+    const installing = this.#set({ status: "installing", waitingSessions: 0, error: null });
+    const hook = beforeInstall ?? this.#beforeInstall;
+    if (hook !== null && hook !== undefined) {
+      try {
+        await hook(this.current());
+      } catch (error) {
+        // The host did not acknowledge the install; abort before stopping anything and restore the ready state.
+        this.#set({
+          status: this.#state.availableVersion !== null ? "ready" : "idle",
+          error: error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      }
+      // Sessions may have started while the acknowledgement was in flight; defer again rather than stop them.
+      if (!this.#hostState.autoResumeOnStartup && this.#hostState.working.length > 0) {
+        return this.#set({
+          status: "waitingForIdle",
+          waitingSessions: this.#hostState.working.length,
+          error: null,
+        });
+      }
+    }
+    this.#installTask = this.#updater
+      .install()
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        // A busy refusal is recoverable: go back to waiting rather than losing the deferred install.
+        if (!this.#hostState.autoResumeOnStartup && this.#hostState.working.length > 0 && BUSY_SESSION_PATTERN.test(message)) {
+          this.#set({
+            status: "waitingForIdle",
+            waitingSessions: this.#hostState.working.length,
+            error: null,
+          });
+          return;
+        }
+        this.#set({
+          status: "error",
+          error: message,
+          waitingSessions: 0,
+        });
+      })
+      .finally(() => {
+        this.#installTask = null;
+      });
+    return installing;
   }
 }

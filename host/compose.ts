@@ -19,6 +19,7 @@ import { Presence } from "./core/presence.ts";
 import { HOST_STOPPED, isBusy, isSubagent, newThread, Sessions } from "./core/sessions.ts";
 import { SettingsService } from "./core/settings.ts";
 import { Titles } from "./core/titles.ts";
+import { UpdateController } from "./core/updates.ts";
 import type { Adapter } from "./harness/adapter.ts";
 import { Thread } from "./harness/thread/thread.ts";
 import type { Host, Network, Peers, Subagents, Worktrees } from "./host.ts";
@@ -193,6 +194,7 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
       places: new PlaceLocks(),
       peerBook: new PeerBook((id) => db.peer(id) !== null),
       auth: new Auth(db),
+      updates: new UpdateController({ events, onChanged: () => later().peers.schedulePush() }),
       adapter,
       complete: outside.complete,
       network: outside.network,

@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { Event } from "@/protocol/Event";
+import type { UpdateState } from "@/protocol/UpdateState";
 
 import { Attention, type IdleState } from "./attention.ts";
 import { followHost, HostMirror } from "./host-link.ts";
+import { ShellUpdater } from "./update/updater.ts";
 
 const row = (id: string, status: "working" | "idle" | "needsYou" | "starting") => ({ id, title: `T ${id}`, status });
 const thread = (id: string, status: "working" | "idle" | "needsYou" | "starting") => ({ type: "thread", seq: 1, thread: row(id, status) }) as unknown as Event;
@@ -69,12 +71,32 @@ class FakeSocket {
     this.fire("open", {});
   }
 
+  /** Delivers a host-to-client message, as the socket would. */
+  receive(message: unknown): void {
+    this.fire("message", { data: JSON.stringify(message) });
+  }
+
+  /** Answers a JSON-RPC request the shell sent, by its id. */
+  respond(id: number, result: unknown = null): void {
+    this.receive({ jsonrpc: "2.0", id, result });
+  }
+
   methods(): string[] {
     return this.sent.map((line) => (JSON.parse(line) as { method: string }).method);
   }
 
   params(at: number): unknown {
     return (JSON.parse(this.sent[at]!) as { params: unknown }).params;
+  }
+
+  /** The id of the message at `at`, for answering it. */
+  idAt(at: number): number {
+    return (JSON.parse(this.sent[at]!) as { id: number }).id;
+  }
+
+  /** Every sent message parsed. */
+  get parsed(): { id?: number; method?: string; params?: unknown }[] {
+    return this.sent.map((line) => JSON.parse(line) as { id?: number; method?: string; params?: unknown });
   }
 }
 
@@ -129,5 +151,325 @@ describe("followHost attention", () => {
     sockets[0]!.open();
     expect(sockets[0]!.methods()).toEqual(["host.hello"]);
     stop();
+  });
+});
+
+function makeShellUpdater(over: {
+  canUpdate?: boolean;
+  check?: () => Promise<string | null>;
+  install?: () => Promise<void>;
+} = {}) {
+  return new ShellUpdater({
+    updater: {
+      check: over.check ?? (async () => "2.0.0"),
+      install: over.install ?? (async () => undefined),
+    },
+    version: "1.0.0",
+    canUpdate: over.canUpdate ?? true,
+    now: () => 1_000,
+  });
+}
+
+const updateCommand = (command: "check" | "install" | "cancel", requestId: string): Event =>
+  ({ type: "updateCommand", command, requestId }) as unknown as Event;
+
+describe("followHost updates", () => {
+  it("reports update state on open and on every change", async () => {
+    const { sockets, openSocket } = harness();
+    const updates = makeShellUpdater();
+    const stop = followHost(connection, () => undefined, undefined, openSocket, updates);
+    const socket = sockets[0]!;
+    socket.open();
+    // hello, then the initial update.report.
+    expect(socket.methods()).toEqual(["host.hello", "update.report"]);
+    expect(socket.params(1)).toEqual({ state: updates.current() });
+    // A state change while connected sends another report.
+    await updates.check();
+    const reports = socket.parsed.filter((m) => m.method === "update.report");
+    expect(reports).toHaveLength(3); // initial + checking + ready
+    expect((reports[2]!.params as { state: UpdateState }).state.status).toBe("ready");
+    stop();
+  });
+
+  it("sends no update.report when no updates are given", () => {
+    const { sockets, openSocket } = harness();
+    const stop = followHost(connection, () => undefined, undefined, openSocket);
+    sockets[0]!.open();
+    expect(sockets[0]!.methods()).toEqual(["host.hello"]);
+    stop();
+  });
+
+  it("answers an updateCommand check with the new state and replyTo", async () => {
+    const { sockets, openSocket } = harness();
+    const updates = makeShellUpdater({ check: async () => "2.0.0" });
+    const stop = followHost(connection, () => undefined, undefined, openSocket, updates);
+    const socket = sockets[0]!;
+    socket.open();
+    socket.receive({ jsonrpc: "2.0", method: "event", params: updateCommand("check", "req-1") });
+    await vi.waitFor(() => {
+      const reports = socket.parsed.filter((m) => m.method === "update.report");
+      expect(reports.some((m) => (m.params as { replyTo?: string }).replyTo === "req-1")).toBe(true);
+    });
+    const ack = socket.parsed.find((m) => (m.params as { replyTo?: string }).replyTo === "req-1")!;
+    expect((ack.params as { state: UpdateState }).state.status).toBe("ready");
+    expect((ack.params as { state: UpdateState }).state.availableVersion).toBe("2.0.0");
+    stop();
+  });
+
+  it("answers an updateCommand check error with replyError when the build cannot update", async () => {
+    const { sockets, openSocket } = harness();
+    const updates = makeShellUpdater({ canUpdate: false });
+    const stop = followHost(connection, () => undefined, undefined, openSocket, updates);
+    const socket = sockets[0]!;
+    socket.open();
+    socket.receive({ jsonrpc: "2.0", method: "event", params: updateCommand("check", "req-2") });
+    await vi.waitFor(() => {
+      const reports = socket.parsed.filter((m) => m.method === "update.report");
+      expect(
+        reports.some((m) => (m.params as { replyError?: string }).replyError === "Check for updates from an installed desktop build."),
+      ).toBe(true);
+    });
+    const ack = socket.parsed.find((m) => (m.params as { replyError?: string }).replyError !== undefined)!;
+    expect((ack.params as { replyTo?: string }).replyTo).toBe("req-2");
+    stop();
+  });
+
+  it("answers an updateCommand cancel with the cancelled state and replyTo", async () => {
+    const { sockets, openSocket } = harness();
+    const updates = makeShellUpdater();
+    const stop = followHost(connection, () => undefined, undefined, openSocket, updates);
+    const socket = sockets[0]!;
+    socket.open();
+    // Get into waitingForIdle first.
+    await updates.check();
+    updates.onHostState({ working: ["T a"], closeToTray: true, autoResumeOnStartup: false });
+    await updates.install();
+    expect(updates.current().status).toBe("waitingForIdle");
+    socket.receive({ jsonrpc: "2.0", method: "event", params: updateCommand("cancel", "req-3") });
+    await vi.waitFor(() => {
+      const reports = socket.parsed.filter((m) => m.method === "update.report");
+      expect(reports.some((m) => (m.params as { replyTo?: string }).replyTo === "req-3")).toBe(true);
+    });
+    const ack = socket.parsed.find((m) => (m.params as { replyTo?: string }).replyTo === "req-3")!;
+    expect((ack.params as { state: UpdateState }).state.status).toBe("ready");
+    stop();
+  });
+
+  it("flushes the installing state before the background install runs", async () => {
+    const order: string[] = [];
+    const { sockets, openSocket } = harness();
+    const updates = makeShellUpdater({
+      install: async () => {
+        order.push("install");
+      },
+    });
+    const stop = followHost(connection, () => undefined, undefined, openSocket, updates);
+    const socket = sockets[0]!;
+    socket.open();
+    await updates.check();
+    updates.onHostState({ working: [], closeToTray: true, autoResumeOnStartup: false });
+    socket.receive({ jsonrpc: "2.0", method: "event", params: updateCommand("install", "req-4") });
+    // The beforeInstall hook sends update.report with replyTo and waits for the host's answer.
+    // (The onChange subscription also sends a plain report; the hook's carries replyTo.)
+    await vi.waitFor(() => {
+      const ack = socket.parsed.find(
+        (m) =>
+          m.method === "update.report" &&
+          (m.params as { state: UpdateState }).state.status === "installing" &&
+          (m.params as { replyTo?: string }).replyTo === "req-4",
+      );
+      expect(ack).toBeDefined();
+    });
+    // The host has not answered yet, so the install has not started.
+    expect(order).toEqual([]);
+    const ack = socket.parsed.find(
+      (m) =>
+        m.method === "update.report" &&
+        (m.params as { state: UpdateState }).state.status === "installing" &&
+        (m.params as { replyTo?: string }).replyTo === "req-4",
+    )!;
+    socket.respond(ack.id!, null);
+    await vi.waitFor(() => expect(order).toEqual(["install"]));
+    await updates.whenSettled();
+    stop();
+  });
+
+  it("sends the replyTo ack itself when install defers to waitingForIdle", async () => {
+    const { sockets, openSocket } = harness();
+    const updates = makeShellUpdater();
+    const stop = followHost(connection, () => undefined, undefined, openSocket, updates);
+    const socket = sockets[0]!;
+    socket.open();
+    await updates.check();
+    updates.onHostState({ working: ["T a"], closeToTray: true, autoResumeOnStartup: false });
+    socket.receive({ jsonrpc: "2.0", method: "event", params: updateCommand("install", "req-5") });
+    await vi.waitFor(() => {
+      const reports = socket.parsed.filter((m) => m.method === "update.report");
+      const ack = reports.find((m) => (m.params as { replyTo?: string }).replyTo === "req-5");
+      expect(ack).toBeDefined();
+      expect((ack!.params as { state: UpdateState }).state.status).toBe("waitingForIdle");
+    });
+    stop();
+  });
+
+  it("feeds host state changes from welcome and events into the shell updater", async () => {
+    const { sockets, openSocket } = harness();
+    const updates = makeShellUpdater();
+    const stop = followHost(connection, () => undefined, undefined, openSocket, updates);
+    const socket = sockets[0]!;
+    socket.open();
+    // The welcome with a working thread feeds onHostState.
+    socket.respond(socket.idAt(0), {
+      threads: [row("a", "working")],
+      settings: { auto_resume_on_startup: false },
+    });
+    await updates.check();
+    // With a working session and autoResume off, install defers.
+    const state = await updates.install();
+    expect(state.status).toBe("waitingForIdle");
+    expect(state.waitingSessions).toBe(1);
+    stop();
+  });
+
+  it("rejects an unknown updateCommand with replyError and never installs", async () => {
+    const installed: string[] = [];
+    const { sockets, openSocket } = harness();
+    const updates = makeShellUpdater({
+      install: async () => {
+        installed.push("yes");
+      },
+    });
+    const stop = followHost(connection, () => undefined, undefined, openSocket, updates);
+    const socket = sockets[0]!;
+    socket.open();
+    await updates.check();
+    // Send an unknown command string.
+    socket.receive({
+      jsonrpc: "2.0",
+      method: "event",
+      params: { type: "updateCommand", command: "destroy", requestId: "req-x" },
+    });
+    await vi.waitFor(() => {
+      const ack = socket.parsed.find((m) => (m.params as { replyTo?: string }).replyTo === "req-x");
+      expect(ack).toBeDefined();
+      expect((ack!.params as { replyError?: string }).replyError).toBe("Unknown update command.");
+    });
+    expect(installed).toEqual([]);
+    // State was not mutated.
+    expect(updates.current().status).toBe("ready");
+    stop();
+  });
+
+  it("rejects an updateCommand with a missing or empty requestId", async () => {
+    const { sockets, openSocket } = harness();
+    const updates = makeShellUpdater();
+    const stop = followHost(connection, () => undefined, undefined, openSocket, updates);
+    const socket = sockets[0]!;
+    socket.open();
+    const before = socket.sent.length;
+    socket.receive({
+      jsonrpc: "2.0",
+      method: "event",
+      params: { type: "updateCommand", command: "install", requestId: "" },
+    });
+    socket.receive({
+      jsonrpc: "2.0",
+      method: "event",
+      params: { type: "updateCommand", command: "install" },
+    });
+    // No reply is sent for invalid requestIds.
+    await new Promise((r) => setImmediate(r));
+    expect(socket.sent.length).toBe(before);
+    stop();
+  });
+
+  it("aborts the install when the socket closes before the host answers the report", async () => {
+    const installed: string[] = [];
+    const { sockets, openSocket } = harness();
+    const updates = makeShellUpdater({
+      install: async () => {
+        installed.push("yes");
+      },
+    });
+    const stop = followHost(connection, () => undefined, undefined, openSocket, updates);
+    const socket = sockets[0]!;
+    socket.open();
+    await updates.check();
+    updates.onHostState({ working: [], closeToTray: true, autoResumeOnStartup: false });
+    socket.receive({ jsonrpc: "2.0", method: "event", params: updateCommand("install", "req-close") });
+    // Wait for the installing report with replyTo to be sent.
+    await vi.waitFor(() => {
+      const ack = socket.parsed.find(
+        (m) => m.method === "update.report" && (m.params as { replyTo?: string }).replyTo === "req-close",
+      );
+      expect(ack).toBeDefined();
+    });
+    // Close the socket before answering; the beforeInstall hook must reject and abort the install.
+    socket.close();
+    await vi.waitFor(() => {
+      expect(updates.current().status).toBe("ready");
+    });
+    expect(installed).toEqual([]);
+    stop();
+  });
+
+  it("aborts the install when the host answers the report with a JSON-RPC error", async () => {
+    const installed: string[] = [];
+    const { sockets, openSocket } = harness();
+    const updates = makeShellUpdater({
+      install: async () => {
+        installed.push("yes");
+      },
+    });
+    const stop = followHost(connection, () => undefined, undefined, openSocket, updates);
+    const socket = sockets[0]!;
+    socket.open();
+    await updates.check();
+    updates.onHostState({ working: [], closeToTray: true, autoResumeOnStartup: false });
+    socket.receive({ jsonrpc: "2.0", method: "event", params: updateCommand("install", "req-err") });
+    await vi.waitFor(() => {
+      const ack = socket.parsed.find(
+        (m) => m.method === "update.report" && (m.params as { replyTo?: string }).replyTo === "req-err",
+      );
+      expect(ack).toBeDefined();
+    });
+    const ack = socket.parsed.find(
+      (m) => m.method === "update.report" && (m.params as { replyTo?: string }).replyTo === "req-err",
+    )!;
+    // Answer with a JSON-RPC error.
+    socket.receive({ jsonrpc: "2.0", id: ack.id!, error: { code: -32000, message: "host refused" } });
+    await vi.waitFor(() => {
+      expect(updates.current().status).toBe("ready");
+    });
+    expect(installed).toEqual([]);
+    stop();
+  });
+
+  it("aborts the install when the host never answers the report (timeout)", async () => {
+    vi.useFakeTimers();
+    try {
+      const installed: string[] = [];
+      const { sockets, openSocket } = harness();
+      const updates = makeShellUpdater({
+        install: async () => {
+          installed.push("yes");
+        },
+      });
+      const stop = followHost(connection, () => undefined, undefined, openSocket, updates);
+      const socket = sockets[0]!;
+      socket.open();
+      await updates.check();
+      updates.onHostState({ working: [], closeToTray: true, autoResumeOnStartup: false });
+      socket.receive({ jsonrpc: "2.0", method: "event", params: updateCommand("install", "req-timeout") });
+      // Let the report be sent, then advance past the timeout without answering.
+      await vi.advanceTimersByTimeAsync(10);
+      await vi.advanceTimersByTimeAsync(2000);
+      // The install was aborted.
+      expect(installed).toEqual([]);
+      expect(updates.current().status).toBe("ready");
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

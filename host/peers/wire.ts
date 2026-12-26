@@ -1,6 +1,7 @@
 import type { Device } from "@/protocol/Device";
 import type { MachineKind } from "@/protocol/MachineKind";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
+import type { UpdateState, UpdateStatus } from "@/protocol/UpdateState";
 
 import { versionRefusal } from "../base/protocol.ts";
 import * as d from "../store/decode.ts";
@@ -31,6 +32,7 @@ export interface AdvertisedPeer {
   readonly reachable: boolean;
   readonly clients: readonly Device[];
   readonly threads: readonly ThreadSummary[];
+  readonly update?: UpdateState | null;
 }
 export interface SyncPayload {
   readonly protocolVersion: number;
@@ -39,6 +41,7 @@ export interface SyncPayload {
   readonly fromHostName: string;
   readonly fromAddress: string | null;
   readonly fromMachine: MachineKind | null;
+  readonly fromUpdate?: UpdateState | null;
   readonly settings: Readonly<Record<string, SettingEntry>>;
   readonly skills: Readonly<Record<string, SkillEntry>>;
   readonly peers: readonly AdvertisedPeer[];
@@ -46,6 +49,21 @@ export interface SyncPayload {
   readonly threads: readonly ThreadSummary[];
 }
 export const machine = d.variant<MachineKind>(["desktop", "laptop"]);
+export const updateStatus = d.variant<UpdateStatus>(["idle", "checking", "ready", "waitingForIdle", "installing", "error"]);
+export const updateState: d.Decoder<UpdateState> = (raw) => {
+  const p = d.object(raw);
+  const updatedAt = d.maybe(p, "updatedAt", d.i64);
+  return {
+    canUpdate: d.required(p, "canUpdate", d.boolean),
+    version: d.required(p, "version", d.string),
+    status: d.required(p, "status", updateStatus),
+    availableVersion: d.maybe(p, "availableVersion", d.string),
+    waitingSessions: d.required(p, "waitingSessions", d.u32),
+    error: d.maybe(p, "error", d.string),
+    checkedAt: d.maybe(p, "checkedAt", d.i64),
+    ...(updatedAt === null ? {} : { updatedAt }),
+  };
+};
 export const settingEntry: d.Decoder<SettingEntry> = (raw) => {
   const p = d.object(raw);
   return {
@@ -140,6 +158,7 @@ export function decodeSync(raw: unknown): SyncPayload {
       reachable: d.optional(a, "reachable", d.boolean, true),
       clients: d.optional(a, "clients", d.array(device), []),
       threads: d.optional(a, "threads", d.array(threadSummary), []),
+      update: d.maybe(a, "update", updateState),
     };
   };
   return {
@@ -148,6 +167,7 @@ export function decodeSync(raw: unknown): SyncPayload {
     fromHostName: d.required(p, "fromHostName", d.string),
     fromAddress: d.maybe(p, "fromAddress", d.string),
     fromMachine: d.maybe(p, "fromMachine", machine),
+    fromUpdate: d.maybe(p, "fromUpdate", updateState),
     observations: d.optional(
       p,
       "observations",

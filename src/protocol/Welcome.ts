@@ -4,6 +4,7 @@ import type { HostDescriptor } from "./HostDescriptor";
 import type { PeerSummary } from "./PeerSummary";
 import type { Project } from "./Project";
 import type { ThreadSummary } from "./ThreadSummary";
+import type { UpdateState } from "./UpdateState";
 import type { UsageWindow } from "./UsageWindow";
 import type { JsonValue } from "./serde_json/JsonValue";
 
@@ -15,6 +16,10 @@ export type Welcome = { host: HostDescriptor, home: string, projects: Array<Proj
  * Linked and discovered peer hosts known to this machine.
  */
 peers: Array<PeerSummary>, 
+/**
+ * App update state reported by this host's desktop shell (or non-updatable host fallback).
+ */
+update?: UpdateState,
 /**
  * The sequence of the last workspace event, so a reconnect can ask for what it missed.
  */

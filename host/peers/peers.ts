@@ -4,6 +4,7 @@ import { Effect, Queue, Semaphore, type Scope } from "effect";
 
 import type { PeerInvite } from "@/protocol/PeerInvite";
 import type { PeerSummary } from "@/protocol/PeerSummary";
+import type { UpdateCommand, UpdateState } from "@/protocol/UpdateState";
 
 import { failure, messageOf, refuse, type Failure, RpcError } from "../base/errors.ts";
 import { at, text } from "../base/json.ts";
@@ -14,7 +15,7 @@ import type { Paired, PeerAnswer, PeerPath } from "../server/http.ts";
 import type { StoredPeer } from "../store/peers.ts";
 import * as d from "../store/decode.ts";
 import { createSharedSync, isSharedSetting, type SyncNeeds } from "./sync.ts";
-import { decodeSync, machine, type SyncPayload } from "./wire.ts";
+import { decodeSync, machine, updateState, type SyncPayload } from "./wire.ts";
 
 const loopback = (host: string) => host === "localhost" || host === "::1" || (host.startsWith("127.") && isIP(host) === 4);
 export const normalizePeerOrigin = (raw: string): Effect.Effect<string, RpcError> =>
@@ -164,6 +165,7 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
       machine: host.peerBook.machineOf(p.hostId),
       clients: [...host.peerBook.clientsOf(p.hostId)],
       threads: [...host.peerBook.threadsOf(p.hostId)],
+      update: host.peerBook.updateOf(p.hostId),
     }));
     for (const p of host.peerBook.discovered)
       if (p.hostId !== host.environmentId && !linked.some((peer) => peer.hostId === p.hostId))
@@ -175,6 +177,7 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
           machine: host.peerBook.machineOf(p.hostId),
           clients: [...host.peerBook.clientsOf(p.hostId)],
           threads: [...host.peerBook.threadsOf(p.hostId)],
+          update: host.peerBook.updateOf(p.hostId),
         });
     return out.sort(
       (a, b) => Number(b.linked) - Number(a.linked) || (a.hostName < b.hostName ? -1 : a.hostName > b.hostName ? 1 : 0),
@@ -231,6 +234,7 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
         }
         peersChanged = host.peerBook.recordMachine(sender, incoming.fromMachine) || peersChanged;
         peersChanged = host.peerBook.recordClients(sender, incoming.devices) || peersChanged;
+        peersChanged = host.peerBook.recordUpdate(sender, incoming.fromUpdate ?? null) || peersChanged;
         senderThreadsChanged = host.peerBook.recordThreads(sender, incoming.threads);
         peersChanged = senderThreadsChanged || peersChanged;
         const named = new Set<string>();
@@ -243,6 +247,7 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
           if (p.reachable || p.clients.length > 0)
             peersChanged = host.peerBook.recordClients(p.hostId, p.clients) || peersChanged;
           peersChanged = host.peerBook.recordThreads(p.hostId, p.threads) || peersChanged;
+          peersChanged = host.peerBook.recordUpdate(p.hostId, p.update ?? null) || peersChanged;
           peersChanged =
             host.peerBook.recordDiscovered({
               hostId: p.hostId,
@@ -272,8 +277,9 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
                 const before = host.db.peer(id);
                 if (before === null) return;
                 const kept = host.db.updatePeerStatus({ ...peer, lastError: e.message }, null);
-                // A desktop that stays away gives the same reason every 15 seconds: that is no news.
-                if (kept && before.lastError !== e.message) publish();
+                // Only the transition from reachable to unreachable is news; a desktop that stays away gives
+                // potentially different socket words (ECONNRESET mid-shutdown, ECONNREFUSED after) every sweep.
+                if (kept && before.lastError === null) publish();
               }),
             ),
           );
@@ -464,6 +470,33 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
       }
       publish();
     });
+  const updatePeer = (hostId: string, action: UpdateCommand): Effect.Effect<UpdateState, RpcError> =>
+    Effect.gen(function* () {
+      const peer = host.db.peer(hostId);
+      if (peer === null) {
+        const discovered = host.peerBook.discovered.find((p) => p.hostId === hostId);
+        if (discovered !== undefined)
+          return yield* refuse("not_found", `${discovered.hostName} is discovered through another host; link to it directly to update it.`);
+        return yield* refuse("not_found", "No such peer host.");
+      }
+      const patienceMs = action === "check" ? 125_000 : 35_000;
+      const raw = yield* http
+        .request("POST", `${peer.address}/peer-update`, peer.token, { action }, patienceMs)
+        .pipe(Effect.mapError((e) => refuse("failed", e.message)));
+      const reply = yield* decode(raw, (raw) => {
+        const p = d.object(raw);
+        const ok = d.required(p, "ok", d.boolean);
+        if (ok) return { ok: true as const, state: d.required(p, "state", updateState) };
+        return { ok: false as const, error: d.optional(p, "error", d.string, "The peer refused the update.") };
+      }).pipe(Effect.mapError((e) => refuse("failed", e.message)));
+      if (!reply.ok) return yield* refuse("failed", reply.error);
+      // The peer may have been unlinked while the request was in flight: do not revive its recorded state.
+      if (host.db.peer(hostId) !== null) {
+        host.peerBook.recordUpdate(peer.hostId, reply.state);
+        publish();
+      }
+      return reply.state;
+    });
   const peer: PeerService["peer"] = (path, caller, body) =>
     Effect.gen(function* () {
       if (!caller.scopes.includes("orchestrate"))
@@ -500,6 +533,23 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
         return yield* Effect.match(inviteAt(id, hops, false), {
           onFailure: (e): PeerAnswer => ({ status: 502, body: { error: e.message } }),
           onSuccess: (invite): PeerAnswer => ({ status: 200, body: invite }),
+        });
+      }
+      if (path === "/peer-update") {
+        // Every failure answers in the route's own envelope: { ok: false, error }, as CONTRACT.md documents.
+        const decoded = yield* Effect.result(
+          decode(body, (raw) => {
+            const p = d.object(raw);
+            return d.required(p, "action", d.variant<UpdateCommand>(["check", "install", "cancel"]));
+          }),
+        );
+        if (decoded._tag === "Failure") return { status: 400, body: { ok: false, error: decoded.failure.message } };
+        return yield* Effect.match(host.updates.command(decoded.success), {
+          onFailure: (e): PeerAnswer => ({
+            status: e.code === "bad_request" ? 400 : e.code === "unsupported" ? 422 : 502,
+            body: { ok: false, error: e.message },
+          }),
+          onSuccess: (state): PeerAnswer => ({ status: 200, body: { ok: true, state } }),
         });
       }
       return { status: 404, body: null };
@@ -569,6 +619,7 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
     list,
     link,
     unlink,
+    updatePeer,
     sync: push(null),
     syncPeer,
     schedulePush,
