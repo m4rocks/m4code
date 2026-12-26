@@ -6,6 +6,7 @@ import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { Failure, failure } from "../base/errors.ts";
 import { at, text } from "../base/json.ts";
 import { isSubagent } from "../core/sessions.ts";
+import { UNNAMED } from "../core/titles.ts";
 import type { AgentEvent, Connection } from "../harness/acp/connection.ts";
 import { CANNOT_REOPEN, initializeParams, initialMode, reopenMethod } from "../harness/acp/messages.ts";
 import { RequestError } from "../harness/acp/errors.ts";
@@ -174,6 +175,9 @@ export class Agent {
       const answer = yield* this.#openSession(initialized, plan, instructions, permission, how.requireResume === true);
       yield* this.#drain(false);
       thread.applySession(answer);
+      // An opted-in agent generates its own title after a turn; send the thread's existing name first so resumed
+      // or already-named sessions keep m4code's title. Threads still unnamed are named by Titles.fromPrompt.
+      if (adapter.protocol.renameFromPrompt && summary.title !== UNNAMED) yield* this.rename(summary.title, true);
       this.#recordCatalog();
       if (thread.commands.length > 0) this.recordCommands();
       // The model first: another one can bring other efforts.

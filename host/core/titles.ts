@@ -8,7 +8,7 @@ import { transcriptOf } from "../harness/thread/entry.ts";
 import type { Db } from "../store/db.ts";
 import type { Settings, TextGenerationModel } from "../store/settings.ts";
 
-const UNNAMED = "New session";
+export const UNNAMED = "New session";
 const SYSTEM =
   "Write a title of at most six words for the coding task below. Reply with the title only, no quotes, no trailing period.";
 const EXCERPT = 2000;

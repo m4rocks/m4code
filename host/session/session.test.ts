@@ -3,7 +3,8 @@ import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import type { Entry } from "@/protocol/Entry";
 
-import type { Adapter } from "../harness/adapter.ts";
+import { Titles } from "../core/titles.ts";
+import { type Adapter, EMPTY_PLAN } from "../harness/adapter.ts";
 import { HANGS, makeBench, testAdapter, warmBench, WARM_BENCH_TIMEOUT } from "./bench.ts";
 import type { SessionHost } from "./ports.ts";
 
@@ -526,5 +527,85 @@ describe("the end of an agent", () => {
     await b.settle();
     expect(b.db.thread(thread.id)).toMatchObject({ status: "failed", statusReason: "Claude Code couldn't start a session: no such model" });
     expect(b.db.queued(thread.id).map((message) => message.text)).toEqual(["hello"]);
+  });
+});
+
+describe("session params and early titles", () => {
+  const PARAMS = { systemPrompt: { mode: "append", content: [{ type: "text", text: "preference" }] } };
+  const withParams = () => testAdapter("claude", { prepare: () => Effect.succeed({ ...EMPTY_PLAN, params: PARAMS }) });
+  const titled = (renameFromPrompt: boolean) => testAdapter("codex", {}, { renameMethod: "_session/rename", renameFromPrompt });
+
+  /** A bench whose maybeTitle runs the real Titles, telling the running agent through the rename command. */
+  const titledBench = (adapter: Adapter): Made => {
+    const titles = new Titles({
+      get db() {
+        return b.db;
+      },
+      settings: () => b.settings,
+      fork: () => undefined,
+      publishRow: () => undefined,
+      rename: (id, title, fromPrompt) => b.session(id).send({ type: "rename", title, fromPrompt }),
+      complete: () => Effect.succeed("unused"),
+    });
+    const b = bench(adapter, { maybeTitle: (id, prompt) => titles.fromPrompt(id, prompt) });
+    return b;
+  };
+
+  it("sends the plan's params on session/new and on session/load", async () => {
+    const b = bench(withParams());
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    expect(b.agent.others.find((asked) => asked.method === "session/new")?.params).toMatchObject(PARAMS);
+    b.agent.prompts[0]?.refuse("the agent stopped");
+    b.agent.emit({ type: "processExited", code: 1, message: "out of memory" });
+    await b.settle();
+    b.send(thread.id, "again");
+    await b.settle();
+    expect(b.agents).toHaveLength(2);
+    expect(b.agent.others.find((asked) => asked.method === "session/load")?.params).toMatchObject({ ...PARAMS, sessionId: "s1" });
+  });
+
+  it("tells an opted-in agent a named thread's title when the session opens", async () => {
+    const b = titledBench(titled(true));
+    const thread = b.add({ title: "Named thread" });
+    b.send(thread.id, "hello");
+    await b.settle();
+    const methods = b.agent.others.map((asked) => asked.method);
+    expect(methods.indexOf("_session/rename")).toBeGreaterThan(methods.indexOf("session/new"));
+    expect(b.agent.others.find((asked) => asked.method === "_session/rename")?.params).toEqual({ sessionId: "s1", title: "Named thread" });
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+    await b.settle();
+    // The thread already has a name, so the first prompt adds no second rename.
+    expect(b.agent.others.filter((asked) => asked.method === "_session/rename")).toHaveLength(1);
+  });
+
+  it("tells an opted-in agent the title settled from the first prompt", async () => {
+    const b = titledBench(titled(true));
+    const thread = b.add();
+    b.send(thread.id, "hello world");
+    await b.settle();
+    const renames = b.agent.others.filter((asked) => asked.method === "_session/rename");
+    expect(renames).toHaveLength(1);
+    expect(renames[0]?.params).toEqual({ sessionId: "s1", title: "hello world" });
+    expect(b.db.thread(thread.id)?.title).toBe("hello world");
+  });
+
+  it("sends no early rename to an agent that did not opt in", async () => {
+    const b = titledBench(testAdapter("claude", {}, { renameMethod: "_claude/rename_session" }));
+    const named = b.add({ title: "Named thread" });
+    b.send(named.id, "hello");
+    await b.settle();
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+    await b.settle();
+    const unnamed = b.add();
+    b.send(unnamed.id, "hello world");
+    await b.settle();
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+    await b.settle();
+    const methods = b.agents.flatMap((agent) => agent.others.map((asked) => asked.method));
+    expect(methods).not.toContain("_claude/rename_session");
+    // The thread still takes the title; only the tell to the agent is gated.
+    expect(b.db.thread(unnamed.id)?.title).toBe("hello world");
   });
 });

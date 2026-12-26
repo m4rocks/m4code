@@ -39,16 +39,12 @@ const CONFIG_ENV = "OPENCODE_CONFIG_CONTENT";
  * and searching files is allowed: OpenCode has no sandbox that would let a command run without changing anything.
  */
 export function readOnlyConfig(): object {
-  const tools = [...LSP_TOOLS, ...ARCHITECTURE_TOOLS, WORKSPACE_TOOL].map((tool) => `m4code_${tool}`);
-  const permission = { "*": "deny", read: "allow", glob: "allow", grep: "allow", list: "allow", ...Object.fromEntries(tools.map((tool) => [tool, "allow"])) };
-  // OpenCode 2.6 reads `agents` (plural) with `permissions` rule arrays: the singular `agent` key is ignored
-  // (verified against 2.6.7 with `opencode debug agents`), and the rule-array format is what its docs specify.
-  // Broad rules come first and the specific allows after, as in OpenCode's own examples.
-  const permissions = [
-    { action: "*", resource: "*", effect: "deny" },
-    ...["read", "glob", "grep", "list", ...tools].map((action) => ({ action, resource: "*", effect: "allow" })),
-  ];
-  return { default_agent: "build", permission, agents: { build: { permissions } } };
+  const ours = [...LSP_TOOLS, ...ARCHITECTURE_TOOLS, WORKSPACE_TOOL].map((tool) => [`m4code_${tool}`, "allow"]);
+  const permission = { "*": "deny", read: "allow", glob: "allow", grep: "allow", list: "allow", ...Object.fromEntries(ours) };
+  // Legacy `agent` + `permission` map: native on OpenCode 1.x and normalized by 2.x (verified on 1.19.6 and 2.6.7
+  // with `debug config`). Read-only mode runs the `plan` agent natively, so pin it as well as `build`: an agent's
+  // own permissions beat the top-level ones.
+  return { default_agent: "build", permission, agent: { build: { permission }, plan: { permission } } };
 }
 
 /** The config a session runs with: the user's inline one, the session's on top, and m4code's own compaction. */
@@ -64,21 +60,33 @@ export const managedConfig = (inherited: string | undefined, session: string | u
     // for every permission ("allow") has to be spelled out for the tool to be named beside it.
     const given = config["permission"] ?? {};
     const rules = typeof given === "string" ? { "*": given } : given;
-    // Both sides may define agents; a shallow spread would let the session's drop the user's.
+    // Both config eras may define agents; merge each key deeply so neither side drops the other's entries.
+    const userAgent = fromUser["agent"];
+    const sessionAgent = fromSession["agent"];
     const userAgents = fromUser["agents"];
     const sessionAgents = fromSession["agents"];
-    if (userAgents !== undefined && !isObject(userAgents)) return yield* failure("OpenCode agents config must be an object.");
-    if (sessionAgents !== undefined && !isObject(sessionAgents)) return yield* failure("OpenCode agents config must be an object.");
+    for (const [key, value] of [
+      ["agent", userAgent],
+      ["agent", sessionAgent],
+      ["agents", userAgents],
+      ["agents", sessionAgents],
+    ] as const) {
+      if (value !== undefined && !isObject(value)) return yield* failure(`OpenCode ${key} config must be an object.`);
+    }
+    const agent = { ...(isObject(userAgent) ? userAgent : {}), ...(isObject(sessionAgent) ? sessionAgent : {}) };
     const agents = { ...(isObject(userAgents) ? userAgents : {}), ...(isObject(sessionAgents) ? sessionAgents : {}) };
-    const title = agents["title"];
+    const agentTitle = agent["title"];
+    const agentsTitle = agents["title"];
     return JSON.stringify({
       ...config,
       compaction: { ...compaction, auto: false, background: false },
       permission: isObject(rules) ? { ...rules, question: "deny" } : rules,
-      // OpenCode's hidden title agent generates session titles on its own model calls, duplicating the titles m4code
-      // settles itself. Verified against 2.6.7 with `opencode debug agents`: `agents.title.disabled` removes it; the
-      // singular `agent` key is ignored.
-      agents: { ...agents, title: { ...(isObject(title) ? title : {}), disabled: true } },
+      // OpenCode's hidden title agent generates session titles on its own model calls, duplicating the titles
+      // m4code settles itself. Disable it under both config eras: 1.x reads `agent.title.disable` natively and
+      // 2.x reads `agents.title.disabled` natively, and each normalizes the other (verified on 1.19.6 and 2.6.7).
+      // V2 `permissions` arrays are never emitted: 1.x hard-errors on them.
+      agent: { ...agent, title: { ...(isObject(agentTitle) ? agentTitle : {}), disable: true } },
+      agents: { ...agents, title: { ...(isObject(agentsTitle) ? agentsTitle : {}), disabled: true } },
     });
   });
 
@@ -161,19 +169,18 @@ const prepare = (input: SessionInput) =>
 const textGeneration = () =>
   Effect.map(inlineConfig(CONFIG_ENV), (inherited) => {
     const denied = { "*": "deny" };
+    const agent = isObject(inherited["agent"]) ? inherited["agent"] : {};
     const agents = isObject(inherited["agents"]) ? inherited["agents"] : {};
-    const title = agents["title"];
+    const agentTitle = agent["title"];
+    const agentsTitle = agents["title"];
     const config = {
       ...inherited,
       default_agent: "build",
       permission: denied,
-      // Same key and rule format as readOnlyConfig.
-      agents: {
-        ...agents,
-        build: { permissions: [{ action: "*", resource: "*", effect: "deny" }] },
-        // One-shot runs are new sessions too, so they would start the hidden title agent's call as well.
-        title: { ...(isObject(title) ? title : {}), disabled: true },
-      },
+      // Legacy key and map, as in readOnlyConfig: native on 1.x, normalized by 2.x. Deny everything for the run.
+      agent: { ...agent, build: { permission: denied }, title: { ...(isObject(agentTitle) ? agentTitle : {}), disable: true } },
+      // One-shot runs are new sessions too, so they would start the hidden title agent's call as well.
+      agents: { ...agents, title: { ...(isObject(agentsTitle) ? agentsTitle : {}), disabled: true } },
     };
     return { env: [[CONFIG_ENV, JSON.stringify(config)] as const], args: [], meta: null };
   });
@@ -205,7 +212,7 @@ function readCredentials(stdout: string): AuthReading {
 
 export const opencode: Adapter = {
   harness: "opencode",
-  installer: { npm: "opencode-ai" },
+  installer: { npm: "@opencode/cli" },
   name: "OpenCode",
   serverName: "opencode",
   server: subagentServer(PROVIDER),
