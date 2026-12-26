@@ -1,6 +1,9 @@
 // `update.*`: centralized app updates driven from one host across a linked pair, with each host's desktop shell played
 // by a bootstrap socket that reports state and answers `updateCommand` events.
 
+import { chmodSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { beforeAll, describe, expect, test } from "vite-plus/test";
 
 import { refuses, type Client, type Json } from "./lib/client.ts";
@@ -224,5 +227,155 @@ describe("linked hosts: sync and remote commands", () => {
     });
     const results = await shellA.call("update.installAll");
     expect(results).toEqual({});
+  });
+});
+
+const windows = process.platform === "win32";
+
+/** A `claude` of our own that answers `--version`, configured by path so no real CLI is ever run or installed. */
+function fakeClaude(into: string): string {
+  const script = join(into, windows ? "claude.cmd" : "claude");
+  writeFileSync(
+    script,
+    windows
+      ? `@echo off\r\nif "%1"=="--version" echo v9.9.9 (Claude Code)\r\nexit /b 0\r\n`
+      : `#!/bin/sh\n[ "$1" = --version ] && echo 'v9.9.9 (Claude Code)'\nexit 0\n`,
+  );
+  if (!windows) chmodSync(script, 0o755);
+  return script;
+}
+
+const harnessEntry = (state: Json, harness = "claude") => (state.harnesses ?? []).find((h: Json) => h.harness === harness);
+
+describe("coding-agent updates on the local host", () => {
+  test("update.check with a harness checks that CLI and reports its state", async () => {
+    const script = fakeClaude(a.folders.root);
+    await shellA.call("harness.set", { harness: "claude", path: "claude_path", value: script });
+    const checked = await shellA.call("update.check", { harness: "claude" });
+    // A configured path has no installer command, and the registry is unreachable, so only the CLI's own version is known.
+    expect(harnessEntry(checked)).toMatchObject({
+      harness: "claude",
+      name: "Claude Code",
+      current: "9.9.9",
+      latest: null,
+      canUpdate: false,
+      selfUpdates: false,
+      status: "idle",
+      waitingSessions: 0,
+      error: null,
+    });
+    expect(typeof harnessEntry(checked).checkedAt).toBe("number");
+    expect(typeof harnessEntry(checked).updatedAt).toBe("number");
+    // update.status and a fresh hello carry the same state.
+    expect(harnessEntry(await shellA.call("update.status"))).toMatchObject({ harness: "claude", current: "9.9.9" });
+    const fresh = await a.connect();
+    expect(harnessEntry(fresh.welcome.update)).toMatchObject({ harness: "claude", current: "9.9.9" });
+    await fresh.close();
+    await shellA.call("harness.set", { harness: "claude", path: "claude_path", value: null });
+  });
+
+  test("a shell report preserves the host-managed harness states", async () => {
+    const script = fakeClaude(a.folders.root);
+    await shellA.call("harness.set", { harness: "claude", path: "claude_path", value: script });
+    await shellA.call("update.check", { harness: "claude" });
+    // The shell reports app fields only, as it does; the harness state survives its reports.
+    await shellA.call("update.report", { state: state({ status: "ready", availableVersion: "1.1.0" }) });
+    const status = await shellA.call("update.status");
+    expect(status).toMatchObject({ status: "ready", availableVersion: "1.1.0" });
+    expect(harnessEntry(status)).toMatchObject({ harness: "claude", current: "9.9.9" });
+    // Back to the app-only state the file started with.
+    await shellA.call("harness.set", { harness: "claude", path: "claude_path", value: null });
+    await shellA.call("update.report", { state: state() });
+  });
+
+  test("update.install with a harness refuses a configured-path CLI with the installer's own words", async () => {
+    const script = fakeClaude(a.folders.root);
+    await shellA.call("harness.set", { harness: "claude", path: "claude_path", value: script });
+    await refuses(
+      shellA.call("update.install", { harness: "claude" }),
+      "conflict",
+      "Use the original installer to update Claude Code or check its configured path.",
+    );
+    await shellA.call("harness.set", { harness: "claude", path: "claude_path", value: null });
+  });
+
+  test("update.cancel with a harness leaves a harness that is not waiting alone", async () => {
+    const cancelled = await shellA.call("update.cancel", { harness: "codex" });
+    expect((cancelled.harnesses ?? []).some((h: Json) => h.harness === "codex")).toBe(false);
+  });
+});
+
+describe("peer-relayed coding-agent updates", () => {
+  test("update.check with a hostId and harness runs on the peer and syncs back", async () => {
+    const script = fakeClaude(b.folders.root);
+    await shellB.call("harness.set", { harness: "claude", path: "claude_path", value: script });
+    const checked = await shellA.call("update.check", { hostId: bId, harness: "claude" });
+    expect(harnessEntry(checked)).toMatchObject({ harness: "claude", current: "9.9.9", status: "idle" });
+    // A recorded B's answered state, harnesses included.
+    await eventually("A to record B's harness state", async () => {
+      const peers = await shellA.call("peers.list");
+      return peers[0]?.update?.harnesses?.some((h: Json) => h.harness === "claude" && h.current === "9.9.9");
+    });
+    await shellB.call("harness.set", { harness: "claude", path: "claude_path", value: null });
+  });
+
+  test("update.install with a hostId and harness relays the peer's refusal", async () => {
+    const script = fakeClaude(b.folders.root);
+    await shellB.call("harness.set", { harness: "claude", path: "claude_path", value: script });
+    await refuses(
+      shellA.call("update.install", { hostId: bId, harness: "claude" }),
+      "failed",
+      "Use the original installer to update Claude Code or check its configured path.",
+    );
+    await shellB.call("harness.set", { harness: "claude", path: "claude_path", value: null });
+  });
+});
+
+describe("a headless host's coding-agent updates", () => {
+  let c: Host;
+  let client: Client & { welcome: Json };
+  let cId: string;
+
+  beforeAll(async () => {
+    // No desktop shell ever reports on this host, so its app canUpdate stays false.
+    c = await Host.start({ env: { M4CODE_HOST_NAME: "gamma" } });
+    client = await c.connect();
+    cId = client.welcome.host.environmentId;
+    const script = fakeClaude(c.folders.root);
+    await client.call("harness.set", { harness: "claude", path: "claude_path", value: script });
+  });
+
+  test("update.check with target harnesses checks coding agents without a shell", async () => {
+    const checked = await client.call("update.check", { target: "harnesses" });
+    expect(checked.canUpdate).toBe(false);
+    expect(harnessEntry(checked)).toMatchObject({ current: "9.9.9", latest: null, canUpdate: false, status: "idle" });
+  });
+
+  test("update.check with target all skips the app and still checks the harnesses", async () => {
+    const checked = await client.call("update.check", { target: "all" });
+    expect(checked.canUpdate).toBe(false);
+    expect(harnessEntry(checked)).toMatchObject({ current: "9.9.9" });
+  });
+
+  test("the default app target still refuses on a host with no shell", async () => {
+    await refuses(
+      client.call("update.check", {}),
+      "unsupported",
+      "Updates require an installed m4code desktop app on this machine.",
+    );
+  });
+
+  test("update.checkAll with target harnesses includes the headless host", async () => {
+    const results = await client.call("update.checkAll", { target: "harnesses" });
+    expect(results[cId]).toMatchObject({ ok: true, state: { canUpdate: false } });
+    expect(harnessEntry(results[cId].state)).toMatchObject({ current: "9.9.9" });
+  });
+
+  test("update.install with a harness fails fast on a headless host", async () => {
+    await refuses(
+      client.call("update.install", { harness: "claude" }),
+      "conflict",
+      "Use the original installer to update Claude Code or check its configured path.",
+    );
   });
 });

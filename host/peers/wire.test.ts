@@ -1,6 +1,6 @@
 import { expect, test } from "vite-plus/test";
 
-import { decodeSync, newer, clampTimestamp, updateState } from "./wire.ts";
+import { decodeSync, newer, clampTimestamp, harnessUpdateState, updateState } from "./wire.ts";
 
 test("sync requires this protocol version and validates nested settings", () => {
   expect(() => decodeSync({ protocolVersion: 1, fromEnvironmentId: "a", fromHostName: "A" })).toThrow("Update m4code");
@@ -69,4 +69,67 @@ test("sync payload decodes fromUpdate and per-peer update, absent in older hosts
   });
   expect(without.fromUpdate).toBeNull();
   expect(without.peers[0]!.update).toBeNull();
+});
+
+test("harnessUpdateState decodes every field and rejects bad ones", () => {
+  const entry = {
+    harness: "claude",
+    name: "Claude Code",
+    current: "1.0.0",
+    latest: "1.1.0",
+    canUpdate: true,
+    selfUpdates: false,
+    status: "ready",
+    waitingSessions: 0,
+    error: null,
+    checkedAt: 1700000000000,
+    updatedAt: 42,
+  };
+  expect(harnessUpdateState(entry)).toEqual(entry);
+  expect(() => harnessUpdateState({ ...entry, harness: "nope" })).toThrow();
+  expect(() => harnessUpdateState({ ...entry, status: "bogus" })).toThrow();
+  expect(() => harnessUpdateState({ ...entry, waitingSessions: -1 })).toThrow();
+  expect(() => harnessUpdateState({ ...entry, canUpdate: "yes" })).toThrow();
+});
+
+test("updateState decodes optional harnesses and omits them when absent", () => {
+  const app = { canUpdate: true, version: "1.0.0", status: "idle", availableVersion: null, waitingSessions: 0, error: null, checkedAt: null };
+  const entry = {
+    harness: "claude",
+    name: "Claude Code",
+    current: "1.0.0",
+    latest: "1.1.0",
+    canUpdate: true,
+    selfUpdates: false,
+    status: "ready",
+    waitingSessions: 2,
+    error: null,
+    checkedAt: null,
+  };
+  // A peer that omits harnesses (an older host) still decodes.
+  expect(updateState(app)).toEqual(app);
+  expect(updateState({ ...app, harnesses: [] })).toEqual({ ...app, harnesses: [] });
+  expect(updateState({ ...app, harnesses: [entry] })).toEqual({ ...app, harnesses: [entry] });
+  expect(() => updateState({ ...app, harnesses: [{ ...entry, harness: "nope" }] })).toThrow();
+});
+
+test("updateState rejects duplicate harness entries and bounds their number", () => {
+  const app = { canUpdate: true, version: "1.0.0", status: "idle", availableVersion: null, waitingSessions: 0, error: null, checkedAt: null };
+  const entry = (harness: string) => ({
+    harness,
+    name: "Claude Code",
+    current: "1.0.0",
+    latest: "1.1.0",
+    canUpdate: true,
+    selfUpdates: false,
+    status: "ready",
+    waitingSessions: 0,
+    error: null,
+    checkedAt: null,
+  });
+  // Two entries for the same harness are refused.
+  expect(() => updateState({ ...app, harnesses: [entry("claude"), entry("claude")] })).toThrow("duplicate harness update entry");
+  // More than sixteen entries are refused, and the bound is checked before duplicates.
+  const many = Array.from({ length: 17 }, () => entry("claude"));
+  expect(() => updateState({ ...app, harnesses: many })).toThrow("too many harness update entries");
 });

@@ -1,4 +1,5 @@
 import {
+  ArrowUpCircle,
   Bell,
   Bot,
   ChevronLeft,
@@ -36,6 +37,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/ui/input-group";
 import { Spinner } from "@/ui/spinner";
 
 import { AboutSection } from "./AboutSection";
+import { fleetUpdateCounts, useFleetUpdates, type FleetUpdateCounts } from "./fleetUpdates";
 import { GeneralSection } from "./GeneralSection";
 import { HarnessSection } from "./harness/HarnessSection";
 import { NotificationsSection } from "./NotificationsSection";
@@ -45,6 +47,7 @@ import { applyTheme, themeSetting } from "./settings.logic";
 import type { PageId } from "./SettingsDialog";
 import { searchSettings, type SettingMatch } from "./settingsIndex";
 import { SkillsSection } from "./skills/SkillsSection";
+import { UpdatesSection } from "./UpdatesSection";
 import { WorktreesSection } from "./WorktreesSection";
 
 const DevicesSection = lazy(() => import("./devices/DevicesSection").then((m) => ({ default: m.DevicesSection })));
@@ -67,7 +70,8 @@ const PAGES: Page[] = [
   { id: "skills", label: "Skills", blurb: "Instructions your agents can load when a task needs them.", icon: LayoutGrid, scope: "synced" },
   { id: "notifications", label: "Notifications", blurb: "When m4code tells you about a session you are not looking at.", icon: Bell, scope: "synced" },
   { id: "devices", label: "Devices", blurb: "The computers, phones and browsers that share your sessions.", icon: Smartphone, scope: "none" },
-  { id: "about", label: "About", blurb: "Version, updates, and details about this host and client.", icon: Info, scope: "host" },
+  { id: "updates", label: "Updates", blurb: "m4code and coding-agent updates across your devices.", icon: ArrowUpCircle, scope: "none" },
+  { id: "about", label: "About", blurb: "Version and details about this host and client.", icon: Info, scope: "host" },
 ];
 
 function pageScopeLabel(scope: PageScope, multiDevice: boolean): string | null {
@@ -204,6 +208,7 @@ function PageContent({ page, ...scope }: DeviceScope & { page: PageId }) {
           <DevicesSection {...scope} />
         </Suspense>
       );
+    case "updates": return <UpdatesSection {...scope} />;
     case "about": return <AboutSection hostId={hostId} />;
   }
 }
@@ -301,6 +306,28 @@ export function SettingsDialogModal({
   );
 }
 
+function UpdatesNavBadge({ counts }: { counts: FleetUpdateCounts }) {
+  if (counts.readyCount > 0) {
+    return (
+      <span className="ms-auto grid min-w-4 place-items-center rounded-full bg-info px-1 text-[10px] font-semibold leading-4 text-info-foreground tabular-nums">
+        {counts.readyCount}
+      </span>
+    );
+  }
+  if (counts.installingCount > 0 || counts.waitingCount > 0 || counts.errorCount > 0) {
+    return (
+      <span
+        aria-hidden
+        className={cn(
+          "ms-auto size-2 shrink-0 rounded-full",
+          counts.installingCount > 0 ? "bg-info" : counts.waitingCount > 0 ? "bg-warning" : "bg-destructive",
+        )}
+      />
+    );
+  }
+  return null;
+}
+
 export function SettingsDialogBody({
   page,
   browsing,
@@ -322,6 +349,7 @@ export function SettingsDialogBody({
   const environments = useAppStore((s) => s.environments);
   const primaryHostId = useAppStore((s) => s.primaryHostId);
   const theme = themeSetting(settings);
+  const updateCounts = fleetUpdateCounts(useFleetUpdates());
 
   const orderedEnvs = useMemo(() => orderEnvironments(environments), [environments]);
   const [pickedHostId, setPickedHostId] = useState<string | null>(null);
@@ -355,7 +383,7 @@ export function SettingsDialogBody({
       ? selectedHostId !== null
         ? environments[selectedHostId]
         : undefined
-      : page === "devices"
+      : page === "devices" || page === "updates"
         ? undefined
         : (primaryHost ?? (selectedHostId !== null ? environments[selectedHostId] : undefined));
   const offlineHost = scopedHost !== undefined && hostOffline(scopedHost.status) ? scopedHost : undefined;
@@ -410,6 +438,7 @@ export function SettingsDialogBody({
                         <span className="mt-0.5 block text-[13px] leading-snug text-subtle-foreground">{scopeLabel}</span>
                       )}
                     </span>
+                    {entry.id === "updates" && <UpdatesNavBadge counts={updateCounts} />}
                     <ChevronRight aria-hidden className="size-4 shrink-0 text-subtle-foreground" />
                   </button>
                   );
@@ -476,7 +505,8 @@ export function SettingsDialogBody({
                 )}
               >
                 <entry.icon aria-hidden className={cn("size-4 shrink-0", active ? "text-primary" : "text-subtle-foreground")} />
-                {entry.label}
+                <span className="truncate">{entry.label}</span>
+                {entry.id === "updates" && <UpdatesNavBadge counts={updateCounts} />}
               </button>
             );
           })}
@@ -524,7 +554,7 @@ export function SettingsDialogBody({
             close
           </span>
           <span className="ms-auto">
-            {page === "about" || page === "devices" ? null : multiDevice ? "Shared settings sync across connected devices" : "Changes save as you make them"}
+            {page === "about" || page === "devices" || page === "updates" ? null : multiDevice ? "Shared settings sync across connected devices" : "Changes save as you make them"}
           </span>
         </footer>
       </div>

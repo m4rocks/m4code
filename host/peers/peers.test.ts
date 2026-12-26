@@ -4,9 +4,11 @@ import type { AddressInfo } from "node:net";
 import { Effect, Semaphore } from "effect";
 import { afterEach, expect, test } from "vite-plus/test";
 
+import type { UpdateState } from "@/protocol/UpdateState";
+
 import { closeTestHosts, testHost } from "../test-host.ts";
-import { createPeers, normalizePeerOrigin, type PeerTransport } from "./peers.ts";
-import { failure } from "../base/errors.ts";
+import { createPeers, normalizePeerOrigin, PeerRefusal, type PeerTransport } from "./peers.ts";
+import { failure, RpcError } from "../base/errors.ts";
 
 afterEach(closeTestHosts);
 test("peer origins accept only tailscale and loopback", async () => {
@@ -511,9 +513,144 @@ test("updatePeer posts to the peer and records the returned state", async () => 
   expect(seen).toEqual([{ url: "http://127.0.0.1:1/peer-update", body: { action: "install" } }]);
   expect(h.host.peerBook.updateOf("B")).toEqual(state);
 
+  // A coding-agent selector travels on the v2 route; an app-only target keeps the legacy route.
+  seen.length = 0;
+  await Effect.runPromise(p.updatePeer("B", "check", { harness: "claude" }));
+  expect(seen).toEqual([{ url: "http://127.0.0.1:1/peer-update/v2", body: { action: "check", harness: "claude" } }]);
+  seen.length = 0;
+  await Effect.runPromise(p.updatePeer("B", "check", { target: "all" }));
+  expect(seen).toEqual([{ url: "http://127.0.0.1:1/peer-update/v2", body: { action: "check", target: "all" } }]);
+  seen.length = 0;
+  await Effect.runPromise(p.updatePeer("B", "check", { target: "app" }));
+  expect(seen).toEqual([{ url: "http://127.0.0.1:1/peer-update", body: { action: "check", target: "app" } }]);
+
   // An unknown host is refused.
   const missing = await Effect.runPromise(Effect.result(p.updatePeer("nobody", "check")));
   expect(missing._tag).toBe("Failure");
+});
+
+test("updatePeer refuses a coding-agent action on an old host that answers the v2 route 404", async () => {
+  const h = await testHost();
+  const device = h.host.auth.mintDevice("B");
+  h.host.db.upsertPeer({
+    hostId: "B",
+    hostName: "B",
+    address: "http://127.0.0.1:1",
+    token: "secret",
+    returnDeviceId: device.deviceId,
+    lastReachedAt: Date.now(),
+    lastError: null,
+  });
+  const seen: string[] = [];
+  const p = createPeers(h.host, {
+    lock: Effect.runSync(Semaphore.make(1)),
+    targets: [],
+    home: () => h.folder,
+    syncSkills: () => undefined,
+    transport: {
+      request: (_method, url) => {
+        seen.push(url);
+        // An older host does not know the v2 route at all.
+        return Effect.fail(failure("HTTP 404", new PeerRefusal("HTTP 404", 404)));
+      },
+    },
+  });
+  const refused = await Effect.runPromise(Effect.result(p.updatePeer("B", "check", { harness: "claude" })));
+  expect(refused).toMatchObject({
+    _tag: "Failure",
+    failure: { code: "unsupported", message: "Update m4code on B to manage coding-agent updates remotely." },
+  });
+  // It never fell back to the legacy route, which would have run an app action nobody asked for.
+  expect(seen).toEqual(["http://127.0.0.1:1/peer-update/v2"]);
+});
+
+test("/peer-update/v2 delegates harness and target to the injected runUpdate; the legacy route refuses them", async () => {
+  const h = await testHost();
+  const asked: { action: string; options: unknown }[] = [];
+  const state: UpdateState = {
+    canUpdate: false,
+    version: "1.0.0",
+    status: "idle",
+    availableVersion: null,
+    waitingSessions: 0,
+    error: null,
+    checkedAt: null,
+    harnesses: [
+      {
+        harness: "claude",
+        name: "Claude Code",
+        current: "1.0.0",
+        latest: "1.1.0",
+        canUpdate: true,
+        selfUpdates: false,
+        status: "ready",
+        waitingSessions: 0,
+        error: null,
+        checkedAt: null,
+      },
+    ],
+  };
+  const p = createPeers(h.host, {
+    lock: Effect.runSync(Semaphore.make(1)),
+    targets: [],
+    home: () => h.folder,
+    syncSkills: () => undefined,
+    runUpdate: (action, options) => {
+      asked.push({ action, options });
+      return Effect.succeed(state);
+    },
+  });
+  const identity = { device: null, scopes: ["orchestrate"] };
+
+  // The v2 route hands a harness selector to the dispatcher.
+  const answered = await Effect.runPromise(p.peer("/peer-update/v2", identity, { action: "check", harness: "claude" }));
+  expect(answered.status).toBe(200);
+  expect(answered.body).toMatchObject({ ok: true, state: { harnesses: [{ harness: "claude", status: "ready" }] } });
+  expect(asked).toEqual([{ action: "check", options: { harness: "claude" } }]);
+
+  // And a target selector.
+  asked.length = 0;
+  const targeted = await Effect.runPromise(p.peer("/peer-update/v2", identity, { action: "install", target: "harnesses" }));
+  expect(targeted.status).toBe(200);
+  expect(asked).toEqual([{ action: "install", options: { target: "harnesses" } }]);
+
+  // The legacy route runs app updates only: a coding-agent selector is refused in its own envelope.
+  const legacy = await Effect.runPromise(p.peer("/peer-update", identity, { action: "check", harness: "claude" }));
+  expect(legacy.status).toBe(400);
+  expect(legacy.body).toMatchObject({
+    ok: false,
+    error: "This route runs app updates only; coding-agent updates need /peer-update/v2.",
+  });
+  const legacyTarget = await Effect.runPromise(p.peer("/peer-update", identity, { action: "install", target: "harnesses" }));
+  expect(legacyTarget.status).toBe(400);
+  expect(legacyTarget.body).toMatchObject({ ok: false });
+
+  // No options: the legacy route still dispatches an app action with an empty options object.
+  asked.length = 0;
+  await Effect.runPromise(p.peer("/peer-update", identity, { action: "cancel" }));
+  expect(asked).toEqual([{ action: "cancel", options: {} }]);
+
+  // A bad harness name is refused in the route's own envelope.
+  const refused = await Effect.runPromise(p.peer("/peer-update/v2", identity, { action: "check", harness: "nope" }));
+  expect(refused.status).toBe(400);
+  expect(refused.body).toMatchObject({ ok: false });
+
+  // Naming both a harness and a target is refused.
+  const both = await Effect.runPromise(p.peer("/peer-update/v2", identity, { action: "check", harness: "claude", target: "all" }));
+  expect(both.status).toBe(400);
+  expect(both.body).toMatchObject({ ok: false, error: "Specify either harness or target, not both." });
+
+  // A refusal from the dispatcher keeps its status mapping.
+  const failing = createPeers(h.host, {
+    lock: Effect.runSync(Semaphore.make(1)),
+    targets: [],
+    home: () => h.folder,
+    syncSkills: () => undefined,
+    runUpdate: () => Effect.fail(new RpcError({ code: "unsupported", message: "no shell here" })),
+  });
+  const unsupported = await Effect.runPromise(failing.peer("/peer-update/v2", identity, { action: "install", target: "harnesses" }));
+  expect(unsupported.status).toBe(422);
+  expect(unsupported.body).toMatchObject({ ok: false, error: "no shell here" });
 });
 
 test("PeerBook.recordUpdate ignores stale update states with an older updatedAt stamp", async () => {

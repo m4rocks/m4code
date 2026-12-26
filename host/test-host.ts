@@ -12,11 +12,14 @@ import { failure, type RpcError } from "./base/errors.ts";
 import { compose, type Composed, type Extensions, type Outside } from "./compose.ts";
 import { newThread } from "./core/sessions.ts";
 import type { Adapter } from "./harness/adapter.ts";
+import { createMaintenance } from "./harness/maintenance.ts";
+import { HarnessUpdater } from "./harness/updates.ts";
+import type { Host } from "./host.ts";
 import { resumeAtReset } from "./jobs.ts";
 import { deviceMethods, type HostMethodsNeeds, hostMethods, peerMethods, projectMethods, settingMethods } from "./rpc/host-methods.ts";
 import { type Area, makeDispatch } from "./rpc/dispatch.ts";
 import { talkMethods, threadMethods } from "./rpc/session-methods.ts";
-import { updateMethods } from "./rpc/update-methods.ts";
+import { createLocalExecutor, updateMethods } from "./rpc/update-methods.ts";
 import type { Client } from "./server/client.ts";
 import { PlayedAgent, testAdapter } from "./session/bench.ts";
 import { HARNESSES } from "./store/wire.ts";
@@ -28,6 +31,8 @@ export interface TestHost extends Composed {
   /** What was asked of parts the test host only pretends to have. */
   readonly asked: string[];
   readonly agents: PlayedAgent[];
+  /** The host's harness updater, so a test can await its background installers. */
+  readonly harnessUpdater: HarnessUpdater;
   /** Changes how the next agents answer. */
   onConnect: (agent: PlayedAgent) => void;
   readonly add: (rest?: Partial<ThreadSummary>) => ThreadSummary;
@@ -45,6 +50,8 @@ export interface TestHostOptions {
   readonly needs?: Partial<HostMethodsNeeds>;
   /** Another test host's data folder, to start on what it left. */
   readonly data?: string;
+  /** A harness updater of the test's own, built on the finished host; the inert default finds and installs nothing. */
+  readonly harnessUpdater?: (host: Host) => HarnessUpdater;
 }
 
 const open = new Set<TestHost>();
@@ -127,6 +134,22 @@ export async function testHost(options: TestHostOptions = {}): Promise<TestHost>
   });
   const composed = await Effect.runPromise(Scope.provide(compose(outside, extend), scope));
   const { host, usage, advice } = composed;
+  // An inert harness updater by default: no CLI is ever found or installed in a test host unless a test says so.
+  const harnessUpdater =
+    options.harnessUpdater?.(host) ??
+    new HarnessUpdater({
+      maintenance: createMaintenance({ fakeAgent: true, find: () => Effect.succeed(null) }),
+      adapters: () => outside.adapters,
+      configured: () => null,
+      busyCount: () => 0,
+      onChange: (entry) => host.updates.setHarness(entry),
+      onRemoved: (harness) => host.updates.removeHarness(harness),
+      getState: (harness) => host.updates.harnessState(harness),
+      refreshHarnesses: () => undefined,
+      fork: outside.fork,
+      runInstaller: () => Effect.succeed({ ok: true, output: "" }),
+    });
+  const execute = createLocalExecutor(host, harnessUpdater);
   const needs: HostMethodsNeeds = {
     autostart: (on) => Effect.sync(() => note(`autostart ${on}`)),
     peers: {
@@ -136,7 +159,10 @@ export async function testHost(options: TestHostOptions = {}): Promise<TestHost>
       sync: Effect.sync(() => note("sync")),
       invite: () => Effect.die("not in tests"),
       shares: (path) => path === "scale",
-      updatePeer: (id, action) => Effect.sync(() => note(`update ${action} on ${id}`)).pipe(Effect.flatMap(() => Effect.die("not in tests"))),
+      updatePeer: (id, action, options) =>
+        Effect.sync(() =>
+          note(`update ${action} on ${id}${options?.harness !== undefined ? ` ${options.harness}` : ""}${options?.target !== undefined ? ` ${options.target}` : ""}`),
+        ).pipe(Effect.flatMap(() => Effect.die("not in tests"))),
     },
     ...options.needs,
   };
@@ -153,7 +179,7 @@ export async function testHost(options: TestHostOptions = {}): Promise<TestHost>
     ["devices", deviceMethods(host)],
     ["push", deviceMethods(host)],
     ["peers", peerMethods(needs)],
-    ["update", updateMethods(host, needs.peers)],
+    ["update", updateMethods(host, { peers: needs.peers, execute })],
     ["usage", usage.methods],
     ["intelligence", advice.methods],
   ]);
@@ -167,6 +193,7 @@ export async function testHost(options: TestHostOptions = {}): Promise<TestHost>
     events,
     asked,
     agents,
+    harnessUpdater,
     areas,
     add: (rest: Partial<ThreadSummary> = {}) => {
       const thread = { ...newThread(folder, null, "claude"), ...rest };

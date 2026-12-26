@@ -18,16 +18,20 @@ import { read } from "./params.ts";
 
 export interface HarnessNeeds extends MaintenanceNeeds {
   readonly terminals: Pick<Terminals, "openCommand">;
+  /** The one maintenance this host shares with its harness updater, so their claims exclude each other; made here when not given. */
+  readonly maintenance?: ReturnType<typeof createMaintenance>;
 }
 
 const asBad = (error: Failure): RpcError => refuse("bad_request", error.message);
 
 /** `harness.*`: the settings page of each agent, and installing, updating and signing in to its CLI. */
 export const harnessMethods = (host: Host, needs: HarnessNeeds): Area => {
-  const maintenance = createMaintenance({
-    ...needs,
-    onAuthChanged: (harness) => host.harnesses.refreshModelsOnAuthChange(harness),
-  });
+  const maintenance =
+    needs.maintenance ??
+    createMaintenance({
+      ...needs,
+      onAuthChanged: (harness) => host.harnesses.refreshModelsOnAuthChange(harness),
+    });
 
   const infoOf = (harness: Harness) =>
     Effect.map(host.harnesses.list, (known) => known.find((info) => info.harness === harness) ?? null);

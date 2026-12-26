@@ -13,8 +13,6 @@ import {
   Smartphone,
   TriangleAlert,
   Unplug,
-  Download,
-  X,
   type LucideIcon,
 } from "lucide-react";
 import { useMemo, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
@@ -49,20 +47,7 @@ import { Label } from "@/ui/label";
 import { Spinner } from "@/ui/spinner";
 
 import { DeviceScopeSelect, FlagRow, SettingsSection, type DeviceScope } from "../rows";
-import {
-  UPDATE_TONE_CLASS,
-  cancelDeviceUpdate,
-  checkAllFleetUpdates,
-  checkDeviceUpdate,
-  fleetUpdateCounts,
-  installAllFleetUpdates,
-  installDeviceUpdate,
-  primaryDeviceAction,
-  updateStatusSummary,
-  useFleetUpdates,
-  usePendingActions,
-  type FleetDeviceUpdate,
-} from "../fleetUpdates";
+import { usePendingActions } from "../fleetUpdates";
 import { formatPairCode, momentLabel, remainingLabel, settingFlag } from "../settings.logic";
 import { DevicesMap, type SelectedMapTarget } from "./DevicesMap";
 import { QrCode } from "./QrCode";
@@ -92,7 +77,12 @@ function ActionButton({ icon: Icon, busy = false, children, className, ...props 
   );
 }
 
-/** One device with its status and what can be done to it: a row of the list, or the card the map opens. */
+/**
+ * One device with its status and what can be done to it: a row of the list, or the card the map opens.
+ *
+ * The icon anchors to the top of the header and the `···` overflow `menu` sits at the top-right on every screen
+ * size so secondary actions never clip on narrow viewports.
+ */
 function DetailCard({
   icon,
   dotClass,
@@ -101,6 +91,7 @@ function DetailCard({
   status,
   detail,
   actions,
+  menu,
   row,
 }: {
   icon: ReactNode;
@@ -110,27 +101,33 @@ function DetailCard({
   status?: string;
   detail: ReactNode;
   actions: ReactNode;
+  /** The `···` overflow menu trigger, rendered at the top-right of the header on every screen size. */
+  menu?: ReactNode;
   /** On one line, as the list shows it. */
   row: boolean;
 }) {
   return (
-    <div className={cn("flex gap-3", row ? "max-md:flex-col md:items-center" : "flex-col")}>
-      <div className="flex min-w-0 flex-1 items-center gap-3">
-        <div className="relative grid size-8 shrink-0 place-items-center rounded-md bg-background text-foreground">
-          {icon}
-          <span aria-hidden className={cn("absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-card", dotClass)} />
-        </div>
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="truncate text-[14px] font-medium text-foreground">{name}</span>
-            {tags.map((tag) => tag && <Badge key={tag} variant="secondary" className="h-4 px-1.5 text-[12px]">{tag}</Badge>)}
-            {status !== undefined && <span className="text-[12.5px] text-subtle-foreground">{status}</span>}
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-start gap-3">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <div className="relative mt-0.5 grid size-8 shrink-0 place-items-center rounded-md bg-background text-foreground">
+            {icon}
+            <span aria-hidden className={cn("absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-card", dotClass)} />
           </div>
-          <div className="mt-0.5 text-[13px] text-muted-foreground">{detail}</div>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="truncate text-[14px] font-medium text-foreground">{name}</span>
+              {tags.map((tag) => tag && <Badge key={tag} variant="secondary" className="h-4 px-1.5 text-[12px]">{tag}</Badge>)}
+              {status !== undefined && <span className="text-[12.5px] text-subtle-foreground">{status}</span>}
+            </div>
+            <div className="mt-0.5 text-[13px] text-muted-foreground">{detail}</div>
+            {row && <div className="mt-1.5 flex items-center gap-1.5 empty:hidden md:hidden">{actions}</div>}
+          </div>
+          {menu && <div className="shrink-0">{menu}</div>}
         </div>
+        {row && <div className="hidden shrink-0 items-center gap-1.5 empty:hidden md:flex">{actions}</div>}
       </div>
-      {/* On a phone under the device, lined up with its name, so a long name or address keeps the whole width. */}
-      <div className={cn("flex items-center justify-end gap-1.5 empty:hidden", row && "max-md:justify-start max-md:pl-11")}>{actions}</div>
+      {!row && <div className="flex items-center justify-end gap-1.5 empty:hidden pl-11">{actions}</div>}
     </div>
   );
 }
@@ -230,10 +227,6 @@ export function DevicesSection(scope: DeviceScope) {
   const isDesktop = platformKind === "desktop";
   const queryClient = useQueryClient();
   const primaryHostId = useAppStore((s) => s.primaryHostId);
-  const environments = useAppStore((s) => s.environments);
-  const fleetUpdates = useFleetUpdates();
-  const fleetByHostId = useMemo(() => new Map(fleetUpdates.map((d) => [d.hostId, d])), [fleetUpdates]);
-  const fleetCounts = useMemo(() => fleetUpdateCounts(fleetUpdates), [fleetUpdates]);
   const { isBusy, run } = usePendingActions();
 
   const localEnv = envs.find((e) => e.isLocal) ?? null;
@@ -265,31 +258,6 @@ export function DevicesSection(scope: DeviceScope) {
   const [remoteError, setRemoteError] = useState<string | null>(null);
 
   const selfLabel = deviceNameFromUserAgent(navigator.userAgent);
-
-  const runFleetCheck = () => {
-    void run("fleet-check", () =>
-      checkAllFleetUpdates(fleetUpdates, environments, primaryHostId).then((results) => {
-        const ok = Object.values(results).filter((r) => r.ok).length;
-        if (ok > 0 && Object.keys(results).length === ok) toast.success(`Checked ${ok} device${ok === 1 ? "" : "s"}`);
-      }),
-    );
-  };
-
-  const runFleetInstall = () => {
-    void run("fleet-install", () => installAllFleetUpdates(fleetUpdates, environments, primaryHostId));
-  };
-
-  const runDeviceCheck = (device: FleetDeviceUpdate) => {
-    void run(`update-check:${device.hostId}`, () => checkDeviceUpdate(device));
-  };
-
-  const runDeviceInstall = (device: FleetDeviceUpdate) => {
-    void run(`update-install:${device.hostId}`, () => installDeviceUpdate(device));
-  };
-
-  const runDeviceCancel = (device: FleetDeviceUpdate) => {
-    void run(`update-cancel:${device.hostId}`, () => cancelDeviceUpdate(device));
-  };
 
   const rescanNetwork = () => void queryClient.invalidateQueries({ queryKey: ["network-device-map"] });
   const closeConnectForm = () => {
@@ -412,13 +380,8 @@ export function DevicesSection(scope: DeviceScope) {
   const hostCard = (host: ScannedHost, row: boolean) => {
     const paired = snapshot.clients.filter((c) => c.pairings.some((p) => p.hostId === host.id)).length;
     const connecting = host.status === "connecting";
-    const fleetDevice = fleetByHostId.get(host.id);
-    const updateSummary = fleetDevice ? updateStatusSummary(fleetDevice.update, fleetDevice.reachable) : null;
-    const version = fleetDevice?.update.version || null;
-    const primaryAction = fleetDevice ? primaryDeviceAction(fleetDevice) : null;
     const isOpen = host.connected && host.status === "open";
 
-    // One contextual primary action: connection state first, then the single mutually-exclusive update action.
     let primaryButton: ReactNode = null;
     if (host.connected && host.status !== "open") {
       primaryButton = (
@@ -437,55 +400,12 @@ export function DevicesSection(scope: DeviceScope) {
           Connect
         </ActionButton>
       );
-    } else if (fleetDevice) {
-      if (primaryAction === "install" || primaryAction === "retry") {
-        primaryButton = (
-          <ActionButton
-            icon={primaryAction === "retry" ? RefreshCw : Download}
-            busy={isBusy(`update-install:${host.id}`)}
-            disabled={isBusy(`update-install:${host.id}`)}
-            onClick={() => runDeviceInstall(fleetDevice)}
-          >
-            {primaryAction === "retry" ? "Retry" : "Update"}
-          </ActionButton>
-        );
-      } else if (primaryAction === "cancel") {
-        primaryButton = (
-          <ActionButton
-            icon={X}
-            busy={isBusy(`update-cancel:${host.id}`)}
-            disabled={isBusy(`update-cancel:${host.id}`)}
-            onClick={() => runDeviceCancel(fleetDevice)}
-          >
-            Cancel
-          </ActionButton>
-        );
-      } else if (primaryAction === "check") {
-        primaryButton = (
-          <ActionButton
-            icon={RefreshCw}
-            busy={isBusy(`update-check:${host.id}`)}
-            disabled={isBusy(`update-check:${host.id}`)}
-            onClick={() => runDeviceCheck(fleetDevice)}
-          >
-            Check
-          </ActionButton>
-        );
-      } else if (fleetDevice.update.status === "checking" || fleetDevice.update.status === "installing") {
-        primaryButton = <Spinner className="size-[15px] text-muted-foreground" />;
-      }
     }
 
-    // Overflow menu: pairing, manual recheck, and disconnect live here so the row stays clean.
     const hostEnv = envs.find((e) => e.id === host.id);
     const canPair = isOpen && settingFlag(hostEnv?.settings ?? null, "tailscale_serve", true);
-    const showOverflowCheck =
-      fleetDevice?.update.canUpdate === true &&
-      fleetDevice.update.status !== "checking" &&
-      fleetDevice.update.status !== "installing" &&
-      fleetDevice.update.status !== "waitingForIdle";
     const showDisconnect = host.connected && !host.isLocal;
-    const hasOverflow = canPair || showOverflowCheck || showDisconnect;
+    const hasOverflow = canPair || showDisconnect;
 
     const overflowMenu = hasOverflow ? (
       <DropdownMenu>
@@ -507,18 +427,9 @@ export function DevicesSection(scope: DeviceScope) {
               Pair a device
             </DropdownMenuItem>
           )}
-          {showOverflowCheck && fleetDevice && (
-            <DropdownMenuItem
-              disabled={isBusy(`update-check:${host.id}`)}
-              onClick={() => runDeviceCheck(fleetDevice)}
-            >
-              <RefreshCw className="size-[14px]" />
-              Check for updates
-            </DropdownMenuItem>
-          )}
           {showDisconnect && (
             <>
-              <DropdownMenuSeparator />
+              {canPair && <DropdownMenuSeparator />}
               <DropdownMenuItem
                 variant="destructive"
                 onClick={() => setPendingAction({ kind: "disconnect", host })}
@@ -540,32 +451,21 @@ export function DevicesSection(scope: DeviceScope) {
           host.status === "open" ? "bg-state-open" : connecting || host.status === "reconnecting" ? "bg-warning" : "bg-muted-foreground/50"
         }
         name={host.name}
-        tags={[host.isLocal && "this computer", version ? `v${version}` : false]}
+        tags={[host.isLocal && "this computer"]}
         status={hostStatusText(host)}
         detail={
-          <span className="flex flex-col gap-0.5">
-            <span className="flex flex-wrap items-center gap-1.5">
-              {host.address && (
-                <span className="flex min-w-0 max-w-full items-center gap-1.5">
-                  <code className="truncate font-mono text-[12.5px]">{host.address}</code>
-                  <CopyButton value={host.address} label="Copy address" className={cn(copyClass, "max-md:-my-2")} />
-                </span>
-              )}
-              {paired > 0 && <span className="text-subtle-foreground">{paired} paired</span>}
-            </span>
-            {updateSummary && updateSummary.label && (
-              <span className={cn("text-[12.5px]", UPDATE_TONE_CLASS[updateSummary.tone])}>
-                {updateSummary.label}
+          <span className="flex flex-wrap items-center gap-1.5">
+            {host.address && (
+              <span className="flex min-w-0 max-w-full items-center gap-1.5">
+                <code className="truncate font-mono text-[12.5px]">{host.address}</code>
+                <CopyButton value={host.address} label="Copy address" className={cn(copyClass, "max-md:-my-2")} />
               </span>
             )}
+            {paired > 0 && <span className="text-subtle-foreground">{paired} paired</span>}
           </span>
         }
-        actions={
-          <>
-            {primaryButton}
-            {overflowMenu}
-          </>
-        }
+        actions={primaryButton}
+        menu={overflowMenu}
       />
     );
   };
@@ -812,30 +712,6 @@ export function DevicesSection(scope: DeviceScope) {
           <SettingsSection
             title="Computers"
             footnote="Each one runs its own agents and sessions."
-            action={
-              <>
-                {fleetCounts.checkableCount >= 2 && (
-                  <ActionButton
-                    icon={RefreshCw}
-                    busy={isBusy("fleet-check")}
-                    disabled={isBusy("fleet-check")}
-                    onClick={runFleetCheck}
-                  >
-                    Check all
-                  </ActionButton>
-                )}
-                {fleetCounts.readyCount >= 2 && (
-                  <ActionButton
-                    icon={Download}
-                    busy={isBusy("fleet-install")}
-                    disabled={isBusy("fleet-install")}
-                    onClick={runFleetInstall}
-                  >
-                    Update all ({fleetCounts.readyCount})
-                  </ActionButton>
-                )}
-              </>
-            }
           >
             {snapshot.hosts.map((host) => <div key={host.id} className="px-4 py-3">{hostCard(host, true)}</div>)}
           </SettingsSection>

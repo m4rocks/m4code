@@ -8,7 +8,7 @@ import { useUpdateChecks } from "./updates";
 
 const SettingsDialogModal = lazy(() => import("./SettingsDialogBody").then((m) => ({ default: m.SettingsDialogModal })));
 
-export type PageId = "general" | "sessions" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "about";
+export type PageId = "general" | "sessions" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "updates" | "about";
 
 const PAGE_IDS: ReadonlySet<string> = new Set<PageId>([
   "general",
@@ -18,6 +18,7 @@ const PAGE_IDS: ReadonlySet<string> = new Set<PageId>([
   "skills",
   "notifications",
   "devices",
+  "updates",
   "about",
 ]);
 
@@ -146,6 +147,12 @@ export function SettingsDialog() {
           title: "Connect a machine",
           group: "Host",
           run: () => openSettings("devices", false),
+        },
+        {
+          id: "settings.updates",
+          title: "Manage updates",
+          group: "General",
+          run: () => openSettings("updates", false),
         },
         {
           id: "settings.harnesses",

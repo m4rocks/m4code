@@ -1,24 +1,23 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect } from "react";
 import { toast } from "sonner";
 import { create } from "zustand";
 
 import { messageOf } from "@/lib/errors";
 import { usePlatform } from "@/platform/usePlatform";
 import type { Harness } from "@/protocol/Harness";
+import type { HarnessUpdateState } from "@/protocol/UpdateState";
 import { api, call } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
 
 import {
-  cancelDeviceUpdate,
-  checkDeviceUpdate,
-  installDeviceUpdate,
-  isReadyToInstall,
-  useFleetUpdates,
+  harnessStatusSummary,
+  isHarnessReadyToInstall,
+  newerStableVersion,
+  supportsHarnessUpdates,
+  type UpdateTone,
 } from "./fleetUpdates";
-import { SettingRow, SettingsSection, SwitchRow } from "./rows";
 import { settingFlag } from "./settings.logic";
-import { writeSetting } from "./writer";
 
 export interface Versions {
   current: string | null;
@@ -42,75 +41,129 @@ export function useUpdateReport(hostId: string | null | undefined): Report | und
   return useReports((s) => (hostId ? s[hostId] : undefined));
 }
 
-/** Whether `next` is a later release than `version`; a prerelease on either side is not compared. */
-function newerVersion(version: string, next: string) {
-  const stable = /^\d+\.\d+\.\d+$/;
-  return stable.test(version) && stable.test(next) && next.localeCompare(version, "en", { numeric: true }) > 0;
-}
-
 export function upgradeAvailable({ current, latest }: Versions) {
-  return current !== null && latest !== null && newerVersion(current, latest);
+  return current !== null && latest !== null && newerStableVersion(current, latest);
 }
 
-/** An upgrade m4code can act on: a newer version and a command that installs it. */
+/** An upgrade m4code can act on: a newer version and a command that installs it. Self-updating CLIs never qualify. */
 export function installableUpdate(v: Versions | null | string | undefined): v is Versions {
-  return !!v && typeof v !== "string" && upgradeAvailable(v) && v.command !== null;
+  return !!v && typeof v !== "string" && upgradeAvailable(v) && v.command !== null && !v.selfUpdates;
 }
 
 /**
- * Check every coding agent on `id`, and m4code itself only when `includeApp` is explicitly set. The app check goes
- * through the host's desktop shell (`update.check`), not the local platform. A coding-agent-only check never
- * triggers an app download.
+ * Check every coding agent on `id`, and m4code itself only when `includeApp` is explicitly set. On hosts
+ * advertising `harness-updates-v1`, one `update.check` RPC with `target: "all"` or `"harnesses"` populates the
+ * host's `UpdateState.harnesses`, which broadcasts live `{ type: "update" }` events and syncs to peers. Older
+ * hosts fall back to per-harness `harness.checkUpdate` calls — they would ignore `target` and risk an app
+ * download from a harnesses-only check.
  */
 export async function checkUpdates(id: string, options?: { includeApp?: boolean }) {
   const env = useAppStore.getState().environments[id];
   const previous = useReports.getState()[id];
   if (!env || env.status !== "open" || previous?.checking) return;
   const includeApp = options?.includeApp === true;
+  const harnessUpdates = supportsHarnessUpdates(env);
   const result: Report = includeApp
     ? { checking: true, agents: {} }
     : { checking: true, app: previous?.app, error: previous?.error, agents: {} };
-  const publish = () => useReports.setState({ [id]: { ...result, agents: { ...result.agents } } });
-  publish();
-  const checks = env.harnesses.map(async ({ harness }) => {
+  useReports.setState({ [id]: { ...result, agents: { ...result.agents } } });
+
+  if (harnessUpdates) {
+    // Capable host: one RPC populates UpdateState.harnesses and broadcasts live events to every surface.
     try {
-      result.agents[harness] = await call<Versions | null>("harness.checkUpdate", { harness }, id);
-    } catch (error) {
-      result.agents[harness] = messageOf(error);
-    }
-    publish();
-  });
-  if (includeApp) {
-    try {
-      const state = await api.checkUpdate(id);
-      result.app = state.availableVersion;
-      result.error = state.error ?? undefined;
+      const state = await api.checkUpdate(id, { target: includeApp ? "all" : "harnesses" });
+      if (includeApp) {
+        result.app = state.availableVersion;
+        result.error = state.error ?? undefined;
+      }
+      for (const h of state.harnesses ?? []) {
+        result.agents[h.harness] =
+          h.status === "error" && h.latest === null
+            ? (h.error ?? "Update check failed")
+            : { current: h.current, latest: h.latest, command: null, selfUpdates: h.selfUpdates };
+      }
     } catch (error) {
       result.error = messageOf(error);
     }
-    publish();
+  } else {
+    // Older host: per-harness checks plus an app-only update.check when asked — never send `target`.
+    const checks = env.harnesses.map(async ({ harness }) => {
+      try {
+        result.agents[harness] = await call<Versions | null>("harness.checkUpdate", { harness }, id);
+      } catch (error) {
+        result.agents[harness] = messageOf(error);
+      }
+    });
+    if (includeApp) {
+      try {
+        const state = await api.checkUpdate(id);
+        result.app = state.availableVersion;
+        result.error = state.error ?? undefined;
+      } catch (error) {
+        result.error = messageOf(error);
+      }
+    }
+    await Promise.all(checks);
   }
-  await Promise.all(checks);
+
   result.checking = false;
-  useReports.setState({ [id]: result });
+  useReports.setState({ [id]: { ...result, agents: { ...result.agents } } });
   return result;
 }
 
-/** What a harness row says about its version, and the update it offers when there is one. */
-export function agentUpdate(report: Report | undefined, harness: Harness) {
+/**
+ * What a harness row says about its version, and the update it offers when there is one. The live
+ * `HarnessUpdateState` from `env.update.harnesses` (pushed by the host on every change) takes priority over the
+ * local report, so `waitingForIdle`, `installing`, `ready` and `error` transitions from the TopBar, Devices or a
+ * linked peer show here immediately. When `authoritative` is set (the host advertises `harness-updates-v1`),
+ * a harness missing from the live data returns no status — stale report entries are never resurrected.
+ * The returned `tone` drives the semantic status colour in `VersionLine`.
+ */
+export function agentUpdate(
+  report: Report | undefined,
+  harness: Harness,
+  live?: HarnessUpdateState | null,
+  authoritative = false,
+) {
+  if (live != null) {
+    const summary = harnessStatusSummary(live, true);
+    const status =
+      live.status === "checking"
+        ? "Checking for updates..."
+        : live.status === "installing"
+          ? "Updating..."
+          : live.status === "waitingForIdle"
+            ? `Waiting for ${Math.max(1, live.waitingSessions)} session${Math.max(1, live.waitingSessions) === 1 ? "" : "s"}...`
+            : live.status === "ready" && live.latest
+              ? `${live.current ? `${live.current} → ` : "v"}${live.latest}`
+              : live.status === "error"
+                ? (live.error ?? "Update failed")
+                : live.selfUpdates
+                  ? `${live.current ?? "Unknown version"} · updates automatically in the background`
+                  : live.current !== null && live.latest !== null && live.current === live.latest
+                    ? `${live.current} · up to date`
+                    : live.current !== null || live.latest !== null
+                      ? `${live.current ?? "Unknown version"} · latest ${live.latest ?? "unknown"}${live.selfUpdates ? " · updates automatically in the background" : ""}`
+                      : null;
+    return { status, update: null, checking: live.status === "checking", live, tone: summary.tone as UpdateTone | undefined };
+  }
+  if (authoritative) {
+    // The host has authoritative harness data but this harness is not in it — do not fall back to stale reports.
+    return { status: null, update: null, checking: false, live: null, tone: undefined };
+  }
   const info = report?.agents[harness];
   const versions = info !== null && typeof info === "object" ? info : null;
   const status = typeof info === "string" ? info : info === null ? null
     : !info ? report?.checking ? "Checking for updates..." : null
     : !info.current || !info.latest ? `${info.current ?? "Unknown version"} · update check failed`
     // Neither is newer: the same, or a build ahead of the published one.
-    : info.current === info.latest || newerVersion(info.latest, info.current) ? `${info.current} · up to date`
+    : info.current === info.latest || newerStableVersion(info.latest, info.current) ? `${info.current} · up to date`
     : `${info.current} · latest ${info.latest}${info.selfUpdates ? " · updates automatically in the background" : ""}`;
-  return { status, update: versions && upgradeAvailable(versions) ? versions : null, checking: report?.checking === true };
+  return { status, update: versions && upgradeAvailable(versions) ? versions : null, checking: report?.checking === true, live: null, tone: undefined };
 }
 
-/** The desktop app checks the primary host every six hours and offers the page that has something to install. */
-export function useUpdateChecks(open: (page: "about" | "harnesses") => void) {
+/** The desktop app checks the primary host every six hours and opens Settings → Updates when anything is ready. */
+export function useUpdateChecks(open: (page: "updates") => void) {
   const platform = usePlatform();
   const id = useAppStore((s) => s.primaryHostId);
   const automatic = useAppStore((s) => settingFlag(s.settings, "auto_update", true));
@@ -123,11 +176,16 @@ export function useUpdateChecks(open: (page: "about" | "harnesses") => void) {
     const run = async () => {
       const result = await checkUpdates(id, { includeApp: canUpdate });
       if (!active || !result) return;
-      const agents = Object.values(result.agents).some(installableUpdate);
-      if (result.app || agents) {
+      // Any app update or coding-agent update ready — from the live host state or the check's own report.
+      // Self-updating CLIs (Antigravity) and custom-path CLIs never trigger the toast: there is nothing to install.
+      const live = useAppStore.getState().environments[id]?.update;
+      const agentsReady =
+        (live?.harnesses ?? []).some(isHarnessReadyToInstall) ||
+        Object.values(result.agents).some(installableUpdate);
+      if (result.app || agentsReady) {
         toast("Updates available", {
           id: "updates", duration: 15000,
-          action: { label: "Review", onClick: () => open(result.app ? "about" : "harnesses") },
+          action: { label: "Review", onClick: () => open("updates") },
         });
       }
     };
@@ -151,136 +209,5 @@ export function CheckUpdatesButton({ hostId, disabled }: {
     <Button size="sm" variant="outline" onClick={() => void checkUpdates(hostId)} disabled={checking || disabled}>
       {checking ? "Checking..." : "Check for updates"}
     </Button>
-  );
-}
-
-/** Settings → About: m4code's own version on this host, and the signed desktop release that replaces it. */
-export function AppUpdatesSection({ hostId }: { hostId: string }) {
-  const env = useAppStore((s) => s.environments[hostId]);
-  const fleet = useFleetUpdates();
-  const device = fleet.find((d) => d.hostId === hostId);
-  const hostName = env?.welcome?.host.hostName || env?.name || "the computer running this host";
-  const autoResume = settingFlag(env?.settings ?? null, "auto_resume_on_startup", false);
-  const [installing, setInstalling] = useState(false);
-  const ready = env?.status === "open";
-  const update = device?.update ?? env?.update ?? null;
-  const reachable = device?.reachable ?? ready;
-  const canUpdate = update?.canUpdate === true;
-  const status = update?.status ?? "idle";
-
-  const check = async () => {
-    if (device) await checkDeviceUpdate(device);
-    else await checkUpdates(hostId, { includeApp: true });
-  };
-
-  const restart = async () => {
-    if (!device) return;
-    setInstalling(true);
-    try {
-      await installDeviceUpdate(device);
-    } catch (error) {
-      toast.error(messageOf(error));
-    } finally {
-      setInstalling(false);
-    }
-  };
-
-  const cancel = async () => {
-    if (device) await cancelDeviceUpdate(device);
-  };
-
-  // State-specific description copy and the single right-aligned CTA for each state.
-  // When the host is offline the last-known status still drives the CTA, but it is disabled.
-  let description: string;
-  let cta: ReactNode = null;
-
-  if (!canUpdate) {
-    description = `Open the installed desktop app on ${hostName} to update m4code.`;
-  } else if (update === null) {
-    description = "Check for a signed desktop release.";
-  } else {
-    switch (status) {
-      case "ready": {
-        const v = update.availableVersion ?? "";
-        description = !reachable
-          ? `${hostName} is offline.`
-          : autoResume
-            ? `v${v} is ready. Active sessions will resume after restart.`
-            : `v${v} is ready. m4code will restart when active sessions finish.`;
-        cta = (
-          <Button size="sm" disabled={installing || !ready} onClick={() => void restart()}>
-            {autoResume ? "Restart and update" : "Update"}
-          </Button>
-        );
-        break;
-      }
-      case "waitingForIdle": {
-        const n = Math.max(1, update.waitingSessions);
-        description = !reachable
-          ? `${hostName} is offline.`
-          : `Waiting for ${n} session${n === 1 ? "" : "s"} to finish. m4code will update automatically.`;
-        cta = (
-          <Button size="sm" variant="outline" disabled={!ready} onClick={() => void cancel()}>
-            Cancel update
-          </Button>
-        );
-        break;
-      }
-      case "installing":
-        description = !reachable ? `${hostName} is offline.` : "Installing update…";
-        cta = <Button size="sm" disabled>Installing…</Button>;
-        break;
-      case "checking":
-        description = !reachable ? `${hostName} is offline.` : "Checking for updates…";
-        cta = <Button size="sm" variant="outline" disabled>Checking…</Button>;
-        break;
-      case "error":
-        description = !reachable ? `${hostName} is offline.` : (update.error ?? "Update failed.");
-        cta = isReadyToInstall(update) ? (
-          <Button size="sm" disabled={installing || !ready} onClick={() => void restart()}>
-            Retry
-          </Button>
-        ) : (
-          <Button size="sm" variant="outline" disabled={!ready} onClick={() => void check()}>
-            Check for updates
-          </Button>
-        );
-        break;
-      default:
-        if (!reachable) {
-          description = `${hostName} is offline.`;
-        } else if (update.checkedAt !== null) {
-          description = "Up to date.";
-        } else {
-          description = "Check for a signed desktop release.";
-        }
-        cta = (
-          <Button size="sm" variant="outline" disabled={!ready} onClick={() => void check()}>
-            Check for updates
-          </Button>
-        );
-        break;
-    }
-  }
-
-  return (
-    <SettingsSection title="Software">
-      <SettingRow
-        className="md:py-2"
-        label={`m4code ${update?.version || env?.welcome?.host.version || ""}`}
-        description={description}
-        control={cta ?? undefined}
-      />
-      {canUpdate && (
-        <SwitchRow
-          className="md:py-2"
-          label="Automatic checks"
-          description="The desktop app checks m4code and your coding agents every six hours. You choose when to install."
-          checked={settingFlag(env?.settings ?? null, "auto_update", true)}
-          disabled={!ready}
-          onChange={(next) => writeSetting("auto_update", next, hostId)}
-        />
-      )}
-    </SettingsSection>
   );
 }

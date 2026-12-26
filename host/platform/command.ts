@@ -126,6 +126,8 @@ export interface RunOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   /** Written to its input, which is then closed. Without it the program has no input to wait on. */
   readonly input?: string | Uint8Array;
+  /** Keeps only the last this many bytes of each output stream, so a chatty program cannot exhaust memory. */
+  readonly maxOutputBytes?: number;
 }
 
 /** A long-running program that ends, with everything it started, when the scope does. */
@@ -165,10 +167,22 @@ export const run = (program: string, args: readonly string[], options: RunOption
       return yield* Effect.callback<Output, Failure>((resume) => {
         const out: Buffer[] = [];
         const err: Buffer[] = [];
+        // Each stream keeps only its tail once it grows past the cap.
+        const push = (list: Buffer[], chunk: Buffer): void => {
+          list.push(chunk);
+          const cap = options.maxOutputBytes;
+          if (cap === undefined) return;
+          const total = list.reduce((n, buffer) => n + buffer.length, 0);
+          if (total > cap) {
+            const kept = Buffer.concat(list).subarray(total - cap);
+            list.length = 0;
+            list.push(kept);
+          }
+        };
         let drain: NodeJS.Timeout | undefined;
         let settled = false;
-        child.stdout?.on("data", (chunk: Buffer) => out.push(chunk));
-        child.stderr?.on("data", (chunk: Buffer) => err.push(chunk));
+        child.stdout?.on("data", (chunk: Buffer) => push(out, chunk));
+        child.stderr?.on("data", (chunk: Buffer) => push(err, chunk));
         child.once("error", (error) => {
           if (settled) return;
           settled = true;

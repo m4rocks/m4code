@@ -241,7 +241,7 @@ describe("SettingsDialog", () => {
     expect(screen.queryByText("Synced to 2 devices")).toBeNull();
   });
 
-  it("shows the selected desktop in About and keeps native updates on the local desktop", async () => {
+  it("shows host details in About and fleet updates in Settings → Updates", async () => {
     const buzzardUpdate: UpdateState = {
       canUpdate: true,
       version: "1.0.0-beta.7",
@@ -276,6 +276,7 @@ describe("SettingsDialog", () => {
     runCommand("settings.open");
     await screen.findByRole("heading", { name: "General" });
 
+    // About shows host and client details without update controls.
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Device for system settings" }), { key: "ArrowDown" });
     fireEvent.click(await screen.findByRole("option", { name: "Osprey" }));
     fireEvent.click(screen.getAllByRole("button", { name: "About" })[0] as HTMLElement);
@@ -283,8 +284,7 @@ describe("SettingsDialog", () => {
 
     expect(screen.getByRole("combobox", { name: "Settings device scope" }).textContent).toContain("Osprey");
     expect(screen.getAllByText("Osprey").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("m4code 1.0.0-beta.6").length).toBeGreaterThan(0);
-    expect(screen.getByText("Open the installed desktop app on Osprey to update m4code.")).toBeDefined();
+    expect(screen.getByText("1.0.0-beta.6")).toBeDefined();
     expect(screen.queryByRole("switch", { name: "Automatic checks" })).toBeNull();
     expect(screen.getByText("Running as")).toBeDefined();
     expect(screen.getByText("macOS desktop")).toBeDefined();
@@ -295,19 +295,19 @@ describe("SettingsDialog", () => {
     expect((await screen.findAllByText("Osprey is offline.")).length).toBeGreaterThan(0);
     expect(screen.getByText(/Showing information from the last connection/)).toBeDefined();
 
-    // Buzzard has a ready update with auto-resume on: the CTA is "Restart and update".
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Settings device scope" }), { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name: "Buzzard" }));
-    expect(await screen.findByText("v1.1.0 is ready. Active sessions will resume after restart.")).toBeDefined();
+    // Updates tab shows both devices, the ready CTA on Buzzard, and Automatic checks.
+    fireEvent.click(screen.getByRole("button", { name: /Updates/ }));
+    await screen.findByRole("heading", { name: "Updates" });
+    expect(screen.getByText(/v1\.1\.0 ready/)).toBeDefined();
+    expect(screen.getByText(/Resumes active sessions after restart/)).toBeDefined();
+    expect(screen.getByRole("button", { name: "Update m4code on Buzzard" })).not.toHaveProperty("disabled", true);
     expect(screen.getByRole("switch", { name: "Automatic checks" })).toBeDefined();
-    expect(await screen.findByRole("button", { name: "Restart and update" })).not.toHaveProperty("disabled", true);
-    expect(screen.getAllByText("m4code 1.0.0-beta.7").length).toBeGreaterThan(0);
+    expect(screen.getByText("Reconnect this device to check or install updates.")).toBeDefined();
 
     act(() => {
       useAppStore.getState().setEnvironmentStatus("env-buzzard", "offline");
     });
-    expect((await screen.findAllByText("Buzzard is offline.")).length).toBeGreaterThan(0);
-    expect(screen.getByRole("button", { name: "Restart and update" })).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("button", { name: /Update m4code on Buzzard/ })).toBeNull();
     expect(screen.getByRole("switch", { name: "Automatic checks" })).toHaveProperty("disabled", true);
   });
 
@@ -401,8 +401,7 @@ describe("SettingsDialog", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "About" })[0] as HTMLElement);
     expect(screen.getByText("Buzzard is offline.")).toBeDefined();
     expect(screen.getByText(/Showing information from the last connection/)).toBeDefined();
-    expect(screen.getAllByText("m4code 1.0.0-beta.6").length).toBeGreaterThan(0);
-    expect(screen.getByText("Open the installed desktop app on Buzzard to update m4code.")).toBeDefined();
+    expect(screen.getByText("1.0.0-beta.6")).toBeDefined();
   });
 
   it("marks device-specific settings as local only even with a single device", async () => {
@@ -464,17 +463,13 @@ describe("SettingsDialog", () => {
     });
 
     renderDialog();
-    runCommand("settings.open");
-    await screen.findByRole("heading", { name: "General" });
-    fireEvent.click(screen.getAllByRole("button", { name: "About" })[0] as HTMLElement);
-    await screen.findByRole("heading", { name: "About" });
+    runCommand("settings.updates");
+    await screen.findByRole("heading", { name: "Updates" });
 
-    // Error status is shown, but no Install button since availableVersion is null.
+    // Error status is shown, with a Retry button to check again, and no Install button since availableVersion is null.
     expect(screen.getByText(/network unreachable/)).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Restart and update" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
-    // Check button is still available to retry.
-    expect(screen.getByRole("button", { name: "Check for updates" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: /^Update / })).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry m4code on Buzzard" })).toBeDefined();
   });
 
   it("recovers from a deferred install through cancel and retry without a stuck disabled state", async () => {
@@ -503,17 +498,14 @@ describe("SettingsDialog", () => {
     });
 
     renderDialog();
-    runCommand("settings.open");
-    await screen.findByRole("heading", { name: "General" });
-    fireEvent.click(screen.getAllByRole("button", { name: "About" })[0] as HTMLElement);
-    await screen.findByRole("heading", { name: "About" });
+    runCommand("settings.updates");
+    await screen.findByRole("heading", { name: "Updates" });
 
-    // Waiting state shows a "Cancel update" CTA, not an Install button.
-    expect(screen.getByText(/Waiting for 2 sessions to finish/)).toBeDefined();
-    const cancelButton = screen.getByRole("button", { name: "Cancel update" });
+    // Waiting state shows a "Cancel" CTA, not an Install button.
+    expect(screen.getByText(/Waiting for 2 sessions…/)).toBeDefined();
+    const cancelButton = screen.getByRole("button", { name: "Cancel m4code update on Buzzard" });
     expect(cancelButton).not.toHaveProperty("disabled", true);
-    expect(screen.queryByRole("button", { name: "Restart and update" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Update / })).toBeNull();
 
     // Cancel the deferred install.
     fireEvent.click(cancelButton);
@@ -535,7 +527,7 @@ describe("SettingsDialog", () => {
 
     // The Install CTA appears and is enabled — no stuck disabled state from the previous action.
     // autoResume is off by default here, so the CTA reads "Update".
-    const installButton = await screen.findByRole("button", { name: "Update" });
+    const installButton = await screen.findByRole("button", { name: "Update m4code on Buzzard" });
     expect(installButton).not.toHaveProperty("disabled", true);
   });
 });

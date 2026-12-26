@@ -27,7 +27,9 @@ export const SETTINGS_INDEX: readonly { page: PageId; label: string; words?: str
   { page: "sessions", label: "Architecture", words: "map model" },
   { page: "skills", label: "Skills", words: "installed catalog repo prompt" },
   { page: "notifications", label: "Notifications", words: "alerts push sound desktop finished approval" },
-  { page: "about", label: "Updates", words: "about version release check automatic" },
+  { page: "updates", label: "Updates", words: "upgrade version release check agents cli" },
+  { page: "updates", label: "Automatic checks", words: "schedule six hours background updates" },
+  { page: "about", label: "About", words: "version protocol host client" },
 ];
 
 export interface SettingMatch {

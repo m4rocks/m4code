@@ -302,7 +302,7 @@ describe("HarnessSection", () => {
       { id: "haiku", name: "Haiku", picked: true, offered: true },
     ]);
     setup([{ ...claude, checking: true, modelsError: null }, codex]);
-    expect(await screen.findByText("2 models · can start other agents · checking…")).toBeDefined();
+    expect(await screen.findByText("2 models · can start other agents · checking models…")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Configure Claude Code" }));
     expect(await screen.findByText("Checking Claude Code's models…")).toBeDefined();
     const checkingPicker = screen.getByRole("button", { name: "Choose Claude Code's models" });
@@ -345,7 +345,7 @@ describe("HarnessSection", () => {
     expect(await screen.findByText("Checking Claude Code's models…")).toBeDefined();
     const picker = screen.getByRole("button", { name: "Choose Claude Code's models" });
     expect(picker).toHaveProperty("disabled", true);
-    expect(picker.textContent).toContain("Checking…");
+    expect(picker.textContent).toContain("Checking models…");
   });
 
   it("loads each harness independently and disables turning off the last enabled harness", async () => {

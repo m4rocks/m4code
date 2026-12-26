@@ -31,7 +31,7 @@ export function SettingsSection({
   footnote,
   children,
 }: {
-  title: string;
+  title: ReactNode;
   action?: ReactNode;
   footnote?: ReactNode;
   children: ReactNode;

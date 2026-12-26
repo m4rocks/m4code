@@ -14,6 +14,7 @@ import type { Identity } from "../server/auth.ts";
 import type { Paired, PeerAnswer, PeerPath } from "../server/http.ts";
 import type { StoredPeer } from "../store/peers.ts";
 import * as d from "../store/decode.ts";
+import { parseSelector, type UpdateOptions } from "../rpc/update-methods.ts";
 import { createSharedSync, isSharedSetting, type SyncNeeds } from "./sync.ts";
 import { decodeSync, machine, updateState, type SyncPayload } from "./wire.ts";
 
@@ -54,8 +55,15 @@ export const normalizePeerOrigin = (raw: string): Effect.Effect<string, RpcError
 /** Skills and sessions travel along, so an answer can be long; the old app read as much. */
 const MAX_REPLY = 10 * 1024 * 1024;
 
-/** The other host answered, and said no. */
-export class PeerRefusal extends Error {}
+/** The other host answered, and said no. Carries the HTTP status so a caller can tell an old host from a refusal. */
+export class PeerRefusal extends Error {
+  readonly status: number;
+
+  constructor(message: string, status = 0) {
+    super(message);
+    this.status = status;
+  }
+}
 
 export interface PeerTransport {
   readonly request: (
@@ -97,7 +105,7 @@ export const transport: PeerTransport = {
         }
         if (ok) return Effect.succeed(value);
         const why = text(at(value, "error")) || raw.trim().slice(0, 500) || `HTTP ${status}`;
-        return Effect.fail(failure(why, new PeerRefusal(why)));
+        return Effect.fail(failure(why, new PeerRefusal(why, status)));
       }),
     ),
 };
@@ -119,6 +127,11 @@ export const isReachable = (peer: StoredPeer): boolean => peer.lastReachedAt !==
 export interface PeerNeeds extends SyncNeeds {
   readonly transport?: PeerTransport;
   readonly pullReplicas?: (peer: StoredPeer) => void;
+  /**
+   * Runs an update action on this host, for a `/peer-update` call: wired to the same local executor the `update.*`
+   * methods use, so a relayed action and a local one dispatch identically. Defaults to the app command alone.
+   */
+  readonly runUpdate?: (action: UpdateCommand, options: UpdateOptions) => Effect.Effect<UpdateState, RpcError>;
 }
 export interface PeerService extends PeerCalls, Peers {
   readonly recordChange: (path: string, value: unknown) => void;
@@ -134,6 +147,7 @@ export interface PeerService extends PeerCalls, Peers {
 export function createPeers(host: Host, needs: PeerNeeds): PeerService {
   const shared = createSharedSync(host, needs);
   const http = needs.transport ?? transport;
+  const runUpdate = needs.runUpdate ?? ((action: UpdateCommand) => host.updates.command(action));
   const now = needs.now ?? Date.now;
   const wake = Effect.runSync(Queue.sliding<void>(1));
   let started = false;
@@ -470,7 +484,11 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
       }
       publish();
     });
-  const updatePeer = (hostId: string, action: UpdateCommand): Effect.Effect<UpdateState, RpcError> =>
+  const updatePeer = (
+    hostId: string,
+    action: UpdateCommand,
+    options?: UpdateOptions,
+  ): Effect.Effect<UpdateState, RpcError> =>
     Effect.gen(function* () {
       const peer = host.db.peer(hostId);
       if (peer === null) {
@@ -479,10 +497,24 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
           return yield* refuse("not_found", `${discovered.hostName} is discovered through another host; link to it directly to update it.`);
         return yield* refuse("not_found", "No such peer host.");
       }
+      // Coding-agent actions need the v2 route; an older host answers it 404, which must never fall back to the
+      // legacy route — that would run an app action the caller never asked for.
+      const scoped = options?.harness !== undefined || (options?.target !== undefined && options.target !== "app");
+      const route = scoped ? "/peer-update/v2" : "/peer-update";
       const patienceMs = action === "check" ? 125_000 : 35_000;
       const raw = yield* http
-        .request("POST", `${peer.address}/peer-update`, peer.token, { action }, patienceMs)
-        .pipe(Effect.mapError((e) => refuse("failed", e.message)));
+        .request("POST", `${peer.address}${route}`, peer.token, {
+          action,
+          ...(options?.harness !== undefined ? { harness: options.harness } : {}),
+          ...(options?.target !== undefined ? { target: options.target } : {}),
+        }, patienceMs)
+        .pipe(
+          Effect.mapError((e) =>
+            scoped && e.cause instanceof PeerRefusal && e.cause.status === 404
+              ? refuse("unsupported", `Update m4code on ${peer.hostName} to manage coding-agent updates remotely.`)
+              : refuse("failed", e.message),
+          ),
+        );
       const reply = yield* decode(raw, (raw) => {
         const p = d.object(raw);
         const ok = d.required(p, "ok", d.boolean);
@@ -535,16 +567,23 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
           onSuccess: (invite): PeerAnswer => ({ status: 200, body: invite }),
         });
       }
-      if (path === "/peer-update") {
+      if (path === "/peer-update" || path === "/peer-update/v2") {
         // Every failure answers in the route's own envelope: { ok: false, error }, as CONTRACT.md documents.
-        const decoded = yield* Effect.result(
-          decode(body, (raw) => {
-            const p = d.object(raw);
-            return d.required(p, "action", d.variant<UpdateCommand>(["check", "install", "cancel"]));
-          }),
+        const legacy = path === "/peer-update";
+        const action = yield* Effect.result(
+          decode(body, (raw) => d.required(d.object(raw), "action", d.variant<UpdateCommand>(["check", "install", "cancel"]))),
         );
-        if (decoded._tag === "Failure") return { status: 400, body: { ok: false, error: decoded.failure.message } };
-        return yield* Effect.match(host.updates.command(decoded.success), {
+        if (action._tag === "Failure") return { status: 400, body: { ok: false, error: action.failure.message } };
+        const selector = yield* Effect.result(parseSelector(body));
+        if (selector._tag === "Failure") return { status: 400, body: { ok: false, error: selector.failure.message } };
+        // The legacy route runs app updates only: a coding-agent selector must use /peer-update/v2.
+        if (legacy && (selector.success.harness !== undefined || (selector.success.target !== undefined && selector.success.target !== "app"))) {
+          return {
+            status: 400,
+            body: { ok: false, error: "This route runs app updates only; coding-agent updates need /peer-update/v2." },
+          };
+        }
+        return yield* Effect.match(runUpdate(action.success, selector.success), {
           onFailure: (e): PeerAnswer => ({
             status: e.code === "bad_request" ? 400 : e.code === "unsupported" ? 422 : 502,
             body: { ok: false, error: e.message },

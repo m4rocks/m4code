@@ -3,9 +3,10 @@ import { basename } from "node:path";
 import { Effect } from "effect";
 
 import type { HostDescriptor } from "@/protocol/HostDescriptor";
+import type { Harness } from "@/protocol/Harness";
 import type { PeerInvite } from "@/protocol/PeerInvite";
 import type { PeerSummary } from "@/protocol/PeerSummary";
-import type { UpdateCommand, UpdateState } from "@/protocol/UpdateState";
+import type { UpdateCommand, UpdateState, UpdateTarget } from "@/protocol/UpdateState";
 import type { Welcome } from "@/protocol/Welcome";
 
 import { type Failure, refuse, type RpcError } from "../base/errors.ts";
@@ -52,8 +53,12 @@ export interface PeerCalls {
   readonly invite: (hostId: string, local: boolean) => Effect.Effect<PeerInvite, RpcError>;
   /** Whether linked desktops share this setting. */
   readonly shares: (path: string) => boolean;
-  /** Run an update action on a directly linked peer's desktop shell. */
-  readonly updatePeer: (hostId: string, action: UpdateCommand) => Effect.Effect<UpdateState, RpcError>;
+  /** Run an update action on a directly linked peer, for its app, one coding agent, or both. */
+  readonly updatePeer: (
+    hostId: string,
+    action: UpdateCommand,
+    options?: { harness?: Harness; target?: UpdateTarget },
+  ) => Effect.Effect<UpdateState, RpcError>;
 }
 
 /** `host.*`: the greeting, and which window is in front. */

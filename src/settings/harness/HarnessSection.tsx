@@ -12,6 +12,7 @@ import { HARNESSES, harnessLabel } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import type { HarnessConfig } from "@/protocol/HarnessConfig";
+import type { HarnessUpdateState } from "@/protocol/UpdateState";
 import type { JsonValue } from "@/protocol/serde_json/JsonValue";
 import type { UsageWindow } from "@/protocol/UsageWindow";
 import { useAppStore } from "@/runtime/store";
@@ -32,6 +33,15 @@ import {
   toggledHarnesses,
 } from "./harness.logic";
 import { readHarness, refreshHarnesses, signOutHarness, writeHarness } from "./harnessApi";
+import { HarnessActionControl } from "../HarnessUpdateRows";
+import {
+  UPDATE_TONE_CLASS,
+  isActiveHarnessUpdate,
+  supportsHarnessUpdates,
+  useFleetUpdates,
+  usePendingActions,
+  type FleetDeviceUpdate,
+} from "../fleetUpdates";
 import { ScopeBadge, SelectRow, SettingRow, SettingsSection, SwitchRow, TextRow } from "../rows";
 import { settingFlag, usageGroupSetting } from "../settings.logic";
 import { agentUpdate, CheckUpdatesButton, checkUpdates, useUpdateReport } from "../updates";
@@ -46,9 +56,19 @@ function HarnessName({ harness, name, enabled }: { harness: Harness; name: strin
   );
 }
 
+/** The version/status line under a harness row, coloured by how much the update state needs attention. */
 function VersionLine({ version }: { version: ReturnType<typeof agentUpdate> }) {
-  return version.status === null ? null : (
-    <span className="block truncate tabular-nums text-subtle-foreground">{version.status}</span>
+  if (version.status === null) return null;
+  return (
+    <span
+      className={cn(
+        "block truncate tabular-nums",
+        version.tone ? UPDATE_TONE_CLASS[version.tone] : "text-subtle-foreground",
+      )}
+      title={version.status}
+    >
+      {version.status}
+    </span>
   );
 }
 
@@ -66,6 +86,9 @@ function HarnessRow({
   onRetry,
   onAction,
   version,
+  fleetDevice,
+  isBusy,
+  run,
 }: {
   harness: Harness;
   /** Missing while its settings load: the row is named, with nothing to flip yet. */
@@ -80,6 +103,10 @@ function HarnessRow({
   onAction: (action: HarnessTerminalAction) => void;
   /** The last update check's answer for this harness, from `updates.tsx`. */
   version: ReturnType<typeof agentUpdate>;
+  /** The fleet device for routing background update commands, when the host is reachable. */
+  fleetDevice: FleetDeviceUpdate | undefined;
+  isBusy: (key: string) => boolean;
+  run: (key: string, fn: () => Promise<unknown>) => Promise<unknown>;
 }) {
   const label = <HarnessName harness={harness} name={name} enabled={config?.enabled ?? false} />;
   if (config === undefined) {
@@ -119,6 +146,8 @@ function HarnessRow({
           : "Signed in"
         : null;
   const action = { harness, name, onAction };
+  const live = version.live;
+  const liveActive = fleetDevice !== undefined && live != null && isActiveHarnessUpdate(live);
   return (
     <SettingRow
       label={label}
@@ -138,6 +167,8 @@ function HarnessRow({
             <HarnessActionButton {...action} kind="install" />
           ) : signedOut ? (
             <HarnessActionButton {...action} kind="signIn" />
+          ) : liveActive && fleetDevice !== undefined && live != null ? (
+            <HarnessActionControl device={fleetDevice} harness={live} isBusy={isBusy} run={run} />
           ) : version.update?.command ? (
             <HarnessActionButton {...action} kind="update" title={`Runs ${version.update.command}`} disabled={version.checking} />
           ) : null}
@@ -307,6 +338,9 @@ function HarnessDetail({
   onAction,
   usage,
   settings,
+  fleetDevice,
+  isBusy,
+  run,
 }: {
   config: HarnessConfig;
   name: string;
@@ -322,6 +356,9 @@ function HarnessDetail({
   onAction: (action: HarnessTerminalAction) => void;
   usage: UsageWindow[];
   settings: JsonValue | null;
+  fleetDevice: FleetDeviceUpdate | undefined;
+  isBusy: (key: string) => boolean;
+  run: (key: string, fn: () => Promise<unknown>) => Promise<unknown>;
 }) {
   const [signingOut, setSigningOut] = useState(false);
   const envCount = useAppStore((state) => Object.keys(state.environments).length);
@@ -348,6 +385,8 @@ function HarnessDetail({
   };
 
   const write = (path: string, value: JsonValue) => onWrite(harness, path, value, notSaved("That setting was not saved"));
+  const live = version.live;
+  const liveActive = fleetDevice !== undefined && live != null && isActiveHarnessUpdate(live);
 
   return (
     <div className="mt-1">
@@ -401,6 +440,8 @@ function HarnessDetail({
           control={
             !setup.installed ? (
               <HarnessActionButton {...action} kind="install" variant="default" />
+            ) : liveActive && fleetDevice !== undefined && live != null ? (
+              <HarnessActionControl device={fleetDevice} harness={live} isBusy={isBusy} run={run} />
             ) : version.update?.command ? (
               <HarnessActionButton {...action} kind="update" disabled={version.checking} />
             ) : undefined
@@ -571,6 +612,17 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
   );
   const report = useUpdateReport(target);
   const client = useQueryClient();
+  const fleet = useFleetUpdates();
+  const fleetDevice = target !== null ? fleet.find((d) => d.hostId === target) : undefined;
+  const { isBusy, run } = usePendingActions();
+  const targetUpdate = useAppStore((state) => (target !== null ? state.environments[target]?.update : undefined));
+  const liveHarnesses = targetUpdate?.harnesses ?? [];
+  const liveOf = (harness: Harness): HarnessUpdateState | null =>
+    liveHarnesses.find((h) => h.harness === harness) ?? null;
+  // When the host advertises harness-updates-v1, its live harness data is authoritative — stale report entries
+  // for harnesses missing from the live list are never resurrected.
+  const targetEnv = useAppStore((state) => (target !== null ? state.environments[target] : undefined));
+  const authoritative = supportsHarnessUpdates(targetEnv);
 
   const known: Harness[] = infos.length > 0 ? infos.map((info) => info.harness) : [...HARNESSES];
   const host = hostId ?? null;
@@ -652,7 +704,7 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
           name={nameOf(open)}
           canDisable={enabled.length > 1}
           hostId={hostId}
-          version={agentUpdate(report, open)}
+          version={agentUpdate(report, open, liveOf(open), authoritative)}
           onBack={() => setOpen(null)}
           onChanged={reload}
           onToggle={() => flipEnabled(open)}
@@ -661,6 +713,9 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
           onAction={setTerminalAction}
           usage={usage}
           settings={usageSettings}
+          fleetDevice={fleetDevice}
+          isBusy={isBusy}
+          run={run}
         />
       ) : (
         <div>
@@ -681,7 +736,10 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
                 onToggle={() => flipEnabled(harness)}
                 onRetry={() => retry(harness)}
                 onAction={setTerminalAction}
-                version={agentUpdate(report, harness)}
+                version={agentUpdate(report, harness, liveOf(harness), authoritative)}
+                fleetDevice={fleetDevice}
+                isBusy={isBusy}
+                run={run}
               />
             ))}
           </SettingsSection>

@@ -1,7 +1,7 @@
 import type { Device } from "@/protocol/Device";
 import type { MachineKind } from "@/protocol/MachineKind";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
-import type { UpdateState, UpdateStatus } from "@/protocol/UpdateState";
+import type { HarnessUpdateState, UpdateState, UpdateStatus, UpdateTarget } from "@/protocol/UpdateState";
 
 import { versionRefusal } from "../base/protocol.ts";
 import * as d from "../store/decode.ts";
@@ -50,9 +50,37 @@ export interface SyncPayload {
 }
 export const machine = d.variant<MachineKind>(["desktop", "laptop"]);
 export const updateStatus = d.variant<UpdateStatus>(["idle", "checking", "ready", "waitingForIdle", "installing", "error"]);
+export const updateTarget = d.variant<UpdateTarget>(["app", "harnesses", "all"]);
+export const harnessUpdateState: d.Decoder<HarnessUpdateState> = (raw) => {
+  const p = d.object(raw);
+  const updatedAt = d.maybe(p, "updatedAt", d.i64);
+  return {
+    harness: d.required(p, "harness", harness),
+    name: d.required(p, "name", d.string),
+    current: d.maybe(p, "current", d.string),
+    latest: d.maybe(p, "latest", d.string),
+    canUpdate: d.required(p, "canUpdate", d.boolean),
+    selfUpdates: d.required(p, "selfUpdates", d.boolean),
+    status: d.required(p, "status", updateStatus),
+    waitingSessions: d.required(p, "waitingSessions", d.u32),
+    error: d.maybe(p, "error", d.string),
+    checkedAt: d.maybe(p, "checkedAt", d.i64),
+    ...(updatedAt === null ? {} : { updatedAt }),
+  };
+};
 export const updateState: d.Decoder<UpdateState> = (raw) => {
   const p = d.object(raw);
   const updatedAt = d.maybe(p, "updatedAt", d.i64);
+  const harnesses = d.maybe(p, "harnesses", (v) => {
+    const list = d.array(harnessUpdateState)(v);
+    if (list.length > 16) throw new d.Invalid("too many harness update entries");
+    const seen = new Set<string>();
+    for (const entry of list) {
+      if (seen.has(entry.harness)) throw new d.Invalid("duplicate harness update entry");
+      seen.add(entry.harness);
+    }
+    return list;
+  });
   return {
     canUpdate: d.required(p, "canUpdate", d.boolean),
     version: d.required(p, "version", d.string),
@@ -62,6 +90,7 @@ export const updateState: d.Decoder<UpdateState> = (raw) => {
     error: d.maybe(p, "error", d.string),
     checkedAt: d.maybe(p, "checkedAt", d.i64),
     ...(updatedAt === null ? {} : { updatedAt }),
+    ...(harnesses === null ? {} : { harnesses }),
   };
 };
 export const settingEntry: d.Decoder<SettingEntry> = (raw) => {

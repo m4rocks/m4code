@@ -25,7 +25,7 @@ import type { SystemChecks } from "@/protocol/SystemChecks";
 import type { TailscaleCheck } from "@/protocol/TailscaleCheck";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
-import type { UpdateActionResult, UpdateState } from "@/protocol/UpdateState";
+import type { UpdateActionResult, UpdateState, UpdateTarget } from "@/protocol/UpdateState";
 import type { UsageWindow } from "@/protocol/UsageWindow";
 import type { Welcome } from "@/protocol/Welcome";
 import type { StoredWorktree } from "@/protocol/StoredWorktree";
@@ -232,6 +232,16 @@ function onThread<T>(method: string, id: string, params: Record<string, unknown>
 /** A call about skills: a project's on the host that has the project, else the ones of `hostId`. */
 function forSkills<T>(method: string, params: { projectId?: string; [name: string]: unknown }, hostId?: string | null): Promise<T> {
   return call<T>(method, params, params.projectId ? hostForProject(params.projectId) : hostId);
+}
+
+/** Normalizes the second argument of the single-host update commands: a target host id or an options object. */
+function updateParams(opts?: string | { hostId?: string; harness?: Harness; target?: UpdateTarget }): Record<string, unknown> {
+  if (typeof opts === "string") return { hostId: opts };
+  return {
+    ...(opts?.hostId ? { hostId: opts.hostId } : {}),
+    ...(opts?.harness ? { harness: opts.harness } : {}),
+    ...(opts?.target ? { target: opts.target } : {}),
+  };
 }
 
 export const api = {
@@ -497,21 +507,21 @@ export const api = {
 
   /** App update state as the host's desktop shell last reported it. */
   updateStatus: (hostId?: string | null) => call<UpdateState>("update.status", {}, hostId),
-  /** Asks a host to check for a newer m4code release; `targetHostId` routes through a linked peer. */
-  checkUpdate: (hostId?: string | null, targetHostId?: string) =>
-    call<UpdateState>("update.check", targetHostId ? { hostId: targetHostId } : {}, hostId),
-  /** Asks a host to download and install a ready update; `targetHostId` routes through a linked peer. */
-  installUpdate: (hostId?: string | null, targetHostId?: string) =>
-    call<UpdateState>("update.install", targetHostId ? { hostId: targetHostId } : {}, hostId),
-  /** Cancels a deferred install waiting for idle; `targetHostId` routes through a linked peer. */
-  cancelUpdate: (hostId?: string | null, targetHostId?: string) =>
-    call<UpdateState>("update.cancel", targetHostId ? { hostId: targetHostId } : {}, hostId),
+  /** Asks a host to check for updates; the second argument is a target host id or an options object. */
+  checkUpdate: (hostId?: string | null, opts?: string | { hostId?: string; harness?: Harness; target?: UpdateTarget }) =>
+    call<UpdateState>("update.check", updateParams(opts), hostId),
+  /** Asks a host to download and install ready updates; the second argument is a target host id or an options object. */
+  installUpdate: (hostId?: string | null, opts?: string | { hostId?: string; harness?: Harness; target?: UpdateTarget }) =>
+    call<UpdateState>("update.install", updateParams(opts), hostId),
+  /** Cancels a deferred install waiting for idle; the second argument is a target host id or an options object. */
+  cancelUpdate: (hostId?: string | null, opts?: string | { hostId?: string; harness?: Harness; target?: UpdateTarget }) =>
+    call<UpdateState>("update.cancel", updateParams(opts), hostId),
   /** Checks every host this one knows, linked peers included; results keyed by host id. */
-  checkAllUpdates: (hostId?: string | null) =>
-    call<Record<string, UpdateActionResult>>("update.checkAll", {}, hostId),
+  checkAllUpdates: (hostId?: string | null, target?: UpdateTarget) =>
+    call<Record<string, UpdateActionResult>>("update.checkAll", target ? { target } : {}, hostId),
   /** Installs ready updates on every host this one knows, linked peers first and the local host last. */
-  installAllUpdates: (hostId?: string | null) =>
-    call<Record<string, UpdateActionResult>>("update.installAll", {}, hostId),
+  installAllUpdates: (hostId?: string | null, target?: UpdateTarget) =>
+    call<Record<string, UpdateActionResult>>("update.installAll", target ? { target } : {}, hostId),
 
   skills: (projectId?: string, hostId?: string | null) =>
     forSkills<SkillInfo[]>("skills.list", { projectId }, hostId),

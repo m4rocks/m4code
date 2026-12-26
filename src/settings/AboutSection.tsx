@@ -3,9 +3,8 @@ import { useAppStore } from "@/runtime/store";
 
 import { SettingRow, SettingsSection } from "./rows";
 import { clientRunningAs } from "./settings.logic";
-import { AppUpdatesSection } from "./updates";
 
-/** Settings → About: m4code's own updates and host details for the selected desktop, plus the client running it. */
+/** Settings → About: host details for the selected desktop, plus the client running it. */
 export function AboutSection({ hostId }: { hostId?: string | null } = {}) {
   const primaryHostId = useAppStore((state) => state.primaryHostId);
   const targetHostId = hostId ?? primaryHostId;
@@ -17,7 +16,6 @@ export function AboutSection({ hostId }: { hostId?: string | null } = {}) {
 
   return (
     <div>
-      {targetHostId !== null && welcome !== null ? <AppUpdatesSection hostId={targetHostId} /> : null}
       <SettingsSection title="This host">
         {host === null || welcome === null ? (
           <SettingRow label="Waiting for the host's first frame" />

@@ -11,7 +11,7 @@ export const CAPABILITIES: readonly string[] = [
   "thread.snooze", "thread.pin", "thread.close", "usage.windows", "usage.pace",
   "git.status", "git.diff", "git.commit", "git.push", "git.checkpoints", "git.worktrees", "worktrees.switch", "files.read",
   "files.write", "files.search", "terminal", "skills", "github", "platform", "devices.pair", "peers", "handoff", "side-chat",
-  "cards", "lsp", "session-replication-v2",
+  "cards", "lsp", "session-replication-v2", "harness-updates-v1",
 ];
 
 const CODE_NUMBERS: Readonly<Record<ErrorCode, number>> = {

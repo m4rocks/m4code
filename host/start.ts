@@ -17,6 +17,7 @@ import { SubagentTools } from "./agents/subagents.ts";
 import { createArchitecture } from "./architecture/architecture.ts";
 import { createBridge } from "./bridge/bridge.ts";
 import { type Address, isLoopback, type Options, readOptions, showAddress } from "./core/options.ts";
+import { isBusy } from "./core/sessions.ts";
 import { DEV, lock } from "./datadir.ts";
 import * as logging from "./logging.ts";
 import { start as startProcess } from "./platform/command.ts";
@@ -30,6 +31,8 @@ import { detect, mainCheckout } from "./git/info.ts";
 import { take } from "./git/snapshot.ts";
 import { createAttachedGithub } from "./github/attached.ts";
 import { ADAPTERS, overrideServer } from "./harness/registry.ts";
+import { createMaintenance } from "./harness/maintenance.ts";
+import { HarnessUpdater } from "./harness/updates.ts";
 import { beginForcedShutdown, launch } from "./harness/acp/connection.ts";
 import { alone, probe } from "./harness/probe.ts";
 import { agentEnv } from "./harness/subagents.ts";
@@ -54,7 +57,7 @@ import { harnessMethods } from "./rpc/harness-methods.ts";
 import { type Area, makeDispatch } from "./rpc/dispatch.ts";
 import { descriptorOf, deviceMethods, hostMethods, peerMethods, projectMethods, settingMethods } from "./rpc/host-methods.ts";
 import { platformMethods } from "./rpc/platform-methods.ts";
-import { updateMethods } from "./rpc/update-methods.ts";
+import { createLocalExecutor, updateMethods, type LocalExecutor } from "./rpc/update-methods.ts";
 import { talkMethods, threadMethods } from "./rpc/session-methods.ts";
 import { createSkillMethods } from "./rpc/skill-methods.ts";
 import { worktreeMethods } from "./rpc/worktree-methods.ts";
@@ -215,6 +218,9 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       const skillLock = yield* Semaphore.make(1);
       let links: ReturnType<typeof createPeers> | null = null;
       let replicas: ReturnType<typeof createReplication> | null = null;
+      let updater: HarnessUpdater | null = null;
+      let executor: LocalExecutor | null = null;
+      let maintenance: ReturnType<typeof createMaintenance> | null = null;
       let skills: ReturnType<typeof createSkillMethods> | null = null;
       let attached: ReturnType<typeof createAttachedGithub> | null = null;
       let worktrees: ReturnType<typeof createWorktrees> | null = null;
@@ -230,6 +236,31 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
           made = host;
           const trees = createWorktrees(host);
           const copies = createReplication(host, { transport });
+          // One maintenance shared by the harness pages and the harness updater, so their claims on a CLI exclude each other.
+          const shared = createMaintenance({
+            fakeAgent,
+            onAuthChanged: (harness) => host.harnesses.refreshModelsOnAuthChange(harness),
+          });
+          maintenance = shared;
+          const harnessUpdater = new HarnessUpdater({
+            maintenance: shared,
+            adapters: () => ADAPTERS,
+            configured: (harness) => executablePath(host.settings.current, harness),
+            busyCount: (harness) =>
+              host.db.threads().filter((thread) => thread.closedAt === null && thread.harness === harness && isBusy(thread.status)).length,
+            onChange: (entry) => host.updates.setHarness(entry),
+            onRemoved: (harness) => host.updates.removeHarness(harness),
+            getState: (harness) => host.updates.harnessState(harness),
+            refreshHarnesses: () => {
+              host.harnesses.refresh();
+              host.harnesses.refreshModels();
+            },
+            fork,
+          });
+          updater = harnessUpdater;
+          // One dispatch for local calls and relayed /peer-update calls, holding an app install until harnesses settle.
+          const execute = createLocalExecutor(host, harnessUpdater);
+          executor = execute;
           const peers = createPeers(host, {
             transport,
             observations,
@@ -238,6 +269,8 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
             home: homeDir,
             syncSkills: (extra) => skillSync(extra),
             pullReplicas: copies.schedulePull,
+            // A relayed /peer-update dispatches exactly as a local update.* call does.
+            runUpdate: (action, options) => execute(action, options),
           });
           const methods = createSkillMethods(host, {
             home: homeDir,
@@ -308,6 +341,9 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       );
       const { host, usage, advice } = composed;
       const peers = links!;
+      const harnessUpdater = updater!;
+      const execute = executor!;
+      const sharedMaintenance = maintenance!;
       const copies = replicas!;
       const github = attached!;
       const maps = architecture!;
@@ -401,7 +437,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
         ["architecture", maps.methods],
         ["worktrees", worktreeMethods(host, worktrees!)],
         ["github", githubMethods(host)],
-        ["harness", harnessMethods(host, { fakeAgent, terminals: opened })],
+        ["harness", harnessMethods(host, { fakeAgent, terminals: opened, maintenance: sharedMaintenance })],
         [
           "platform",
           platformMethods(host, {
@@ -414,7 +450,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
         ],
         ["skills", skills!.area],
         ["terminal", opened.area],
-        ["update", updateMethods(host, hostNeeds.peers)],
+        ["update", updateMethods(host, { peers: hostNeeds.peers, execute })],
         ["lsp", (client, method, params) => Effect.flatMap(languageReady, (servers) => servers.call(method, params, client))],
       ]);
 
@@ -536,6 +572,18 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       yield* Scope.provide(Effect.forkScoped(usage.poll), services);
       yield* Scope.provide(peers.start, services);
       yield* Scope.provide(tools.start, services);
+      // A thread starting, stopping or closing may free a harness a deferred install is waiting for.
+      yield* Scope.provide(
+        Effect.acquireRelease(
+          Effect.sync(() =>
+            host.events.subscribe(({ event }) => {
+              if (event.type === "thread" || event.type === "threadRemoved") harnessUpdater.onThreadsChanged();
+            }),
+          ),
+          (unsubscribe) => Effect.sync(unsubscribe),
+        ),
+        services,
+      );
       forkAfterReturn(machineKind.pipe(Effect.flatMap(rememberMachine)));
       const reapIdle = Effect.suspend(() => {
         if (pool === null) return Effect.succeed(0);

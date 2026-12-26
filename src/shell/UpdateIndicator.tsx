@@ -1,47 +1,31 @@
-import { ArrowUpCircle, Clock, Download, Loader2, RefreshCw } from "lucide-react";
+import { ArrowUpCircle, Clock, Download, Loader2, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
-import { Spinner } from "@/ui/spinner";
 
+import { DeviceUpdateAction, HarnessUpdateRows } from "@/settings/HarnessUpdateRows";
 import {
   UPDATE_TONE_CLASS,
-  cancelDeviceUpdate,
-  checkAllFleetUpdates,
-  checkDeviceUpdate,
+  fleetSummaryText,
   fleetUpdateCounts,
   installAllFleetUpdates,
-  installDeviceUpdate,
-  primaryDeviceAction,
+  isActiveAppUpdate,
+  isActiveDeviceUpdate,
   updateStatusSummary,
   useFleetUpdates,
   usePendingActions,
   type FleetDeviceUpdate,
 } from "@/settings/fleetUpdates";
+import { Spinner } from "@/ui/spinner";
 import { runCommand } from "./commands/registry";
 
-/** Sort rank for popover rows: actionable/active first, then idle, then unavailable/offline last. */
-function rowPriority(d: FleetDeviceUpdate): number {
-  if (!d.reachable || !d.update.canUpdate) return 2;
-  switch (d.update.status) {
-    case "ready":
-    case "installing":
-    case "waitingForIdle":
-    case "checking":
-    case "error":
-      return 0;
-    default:
-      return 1;
-  }
-}
-
 /**
- * The TopBar's fleet update indicator: a compact button that appears only when some device has an update ready,
- * waiting or installing, and opens a popover listing every device with its live status and per-device actions.
- * Ready updates take priority over installing, which takes priority over waiting.
+ * The TopBar's compact update indicator: appears only when some device has an active app or coding-agent update,
+ * and opens a focused popover listing only active updates with one-click actions and a link to Settings → Updates.
+ * Priority: ready updates first, then installing, then waiting, then errors.
  */
 export function UpdateIndicator({ narrow }: { narrow: boolean }) {
   const devices = useFleetUpdates();
@@ -51,34 +35,38 @@ export function UpdateIndicator({ narrow }: { narrow: boolean }) {
   const { isBusy, run } = usePendingActions();
   const [open, setOpen] = useState(false);
 
+  // Checking-only activity stays quiet in the TopBar trigger until a check finishes with an update, error, or
+  // install; once the popover is open for another active update, in-flight checks still render inside it.
   const hasReady = counts.readyCount > 0;
   const hasInstalling = counts.installingCount > 0;
   const hasWaiting = counts.waitingCount > 0;
-  if (!hasReady && !hasInstalling && !hasWaiting) return null;
+  const hasError = counts.errorCount > 0;
+  if (!hasReady && !hasInstalling && !hasWaiting && !hasError) return null;
 
-  // Priority: ready updates first, then installing, then waiting.
   const label = hasReady
     ? counts.readyCount === 1 ? "1 update" : `${counts.readyCount} updates`
     : hasInstalling
       ? "Updating…"
-      : "Waiting for idle";
+      : hasWaiting
+        ? "Waiting for idle"
+        : "Update failed";
 
   const ariaParts: string[] = [];
   if (hasReady) ariaParts.push(`${counts.readyCount} update${counts.readyCount === 1 ? "" : "s"} ready`);
   if (hasInstalling) ariaParts.push("updating");
   if (hasWaiting) ariaParts.push(`${counts.waitingCount} waiting for idle`);
+  if (hasError && !hasReady && !hasInstalling && !hasWaiting) ariaParts.push(`${counts.errorCount} failed`);
   const ariaLabel = ariaParts.join(", ");
 
-  const Icon = hasReady ? ArrowUpCircle : hasInstalling ? Loader2 : Clock;
-  const iconClass = hasWaiting && !hasReady && !hasInstalling ? "text-warning" : "text-info";
+  const Icon = hasReady ? ArrowUpCircle : hasInstalling ? Loader2 : hasWaiting ? Clock : TriangleAlert;
+  const iconClass =
+    hasError && !hasReady && !hasInstalling && !hasWaiting
+      ? "text-destructive"
+      : hasWaiting && !hasReady && !hasInstalling
+        ? "text-warning"
+        : "text-info";
 
-  const sortedDevices = [...devices].sort((a, b) => rowPriority(a) - rowPriority(b));
-  const showFleetButtons = counts.readyCount >= 2 || counts.checkableCount >= 2;
-
-  const summaryParts: string[] = [];
-  if (hasReady) summaryParts.push(`${counts.readyCount} ready`);
-  if (hasWaiting) summaryParts.push(`${counts.waitingCount} waiting`);
-  if (hasInstalling) summaryParts.push(`${counts.installingCount} updating`);
+  const activeDevices = devices.filter(isActiveDeviceUpdate);
 
   const trigger = (
     <Button
@@ -98,7 +86,7 @@ export function UpdateIndicator({ narrow }: { narrow: boolean }) {
         ) : (
           <span className={cn(
             "absolute -right-0.5 -top-0.5 size-2 rounded-full ring-2 ring-background",
-            hasInstalling ? "bg-info" : "bg-warning",
+            hasInstalling ? "bg-info" : hasError && !hasWaiting ? "bg-destructive" : "bg-warning",
           )} />
         )
       ) : (
@@ -110,66 +98,47 @@ export function UpdateIndicator({ narrow }: { narrow: boolean }) {
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent align="end" className="w-[352px] p-0">
-        <div className="flex items-center justify-between gap-2 border-b px-4 py-2.5">
+      <PopoverContent align="end" className="w-[340px] p-0">
+        <div className="flex items-center justify-between gap-2 border-b px-3.5 py-2.5">
           <span className="text-[13px] font-medium text-foreground">Updates</span>
-          {showFleetButtons ? (
-            <div className="flex items-center gap-1">
-              {counts.checkableCount >= 2 && (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  disabled={isBusy("check-all")}
-                  onClick={() => void run("check-all", () => checkAllFleetUpdates(devices, environments, primaryHostId))}
-                  className="h-6 gap-1 px-1.5 text-xs text-muted-foreground"
-                >
-                  {isBusy("check-all") ? <Spinner className="size-3" /> : <RefreshCw className="size-3" />}
-                  Check all
-                </Button>
-              )}
-              {counts.readyCount >= 2 && (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  disabled={isBusy("install-all")}
-                  onClick={() => void run("install-all", () => installAllFleetUpdates(devices, environments, primaryHostId))}
-                  className="h-6 gap-1 px-1.5 text-xs text-info"
-                >
-                  {isBusy("install-all") ? <Spinner className="size-3" /> : <Download className="size-3" />}
-                  Update all ({counts.readyCount})
-                </Button>
-              )}
-            </div>
+          {counts.readyCount >= 2 ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={isBusy("install-all")}
+              onClick={() => void run("install-all", () => installAllFleetUpdates(devices, environments, primaryHostId))}
+              className="h-6 gap-1 px-1.5 text-xs text-info"
+            >
+              {isBusy("install-all") ? <Spinner className="size-3" /> : <Download className="size-3" />}
+              Update all ({counts.readyCount})
+            </Button>
           ) : (
-            <span className="text-xs text-muted-foreground">{summaryParts.join(" · ")}</span>
+            <span className="text-xs text-muted-foreground">{fleetSummaryText(counts, devices)}</span>
           )}
         </div>
-        <div className="max-h-72 overflow-y-auto">
-          {sortedDevices.map((device) => (
-            <DeviceRow
+        <div className="max-h-72 divide-y divide-border/40 overflow-y-auto">
+          {activeDevices.map((device) => (
+            <ActiveDeviceRow
               key={device.hostId}
               device={device}
               isBusy={isBusy}
-              onCheck={() => void run(`check:${device.hostId}`, () => checkDeviceUpdate(device))}
-              onInstall={() => void run(`install:${device.hostId}`, () => installDeviceUpdate(device))}
-              onCancel={() => void run(`cancel:${device.hostId}`, () => cancelDeviceUpdate(device))}
+              run={run}
             />
           ))}
         </div>
-        <div className="border-t px-4 py-2.5">
+        <div className="border-t px-3.5 py-2">
           <Button
             type="button"
             size="xs"
             variant="ghost"
-            className="h-6 w-full justify-center text-xs text-muted-foreground"
+            className="h-6 w-full justify-center text-xs text-muted-foreground hover:text-foreground"
             onClick={() => {
               setOpen(false);
-              runCommand("settings.devices");
+              runCommand("settings.updates");
             }}
           >
-            Manage devices
+            Manage updates
           </Button>
         </div>
       </PopoverContent>
@@ -177,86 +146,40 @@ export function UpdateIndicator({ narrow }: { narrow: boolean }) {
   );
 }
 
-function DeviceRow({
+function ActiveDeviceRow({
   device,
   isBusy,
-  onCheck,
-  onInstall,
-  onCancel,
+  run,
 }: {
   device: FleetDeviceUpdate;
   isBusy: (key: string) => boolean;
-  onCheck: () => void;
-  onInstall: () => void;
-  onCancel: () => void;
+  run: (key: string, fn: () => Promise<unknown>) => Promise<unknown>;
 }) {
-  const summary = updateStatusSummary(device.update, device.reachable);
+  const appActive = isActiveAppUpdate(device.update, device.reachable);
+  const summary = appActive ? updateStatusSummary(device.update, device.reachable) : null;
   const version = device.update.version;
-  const action = primaryDeviceAction(device);
-  const isPending = device.update.status === "checking" || device.update.status === "installing";
 
   return (
-    <div className="flex items-center gap-2 px-4 py-2.5">
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
-          <span className="truncate text-[13px] font-medium text-foreground">{device.hostName}</span>
-          {version && <span className="shrink-0 text-[11px] text-subtle-foreground">v{version}</span>}
+    <div className="px-3.5 py-2.5">
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-[13px] font-medium text-foreground">{device.hostName}</span>
+            {appActive && version && <span className="shrink-0 text-[11px] text-subtle-foreground">v{version}</span>}
+          </div>
+          {summary && (
+            <div className={cn("mt-0.5 break-words text-[12px]", UPDATE_TONE_CLASS[summary.tone])} title={summary.label}>
+              {summary.label}
+            </div>
+          )}
         </div>
-        <div className={cn("mt-0.5 text-[12px]", UPDATE_TONE_CLASS[summary.tone])}>{summary.label}</div>
+        {appActive && (
+          <div className="flex shrink-0 items-center gap-1">
+            <DeviceUpdateAction device={device} isBusy={isBusy} run={run} compact />
+          </div>
+        )}
       </div>
-      <div className="flex shrink-0 items-center gap-1">
-        {isPending ? (
-          <Spinner className="size-3.5 text-muted-foreground" />
-        ) : action === "install" ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            disabled={isBusy(`install:${device.hostId}`)}
-            onClick={onInstall}
-            className="h-6 gap-1 px-1.5 text-xs text-info"
-          >
-            {isBusy(`install:${device.hostId}`) ? <Spinner className="size-3" /> : <Download className="size-3" />}
-            Update
-          </Button>
-        ) : action === "retry" ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            disabled={isBusy(`install:${device.hostId}`)}
-            onClick={onInstall}
-            className="h-6 gap-1 px-1.5 text-xs text-info"
-          >
-            {isBusy(`install:${device.hostId}`) ? <Spinner className="size-3" /> : <RefreshCw className="size-3" />}
-            Retry
-          </Button>
-        ) : action === "cancel" ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            disabled={isBusy(`cancel:${device.hostId}`)}
-            onClick={onCancel}
-            className="h-6 px-1.5 text-xs"
-          >
-            {isBusy(`cancel:${device.hostId}`) ? <Spinner className="size-3" /> : null}
-            Cancel
-          </Button>
-        ) : action === "check" ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            disabled={isBusy(`check:${device.hostId}`)}
-            onClick={onCheck}
-            className="h-6 px-1.5 text-xs text-muted-foreground"
-            aria-label={`Check ${device.hostName}`}
-          >
-            {isBusy(`check:${device.hostId}`) ? <Spinner className="size-3" /> : <RefreshCw className="size-3" />}
-          </Button>
-        ) : null}
-      </div>
+      <HarnessUpdateRows device={device} harnesses={device.harnesses} isBusy={isBusy} run={run} compact />
     </div>
   );
 }

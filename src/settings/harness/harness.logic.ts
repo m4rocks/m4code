@@ -38,7 +38,7 @@ export function statusLine(config: HarnessConfig): { text: string; warning: bool
   const count = config.models.length === 0 ? 0 : (config.picked ?? config.models).length;
   const models = count === 0 ? "No models" : count === 1 ? "1 model" : `${count} models`;
   const state =
-    modelsError !== null ? ` · couldn't refresh (${modelsError})` : checking ? " · checking…" : "";
+    modelsError !== null ? ` · couldn't refresh (${modelsError})` : checking ? " · checking models…" : "";
   return {
     text: `${models} · ${config.delegation.on ? "can start other agents" : "works alone"}${state}`,
     warning: modelsError !== null,
@@ -56,10 +56,10 @@ export function modelsDetail(config: HarnessConfig): string {
   return config.delegation.on ? "Shown in the model picker and offered to subagents" : "Shown in the model picker";
 }
 
-/** The models row's value: "2 of 107 on", "Checking…", or why there is nothing to count. */
+/** The models row's value: "2 of 107 on", "Checking models…", or why there is nothing to count. */
 export function modelsValue(config: HarnessConfig): string {
   if (config.problem !== null) return "Couldn't load";
-  if (config.models.length === 0) return config.checking === true ? "Checking…" : "None loaded";
+  if (config.models.length === 0) return config.checking === true ? "Checking models…" : "None loaded";
   // A dropped id is not counted.
   return `${config.models.filter((model) => isTicked(config.picked ?? [], model.id)).length} of ${config.models.length} on`;
 }
