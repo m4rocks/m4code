@@ -64,7 +64,8 @@ export function prepareSession({ claude, name, chrome, off, settings }: LaunchOp
     // m4code schedules idle compaction itself, opt-in and against its own cache estimate.
     idleCompaction: false,
     ...(settings.disable_agent_attribution ? { attribution: { commit: "", pr: "" } } : {}),
-    ...(settings.auto_compact ? {} : { autoCompact: false }),
+    // The SDK's settings key is autoCompactEnabled; a plain autoCompact is silently ignored, leaving compaction on.
+    ...(settings.auto_compact ? {} : { autoCompactEnabled: false }),
   };
   const options = {
     allowedTools: [...allowedTools(off), "mcp__m4code__workspace_context"],

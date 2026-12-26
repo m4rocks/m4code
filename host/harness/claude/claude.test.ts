@@ -116,7 +116,7 @@ describe("a Claude Code launch", () => {
     const settings = { ...defaultSettings(), disable_agent_attribution: true, auto_compact: false, limits: { skills_off: ["dataviz"] } };
     const { options } = session({ settings, name: "Title", chrome: true, off: ["sessions"] }).meta.claudeCode;
     expect(JSON.stringify(options["settings"])).toBe(
-      '{"enableArtifact":false,"disableArtifact":true,"disableBundledSkills":true,"env":{"CLAUDE_CODE_DISABLE_CLAUDE_API_SKILL":"1","CLAUDE_CODE_DISABLE_ADVISOR_TOOL":"1"},"disableWorkflows":true,"disableRemoteControl":true,"disableClaudeAiConnectors":true,"permissions":{"deny":["CronCreate","CronDelete","CronList","ScheduleWakeup","RemoteTrigger","SendMessage","PushNotification","DesignSync","ReportFindings"]},"skillOverrides":{"dataviz":"off"},"idleCompaction":false,"attribution":{"commit":"","pr":""},"autoCompact":false}',
+      '{"enableArtifact":false,"disableArtifact":true,"disableBundledSkills":true,"env":{"CLAUDE_CODE_DISABLE_CLAUDE_API_SKILL":"1","CLAUDE_CODE_DISABLE_ADVISOR_TOOL":"1"},"disableWorkflows":true,"disableRemoteControl":true,"disableClaudeAiConnectors":true,"permissions":{"deny":["CronCreate","CronDelete","CronList","ScheduleWakeup","RemoteTrigger","SendMessage","PushNotification","DesignSync","ReportFindings"]},"skillOverrides":{"dataviz":"off"},"idleCompaction":false,"attribution":{"commit":"","pr":""},"autoCompactEnabled":false}',
     );
     expect(options["extraArgs"]).toEqual({ name: "Title", chrome: null });
     expect(Object.keys(options)).toEqual(["allowedTools", "settings", "extraArgs"]);
@@ -124,7 +124,7 @@ describe("a Claude Code launch", () => {
     expect(Object.keys(plain)).toEqual(["allowedTools", "settings"]);
     expect(plain["settings"]).toMatchObject({ idleCompaction: false });
     expect(plain["settings"]).not.toHaveProperty("attribution");
-    expect(plain["settings"]).not.toHaveProperty("autoCompact");
+    expect(plain["settings"]).not.toHaveProperty("autoCompactEnabled");
   });
 
   it("allows m4code's tools unasked, without those switched off", () => {
