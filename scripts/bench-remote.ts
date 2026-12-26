@@ -9,18 +9,29 @@
 // The link adds latency and shares one bandwidth budget per direction, and a new connection costs a round trip. It does
 // not model TCP loss or slow start, so the numbers compare two builds rather than predict one flight.
 
-import { execFileSync, spawn } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createSecureServer } from "node:http2";
+import { writeFileSync } from "node:fs";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { extname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { createServer as createTlsServer } from "node:tls";
 import { parseArgs } from "node:util";
-import { brotliCompressSync, constants } from "node:zlib";
 
 import { chromium, devices, type Browser, type BrowserContext, type Page } from "playwright";
+
+import {
+  certificate,
+  createCleanup,
+  listen,
+  owner,
+  prose,
+  session as seedSession,
+  shown as rigShown,
+  sleep,
+  startHost,
+  staticServer,
+  type Call,
+} from "./lib/bench-rig.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const { values: args } = parseArgs({
@@ -44,8 +55,6 @@ const RUNS = Number(args.runs);
 const PACKET = 1400;
 /** What a link holds before the sender is made to wait, so the host sees a slow reader as it would. */
 const QUEUE_BYTES = 64 * 1024;
-
-const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 // ---- the link ------------------------------------------------------------------------------------------------------
 
@@ -113,146 +122,15 @@ function throttle(target: number): Server {
   });
 }
 
-const listen = (server: Server): Promise<number> =>
-  new Promise((done) => server.listen(0, "127.0.0.1", () => done((server.address() as { port: number }).port)));
-
 // ---- the servers ---------------------------------------------------------------------------------------------------
 
-const work = mkdtempSync(join(tmpdir(), "m4code-bench-remote-"));
-const cleanups: (() => unknown)[] = [() => rmSync(work, { recursive: true, force: true })];
+const rig = createCleanup("m4code-bench-remote-");
+const work = rig.dir;
+const cleanups = rig.cleanups;
 
-function certificate(): { key: Buffer; cert: Buffer } {
-  const key = join(work, "key.pem");
-  const cert = join(work, "cert.pem");
-  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-keyout", key, "-out", cert], { stdio: "ignore" });
-  return { key: readFileSync(key), cert: readFileSync(cert) };
-}
-
-const TYPES: Record<string, string> = {
-  ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".ico": "image/x-icon",
-  ".woff2": "font/woff2", ".webmanifest": "application/manifest+json", ".svg": "image/svg+xml", ".wasm": "application/wasm", ".json": "application/json",
-};
-
-function staticServer(folder: string, tls: { key: Buffer; cert: Buffer }) {
-  const packed = new Map<string, Buffer>();
-  return createSecureServer(tls, (request, response) => {
-    const path = decodeURIComponent(new URL(request.url, "https://x").pathname);
-    let file = join(folder, path);
-    if (!file.startsWith(folder) || !statSync(file, { throwIfNoEntry: false })?.isFile()) file = join(folder, "index.html");
-    const type = TYPES[extname(file)] ?? "application/octet-stream";
-    let body = readFileSync(file);
-    const headers: Record<string, string> = {
-      "content-type": type,
-      "cache-control": path.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache",
-    };
-    if (/text|javascript|json|svg|wasm/.test(type)) {
-      let small = packed.get(file);
-      if (small === undefined) packed.set(file, (small = brotliCompressSync(body, { params: { [constants.BROTLI_PARAM_QUALITY]: 9 } })));
-      body = small;
-      headers["content-encoding"] = "br";
-    }
-    response.writeHead(200, headers);
-    response.end(body);
-  });
-}
-
-// ---- the host ------------------------------------------------------------------------------------------------------
-
-type Json = any; // oxlint-disable-line
-
-async function startHost(run: number) {
-  const data = join(work, String(run), "data");
-  const project = join(work, String(run), "project");
-  const home = join(work, String(run), "home");
-  const agent = join(work, String(run), "fake");
-  for (const folder of [data, project, home, agent]) mkdirSync(folder, { recursive: true });
-  execFileSync("git", ["init", "-q", "-b", "main", project]);
-  const fake = join(root, "tests/fake-agent/fake-agent.ts");
-  const probe = createServer();
-  const port = await listen(probe);
-  probe.close();
-  const host = spawn(process.execPath, [join(resolve(args.host!), "host/main.ts"), "--host", "--port", String(port), "--data", data], {
-    env: {
-      PATH: process.env.PATH, HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude"), CODEX_HOME: join(home, ".codex"),
-      M4CODE_DATA_DIR: data, M4CODE_HOST_NAME: "bench", M4CODE_ACP_SERVER: `node ${fake}`, FAKE_AGENT_STATE: agent, SHELL: "/bin/sh",
-    },
-    stdio: ["ignore", "ignore", "inherit"],
-  });
-  cleanups.push(() => host.kill("SIGKILL"));
-  for (let tries = 0; ; tries++) {
-    try {
-      const advert = JSON.parse(readFileSync(join(data, "host.json"), "utf8"));
-      if (advert.pid === host.pid) {
-        const stop = () => new Promise((done) => (host.exitCode === null && host.signalCode === null ? host.once("exit", done).kill("SIGKILL") : done(undefined)));
-        return { port, token: advert.token as string, project, stop };
-      }
-    } catch {
-      // Not written yet.
-    }
-    if (tries > 600) throw new Error("the host did not start");
-    await sleep(50);
-  }
-}
-
-/** A client beside the link, to set things up and to change them while the phone looks. */
-async function owner(port: number, token: string) {
-  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?protocol=2&token=${token}`);
-  const waiting = new Map<number, { resolve: (value: Json) => void; reject: (error: Error) => void }>();
-  let next = 0;
-  socket.onmessage = (message) => {
-    const frame = JSON.parse(String(message.data));
-    const call = waiting.get(frame.id);
-    if (call === undefined) return;
-    waiting.delete(frame.id);
-    if (frame.error) call.reject(new Error(frame.error.message));
-    else call.resolve(frame.result);
-  };
-  await new Promise((done, failed) => {
-    socket.onopen = done;
-    socket.onerror = failed;
-  });
-  cleanups.push(() => socket.close());
-  const call = (method: string, params: Json = {}): Promise<Json> =>
-    new Promise((resolve, reject) => {
-      const id = ++next;
-      waiting.set(id, { resolve, reject });
-      socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params: { commandId: crypto.randomUUID(), ...params } }));
-    });
-  await call("host.hello", { clientKind: "web", clientId: "bench-owner", deviceName: "bench owner", protocolVersion: 2 });
-  return call;
-}
-
-type Call = Awaited<ReturnType<typeof owner>>;
-
-/** Words that compress about as prose and code do, the same on every run. */
-function prose(seed: number, words: number): string {
-  const list = "the host session reads writes sends a reply over socket client turn entry phone link wifi fast cache render list open close file diff test build agent model".split(" ");
-  let state = seed * 2654435761;
-  return Array.from({ length: words }, () => {
-    state = (Math.imul(state, 1103515245) + 12345) >>> 0;
-    return `${list[state % list.length]}${state % 7 === 0 ? (state >>> 8).toString(36) : ""}`;
-  }).join(" ");
-}
-
-/** Until the turn that was just sent has its answer: right after a send, a turn not yet started looks idle too. */
-async function answered(call: Call, id: string, turns: number): Promise<void> {
-  for (;;) {
-    const detail = await call("threads.get", { id });
-    const replies = detail.entries.filter((entry: Json) => "Agent" in entry).length;
-    if (replies >= turns && detail.state.turnStartedAt === null && detail.state.queued.length === 0) return;
-    await sleep(20);
-  }
-}
-
-async function session(call: Call, cwd: string, title: string, turns: number, seed: number): Promise<string> {
-  const thread = await call("threads.create", { cwd, harness: "claude", attachments: [], side: false, worktree: false });
-  for (let turn = 0; turn < turns; turn++) {
-    await call("message.send", { threadId: thread.id, text: `${prose(seed + turn, 250)} marker-${seed}-${turn}`, attachments: [], steer: false });
-    await answered(call, thread.id, turn + 1);
-  }
-  await call("threads.rename", { id: thread.id, title });
-  return thread.id;
-}
+/** The same session seeding as the shared rig, with marker text in each turn. */
+const session = (call: Call, cwd: string, title: string, turns: number, seed: number) =>
+  seedSession(call, cwd, title, turns, (turn) => `${prose(seed + turn, 250)} marker-${seed}-${turn}`);
 
 // ---- the journeys --------------------------------------------------------------------------------------------------
 
@@ -277,25 +155,7 @@ async function timed(name: string, run: () => Promise<unknown>, since = performa
 
 // Looked for on every frame: a locator's own wait backs off to 500 ms between looks, which is most of a round trip.
 const shown = (page: Page, text: string) =>
-  page
-    .waitForFunction(
-      (wanted) => {
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-        for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-          const element = node.parentElement;
-          if (element !== null && node.textContent!.includes(wanted) && element.checkVisibility({ visibilityProperty: true }) && element.closest("[inert]") === null) return true;
-        }
-        return false;
-      },
-      text,
-      { polling: "raf", timeout: TIMEOUT },
-    )
-    .catch(async (error: unknown) => {
-      const picture = join(tmpdir(), "m4code-bench-remote-failed.png");
-      await page.screenshot({ path: picture });
-      console.error(`waiting for "${text}" at ${page.url()}, screenshot in ${picture}`);
-      throw error;
-    });
+  rigShown(page, text, { timeout: TIMEOUT, screenshot: join(tmpdir(), "m4code-bench-remote-failed.png") });
 
 /** Waits until the link has carried nothing for a moment, so one journey's leftovers are not billed to the next. */
 async function quiet(): Promise<void> {
@@ -421,7 +281,7 @@ async function journeys(browser: Browser, run: number, ends: { web: number; ws: 
 // ---- run -----------------------------------------------------------------------------------------------------------
 
 try {
-  const tls = certificate();
+  const tls = certificate(work);
   const files = staticServer(resolve(args.dist!), tls);
   const web = await listen(throttle(await listen(files as unknown as Server)));
   const browser = await launchBrowser(tls);
@@ -430,8 +290,8 @@ try {
   for (let run = 1; run <= RUNS; run++) {
     console.log(`run ${run}`);
     // A host of its own, so no run lists or syncs what the one before it made.
-    const host = await startHost(run);
-    const call = await owner(host.port, host.token);
+    const host = await startHost({ work, run, hostRoot: args.host!, cleanups });
+    const call = await owner(host.port, host.token, cleanups);
     const front = createTlsServer(tls, (client) => {
       const upstream = connect(host.port, "127.0.0.1");
       client.on("error", () => upstream.destroy());
@@ -456,6 +316,6 @@ try {
   console.error(error);
   process.exitCode = 1;
 } finally {
-  for (const cleanup of cleanups.reverse()) await cleanup();
+  await rig.dispose();
   process.exit(process.exitCode ?? 0);
 }
