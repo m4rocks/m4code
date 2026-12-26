@@ -56,5 +56,23 @@ lsp-server version="6.1.0":
     node_modules/.bin/esbuild "$work/package/lib/cli.mjs" --minify --keep-names --format=esm --platform=node \
         --target=node20 --legal-comments=none --allow-overwrite \
         --outfile=host/lsp/typescript-language-server.mjs
+    # Prevent tsserver / npm / yarn child processes from flashing console windows on Windows.
+    node -e '
+      const fs = require("node:fs");
+      const file = "host/lsp/typescript-language-server.mjs";
+      let src = fs.readFileSync(file, "utf8");
+      const patches = [
+        [/\.fork\(([a-zA-Z_$][\w$]*),([a-zA-Z_$][\w$]*),\{silent:!0,/g, ".fork($1,$2,{silent:!0,windowsHide:!0,"],
+        [/\.fork(\)?)\("",\[\],\{cwd:([a-zA-Z_$][\w$]*),env:([a-zA-Z_$][\w$]*),execArgv:\["-e",([a-zA-Z_$][\w$]*)\]\}/g, ".fork$1(\"\",[],{cwd:$2,env:$3,execArgv:[\"-e\",$4],windowsHide:!0}"],
+        [/=\{encoding:"utf8",env:([a-zA-Z_$][\w$]*)\};([a-zA-Z_$][\w$]*)\(\)&&\(([a-zA-Z_$][\w$]*)\.shell=!0\)/g, "={encoding:\"utf8\",env:$1,windowsHide:!0};$2()&&($3.shell=!0)"],
+        [/=\{encoding:"utf8"\};([a-zA-Z_$][\w$]*)\(\)&&\(([a-zA-Z_$][\w$]*)\.shell=!0\)/g, "={encoding:\"utf8\",windowsHide:!0};$1()&&($2.shell=!0)"],
+      ];
+      for (const [re, rep] of patches) {
+        const next = src.replace(re, rep);
+        if (next === src) throw new Error("Expected patch did not match: " + re);
+        src = next;
+      }
+      fs.writeFileSync(file, src);
+    '
     cp "$work/package/LICENSE" host/lsp/typescript-language-server.LICENSE
     rm -rf "$work"

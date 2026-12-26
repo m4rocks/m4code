@@ -13,6 +13,7 @@ import { gitBranch } from "./git-branch.ts";
 import { linkDir, removeDirLink } from "./links.ts";
 import { hostName, machineKind } from "./machine.ts";
 import { cleanPath, isSameOrUnder, joinPaths, normalize, pathKey, splitPaths } from "./paths.ts";
+import { powershellArgs } from "./powershell.ts";
 import { appProgram, ownCommand, processRunning, spawnDetached, withoutDeletedMark } from "./process.ts";
 import { defaultShell, prepareChildEnv } from "./shell.ts";
 import { wakeCommand, wakeLock } from "./wake-lock.ts";
@@ -273,5 +274,19 @@ describe("the branch", () => {
     await git(repo, "checkout", "--detach");
     expect(gitBranch(repo)).toBeNull();
     expect(gitBranch(join(root, "nowhere"))).toBeNull();
+  });
+});
+
+describe("powershellArgs", () => {
+  it("hides the Windows console window for non-interactive commands", () => {
+    expect(powershellArgs("Write-Output ok")).toEqual([
+      "-NoLogo",
+      "-NoProfile",
+      "-NonInteractive",
+      "-WindowStyle",
+      "Hidden",
+      "-Command",
+      "Write-Output ok",
+    ]);
   });
 });

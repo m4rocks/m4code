@@ -12,6 +12,7 @@ import { guarded } from "../files/access.ts";
 import type { Host } from "../host.ts";
 import { childEnv, killTree, startScoped } from "../platform/command.ts";
 import { loginPathEnv } from "../platform/find.ts";
+import { powershell, powershellArgs } from "../platform/powershell.ts";
 import { isSameOrUnder } from "../platform/paths.ts";
 import { type Approvals, approvalQuestion, awaitApproval } from "./approval.ts";
 import { distill } from "./distill.ts";
@@ -55,8 +56,8 @@ export const executeShell = (
     Effect.gen(function* () {
       if (yield* Deferred.isDone(stop)) return yield* failure(CANCELLED);
       const path = yield* loginPathEnv;
-      const shell = process.platform === "win32" ? "powershell" : "sh";
-      const args = process.platform === "win32" ? ["-NoProfile", "-NonInteractive", "-Command", command] : ["-c", command];
+      const shell = process.platform === "win32" ? powershell : "sh";
+      const args = process.platform === "win32" ? powershellArgs(command) : ["-c", command];
       const child = yield* startScoped(shell, args, { cwd, env: childEnv(path), stdio: ["ignore", "pipe", "pipe"] }).pipe(
         Effect.mapError((e) => failure(`Could not start command: ${e.message}`, e)),
       );

@@ -113,7 +113,13 @@ describe("LSP specs and bundled helper install", () => {
 
     const realTs = await Effect.runPromise(specCommand(specForLanguage("typescript")!, { dataDir: tempDir() }));
     expect(realTs[1][1]).toBe("--stdio");
-    expect(readFileSync(realTs[1][0]!, "utf8").length).toBeGreaterThan(1000);
+    const bundled = readFileSync(realTs[1][0]!, "utf8");
+    expect(bundled.length).toBeGreaterThan(1000);
+    // Every child process forked or shell-spawned by the bundled TypeScript server must hide its Windows console.
+    expect(bundled).toMatch(/\.fork\([^)]*\{silent:!0,windowsHide:!0,/);
+    expect(bundled).toMatch(/\.fork\)?\("",\[\],\{cwd:[^}]*,windowsHide:!0\}/);
+    expect(bundled).toMatch(/\{encoding:"utf8",env:[^,}]+,windowsHide:!0\}/);
+    expect(bundled).toMatch(/\{encoding:"utf8",windowsHide:!0\}/);
   });
 });
 

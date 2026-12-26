@@ -144,4 +144,14 @@ describe("the release", () => {
     rmSync(join(folder, arm));
     expect(() => release()).toThrow(`Not packaged: ${arm}`);
   }, 60_000);
+
+  it("overrides electron-builder's Windows running-app check without the single-process PowerShell bug", () => {
+    const nsh = readFileSync(join(import.meta.dirname, "installer.nsh"), "utf8");
+    expect(nsh).toContain("!macro customCheckAppRunning");
+    expect(nsh).toContain("@(Get-CimInstance -ClassName Win32_Process");
+    expect(nsh).toContain("M4CODE_SELF_PID");
+    expect(nsh).toContain("-WindowStyle Hidden");
+    expect(nsh).toContain("Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue");
+    expect(nsh).toContain("taskkill /T /F");
+  });
 });
