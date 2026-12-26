@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import { readFileSync } from "node:fs";
+
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { Connection, RpcError, type SocketLike } from "./rpc";
 
@@ -535,5 +537,154 @@ describe("Connection", () => {
 
     connection.close();
     vi.useRealTimers();
+  });
+});
+
+const EARLY_URL = "ws://127.0.0.1:8734/ws?protocol=2&token=abc";
+
+function installEarly(readyState: number) {
+  const early = new FakeSocket(EARLY_URL);
+  early.readyState = readyState;
+  const earlyMap = new Map<string, SocketLike>([[EARLY_URL, early]]);
+  (window as unknown as { __m4early?: Map<string, SocketLike> }).__m4early = earlyMap;
+  const created: FakeSocket[] = [];
+  class CreatedSocket extends FakeSocket {
+    constructor(url: string) {
+      super(url);
+      created.push(this);
+    }
+  }
+  vi.stubGlobal("WebSocket", CreatedSocket);
+  return { early, earlyMap, created };
+}
+
+describe("Connection adopting an early socket", () => {
+  afterEach(() => {
+    delete (window as unknown as { __m4early?: unknown }).__m4early;
+    vi.unstubAllGlobals();
+  });
+
+  it("adopts and removes an already-open socket, running onopen once", async () => {
+    const { early, earlyMap, created } = installEarly(1);
+    const connection = new Connection({ url: "ws://127.0.0.1:8734/ws", token: "abc" });
+    const statuses: string[] = [];
+    connection.onStatus((status) => statuses.push(status));
+    connection.connect();
+
+    expect(created).toHaveLength(0);
+    expect(earlyMap.has(EARLY_URL)).toBe(false);
+    expect(connection.getStatus()).toBe("open");
+    expect(statuses).toEqual(["open"]);
+    early.onopen?.({});
+    expect(statuses).toEqual(["open"]);
+
+    const answer = connection.request<{ ok: boolean }>("threads.get", { id: "a" });
+    const frame = early.frames()[0];
+    expect(frame?.method).toBe("threads.get");
+    early.receive({ jsonrpc: "2.0", id: frame?.id, result: { ok: true } });
+    await expect(answer).resolves.toEqual({ ok: true });
+    connection.close();
+  });
+
+  it("adopts and removes a still-connecting socket", async () => {
+    const { early, earlyMap, created } = installEarly(0);
+    const connection = new Connection({ url: "ws://127.0.0.1:8734/ws", token: "abc" });
+    connection.connect();
+
+    expect(created).toHaveLength(0);
+    expect(earlyMap.has(EARLY_URL)).toBe(false);
+    expect(connection.getStatus()).toBe("connecting");
+    const answer = connection.request<{ ok: boolean }>("threads.get", { id: "a" });
+    expect(early.sent).toHaveLength(0);
+
+    early.open();
+    expect(connection.getStatus()).toBe("open");
+    const frame = early.frames()[0];
+    expect(frame?.method).toBe("threads.get");
+    early.receive({ jsonrpc: "2.0", id: frame?.id, result: { ok: true } });
+    await expect(answer).resolves.toEqual({ ok: true });
+    connection.close();
+  });
+
+  it("discards a closed socket and opens a new one", () => {
+    const { early, earlyMap, created } = installEarly(3);
+    const connection = new Connection({ url: "ws://127.0.0.1:8734/ws", token: "abc" });
+    connection.connect();
+
+    expect(earlyMap.has(EARLY_URL)).toBe(false);
+    expect(created).toHaveLength(1);
+    expect(created[0]?.url).toBe(EARLY_URL);
+    expect(connection.getStatus()).toBe("connecting");
+    expect(early.onopen).toBeNull();
+
+    created[0]?.open();
+    expect(connection.getStatus()).toBe("open");
+    connection.close();
+  });
+});
+
+describe("the early socket script in index.html", () => {
+  it("opens the same connection URL Connection asks for", () => {
+    const html = readFileSync("index.html", "utf8");
+    const inline = [...html.matchAll(/<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)<\/script>/gi)]
+      .map((match) => match[1] ?? "")
+      .find((text) => text.includes("__m4early"));
+    if (inline === undefined) throw new Error("index.html has no early socket script");
+
+    const url = "wss://mac.tailnet.ts.net:8734/ws";
+    const token = "a+b/c=";
+    const opened: string[] = [];
+    const sockets: { closed: boolean; close: () => void }[] = [];
+    const timers: { fn: () => void; ms: number }[] = [];
+    class EarlySocket {
+      readonly url: string;
+      readyState = 0;
+      closed = false;
+      constructor(url: string) {
+        this.url = url;
+        opened.push(url);
+        sockets.push(this);
+      }
+      close() {
+        this.closed = true;
+        this.readyState = 3;
+      }
+    }
+    const fakeWindow: Record<string, unknown> = {};
+    const storage = {
+      getItem: (key: string) => (key === "m4code.hosts" ? JSON.stringify({ hosts: [{ id: "h", name: "mac", url, token }] }) : null),
+    };
+    const run = new Function("window", "localStorage", "WebSocket", "setTimeout", inline) as (
+      window: Record<string, unknown>,
+      localStorage: { getItem: (key: string) => string | null },
+      WebSocket: new (url: string) => EarlySocket,
+      setTimeout: (fn: () => void, ms: number) => number,
+    ) => void;
+    run(fakeWindow, storage, EarlySocket, (fn, ms) => {
+      timers.push({ fn, ms });
+      return 0;
+    });
+
+    const asked: string[] = [];
+    const connection = new Connection({
+      url,
+      token,
+      createSocket: (requested) => {
+        asked.push(requested);
+        return new FakeSocket(requested);
+      },
+    });
+    connection.connect();
+    connection.close();
+
+    expect(asked[0]).toBe("wss://mac.tailnet.ts.net:8734/ws?protocol=2&token=a%2Bb%2Fc%3D");
+    expect(opened).toEqual(asked);
+    const early = fakeWindow.__m4early as Map<string, unknown>;
+    expect(early.get(asked[0]!)).toBe(sockets[0]);
+    expect(timers).toHaveLength(1);
+    expect(timers[0]?.ms).toBe(60_000);
+    timers[0]?.fn();
+    expect(sockets[0]?.closed).toBe(true);
+    expect(early.size).toBe(0);
   });
 });

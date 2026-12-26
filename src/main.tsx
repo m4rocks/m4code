@@ -3,10 +3,10 @@ import { createRoot } from "react-dom/client";
 
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
-import { warming } from "@/lib/warm";
 import "@/ui/theme.css";
 
 import { blocksBrowserMenu } from "@/lib/contextMenu";
+import { reloadIfStaleRelease } from "@/lib/staleRelease";
 import { startRuntime } from "@/runtime/boot";
 import { refreshReplicas } from "@/runtime/store";
 
@@ -29,13 +29,9 @@ if (matchMedia("(display-mode: standalone)").matches) {
 }
 
 // A part of the app loaded on demand (a diff, the palette) can be gone after a release while an installed app stays open.
-// One reload brings the new release; a second failure within the minute is left to the error screen rather than looped.
+// Reload only when a fresh release is actually out, and at most once a minute so a second failure reaches the error screen.
 window.addEventListener("vite:preloadError", () => {
-  if (warming()) return;
-  const last = Number(sessionStorage.getItem("m4code.reloadedForRelease") ?? 0);
-  if (Date.now() - last < 60_000) return;
-  sessionStorage.setItem("m4code.reloadedForRelease", String(Date.now()));
-  location.reload();
+  void reloadIfStaleRelease();
 });
 
 const root = document.getElementById("root");

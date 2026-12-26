@@ -1,15 +1,17 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ChatView } from "@/chat/ChatView";
 import { useFind } from "@/chat/find/useFind";
+import { LazyBoundary } from "@/components/LazyBoundary";
 import { ContextPanel } from "@/context/ContextPanel";
 import { Home } from "@/home/Home";
 import { useNarrow, useWindowMinWidth } from "@/hooks/useMediaQuery";
 import { useVisualViewport } from "@/hooks/useVisualViewport";
+import { lazyPart } from "@/lib/lazyPart";
 import { cn } from "@/lib/utils";
 import { lazyWarm, warmParts } from "@/lib/warm";
-import { currentRuntime } from "@/runtime/boot";
+import { currentRuntime, firstHelloMs } from "@/runtime/boot";
 import { queryClient } from "@/runtime/queryClient";
 import { useContinuationChoice } from "@/runtime/relay";
 import { useSelection } from "@/runtime/selection";
@@ -40,12 +42,13 @@ import { RightOverlay } from "./RightOverlay";
 import { SplitPaneRoot } from "./SplitPane";
 import { TopBar, WindowButtons } from "./TopBar";
 import { useMobileNavigation, type MobilePage } from "./useMobileNavigation";
+import { warmAfterFirstAnswer } from "./warmAfterFirstAnswer";
 
 const TerminalPane = lazyWarm(() => import("@/terminal/TerminalPane").then((m) => m.TerminalPane));
-const ContinueDialog = lazy(() => import("@/composer/ContinueDialog").then((m) => ({ default: m.ContinueDialog })));
+const ContinueDialog = lazyPart(() => import("@/composer/ContinueDialog").then((m) => m.ContinueDialog));
 // Loaded after the first paint rather than before it: it is not on screen when the app opens, and its open state lives
 // here, so a shortcut pressed before it arrives still opens it. (Settings stays: its commands register as it mounts.)
-const CommandPalette = lazy(() => import("./commands/CommandPalette").then((m) => ({ default: m.CommandPalette })));
+const CommandPalette = lazyPart(() => import("./commands/CommandPalette").then((m) => m.CommandPalette));
 
 /** The session rail's width (`SessionRail`). */
 const RAIL_WIDTH = 112;
@@ -75,7 +78,13 @@ export function Shell() {
   }, [narrow]);
   useEffect(() => applyLaunchIntent(), []);
   useEffect(() => offerInstall(), []);
-  useEffect(() => void warmParts(), []);
+  useEffect(
+    () =>
+      warmAfterFirstAnswer(useAppStore, () => {
+        void warmParts(firstHelloMs());
+      }),
+    [],
+  );
   useEffect(() => {
     // When any host updates settings (including synced skills), keep React Query caches in step.
     let previous = useAppStore.getState().environments;
@@ -278,9 +287,9 @@ export function Shell() {
 
   const splitNode = <SplitPaneRoot />;
   const terminalNode = terminalMounted ? (
-    <Suspense fallback={null}>
+    <LazyBoundary>
       <TerminalPane />
-    </Suspense>
+    </LazyBoundary>
   ) : null;
   const overlay =
     splitOverlay ? (
@@ -395,13 +404,13 @@ export function Shell() {
           </DrawerContent>
         </Drawer>
       ) : null}
-      <Suspense fallback={null}>
+      <LazyBoundary>
         <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
-      </Suspense>
+      </LazyBoundary>
       {hasContinuation ? (
-        <Suspense fallback={null}>
+        <LazyBoundary onFail={() => useContinuationChoice.getState().choice?.resolve(null)}>
           <ContinueDialog />
-        </Suspense>
+        </LazyBoundary>
       ) : null}
       <SettingsDialog />
     </div>

@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { Brackets, Clock, FileText, Globe, PanelRightOpen, Pencil, Search, Terminal, type LucideIcon } from "lucide-react";
-import { Suspense, createElement, useState } from "react";
+import { createElement, useState } from "react";
 
+import { LazyBoundary } from "@/components/LazyBoundary";
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { ImageViewer } from "@/components/ImageViewer";
 import { M4codeLogo } from "@/components/M4codeLogo";
@@ -233,9 +234,9 @@ export function ToolCard({
             {toolTextContent(call).map((text, index) => <CodeBlock key={index} text={text} />)}
             {call.content.map((part, index) =>
               "Diff" in part ? (
-                <Suspense key={index} fallback={null}>
+                <LazyBoundary key={index} fallback={null}>
                   <DiffView path={part.Diff.path} before={part.Diff.old} after={part.Diff.new} />
-                </Suspense>
+                </LazyBoundary>
               ) : "Image" in part ? (
                 <ToolImage
                   key={index}

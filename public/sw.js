@@ -10,7 +10,21 @@ const PAGE_WAIT_MS = 150;
 const STATIC_ASSET = /^\/(?:assets\/|splash\/|icon|apple-touch-icon|favicon\.ico|manifest\.webmanifest)/;
 const HTML_ASSET_RE = /(?:src|href)="(\/assets\/[^"]+)"/g;
 
-self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    Promise.all([
+      self.skipWaiting(),
+      (async () => {
+        try {
+          const cache = await caches.open(CACHE);
+          await freshPage("/", cache).refreshed;
+        } catch {
+          // Mobile browsers can deny Cache Storage: a cache failure must never fail the install.
+        }
+      })(),
+    ]),
+  );
+});
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
 
 self.addEventListener("fetch", (event) => {
@@ -31,37 +45,53 @@ async function page(request, event) {
   // A cache failure must never turn a valid network response into a failed launch.
   const cache = await caches.open(CACHE).catch(() => null);
   const fresh = freshPage(request, cache);
-  event.waitUntil(fresh.catch(() => {}));
+  event.waitUntil(fresh.refreshed);
   const kept = await cache?.match("/").catch(() => undefined);
-  if (!kept) return fresh.catch(() => Response.error());
+  if (!kept) return fresh.response.catch(() => Response.error());
   const late = new Promise((resolve) => setTimeout(() => resolve(kept), PAGE_WAIT_MS));
-  return Promise.race([fresh.catch(() => kept), late]);
+  return Promise.race([fresh.response.catch(() => kept), late]);
 }
 
-async function freshPage(request, cache) {
-  const response = await fetch(request, { cache: "no-cache" });
-  if (response.ok && (response.headers.get("content-type") ?? "").includes("text/html")) {
-    await cache?.put("/", response.clone()).catch(() => {});
-    if (cache) void precacheHtmlAssets(cache, response.clone()).catch(() => {});
-  }
-  return response;
+/**
+ * Fetches the network's page, returning both the response itself (answered as soon as it arrives) and the refresh
+ * that caches its assets before replacing "/", so a failed asset never points "/" at a page it cannot load.
+ */
+function freshPage(request, cache) {
+  const response = fetch(request, { cache: "no-cache" });
+  const refreshed = response
+    .then(async (res) => {
+      if (!cache || !res.ok || !(res.headers.get("content-type") ?? "").includes("text/html")) return;
+      const copy = res.clone();
+      if (await precacheHtmlAssets(cache, copy.clone())) await cache.put("/", copy);
+    })
+    .catch(() => {});
+  return { response, refreshed };
 }
 
-/** Warms every hashed asset referenced by the latest HTML so the next iOS cold launch opens fully from cache. */
+/**
+ * Warms every hashed asset referenced by the latest HTML so the next iOS cold launch opens fully from cache.
+ * True when every referenced asset is cached, false when any could not be, so "/" is left as it was.
+ */
 async function precacheHtmlAssets(cache, htmlResponse) {
-  const html = await htmlResponse.text();
-  const paths = new Set();
-  for (const match of html.matchAll(HTML_ASSET_RE)) paths.add(match[1]);
-  await Promise.all(
+  const paths = namedAssets(await htmlResponse.text());
+  // A page that names no build file is not the app: a captive portal or a maintenance page.
+  if (paths.size === 0) return false;
+  for (const path of paths) pinned.add(path);
+  const cached = await Promise.all(
     [...paths].map(async (pathname) => {
       const existing = await cache.match(pathname).catch(() => null);
-      if (existing) return;
+      if (existing) return true;
       const res = await fetch(pathname).catch(() => null);
-      if (res && res.ok && !(res.headers.get("content-type") ?? "").includes("text/html")) {
-        await keepAsset(cache, pathname, res).catch(() => {});
+      if (!res || !res.ok || (res.headers.get("content-type") ?? "").includes("text/html")) return false;
+      try {
+        await keepAsset(cache, pathname, res);
+        return true;
+      } catch {
+        return false;
       }
     }),
   );
+  return cached.every(Boolean);
 }
 
 async function asset(request, event) {
@@ -80,13 +110,24 @@ async function asset(request, event) {
   return response;
 }
 
+/** What refreshes under way still need, which no other request's write may drop. */
+const pinned = new Set();
+
+const namedAssets = (html) => new Set([...html.matchAll(HTML_ASSET_RE)].map((match) => match[1]));
+
+/** Keeps a build file, and drops the oldest past the limit among those neither page needs. */
 async function keepAsset(cache, key, response) {
   await cache.put(key, response);
   const assets = (await cache.keys()).filter((entry) => {
     const u = typeof entry === "string" ? entry : entry.url;
     return u.includes("/assets/");
   });
-  for (const entry of assets.slice(0, Math.max(0, assets.length - MAX_ASSETS))) await cache.delete(entry);
+  const over = assets.length - MAX_ASSETS;
+  if (over <= 0) return;
+  const page = await cache.match("/");
+  const needed = new Set([...pinned, ...namedAssets(page ? await page.text() : "")]);
+  const spare = assets.filter((entry) => !needed.has(new URL(typeof entry === "string" ? entry : entry.url, self.location.origin).pathname));
+  for (const entry of spare.slice(0, over)) await cache.delete(entry);
 }
 
 /** One notice per session: a newer one replaces the last, and still alerts. */
@@ -114,6 +155,16 @@ self.addEventListener("push", (event) => {
 
 /** The page asks here rather than with `new Notification`, which Android refuses. */
 self.addEventListener("message", (event) => {
+  // A page about to reload for a new release asks for it to be kept first, assets and all.
+  if (event.data?.type === "refresh") {
+    event.waitUntil(
+      caches
+        .open(CACHE)
+        .then((cache) => freshPage("/", cache).refreshed)
+        .catch(() => {})
+        .then(() => event.ports[0]?.postMessage(null)),
+    );
+  }
   if (event.data?.type === "notify") event.waitUntil(show(event.data));
 });
 

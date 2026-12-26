@@ -1,6 +1,7 @@
 import { PanelLeft, X } from "lucide-react";
-import { lazy, Suspense } from "react";
 
+import { LazyBoundary } from "@/components/LazyBoundary";
+import { lazyPart } from "@/lib/lazyPart";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/runtime/store";
 import { useSelection } from "@/runtime/selection";
@@ -19,7 +20,7 @@ import "./editorCommands";
 import { useEditor } from "./editorStore";
 
 /** Monaco is several megabytes of editor; it loads on the first file, not with the conversation. */
-const FileTab = lazy(() => import("./tabs/FileTab").then((module) => ({ default: module.FileTab })));
+const FileTab = lazyPart(() => import("./tabs/FileTab").then((module) => module.FileTab));
 
 /**
  * The editor pane: the project's files on the left, and a strip of tabs over a Monaco file, a diff review, or the
@@ -98,11 +99,11 @@ export function EditorPane() {
           {tab === undefined ? (
             <EditorEmptyState />
           ) : tab.kind === "file" ? (
-            <Suspense
+            <LazyBoundary
               fallback={<div className="flex h-full items-center justify-center text-xs text-subtle-foreground">Loading editor…</div>}
             >
               {isImagePath(tab.path) ? <ImageTab key={tabKey(tab)} tab={tab}>{file}</ImageTab> : file}
-            </Suspense>
+            </LazyBoundary>
           ) : (
             <DiffTab key={tabKey(tab)} tab={tab} />
           )}

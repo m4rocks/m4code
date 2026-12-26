@@ -1,12 +1,14 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
+import { LazyBoundary } from "@/components/LazyBoundary";
+import { lazyPart } from "@/lib/lazyPart";
 import { pushHistoryEntry } from "@/lib/backEntries";
 import { registerCommands } from "@/shell/commands/registry";
 import { ignoreNextNavPop, setSettingsHistoryActive } from "@/shell/useMobileNavigation";
 
 import { useUpdateChecks } from "./updates";
 
-const SettingsDialogModal = lazy(() => import("./SettingsDialogBody").then((m) => ({ default: m.SettingsDialogModal })));
+const SettingsDialogModal = lazyPart(() => import("./SettingsDialogBody").then((m) => m.SettingsDialogModal));
 
 export type PageId = "general" | "sessions" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "updates" | "about";
 
@@ -167,7 +169,7 @@ export function SettingsDialog() {
   if (!open) return null;
 
   return (
-    <Suspense fallback={null}>
+    <LazyBoundary fallback={null}>
       <SettingsDialogModal
         open={open}
         reviewNumber={reviewNumber}
@@ -181,6 +183,6 @@ export function SettingsDialog() {
         onBrowse={browsePages}
         onClose={closeSettings}
       />
-    </Suspense>
+    </LazyBoundary>
   );
 }

@@ -1,8 +1,9 @@
 import { Check, Copy, FileCode, Link as LinkIcon, WrapText } from "lucide-react";
-import { Children, Suspense, createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { Children, createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { LazyBoundary } from "@/components/LazyBoundary";
 import { QuoteCard, ReferenceBadge } from "@/components/InlineBadge";
 import { referenceFromHref, referenceLinks, type InlineReference } from "@/composer/editor/references.logic";
 import { sentImage } from "@/composer/sentImages";
@@ -120,9 +121,9 @@ function CodeFence({ children, allowGenerativeUi = true }: { children?: ReactNod
     const plain = <FencedCode language={language} code={code} />;
     if (!allowGenerativeUi || !isGenerativeUiLanguage(language)) return plain;
     return (
-      <Suspense fallback={<DrawingUi />}>
+      <LazyBoundary fallback={<DrawingUi />}>
         <GenerativeUi code={code} fallback={plain} />
-      </Suspense>
+      </LazyBoundary>
     );
   }
   return (

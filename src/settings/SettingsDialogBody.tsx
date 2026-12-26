@@ -18,9 +18,11 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
+import { LazyBoundary } from "@/components/LazyBoundary";
+import { lazyPart } from "@/lib/lazyPart";
 import { AddProjectDialog } from "@/components/AddProjectDialog";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useNarrow } from "@/hooks/useMediaQuery";
@@ -50,7 +52,7 @@ import { SkillsSection } from "./skills/SkillsSection";
 import { UpdatesSection } from "./UpdatesSection";
 import { WorktreesSection } from "./WorktreesSection";
 
-const DevicesSection = lazy(() => import("./devices/DevicesSection").then((m) => ({ default: m.DevicesSection })));
+const DevicesSection = lazyPart(() => import("./devices/DevicesSection").then((m) => m.DevicesSection));
 
 type PageScope = "synced" | "perDevice" | "local" | "mixed" | "host" | "none";
 
@@ -204,9 +206,9 @@ function PageContent({ page, ...scope }: DeviceScope & { page: PageId }) {
     case "notifications": return <NotificationsSection />;
     case "devices":
       return (
-        <Suspense fallback={<div className="flex flex-1 items-center justify-center py-12 text-muted-foreground"><Spinner className="size-4" /></div>}>
+        <LazyBoundary fallback={<div className="flex flex-1 items-center justify-center py-12 text-muted-foreground"><Spinner className="size-4" /></div>}>
           <DevicesSection {...scope} />
-        </Suspense>
+        </LazyBoundary>
       );
     case "updates": return <UpdatesSection {...scope} />;
     case "about": return <AboutSection hostId={hostId} />;

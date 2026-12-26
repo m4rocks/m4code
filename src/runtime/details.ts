@@ -138,14 +138,16 @@ export function loadThread(id: string, options: { refresh?: boolean } = {}): Pro
 }
 
 function checkpointDetails(owner: string, id: string): ThreadDetails | undefined {
-  const chunks = replicaFor(owner, id)?.checkpoint?.chunks;
-  if (!chunks) return undefined;
+  const checkpoint = replicaFor(owner, id)?.checkpoint;
+  const chunks = checkpoint?.chunks;
+  if (!checkpoint || !chunks) return undefined;
   const rows = JSON.parse(chunks.join("")) as [Entry, number | null, EntryOrigin | null][];
   return {
     entries: rows.map(([entry]) => entry),
     entryTimestamps: rows.map(([, at]) => at),
     entryOrigins: rows.map(([, , origin]) => origin),
     state: null,
+    contentVersion: checkpoint.version,
   };
 }
 

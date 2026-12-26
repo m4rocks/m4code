@@ -139,6 +139,23 @@ function withConnectionParams(url: string, token: string | null | undefined): st
   return token ? `${versioned}&token=${encodeURIComponent(token)}` : versioned;
 }
 
+/** The sockets index.html started before the bundles loaded, keyed by their full connection URL. */
+function takeEarlySocket(url: string): SocketLike | null {
+  if (typeof window === "undefined") return null;
+  const early = (window as Window & { __m4early?: unknown }).__m4early;
+  if (!(early instanceof Map)) return null;
+  const socket = early.get(url) as SocketLike | undefined;
+  early.delete(url);
+  if (socket === undefined) return null;
+  if (socket.readyState === CONNECTING || socket.readyState === OPEN) return socket;
+  try {
+    socket.close();
+  } catch {
+    // A discarded socket is already closed.
+  }
+  return null;
+}
+
 function backoffMs(attempt: number): number {
   const base = Math.min(BACKOFF_START * 2 ** Math.max(attempt - 1, 0), BACKOFF_MAX);
   return Math.round(base * (0.8 + Math.random() * 0.4));
@@ -188,7 +205,9 @@ export class Connection {
 
   constructor(options: ConnectionOptions) {
     this.url = withConnectionParams(options.url, options.token);
-    this.createSocket = options.createSocket ?? ((url) => new WebSocket(url) as unknown as SocketLike);
+    this.createSocket =
+      options.createSocket ??
+      ((url) => takeEarlySocket(url) ?? (new WebSocket(url) as unknown as SocketLike));
     this.pingEvery = options.pingEvery ?? PING_EVERY;
     this.silenceLimit = options.silenceLimit ?? SILENCE_LIMIT;
     this.connectTimeout = options.connectTimeout ?? CONNECT_TIMEOUT;
@@ -371,8 +390,10 @@ export class Connection {
     this.socket = socket;
     this.openedAt = this.now();
     this.armConnectTimer(socket, this.connectTimeout);
-    socket.onopen = () => {
-      if (this.socket !== socket) return;
+    let opened = false;
+    const onOpen = () => {
+      if (opened || this.socket !== socket) return;
+      opened = true;
       this.clearConnectTimer();
       this.attempt = 0;
       this.lastMessageAt = this.now();
@@ -380,6 +401,7 @@ export class Connection {
       this.setStatus("open");
       this.flush();
     };
+    socket.onopen = onOpen;
     socket.onmessage = (event) => {
       if (this.socket !== socket) return;
       this.lastMessageAt = this.now();
@@ -388,6 +410,8 @@ export class Connection {
     socket.onerror = socket.onclose = () => {
       if (this.socket === socket) this.drop();
     };
+    // An adopted early socket may have finished its handshake before Connection existed.
+    if (socket.readyState === OPEN) onOpen();
   }
 
   private flush(): void {

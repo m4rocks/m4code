@@ -1,6 +1,8 @@
 import { X } from "lucide-react";
-import { lazy, Suspense, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
+import { LazyBoundary } from "@/components/LazyBoundary";
+import { lazyPart } from "@/lib/lazyPart";
 import { cn } from "@/lib/utils";
 import { lazyWarm } from "@/lib/warm";
 import { IconButton } from "@/ui/button";
@@ -8,7 +10,7 @@ import { IconButton } from "@/ui/button";
 import { useShellLayout } from "./layout";
 
 // Heavy panes code-split out of the initial bundle and mount on first use.
-const ArchitecturePane = lazy(() => import("@/architecture/ArchitecturePane"));
+const ArchitecturePane = lazyPart(() => import("@/architecture/ArchitecturePane").then((m) => m.default));
 const EditorPane = lazyWarm(() => import("@/editor/EditorPane").then((m) => m.EditorPane));
 const GithubView = lazyWarm(() => import("@/github/GithubView").then((m) => m.GithubView));
 const SubagentPane = lazyWarm(() => import("@/subagent/SubagentPane").then((m) => m.SubagentPane));
@@ -87,13 +89,14 @@ export function SplitPaneRoot() {
     <div className="relative h-full min-h-0 overflow-hidden rounded-[var(--panel-radius)] bg-card max-md:rounded-none">
       {editorMounted ? (
         <div inert={!editing} className={cn("h-full min-h-0", !editing && "hidden")}>
-          <Suspense fallback={null}>
+          <LazyBoundary>
             <EditorPane />
-          </Suspense>
+          </LazyBoundary>
         </div>
       ) : null}
 
-      <Suspense fallback={null}>
+      {/* Keyed, so a pane that did not load does not take the others with it. */}
+      <LazyBoundary key={split?.kind ?? "none"}>
         {split?.kind === "architecture" ? <ArchitecturePane /> : null}
         {split?.kind === "github" ? <GithubView /> : null}
         {split?.kind === "subagent" ? (
@@ -103,7 +106,7 @@ export function SplitPaneRoot() {
             toolCallId={split.toolCallId ?? null}
           />
         ) : null}
-      </Suspense>
+      </LazyBoundary>
     </div>
   );
 }

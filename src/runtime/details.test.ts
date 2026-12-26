@@ -374,6 +374,28 @@ describe("thread details", () => {
       // Lets go of the fetch that never answers, or the next case would join it.
       releaseThread("t1");
     });
+
+    it("keeps a checkpoint's revision when shown offline, then sends it on the next refresh", async () => {
+      useAppStore.getState().upsertEnvironment({ id: "source", status: "offline" });
+      useAppStore.setState({ threads: { t1: detail([]).summary }, threadHosts: { t1: "source" } });
+      replicas.set(replicaKey("source", "t1"), held(12));
+
+      await loadThread("t1");
+      expect(mocks.getThread).not.toHaveBeenCalled();
+      expect(useAppStore.getState().details.t1).toMatchObject({ entries: [user], contentVersion: 12 });
+
+      connect();
+      mocks.getThread.mockResolvedValueOnce({
+        summary: detail([]).summary,
+        entries: [],
+        state: state(),
+        contentVersion: 12,
+        unchanged: true,
+      });
+      await loadThread("t1", { refresh: true });
+      expect(mocks.getThread).toHaveBeenLastCalledWith("t1", 12);
+      expect(useAppStore.getState().details.t1?.entries).toEqual([user]);
+    });
   });
 
   it("passes cached contentVersion on switch-back and preserves entries reference when unchanged", async () => {
