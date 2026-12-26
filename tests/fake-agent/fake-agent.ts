@@ -420,6 +420,7 @@ async function runTurn(sessionId: string, text: string, cwd: string): Promise<Tu
   if (text.includes("approve")) return turnApprove(sessionId, cwd);
   if (text.includes("question")) return turnQuestion(sessionId, text.includes("long"));
   if (text.includes("essay")) return turnEssay(sessionId);
+  if (text.includes("article")) return turnArticle(sessionId);
   if (text.includes("noisy")) return turnNoisy(sessionId);
   if (text.includes("slow")) return turnSlow(sessionId);
   if (text.includes("limit")) {
@@ -615,6 +616,20 @@ async function turnEssay(sessionId: string): Promise<Turn> {
     await sleep(25);
     await pump();
   }
+  return done("");
+}
+
+/** A long reply shaped as agents write them: short paragraphs, emphasis, lists and code. */
+async function turnArticle(sessionId: string): Promise<Turn> {
+  for (let part = 1; part <= 400; part++) {
+    if (cancelled.has(sessionId)) return cancelledTurn;
+    const sentence = `Sentence ${part} of a long reply — with **some** words and \`code\`. `;
+    const end = part % 40 === 20 ? "\n\n```ts\nconst answer = 42;\n```\n\n" : part % 40 === 0 ? "\n\n- one item\n- another item\n\n" : part % 5 === 0 ? "\n\n" : "";
+    sendChunk(sessionId, "agent", sentence + end);
+    await sleep(25);
+    await pump();
+  }
+  sendChunk(sessionId, "agent", "The article ends here.");
   return done("");
 }
 

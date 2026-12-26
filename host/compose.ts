@@ -228,6 +228,7 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
       notify: (threadId, title, body, kind) => notifier.notify({ threadId, title, body, kind }),
       clearHeld: (threadId) => notifier.clearHeld(threadId),
       setCurrentStep: (id, step) => live.setStep(id, step),
+      setUnheard: (id, unheard) => live.setUnheard(id, unheard),
       setLiveState: (id, state) => live.setState(id, state),
       setCacheDeadline: (id, deadline) => live.setCacheDeadline(id, deadline),
       maybeTitle: (id, prompt) => titles.fromPrompt(id, prompt),

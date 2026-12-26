@@ -73,6 +73,8 @@ installs updates. `electron-builder.yml` packages it (build resources, including
 - `scripts/`:
   - `host-edges.ts`: the host import/layering rules (`node scripts/host-edges.ts`).
   - `bench-host.ts`: host startup and streaming benchmark.
+  - `bench-remote.ts`: what a phone on a slow link sees, journey by journey, in Chromium (`vp build` first).
+  - `bench-interaction.ts`: how long taps and keys take to show, on desktop and a CPU-slowed phone (`vp build` first).
   - `spawn-helper.mjs`: the postinstall step that makes node-pty's macOS spawn helper executable.
 - `tests/`:
   - `contract/`: black-box tests driving a real host and the fake agent over the wire (`vp test run --config tests/contract/vitest.config.ts`).

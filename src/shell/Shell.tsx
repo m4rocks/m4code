@@ -1,15 +1,17 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ChatView } from "@/chat/ChatView";
 import { useFind } from "@/chat/find/useFind";
+import { LazyBoundary } from "@/components/LazyBoundary";
 import { ContextPanel } from "@/context/ContextPanel";
 import { Home } from "@/home/Home";
 import { useNarrow, useWindowMinWidth } from "@/hooks/useMediaQuery";
 import { useVisualViewport } from "@/hooks/useVisualViewport";
+import { lazyPart } from "@/lib/lazyPart";
 import { cn } from "@/lib/utils";
 import { lazyWarm, warmParts } from "@/lib/warm";
-import { currentRuntime } from "@/runtime/boot";
+import { currentRuntime, firstHelloMs } from "@/runtime/boot";
 import { queryClient } from "@/runtime/queryClient";
 import { useContinuationChoice } from "@/runtime/relay";
 import { useSelection } from "@/runtime/selection";
@@ -40,12 +42,13 @@ import { RightOverlay } from "./RightOverlay";
 import { SplitPaneRoot } from "./SplitPane";
 import { TopBar, WindowButtons } from "./TopBar";
 import { useMobileNavigation, type MobilePage } from "./useMobileNavigation";
+import { warmAfterFirstAnswer } from "./warmAfterFirstAnswer";
 
 const TerminalPane = lazyWarm(() => import("@/terminal/TerminalPane").then((m) => m.TerminalPane));
-const ContinueDialog = lazy(() => import("@/composer/ContinueDialog").then((m) => ({ default: m.ContinueDialog })));
+const ContinueDialog = lazyPart(() => import("@/composer/ContinueDialog").then((m) => m.ContinueDialog));
 // Loaded after the first paint rather than before it: it is not on screen when the app opens, and its open state lives
 // here, so a shortcut pressed before it arrives still opens it. (Settings stays: its commands register as it mounts.)
-const CommandPalette = lazy(() => import("./commands/CommandPalette").then((m) => ({ default: m.CommandPalette })));
+const CommandPalette = lazyPart(() => import("./commands/CommandPalette").then((m) => m.CommandPalette));
 
 /** The session rail's width (`SessionRail`). */
 const RAIL_WIDTH = 112;
@@ -69,13 +72,41 @@ export function Shell() {
   // A phone opens on the session list (which is also why it restores no session behind it, `tryRestoreSelection`).
   // Only a launch that names where to go skips it: a tapped notice opens its session, and the "New session" shortcut or a share lands on the new box.
   const [mobilePage, setMobilePage] = useState<MobilePage>(() => (launchIntent === null ? "sessions" : "thread"));
+  // The conversation page mounts when it is first shown; after that it stays mounted under the list to keep drafts.
+  const [threadMounted, setThreadMounted] = useState(!narrow || mobilePage === "thread");
+  if (!threadMounted && (!narrow || mobilePage === "thread")) setThreadMounted(true);
+  useEffect(() => {
+    if (!narrow || threadMounted) return;
+    let idleId: number | undefined;
+    let timer: number | undefined;
+    let cancelled = false;
+    const mount = () => {
+      if (!cancelled) setThreadMounted(true);
+    };
+    const raf = requestAnimationFrame(() => {
+      if (typeof requestIdleCallback === "function") idleId = requestIdleCallback(mount, { timeout: 500 });
+      else timer = window.setTimeout(mount, 0);
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+      if (idleId !== undefined) cancelIdleCallback(idleId);
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [narrow, threadMounted]);
   const narrowRef = useRef(narrow);
   useEffect(() => {
     narrowRef.current = narrow;
   }, [narrow]);
   useEffect(() => applyLaunchIntent(), []);
   useEffect(() => offerInstall(), []);
-  useEffect(() => void warmParts(), []);
+  useEffect(
+    () =>
+      warmAfterFirstAnswer(useAppStore, () => {
+        void warmParts(firstHelloMs());
+      }),
+    [],
+  );
   useEffect(() => {
     // When any host updates settings (including synced skills), keep React Query caches in step.
     let previous = useAppStore.getState().environments;
@@ -278,9 +309,9 @@ export function Shell() {
 
   const splitNode = <SplitPaneRoot />;
   const terminalNode = terminalMounted ? (
-    <Suspense fallback={null}>
+    <LazyBoundary>
       <TerminalPane />
-    </Suspense>
+    </LazyBoundary>
   ) : null;
   const overlay =
     splitOverlay ? (
@@ -312,61 +343,63 @@ export function Shell() {
         paddingRight: "env(safe-area-inset-right)",
       }}
     >
-      {/* Kept mounted on mobile so drafts, scroll position and running terminals survive switching pages. It keeps its
-          size under the sessions page rather than `display: none`: a panel group measured at zero defers its layout and
-          later lays out from its default sizes, dropping the collapses made meanwhile, so the desktop sidebar came
-          back beside the conversation. */}
+      {/* Mounted once the conversation page is first shown, then kept mounted on mobile so drafts, scroll position and
+          running terminals survive switching pages. It keeps its size under the sessions page rather than `display:
+          none`: a panel group measured at zero defers its layout and later lays out from its default sizes, dropping
+          the collapses made meanwhile, so the desktop sidebar came back beside the conversation. */}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         {/* Covered by the opaque sessions page and made inert, never `visibility: hidden`: every control with
             `transition-all` (Button) animates visibility back in, so WebKit painted the top bar, the message actions
             and the composer chips blank for the first frames each time a session opened. */}
-        <div
-          inert={hideThread}
-          className={cn(
-            // Its own stacking context, so a side panel left open over it (`RightOverlay`, z-30) stays under the
-            // sessions page rather than over it.
-            "isolate flex min-h-0 flex-1 flex-col",
-            pageMotion !== null && "relative z-20 bg-background shadow-[-8px_0_24px_rgb(0_0_0/0.28)]",
-            pageMotion === "push" && "animate-[page-push-in_280ms_cubic-bezier(0.32,0.72,0,1)_both]",
-            pageMotion === "pop" && "animate-[page-pop-out_240ms_cubic-bezier(0.32,0.72,0,1)_both]",
-          )}
-          onAnimationEnd={(event) => {
-            if (event.target === event.currentTarget) setPageMotion(null);
-          }}
-        >
-          <PaneLayout
-            top={
-              <>
-                <TopBar
-                  narrow={narrow}
-                  windowButtons={!rightShown}
-                  onOpenLeft={() => {
-                    if (!narrow) {
-                      useShellLayout.getState().toggleLeft();
-                      return;
-                    }
-                    setPageMotion("pop");
-                    goToSessions();
-                  }}
-                  onOpenRight={toggleRight}
-                  mobilePane={mobilePane}
-                  onClosePane={closeOverlay}
-                />
-                <ConnectionBanner />
-              </>
-            }
-            rightTop={
-              <div data-drag-region className="flex min-h-[var(--panel-gap)] shrink-0 justify-end [&>div]:h-8"><WindowButtons /></div>
-            }
-            left={<SessionsPanel />}
-            rail={railShown ? <SessionRail /> : null}
-            main={threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}
-            right={rightFits ? <ContextPanel /> : null}
-            split={splitFits ? splitNode : null}
-            overlay={overlay}
-            bottom={terminalNode}
-          />
-        </div>
+        {threadMounted ? (
+          <div
+            inert={hideThread}
+            className={cn(
+              // Its own stacking context, so a side panel left open over it (`RightOverlay`, z-30) stays under the
+              // sessions page rather than over it.
+              "isolate flex min-h-0 flex-1 flex-col",
+              pageMotion !== null && "relative z-20 bg-background shadow-[-8px_0_24px_rgb(0_0_0/0.28)]",
+              pageMotion === "push" && "animate-[page-push-in_280ms_cubic-bezier(0.32,0.72,0,1)_both]",
+              pageMotion === "pop" && "animate-[page-pop-out_240ms_cubic-bezier(0.32,0.72,0,1)_both]",
+            )}
+            onAnimationEnd={(event) => {
+              if (event.target === event.currentTarget) setPageMotion(null);
+            }}
+          >
+            <PaneLayout
+              top={
+                <>
+                  <TopBar
+                    narrow={narrow}
+                    windowButtons={!rightShown}
+                    onOpenLeft={() => {
+                      if (!narrow) {
+                        useShellLayout.getState().toggleLeft();
+                        return;
+                      }
+                      setPageMotion("pop");
+                      goToSessions();
+                    }}
+                    onOpenRight={toggleRight}
+                    mobilePane={mobilePane}
+                    onClosePane={closeOverlay}
+                  />
+                  <ConnectionBanner />
+                </>
+              }
+              rightTop={
+                <div data-drag-region className="flex min-h-[var(--panel-gap)] shrink-0 justify-end [&>div]:h-8"><WindowButtons /></div>
+              }
+              left={<SessionsPanel />}
+              rail={railShown ? <SessionRail /> : null}
+              main={threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}
+              right={rightFits ? <ContextPanel /> : null}
+              split={splitFits ? splitNode : null}
+              overlay={overlay}
+              bottom={terminalNode}
+            />
+          </div>
+        ) : null}
 
         {showSessionsPage ? (
           <div
@@ -395,13 +428,13 @@ export function Shell() {
           </DrawerContent>
         </Drawer>
       ) : null}
-      <Suspense fallback={null}>
+      <LazyBoundary>
         <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
-      </Suspense>
+      </LazyBoundary>
       {hasContinuation ? (
-        <Suspense fallback={null}>
+        <LazyBoundary onFail={() => useContinuationChoice.getState().choice?.resolve(null)}>
           <ContinueDialog />
-        </Suspense>
+        </LazyBoundary>
       ) : null}
       <SettingsDialog />
     </div>

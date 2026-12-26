@@ -1,4 +1,5 @@
 import { messageOf } from "@/lib/errors";
+import { answersAs, isUnpaired, pair } from "@/pairing/pairing";
 import { getPlatform, type Platform } from "@/platform";
 import type { Event } from "@/protocol/Event";
 import type { NotifyKind } from "@/protocol/NotifyKind";
@@ -75,6 +76,11 @@ const PEER_RETRY_MAX_MS = 15 * 60_000;
 const peerBackoff = new Map<string, { attempts: number; nextAt: number }>();
 
 let running: Runtime | null = null;
+
+let helloTook = 0;
+
+/** How long the first host to answer took over its hello, in ms: what the link is like. 0 before any did. */
+export const firstHelloMs = (): number => helloTook;
 
 /** Every host's events, applied in one store commit per animation frame (`eventBatch.ts`). */
 const hostEvents = createEventBatcher(
@@ -169,6 +175,7 @@ async function reloadHost(entry: MountedHost, full = false): Promise<void> {
     !full && prevEnv?.welcome !== null && prevEnv?.bootId && prevEnv.lastSeq !== undefined && prevEnv.lastSeq !== null
       ? { ifBootId: prevEnv.bootId, ifSeq: prevEnv.lastSeq }
       : undefined;
+  const asked = performance.now();
   const welcomePromise = api
     .hello(
       {
@@ -192,6 +199,7 @@ async function reloadHost(entry: MountedHost, full = false): Promise<void> {
   const preloads = preloadedIds.map((id) => loadThread(id, { refresh: true }));
   for (const pending of preloads) void pending.catch(() => undefined);
   const welcome = await welcomePromise;
+  helloTook ||= performance.now() - asked;
   // What the host sent before this answer lands first, under the id it came in on, as it did before events waited
   // for a frame; the welcome then replaces it and moves the host to its real id.
   hostEvents.flush();
@@ -353,7 +361,6 @@ async function autoConnectPeers(viaHostId: string, peers: readonly PeerSummary[]
 async function followMove(saved: SavedHost, address: string): Promise<void> {
   connectingPeers.add(saved.id);
   try {
-    const { answersAs } = await import("@/pairing/pairing");
     if (!(await answersAs(address, saved.id))) return;
     // Removed, moved or back at its old address while the new one was asked.
     if (useHosts.getState().hosts.find((host) => host.id === saved.id)?.url !== saved.url) return;
@@ -408,7 +415,6 @@ export async function connectDiscoveredPeer(
       platform.kind === "desktop"
         ? desktopLinkName(useAppStore.getState().environments[localEnvironmentId() ?? ""]?.name ?? platform.platformName)
         : deviceName(platform);
-    const { pair } = await import("@/pairing/pairing");
     const outcome = await pair(normalized.wsUrl, invite.code, label, { id: invite.hostId, name: invite.hostName });
     if (!outcome.ok) return fail(`Could not connect to ${invite.hostName}`, outcome.message);
     peerBackoff.delete(peerHostId);
@@ -475,8 +481,7 @@ function mountHost(
     // Check if a remote host revoked our pairing token so we don't spin forever on a 401.
     if (!entry.isLocal && (status === "reconnecting" || status === "offline") && !entry.probingAuth) {
       entry.probingAuth = true;
-      void import("@/pairing/pairing")
-        .then(({ isUnpaired }) => isUnpaired(entry.url, entry.token))
+      void isUnpaired(entry.url, entry.token)
         .then((refused) => {
           if (!refused || findMounted(entry.realId) !== entry) return;
           lazyToast.error(`Disconnected from ${entry.name}`, {
@@ -485,6 +490,7 @@ function mountHost(
           // Dismissed as well: re-pairing through a linked peer on the next peers event would undo the revoke.
           void disconnectHost(entry.realId);
         })
+        .catch(() => {})
         .finally(() => {
           entry.probingAuth = false;
         });

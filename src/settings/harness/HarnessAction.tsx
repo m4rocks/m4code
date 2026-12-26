@@ -1,20 +1,22 @@
 import { Download, LogIn, RefreshCw } from "lucide-react";
-import { lazy, Suspense, type ComponentProps } from "react";
+import { type ComponentProps } from "react";
 
+import { LazyBoundary } from "@/components/LazyBoundary";
+import { lazyPart } from "@/lib/lazyPart";
 import type { HarnessTerminalAction } from "@/components/HarnessTerminalDialog";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import { Button } from "@/ui/button";
 
 // xterm comes with it, so it loads when an install or sign-in first opens a terminal, not with the app.
-const Dialog = lazy(() => import("@/components/HarnessTerminalDialog").then((m) => ({ default: m.HarnessTerminalDialog })));
+const Dialog = lazyPart(() => import("@/components/HarnessTerminalDialog").then((m) => m.HarnessTerminalDialog));
 
 /** The terminal an install, update or sign-in runs in, while there is an `action`. */
 export function HarnessTerminal({ action, ...props }: ComponentProps<typeof Dialog>) {
   return action === null ? null : (
-    <Suspense fallback={null}>
+    <LazyBoundary fallback={null}>
       <Dialog action={action} {...props} />
-    </Suspense>
+    </LazyBoundary>
   );
 }
 

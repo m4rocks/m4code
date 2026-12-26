@@ -69,6 +69,8 @@ export interface Adapter {
   readonly steeringInterruptsTools: boolean;
   /** Whether active steering accepts attachments; if false, attachments wait for the next prompt. */
   readonly steeringAcceptsAttachments: boolean;
+  /** Sends `_m4code/steers_read` when it takes up what was steered. Without it, its next step stands for that. */
+  readonly reportsSteersRead?: boolean;
   /** Shown in the composer when `steering` is `queueOnly`. */
   readonly steeringReason: string | null;
   /** Parts of m4code's MCP server its sessions and subagents never get. */

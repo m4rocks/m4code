@@ -151,6 +151,44 @@ describe("the user", () => {
     expect(said(b.entries(thread.id))).toEqual([{ User: "hello" }, { User: "also this" }]);
     expect(b.db.entryOrigins(thread.id).at(-1)).toEqual({ kind: "steer" });
     expect(b.agent.cancels).toBe(0);
+    expect(b.unheard).toContain(thread.id);
+  });
+
+  it("keeps a steer unheard through words already streaming, until an agent that says so has read it", async () => {
+    const b = bench({ ...testAdapter("claude"), reportsSteersRead: true });
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    b.send(thread.id, "also this", { steer: true });
+    await b.settle();
+    b.agent.steers[0]?.answer({ outcome: "injected" });
+    await b.settle();
+    b.agent.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "still talking" } });
+    await b.settle();
+    expect(b.unheard).toContain(thread.id);
+    b.agent.update({ sessionUpdate: "_m4code/steers_read" });
+    await b.settle();
+    expect(b.unheard).not.toContain(thread.id);
+  });
+
+  it("says which steered message Stop dropped, and sends it nowhere", async () => {
+    const b = bench();
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    b.send(thread.id, "delete it all", { steer: true });
+    await b.settle();
+    b.agent.steers[0]?.answer({ outcome: "injected" });
+    await b.settle();
+    b.session(thread.id).send({ type: "interrupt" });
+    await b.settle();
+    b.agent.prompts[0]?.answer({ stopReason: "cancelled", _meta: { m4code: { droppedSteers: ["delete it all", "a hidden nudge"] } } });
+    await b.settle();
+    await b.pass(250);
+    const notices = JSON.stringify(b.entries(thread.id));
+    expect(notices).toContain("Stopped before the agent read “delete it all”");
+    expect(notices).not.toContain("a hidden nudge");
+    expect(b.agent.prompts).toHaveLength(1);
   });
 
   it("restarts the turn with a steer the agent would not take", async () => {

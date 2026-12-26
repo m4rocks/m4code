@@ -156,6 +156,8 @@ export class Session {
   #compaction: Compaction | null = null;
   /** The compaction command in flight was started by m4code while idle, not by the user. */
   #automaticCompaction = false;
+  /** What the user sees of each message steered into the running turn, by the text the agent got. */
+  readonly #steeredWords = new Map<string, string>();
   /** Reports steered into the running turn that the agent has not been seen to take up: whether it did anything since. */
   #unread: { readonly message: QueuedMessage; heard: boolean }[] = [];
   #brief: { readonly reply: OneShot<string>; text: string } | null = null;
@@ -1087,6 +1089,7 @@ export class Session {
   /** The agent can read no more of the turn: a report it did not take up goes to the queue. `unread` are those it says it
    * never read; null means the turn did not finish normally, so nothing steered into it counts as read. */
   #settleSteered(unread: readonly string[] | null): void {
+    this.#host.setUnheard(this.#id, false);
     for (const { message, heard } of this.#unread.splice(0)) {
       if (unread !== null && heard && !unread.includes(message.text)) this.#host.subagents.readLive(message.id);
       else if (this.#host.subagents.notLive(message.id)) this.#enqueue(message);
@@ -1145,6 +1148,9 @@ export class Session {
   /** Show a message that joined the running turn. One from another session keeps saying so; otherwise it reads as steered
    * in. */
   #steered(message: QueuedMessage, prompt: readonly object[]): void {
+    this.#host.setUnheard(this.#id, true);
+    // The agent's side knows a steer by the first text it was given.
+    this.#steeredWords.set(text(at(prompt.find((block) => at(block, "type") === "text"), "text")) ?? "", message.text);
     const origin = message.origin ?? { kind: "steer" };
     const index = this.#sent(message.text, origin, promptText(prompt));
     if (index !== null) this.#host.db.setEntryAttachments(this.#id, index, message.attachments);
@@ -1484,6 +1490,7 @@ export class Session {
       const update = protocol.rewriteUpdate(given);
       const kind = at(update, "sessionUpdate");
       if (kind === "_m4code/session_ended") return this.#ended(text(at(update, "error")));
+      if (kind === "_m4code/steers_read") return this.#host.setUnheard(this.#id, false);
       const child = this.#children.sender(update);
       // Taking up work on its own, the agent is not done: it starts a turn of its own.
       this.#heard(update, child !== null);
@@ -1495,7 +1502,10 @@ export class Session {
       const news = call !== null && at(update, "toolCallId") === call ? callNews(update) : compactionNews(update);
       if (news !== null) return this.#onCompaction(news);
       if (this.#swallows(kind, update)) return;
-      if (isNewWork(update)) for (const report of this.#unread) report.heard = true;
+      if (isNewWork(update)) {
+        for (const report of this.#unread) report.heard = true;
+        if (!this.#adapter.reportsSteersRead) this.#host.setUnheard(this.#id, false);
+      }
       yield* this.#applyUpdate(kind, update);
     });
 
@@ -1621,6 +1631,12 @@ export class Session {
         return this.#finishTurn(result);
       }
       this.#settleSteered(list(at(result.value, "_meta", "m4code", "unreadSteers")).flatMap((words) => text(words) ?? []));
+      // Stop took these back from the agent. Only the user says whether they are still wanted.
+      for (const dropped of list(at(result.value, "_meta", "m4code", "droppedSteers"))) {
+        const words = this.#steeredWords.get(text(dropped) ?? "");
+        if (words !== undefined) this.#notice(`Stopped before the agent read “${firstChars(words, 200)}”. Send it again if you still want it.`);
+      }
+      this.#steeredWords.clear();
       // The agent can answer a prompt while a background command or subagent still runs, then resume by itself: keep the
       // turn held (and the session working) until that settles. A steer waiting for this answer is sent now instead: the
       // hold could outlast the work.
@@ -1984,6 +2000,7 @@ export class Session {
       if (!this.#canSteer || this.#agent.liveSteering !== "sessionSteering" || turn === null) return false;
       if (turn.hold !== null || this.#compaction !== null || this.#brief !== null) return false;
       if (!(yield* this.#agent.inject([{ type: "text", text: words }], "5 seconds", recall))) return false;
+      this.#host.setUnheard(this.#id, true);
       this.#thread.expectEcho(words);
       if (notice !== null) this.#notice(notice);
       return true;

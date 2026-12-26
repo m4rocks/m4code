@@ -119,6 +119,42 @@
         }
       }
     </style>
+    <script>
+      // Start each saved desktop's WebSocket handshake before the module bundles download, so it overlaps
+      // them. rpc.ts adopts these sockets from window.__m4early when the connection starts.
+      (function () {
+        try {
+          if ("m4code" in window) return;
+          const early = new Map();
+          window.__m4early = early;
+          const stored = JSON.parse(localStorage.getItem("m4code.hosts") || "null");
+          const hosts = stored && Array.isArray(stored.hosts) ? stored.hosts : [];
+          for (const host of hosts) {
+            try {
+              // As strict as hosts.ts is about what it connects to.
+              if (!host || ![host.id, host.name, host.url, host.token].every((field) => typeof field === "string") || !host.url || !host.token) continue;
+              const token = host.token;
+              const url = host.url + (host.url.indexOf("?") === -1 ? "?" : "&") + "protocol=2&token=" + encodeURIComponent(token);
+              const previous = early.get(url);
+              if (previous) {
+                try {
+                  previous.close();
+                } catch (error) {}
+              }
+              early.set(url, new WebSocket(url));
+            } catch (error) {}
+          }
+          setTimeout(function () {
+            for (const socket of early.values()) {
+              try {
+                socket.close();
+              } catch (error) {}
+            }
+            early.clear();
+          }, 60000);
+        } catch (error) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"><div id="boot"><img src="/icon.png" alt="" /></div></div>

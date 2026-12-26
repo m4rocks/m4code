@@ -235,6 +235,19 @@ test("a wait that runs out says the child is still working, and the report still
   await vi.waitFor(() => expect(reportsSent(h)).toHaveLength(1), WAIT);
 });
 
+test("a wait ends for a message steered to the parent, which its agent reads only then", async () => {
+  const { h, call, spawn } = await setup();
+  const parent = parentOf(h);
+  const child = await spawn(parent);
+  const waiting = call(parent, "delegate_wait", { id: child.id });
+  const steered = Date.now();
+  h.host.live.setUnheard(parent.id, true);
+  expect(await waiting).toContain("A message for you arrived");
+  // Not merely the answer of a wait that ran out its time.
+  expect(Date.now() - steered).toBeLessThan(2_000);
+  finish(child.agent, "Done.");
+});
+
 test("a message to a busy child is queued and answered at once, and its report keeps the first answer", async () => {
   const { h, call, spawn } = await setup();
   const parent = parentOf(h);

@@ -135,8 +135,17 @@ interface ActiveTurn {
   resolve: (result: Record<string, unknown>) => void;
   reject: (err: Error) => void;
   cancelled: boolean;
-  /** Recallable steers withdrawn before Claude read them. */
-  unread?: Promise<string[]>;
+  /** A result came while a steer still waited, so the turn goes on for it. */
+  held?: boolean;
+  /** Stop under way. The turn may not end before it, or the interrupt would hit the next prompt. */
+  stopping?: Promise<Withdrawn>;
+}
+
+interface Withdrawn {
+  /** Recallable steers Claude never read, for the host to queue. */
+  unread: string[];
+  /** Other steers Stop took back, which the host names to the user and does not send again. */
+  dropped: string[];
 }
 
 /** How long withdrawing unread steers may keep a turn from ending. */
@@ -160,6 +169,23 @@ const STEER_TOOL_GRACE_MS = 1_000;
 const STEER_MOVE_RETRY_MS = 1_000;
 const STEER_MOVE_RETRY_WINDOW_MS = 15_000;
 const BACKGROUNDABLE_TOOLS = new Set(["Bash", "PowerShell", "Task", "Agent"]);
+
+function withdrawnMeta({ unread, dropped }: Withdrawn): Record<string, unknown> {
+  if (unread.length === 0 && dropped.length === 0) return {};
+  return {
+    _meta: { m4code: { ...(unread.length > 0 ? { unreadSteers: unread } : {}), ...(dropped.length > 0 ? { droppedSteers: dropped } : {}) } },
+  };
+}
+
+/** Two results' token counts as one. */
+function addUsage(a: Record<string, unknown> | undefined, b: Record<string, unknown> = {}): Record<string, unknown> {
+  const sum: Record<string, unknown> = { ...b };
+  for (const [key, value] of Object.entries(a ?? {})) {
+    if (typeof value === "number") sum[key] = value + Number(sum[key] ?? 0);
+    else if (value && typeof value === "object") sum[key] = addUsage(value as Record<string, unknown>, sum[key] as Record<string, unknown> | undefined);
+  }
+  return sum;
+}
 
 interface ForegroundTool {
   name: string;
@@ -207,6 +233,14 @@ export class ClaudeSession {
   private readonly pendingSteers = new Set<string>();
   /** Steers of the running turn the host wants back if Claude never reads them, uuid to text. */
   private readonly recallable = new Map<string, string>();
+  /** Steers Claude has not taken up yet, uuid to text. */
+  private readonly unstarted = new Map<string, string>();
+  /** Whether this Claude Code says what becomes of pushed messages, which older ones don't. */
+  private reportsQueue = false;
+  /** Usage of the turn's earlier results, when a late steer made Claude answer more than once. */
+  private spent: Record<string, unknown> | undefined;
+  /** Commands and subagents Claude Code registered in the foreground (`task_id` -> `toolCallId`). */
+  private readonly foregroundTasks = new Map<string, string>();
   /** Assistant messageId active when the latest steer was queued; a newer messageId means Claude absorbed it. */
   private steeredAtMessageId: string | undefined;
   /** Top-level foreground tools that can be moved to the background so a steer is read sooner. */
@@ -474,6 +508,13 @@ export class ClaudeSession {
   }
 
   private async handleMessage(msg: SDKMessage): Promise<void> {
+    // Missing from the SDK's message types. Claude Code says here what became of each message pushed to it.
+    const lifecycle = msg as unknown as { type: string; command_uuid?: string; state?: string };
+    if (lifecycle.type === "command_lifecycle") {
+      this.reportsQueue = true;
+      if (lifecycle.state !== "queued" && this.unstarted.delete(lifecycle.command_uuid ?? "")) this.noteSteersRead();
+      return;
+    }
 
     switch (msg.type) {
       case "system": {
@@ -499,19 +540,19 @@ export class ClaudeSession {
           }
           const toolCallId = msg.tool_use_id || msg.task_id;
           const hadTool = Boolean(msg.tool_use_id && this.toolNames.has(msg.tool_use_id));
+          // A call still blocking the turn is registered too. It is not background until Claude Code moves it.
+          if (hadTool && msg.is_backgrounded === false) {
+            this.foregroundTasks.set(msg.task_id, toolCallId);
+            break;
+          }
           if (msg.tool_use_id) {
             this.clearForegroundTool(msg.tool_use_id);
           }
-          this.backgroundTasks.set(msg.task_id, toolCallId);
-          this.backgroundToolIds.add(toolCallId);
           if (hadTool) {
-            this.emitUpdate({
-              sessionUpdate: "tool_call_update",
-              toolCallId,
-              status: "in_progress",
-              _meta: { m4code: { background: true, taskId: msg.task_id } },
-            });
+            this.markBackground(msg.task_id, toolCallId);
           } else {
+            this.backgroundTasks.set(msg.task_id, toolCallId);
+            this.backgroundToolIds.add(toolCallId);
             this.emitUpdate({
               sessionUpdate: "tool_call",
               toolCallId,
@@ -521,9 +562,16 @@ export class ClaudeSession {
               _meta: { m4code: { background: true, taskId: msg.task_id } },
             });
           }
+        } else if (msg.subtype === "task_updated") {
+          const toolCallId = this.foregroundTasks.get(msg.task_id);
+          if (toolCallId && msg.patch.is_backgrounded) {
+            this.foregroundTasks.delete(msg.task_id);
+            this.clearForegroundTool(toolCallId);
+            this.markBackground(msg.task_id, toolCallId);
+          }
         } else if (msg.subtype === "task_progress") {
           const toolCallId = msg.tool_use_id ?? this.backgroundTasks.get(msg.task_id);
-          if (toolCallId && this.backgroundToolIds.has(toolCallId)) {
+          if (toolCallId && (this.backgroundToolIds.has(toolCallId) || this.foregroundTasks.has(msg.task_id))) {
             const summary = typeof msg.summary === "string" && msg.summary.length > 0
               ? msg.summary
               : undefined;
@@ -537,6 +585,8 @@ export class ClaudeSession {
             });
           }
         } else if (msg.subtype === "task_notification") {
+          // A call that ended in the foreground is completed by its result.
+          if (this.foregroundTasks.delete(msg.task_id)) break;
           const toolCallId = msg.tool_use_id ?? this.backgroundTasks.get(msg.task_id);
           this.backgroundTasks.delete(msg.task_id);
           if (toolCallId) {
@@ -648,6 +698,7 @@ export class ClaudeSession {
         if (typeof msg.uuid === "string" && this.pendingSteers.delete(msg.uuid) && this.pendingSteers.size === 0) {
           this.steeredAtMessageId = undefined;
           this.clearSteerBackgroundMoves();
+          this.assumeSteersRead();
         }
         const content = (msg.message as { content?: unknown[] })?.content;
         if (Array.isArray(content)) {
@@ -695,17 +746,27 @@ export class ClaudeSession {
 
       case "result": {
         const usageObj = msg.usage as Record<string, unknown> | undefined;
-        const rawInput = Number(usageObj?.input_tokens ?? 0);
-        const cachedRead = Number(usageObj?.cache_read_input_tokens ?? 0);
-        const cachedWrite = Number(usageObj?.cache_creation_input_tokens ?? 0);
-        const outputTokens = Number(usageObj?.output_tokens ?? 0);
         const costUsd = typeof msg.total_cost_usd === "number" ? msg.total_cost_usd : undefined;
 
         const turn = this.activeTurn;
+        // A steer that found no step left is still queued, or about to be, and Claude runs it next: the turn goes on
+        // until it has. Recallable ones are withdrawn below instead.
+        const late = this.reportsQueue && [...this.unstarted.keys()].some((uuid) => !this.recallable.has(uuid));
+        if (turn && !turn.cancelled && !msg.is_error && late) {
+          turn.held = true;
+          this.spent = addUsage(this.spent, usageObj);
+          break;
+        }
+        const stopped = await turn?.stopping;
+        // Stop may have ended the turn itself.
+        if (turn && this.activeTurn !== turn) break;
+        const usage = addUsage(this.spent, usageObj);
+        this.spent = undefined;
         this.activeTurn = null;
         this.resetTurnSteeringState();
-        const unread = [...((await turn?.unread) ?? []), ...(await this.recallUnread())];
-        const recalled = unread.length > 0 ? { _meta: { m4code: { unreadSteers: unread } } } : {};
+        const unread = [...(stopped?.unread ?? []), ...(await this.recallUnread())];
+        this.unstarted.clear();
+        const recalled = withdrawnMeta({ unread, dropped: stopped?.dropped ?? [] });
 
         // Publish context usage before resolving `session/prompt` so `usage_update` lands inside the turn.
         await Promise.race([
@@ -727,6 +788,10 @@ export class ClaudeSession {
           turn.reject(new Error(reason));
           break;
         }
+        const rawInput = Number(usage.input_tokens ?? 0);
+        const cachedRead = Number(usage.cache_read_input_tokens ?? 0);
+        const cachedWrite = Number(usage.cache_creation_input_tokens ?? 0);
+        const outputTokens = Number(usage.output_tokens ?? 0);
         const stopReason = msg.subtype === "error_max_turns" ? "max_turn_requests" : "end_turn";
         turn.resolve({
           stopReason,
@@ -735,7 +800,7 @@ export class ClaudeSession {
             inputTokens: rawInput + cachedRead + cachedWrite,
             cachedReadTokens: cachedRead,
             cachedWriteTokens: cachedWrite,
-            cacheCreation: usageObj?.cache_creation,
+            cacheCreation: usage.cache_creation,
             outputTokens,
             ...(costUsd !== undefined ? { costUsd } : {}),
           },
@@ -763,6 +828,7 @@ export class ClaudeSession {
           this.pendingSteers.clear();
           this.steeredAtMessageId = undefined;
           this.clearSteerBackgroundMoves();
+          this.assumeSteersRead();
         }
       }
       this.currentMessageId = nextMessageId;
@@ -934,6 +1000,17 @@ export class ClaudeSession {
     }
   }
 
+  private markBackground(taskId: string, toolCallId: string): void {
+    this.backgroundTasks.set(taskId, toolCallId);
+    this.backgroundToolIds.add(toolCallId);
+    this.emitUpdate({
+      sessionUpdate: "tool_call_update",
+      toolCallId,
+      status: "in_progress",
+      _meta: { m4code: { background: true, taskId } },
+    });
+  }
+
   private async publishContextUsage(costUsd?: number): Promise<void> {
     try {
       const ctx = await this.queryRuntime.getContextUsage({ detail: "summary" });
@@ -986,6 +1063,8 @@ export class ClaudeSession {
       },
       parent_tool_use_id: null,
       session_id: this.sessionId,
+      // Claude Code reports on messages with an id, which tells early whether it reports at all.
+      uuid: crypto.randomUUID(),
     };
     const promise = new Promise<Record<string, unknown>>((resolve, reject) => {
       this.activeTurn = { resolve, reject, cancelled: false };
@@ -995,7 +1074,7 @@ export class ClaudeSession {
   }
 
   async steer(acpPrompt: unknown, recall = false): Promise<Record<string, unknown>> {
-    if (!this.activeTurn) {
+    if (!this.activeTurn || this.activeTurn.cancelled) {
       throw new Error("No turn is running to steer.");
     }
     const content = toPromptBlocks(acpPrompt);
@@ -1012,14 +1091,15 @@ export class ClaudeSession {
       message: { role: "user", content },
       parent_tool_use_id: null,
       session_id: this.sessionId,
-      // "now" is Claude Code's urgent mid-turn steering priority: it detaches interruptible tools
-      // (such as WebFetch/WebSearch) and delivers at the very next step boundary instead of waiting passively.
-      priority: "now",
+      // Claude reads it at its next step. Never "now": that ends the turn, killing calls in flight and refusing
+      // queued ones in the words of a user's rejection.
+      priority: "next",
       origin: { kind: "human" },
       uuid,
       ...(isPathPrompt ? { client_composed: true as const } : {}),
     };
     this.pendingSteers.add(uuid);
+    this.unstarted.set(uuid, firstText);
     if (recall) this.recallable.set(uuid, firstText);
     this.steeredAtMessageId = this.currentMessageId;
     this.queue.push(userMessage);
@@ -1096,13 +1176,9 @@ export class ClaudeSession {
           return;
         }
         try {
-          let moved = await this.queryRuntime.backgroundTasks(toolUseId);
-          if (!moved) {
-            // Some Claude CLI builds/shells do not match individual tool_use_id; fall back to
-            // backgrounding all foreground tasks (Ctrl+B equivalent) once this is the final tool in the batch.
-            moved = await this.queryRuntime.backgroundTasks();
-          }
-          if (moved) {
+          // False until Claude Code has registered the call, about two seconds in. Never ask without the id:
+          // that answers true even when it moved nothing, which would end the retries.
+          if (await this.queryRuntime.backgroundTasks(toolUseId)) {
             current.backgrounded = true;
             return;
           }
@@ -1129,33 +1205,74 @@ export class ClaudeSession {
    * Withdraw the recallable steers still waiting in Claude's queue, and name them. One Claude already took, into this
    * turn or the next, cannot be withdrawn, so the host does not send it again.
    */
-  private async recallUnread(): Promise<string[]> {
+  private recallUnread(): Promise<string[]> {
     const sent = [...this.recallable];
     this.recallable.clear();
-    const runtime = this.queryRuntime as Query & { cancelAsyncMessage(uuid: string): Promise<boolean> };
+    return this.withdrawAll(sent);
+  }
+
+  /** Withdraw these steers and name those that could be. */
+  private async withdrawAll(sent: ReadonlyArray<readonly [string, string]>): Promise<string[]> {
     const withdrawn = await Promise.all(
-      sent.map(([uuid, text]) =>
-        Promise.race([
-          runtime.cancelAsyncMessage(uuid).then((cancelled) => (cancelled ? text : null)),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), RECALL_MS)),
-        ]).catch(() => null),
-      ),
+      sent.map(async ([uuid, text]) => {
+        if (!(await this.withdraw(uuid))) return null;
+        this.unstarted.delete(uuid);
+        return text;
+      }),
     );
     return withdrawn.filter((text) => text !== null);
   }
 
+  /** Take a message back out of Claude's queue. False when Claude already has it. */
+  private withdraw(uuid: string): Promise<boolean> {
+    const runtime = this.queryRuntime as Query & { cancelAsyncMessage(uuid: string): Promise<boolean> };
+    return Promise.race([
+      runtime.cancelAsyncMessage(uuid),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), RECALL_MS)),
+    ]).catch(() => false);
+  }
+
+  private noteSteersRead(): void {
+    if (this.unstarted.size === 0) this.emitUpdate({ sessionUpdate: "_m4code/steers_read" });
+  }
+
+  /** For a Claude Code that reports no queue: its next step is the only sign it read what was steered. */
+  private assumeSteersRead(): void {
+    if (this.reportsQueue) return;
+    this.unstarted.clear();
+    this.noteSteersRead();
+  }
+
   async cancel(): Promise<void> {
     const turn = this.activeTurn;
-    if (turn) {
-      turn.cancelled = true;
-      // Before the interrupt, which leaves queued messages to run.
-      turn.unread = this.recallUnread();
-      await turn.unread;
+    if (!turn) {
+      await this.stop();
+      return;
     }
+    if (turn.stopping) {
+      await turn.stopping;
+      return;
+    }
+    turn.cancelled = true;
+    turn.stopping = this.stop();
+    const stopped = await turn.stopping;
+    // A held turn whose every waiting steer was taken back has no result left to end it.
+    if (turn.held && this.activeTurn === turn && this.unstarted.size === 0) {
+      this.activeTurn = null;
+      this.spent = undefined;
+      turn.resolve({ stopReason: "cancelled", ...withdrawnMeta(stopped) });
+    }
+  }
+
+  private async stop(): Promise<Withdrawn> {
+    // Before the interrupt, which leaves queued messages to run.
+    const sent = [...this.unstarted].filter(([uuid]) => !this.recallable.has(uuid));
+    const [unread, dropped] = await Promise.all([this.recallUnread(), this.withdrawAll(sent)]);
     this.resetTurnSteeringState();
     this.backgroundTasks.clear();
     this.backgroundToolIds.clear();
     await this.queryRuntime.interrupt();
+    return { unread, dropped };
   }
 
   async setConfigOption(configId: string, value: string): Promise<Record<string, unknown>> {
