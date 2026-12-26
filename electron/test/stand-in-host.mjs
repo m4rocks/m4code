@@ -29,7 +29,8 @@ if (mode === "refuse" || mode === "badargs") {
   if (mode === "crash") setTimeout(() => process.exit(3), 30);
   if (mode === "tree") {
     // A grandchild that would outlive a host that was only killed itself.
-    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    // The host runs detached, with no console: without `windowsHide`, Windows opens a window for the grandchild.
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
     writeFileSync(`${state}.child`, String(child.pid));
     process.stdin.resume();
     setInterval(() => {}, 1000);
