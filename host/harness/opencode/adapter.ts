@@ -55,10 +55,17 @@ export const managedConfig = (inherited: string | undefined, session: string | u
     // for every permission ("allow") has to be spelled out for the tool to be named beside it.
     const given = config["permission"] ?? {};
     const rules = typeof given === "string" ? { "*": given } : given;
+    const agents = config["agents"] ?? {};
+    if (!isObject(agents)) return yield* failure("OpenCode agents config must be an object.");
+    const title = agents["title"];
     return JSON.stringify({
       ...config,
       compaction: { ...compaction, auto: false, background: false },
       permission: isObject(rules) ? { ...rules, question: "deny" } : rules,
+      // OpenCode's hidden title agent generates session titles on its own model calls, duplicating the titles m4code
+      // settles itself. Verified against 2.6.7 with `opencode debug agents`: `agents.title.disabled` removes it; the
+      // singular `agent` key is ignored.
+      agents: { ...agents, title: { ...(isObject(title) ? title : {}), disabled: true } },
     });
   });
 
@@ -141,7 +148,16 @@ const prepare = (input: SessionInput) =>
 const textGeneration = () =>
   Effect.map(inlineConfig(CONFIG_ENV), (inherited) => {
     const denied = { "*": "deny" };
-    const config = { ...inherited, default_agent: "build", permission: denied, agent: { build: { permission: denied } } };
+    const agents = isObject(inherited["agents"]) ? inherited["agents"] : {};
+    const title = agents["title"];
+    const config = {
+      ...inherited,
+      default_agent: "build",
+      permission: denied,
+      agent: { build: { permission: denied } },
+      // One-shot runs are new sessions too, so they would start the hidden title agent's call as well.
+      agents: { ...agents, title: { ...(isObject(title) ? title : {}), disabled: true } },
+    };
     return { env: [[CONFIG_ENV, JSON.stringify(config)] as const], args: [], meta: null };
   });
 

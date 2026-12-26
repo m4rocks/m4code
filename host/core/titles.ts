@@ -46,8 +46,9 @@ export interface TitlesNeeds {
   readonly settings: () => Settings;
   readonly fork: (effect: Effect.Effect<unknown>) => void;
   readonly publishRow: (threadId: string) => void;
-  /** Tell the session's agent its new name, if it runs. */
-  readonly rename: (threadId: string, title: string) => void;
+  /** Tell the session's agent its new name, if it runs. `fromPrompt` marks a title settled from the first prompt,
+   * which only an agent that opted in is told. */
+  readonly rename: (threadId: string, title: string, fromPrompt: boolean) => void;
   /** Ask a model for a short text. */
   readonly complete: (model: TextGenerationModel, system: string, prompt: string) => Effect.Effect<string, Failure>;
 }
@@ -64,7 +65,7 @@ export class Titles {
 
   /** Name a session from its first prompt: its first line cut short at once, then a model's title when one answers. */
   fromPrompt(threadId: string, prompt: string): void {
-    const { db, settings, fork, publishRow, complete } = this.#needs;
+    const { db, settings, fork, publishRow, rename, complete } = this.#needs;
     if (this.#named.has(threadId)) return;
     this.#named.add(threadId);
     if (db.thread(threadId)?.title !== UNNAMED) return;
@@ -74,6 +75,8 @@ export class Titles {
     // Only while the session is still unnamed: a rename that arrived first wins.
     if (!db.setTitleIf(threadId, UNNAMED, short)) return;
     publishRow(threadId);
+    // Tell the agent at once, ahead of its own title generation, where it opted in.
+    rename(threadId, short, true);
     const model = settings().text_generation_model;
     if (model === null) return;
     fork(
@@ -81,7 +84,10 @@ export class Titles {
         Effect.tap((raw) =>
           Effect.sync(() => {
             const title = cleanTitle(raw);
-            if (title !== null && db.setTitleIf(threadId, short, title)) publishRow(threadId);
+            if (title !== null && db.setTitleIf(threadId, short, title)) {
+              publishRow(threadId);
+              rename(threadId, title, true);
+            }
           }),
         ),
         Effect.ignore,
@@ -107,7 +113,7 @@ export class Titles {
         return current === null ? yield* refuse("not_found", "No such session.") : current.title;
       }
       publishRow(threadId);
-      rename(threadId, title);
+      rename(threadId, title, false);
       return title;
     });
   }

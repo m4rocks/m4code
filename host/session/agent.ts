@@ -244,6 +244,7 @@ export class Agent {
       const params = {
         cwd: folder(),
         mcpServers: plan.mcpServers,
+        ...plan.params,
         _meta: extra === null ? plan.meta : mergeMeta(plan.meta, extra),
         ...initialMode(capabilities, permission === null ? null : nativeMode(adapter, permission)),
       };
@@ -424,10 +425,13 @@ export class Agent {
     host.publishRow(id);
   }
 
-  readonly rename = (title: string): Effect.Effect<void> =>
+  readonly rename = (title: string, fromPrompt = false): Effect.Effect<void> =>
     Effect.suspend(() => {
-      const method = this.#owner.adapter.protocol.renameMethod;
+      const protocol = this.#owner.adapter.protocol;
+      const method = protocol.renameMethod;
       if (method === null || this.live === null) return Effect.void;
+      // An early title only goes to an agent that opted in; the others keep their own naming.
+      if (fromPrompt && !protocol.renameFromPrompt) return Effect.void;
       return Effect.ignore(this.#request("renaming the session", method, { sessionId: this.live.sessionId, title }));
     });
 

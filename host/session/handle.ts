@@ -50,8 +50,9 @@ export type SessionCommand =
   /** An `ask_user` question whose tool stopped waiting: it stays open and its answer goes out as the user's message. */
   | { readonly type: "defer"; readonly requestId: string }
   | { readonly type: "snapshot"; readonly reply: OneShot<Snapshot> }
-  /** Rename the live session in its harness, where the harness can. */
-  | { readonly type: "rename"; readonly title: string }
+  /** Rename the live session in its harness, where the harness can. `fromPrompt` marks a title settled from the first
+   * prompt, which only an agent that opted in is told. */
+  | { readonly type: "rename"; readonly title: string; readonly fromPrompt: boolean }
   | { readonly type: "notice"; readonly text: string }
   | { readonly type: "subagentNotice"; readonly text: string; readonly threadId: string }
   /** A subagent's report the parent should hear now: steered into the running turn where the harness can take it without

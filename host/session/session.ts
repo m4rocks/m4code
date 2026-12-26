@@ -615,7 +615,7 @@ export class Session {
           });
           return;
         case "rename":
-          return yield* this.#agent.rename(command.title);
+          return yield* this.#agent.rename(command.title, command.fromPrompt);
         case "notice":
           this.#notice(command.text);
           return this.#save();

@@ -112,6 +112,9 @@ export interface SessionPlan {
   /** The session setup's `_meta`. */
   readonly meta: object | null;
   readonly mcpServers: readonly object[];
+  /** Extra top-level fields for the session/new and session/load request, for an agent that takes them there rather
+   * than in `_meta`. */
+  readonly params?: object;
 }
 
 export const EMPTY_PLAN: SessionPlan = { permission: null, options: [], env: [], args: [], meta: null, mcpServers: [] };
@@ -209,6 +212,9 @@ export interface ProtocolHooks {
   readonly closesStep: (update: unknown) => boolean;
   /** The agent's own request to rename its session, or null when it has none. */
   readonly renameMethod: string | null;
+  /** Whether a title m4code settles from the first prompt is also sent to the agent, ahead of its own title
+   * generation. Only an agent that opted in gets it; the others keep their own naming. */
+  readonly renameFromPrompt: boolean;
   /** For an agent whose subagents run on after the call that started them: reads the id of the conversation it started
    * from the call's answer. Its later messages name that id. Null for the others. */
   readonly startedConversation: ((answer: string) => string | null) | null;
@@ -226,6 +232,7 @@ export const DEFAULT_PROTOCOL: ProtocolHooks = {
   worksUnprompted: false,
   closesStep: (update) => at(update, "sessionUpdate") === "usage_update",
   renameMethod: null,
+  renameFromPrompt: false,
   startedConversation: null,
 };
 

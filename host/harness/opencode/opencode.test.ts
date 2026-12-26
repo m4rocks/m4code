@@ -75,7 +75,19 @@ describe("OpenCode's config", () => {
       default_agent: "build",
       permission: { "*": "deny" },
       agent: { build: { permission: { "*": "deny" } } },
+      agents: { title: { disabled: true } },
     });
+  });
+
+  it("turns the hidden title agent off, keeping the user's own agents", async () => {
+    expect((await config(""))["agents"]).toEqual({ title: { disabled: true } });
+    const kept = await config('{"agents":{"reviewer":{"mode":"subagent"},"title":{"model":"provider/model"}}}');
+    expect(kept["agents"]).toEqual({ reviewer: { mode: "subagent" }, title: { model: "provider/model", disabled: true } });
+    await expect(config('{"agents":false}')).rejects.toThrow("OpenCode agents config must be an object.");
+    // A one-shot text run is a new session too, so it gets the same override.
+    process.env["OPENCODE_CONFIG_CONTENT"] = '{"agents":{"title":{"model":"m"}}}';
+    const plan = await run(opencode.textGeneration("."));
+    expect(JSON.parse(plan.env[0]![1])["agents"]).toEqual({ title: { model: "m", disabled: true } });
   });
 
   it("lives in the XDG folder on Unix, else in .config", () => {

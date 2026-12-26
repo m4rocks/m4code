@@ -505,15 +505,19 @@ describe("titles", () => {
   const setup = (complete: (prompt: string) => Effect.Effect<string>) => {
     const settings = { ...defaultSettings(), text_generation_model: { harness: "claude" as const, id: "small" } };
     const renamed: string[] = [];
+    const early: string[] = [];
     const titles = new Titles({
       db,
       settings: () => settings,
       fork: run,
       publishRow: () => undefined,
-      rename: (_id, title) => void renamed.push(title),
+      rename: (_id, title, fromPrompt) => {
+        if (fromPrompt) early.push(title);
+        else renamed.push(title);
+      },
       complete: (_model, _system, prompt) => complete(prompt),
     });
-    return { titles, settings, renamed };
+    return { titles, settings, renamed, early };
   };
 
   it("cuts the first line short at once, and a rename made meanwhile wins over the model's", () => {
@@ -532,6 +536,17 @@ describe("titles", () => {
     const thread = row();
     titles.fromPrompt(thread.id, "please fix it");
     await expect.poll(() => db.thread(thread.id)?.title).toBe("Fix it");
+  });
+
+  it("tells the agent the first-prompt title at once, and the model's when it replaces it", async () => {
+    const reply = new OneShot<string>();
+    const { titles, early } = setup(() => Effect.map(reply.wait, (title) => title ?? ""));
+    const thread = row();
+    titles.fromPrompt(thread.id, "please fix it");
+    expect(early).toEqual(["please fix it"]);
+    reply.send("Better name");
+    await expect.poll(() => db.thread(thread.id)?.title).toBe("Better name");
+    expect(early).toEqual(["please fix it", "Better name"]);
   });
 
   it("writing a new one is refused for a missing or empty session, or with no model", async () => {

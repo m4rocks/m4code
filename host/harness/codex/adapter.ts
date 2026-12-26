@@ -28,6 +28,7 @@ import { sharedCapabilities, supported, type Terms } from "../capabilities.ts";
 import { callNews, compactionUpdate } from "../compaction.ts";
 import { inlineConfig } from "../inline-config.ts";
 import { find, isAgentText, noProbeEnv, sessionSteering, subagentServer } from "../subagents.ts";
+import { SOURCE_CONTROL_PREFERENCE } from "../thread/prompt.ts";
 import { codexLimits, REFRESH_EVERY_MS } from "./limits.ts";
 
 const CONFIG_ENV = "CODEX_CONFIG";
@@ -175,8 +176,17 @@ export const codex: Adapter = {
   reopen: "load",
   probeEachModel: true,
   deleteModelSession: false,
-  prepare: (input) =>
-    Effect.succeed(input.childEdits === false ? { ...EMPTY_PLAN, env: [["INITIAL_AGENT_MODE", "read-only"] as const] } : EMPTY_PLAN),
+  prepare: (input) => {
+    const plan: SessionPlan = input.childEdits === false ? { ...EMPTY_PLAN, env: [["INITIAL_AGENT_MODE", "read-only"] as const] } : EMPTY_PLAN;
+    // Codex injects its commit-trailer rule as a developer message, which can outrank the preference appended to user
+    // prompts (and slash commands never get that append at all), so the preference goes into the session's own system
+    // prompt when Credit agents is off. codex-acp appends it to the user's developer instructions (pinned 2.6.0).
+    return Effect.succeed(
+      input.settings.disable_agent_attribution
+        ? { ...plan, params: { systemPrompt: { mode: "append", content: [{ type: "text", text: SOURCE_CONTROL_PREFERENCE.trimStart() }] } } }
+        : plan,
+    );
+  },
   configureMcp,
   launchArgs: (model) => (model === null ? [] : ["-c", `model=${JSON.stringify(model)}`]),
   modes: {
@@ -199,7 +209,17 @@ export const codex: Adapter = {
   projectSkills: ".agents/skills",
   resetCommands: ["new", "clear"],
   worktree: { canResume: () => Effect.succeed(true), followed: null },
-  protocol: { ...DEFAULT_PROTOCOL, ignoreUpdate, rewriteUpdate, elicitationNote, liveSteering: sessionSteering },
+  protocol: {
+    ...DEFAULT_PROTOCOL,
+    ignoreUpdate,
+    rewriteUpdate,
+    elicitationNote,
+    liveSteering: sessionSteering,
+    // codex-acp generates its own title after a session's first turn on a hard-coded model, with no off switch; an
+    // explicit rename ahead of it suppresses that call (pinned 2.6.0 skips the automatic write once renamed).
+    renameMethod: "_session/rename",
+    renameFromPrompt: true,
+  },
   signIn: {
     program: "codex",
     locate: () => find("codex"),

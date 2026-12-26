@@ -7,6 +7,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { failure } from "../../base/errors.ts";
 import { defaultSettings } from "../../store/settings.ts";
 import { fakeProgram, scratch, scriptedAgent, throwawayHome } from "../test-kit.ts";
+import { SOURCE_CONTROL_PREFERENCE } from "../thread/prompt.ts";
 import { codex, mcpConfig, rewriteUpdate } from "./adapter.ts";
 import { askAppServer, codexLimits, parseRpcResponse, readLoggedUsage } from "./limits.ts";
 import { withoutLoginShell } from "../../platform/test-program.ts";
@@ -123,6 +124,24 @@ describe("a Codex launch", () => {
     expect((await run(codex.prepare(input(true)))).env).toEqual([]);
     expect(codex.launchArgs('gpt "5"')).toEqual(["-c", 'model="gpt \\"5\\""']);
     expect(codex.launchArgs(null)).toEqual([]);
+  });
+
+  it("puts the source-control preference in the system prompt only when Credit agents is off", async () => {
+    expect((await run(codex.prepare(input(true)))).params).toBeUndefined();
+    const off = { ...defaultSettings(), disable_agent_attribution: true };
+    const plan = await run(codex.prepare({ ...input(true), settings: off }));
+    expect(plan.params).toEqual({
+      systemPrompt: { mode: "append", content: [{ type: "text", text: SOURCE_CONTROL_PREFERENCE.trimStart() }] },
+    });
+    // A read-only child keeps its mode and gets the preference too.
+    const child = await run(codex.prepare({ ...input(false), settings: off }));
+    expect(child.env).toEqual([["INITIAL_AGENT_MODE", "read-only"]]);
+    expect(child.params).toBeDefined();
+  });
+
+  it("renames the session ahead of codex-acp's own title generation", () => {
+    expect(codex.protocol.renameMethod).toBe("_session/rename");
+    expect(codex.protocol.renameFromPrompt).toBe(true);
   });
 
   it("uses codex-acp when it is installed, else npx", async () => {

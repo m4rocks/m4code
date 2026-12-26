@@ -98,7 +98,7 @@ export const threadMethods =
           const { id, title } = yield* read(params, (p) => ({ id: d.required(p, "id", d.string), title: d.required(p, "title", d.string).trim() }));
           if (!db.setTitle(id, title)) return yield* notFound("thread");
           live.publishRow(id);
-          sessions.tellRunning(id, { type: "rename", title });
+          sessions.tellRunning(id, { type: "rename", title, fromPrompt: false });
           return null;
         }
         case "threads.regenerateTitle":

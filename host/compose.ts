@@ -157,7 +157,7 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
       settings: () => settings.current,
       fork,
       publishRow: (id) => live.publishRow(id),
-      rename: (id, title) => sessions.tellRunning(id, { type: "rename", title }),
+      rename: (id, title, fromPrompt) => sessions.tellRunning(id, { type: "rename", title, fromPrompt }),
       complete: (model, system, prompt) => outside.complete(model, system, prompt, 45_000),
     });
     const notifier = new Notifier({

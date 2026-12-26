@@ -77,7 +77,7 @@ describe("the adapters", () => {
     );
     expect(table).toEqual({
       claude: [true, "_claude/rename_session", false],
-      codex: [false, null, false],
+      codex: [false, "_session/rename", false],
       opencode: [false, null, false],
       antigravity: [true, null, true],
       vibe: [false, null, false],
