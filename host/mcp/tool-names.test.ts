@@ -28,13 +28,16 @@ it.each([
 it.each(["mcp__m4code__", "mcp_m4code.", "mcp_m4code_", "Run mcp_m4code_", "Run mcp_m4code.", "mcp.m4code.", "m4code: ", "m4code_", "m4code.", "m4code/", "m4code__"])(
   "takes the prefix %s off",
   (prefix) => {
-    expect(m4codeToolName(`${prefix}ask_advisor`)).toBe("ask_advisor");
-    expect(isNamedTool(`${prefix}ask_advisor`, "ask_advisor")).toBe(true);
+    expect(m4codeToolName(`${prefix}delegate`)).toBe("delegate");
+    expect(isNamedTool(`${prefix}delegate`, "delegate")).toBe(true);
   },
 );
 
 it("does not take a file or another program for a tool", () => {
   expect([m4codeToolName("m4code.rs"), m4codeToolName("m4code/src/main.rs"), m4codeToolName("mcp__m4code__"), m4codeToolName("mcp__m4code__a b")]).toEqual([null, null, null, null]);
   expect(m4codeToolName("mcp_m4code.run_check")).toBe("run_check");
-  expect(isNamedTool("Bash ask_advisor", "ask_advisor")).toBe(false);
+  expect(isNamedTool("Bash delegate", "delegate")).toBe(false);
+  expect(isOwnTool("m4code: delegate")).toBe(true);
+  expect(isOwnTool("m4code: spawn_subagent")).toBe(false);
+  expect(isOwnTool("m4code: ask_advisor")).toBe(false);
 });

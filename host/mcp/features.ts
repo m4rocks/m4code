@@ -6,7 +6,6 @@ import type { McpProfile } from "../session/ports.ts";
 import { FEATURES, type Feature } from "../store/settings.ts";
 import {
   ARCHITECTURE_TOOLS,
-  ASYMMETRIC_TOOLS,
   BRIDGE_TOOLS,
   CHECK_TOOLS,
   INTERACTIVE_TOOLS,
@@ -32,7 +31,7 @@ const GROUPS: readonly (readonly [group: string, tools: readonly string[]])[] = 
   ["lsp", LSP_TOOLS],
   ["check", CHECK_TOOLS],
   ["model", MODEL_TOOLS],
-  ["sessions", [...OWN_TOOLS, ...BRIDGE_TOOLS, ...SUBAGENT_TOOLS, ...ASYMMETRIC_TOOLS]],
+  ["sessions", [...OWN_TOOLS, ...BRIDGE_TOOLS, ...SUBAGENT_TOOLS]],
 ];
 
 /** Off as a whole group, or by its own name for an adapter that turns off a single tool. */
@@ -60,7 +59,7 @@ export const isAvailable = (off: readonly string[], profile: McpProfile, tool: s
   profileAllows(profile, tool) &&
   !isOff(off, tool) &&
   !(tool === "ask_user" && off.includes(SHORT_WAIT)) &&
-  (hasTargets || (tool !== "spawn_subagent" && !(ASYMMETRIC_TOOLS as readonly string[]).includes(tool)));
+  (hasTargets || tool !== "delegate");
 
 /**
  * `mcp__<server>__<tool>` names Claude Code is told to run without asking. `run_check` is never among them: it executes

@@ -2,9 +2,9 @@ import type { Settings } from "../store/settings.ts";
 import type { Adapter } from "../harness/adapter.ts";
 import { type PaceNudge, PaceTracker } from "../harness/limits/pace.ts";
 import { SOURCE_CONTROL_PREFERENCE } from "../harness/thread/prompt.ts";
-import { AdvisorMonitor } from "./advisor-monitor.ts";
+import { LoopMonitor } from "./loop-monitor.ts";
 
-export interface AdvisorNudge {
+export interface LoopNudge {
   readonly prompt: string;
   /** The line the timeline shows. */
   readonly notice: string;
@@ -13,7 +13,7 @@ export interface AdvisorNudge {
 /** A prompt's text blocks, and the warnings that count as given once it is sent. */
 export interface PreparedPrompt {
   readonly blocks: readonly object[];
-  readonly advisor: AdvisorNudge | null;
+  readonly loop: LoopNudge | null;
   readonly pace: PaceNudge | null;
 }
 
@@ -27,12 +27,12 @@ export function resetsContext(adapter: Pick<Adapter, "resetCommands">, text: str
 
 /** What m4code adds to the user's messages for the agent, and what it has already said. */
 export class Prompting {
-  readonly monitor = new AdvisorMonitor();
+  readonly monitor = new LoopMonitor();
   readonly pace = new PaceTracker();
   /** Set while the agent has not read the guidance: at the start, and after its context was emptied. */
   guidancePending = true;
-  /** An advisor nudge that could not be given mid-turn, for the next prompt. */
-  waiting: AdvisorNudge | null = null;
+  /** A loop nudge that could not be given mid-turn, for the next prompt. */
+  waiting: LoopNudge | null = null;
 
   /** The agent's context was emptied or cut down: it has to hear everything again. */
   forgot(): void {
@@ -47,19 +47,19 @@ export class Prompting {
         this.waiting = null;
         this.monitor.resetTurn();
       }
-      return { blocks: [block(text)], advisor: null, pace: null };
+      return { blocks: [block(text)], loop: null, pace: null };
     }
     const blocks = [block(text)];
     if (this.guidancePending && guidance !== null) {
       this.guidancePending = false;
       blocks.push(block(`\n\nm4code: ${guidance}`));
     }
-    const advisor = this.waiting;
+    const loop = this.waiting;
     this.waiting = null;
-    if (advisor !== null) blocks.push(block(`\n\n${advisor.prompt}`));
+    if (loop !== null) blocks.push(block(`\n\n${loop.prompt}`));
     const pace = evaluatePace();
     if (pace !== null) blocks.push(block(`\n\n${pace.message}`));
     if (settings.disable_agent_attribution) blocks.push(block(SOURCE_CONTROL_PREFERENCE));
-    return { blocks, advisor, pace };
+    return { blocks, loop, pace };
   }
 }

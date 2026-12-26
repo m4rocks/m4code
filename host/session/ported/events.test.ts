@@ -102,7 +102,7 @@ it("a refused rate limit without utilization is 100 percent", async () => {
 });
 
 // session.rs:5470: repeated failures trigger hidden advice and a visible acknowledgment only after injection.
-it("three consecutive tool failures nudge the advisor invisibly", async () => {
+it("three consecutive tool failures nudge the agent invisibly", async () => {
   const b = bench();
   const t = b.add();
   b.send(t.id, "investigate");
@@ -125,7 +125,7 @@ it("three consecutive tool failures nudge the advisor invisibly", async () => {
   }
   await b.settle();
   expect(b.agent.steers).toHaveLength(1);
-  expect(JSON.stringify(b.agent.steers[0]?.params)).toContain("ask_advisor");
+  expect(JSON.stringify(b.agent.steers[0]?.params)).toContain("delegate");
   b.agent.steers[0]?.answer({ outcome: "injected" });
   await b.settle();
   const snapshot = await Effect.runPromise(b.session(t.id).snapshot);

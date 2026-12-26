@@ -77,10 +77,15 @@ const KNOWN_M4CODE_TOOLS = new Set([
   "send_session_message",
   "set_session_device",
   "close_session",
-  // Kept for transcripts recorded before the tool was renamed.
+  // Kept for transcripts recorded before the tools were renamed or removed.
   "archive_session",
   "list_worktrees",
   "switch_worktree",
+  "delegate",
+  "delegate_list",
+  "delegate_send",
+  "delegate_wait",
+  "delegate_stop",
   "spawn_subagent",
   "list_subagents",
   "send_subagent_message",

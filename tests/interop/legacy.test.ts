@@ -202,8 +202,6 @@ describe.skipIf(skipped)(`old web client protocol v2 against the new host (${SKI
     expect(Array.isArray(await oldCall("skills.list", { projectId: undefined }))).toBe(true);
     expect(await oldCall("harness.doctor", {})).toBeTruthy();
     expect(await oldCall("harness.config", { harness: "claude" })).toMatchObject({ harness: "claude", enabled: true });
-    expect(await oldCall("intelligence.session", { id: created.id })).toEqual({ advisor: null });
-    expect(await oldCall("intelligence.advisor", { id: created.id, model: null })).toBe(true);
     const inventory = await oldCall("replicas.list", { known: {} });
     expect(inventory.rows.some((row: Json) => row.id === created.id)).toBe(true);
     const hash = createHash("sha256").update("legacy block").digest("hex");

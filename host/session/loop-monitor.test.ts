@@ -6,7 +6,7 @@ import type { ToolDetails } from "@/protocol/ToolDetails";
 import { newCall } from "../harness/thread/entry.ts";
 import { isHiddenPrompt } from "../harness/thread/prompt.ts";
 import { detailsOf, withDetails } from "../harness/thread/tool.ts";
-import { AdvisorMonitor, advisorNudgePrompt } from "./advisor-monitor.ts";
+import { LoopMonitor, loopNudgePrompt } from "./loop-monitor.ts";
 
 const call = (id: string, rest: Partial<ToolCall>, details: Partial<ToolDetails> = {}): ToolCall => {
   const made: ToolCall = { ...newCall(id), status: "Done", ...rest };
@@ -17,9 +17,9 @@ const run = (id: string, command: string, exit: number | null) =>
 const edit = (id: string, file: string) => call(id, { title: `Edit ${file}`, kind: "edit", locations: [[file, 10]] });
 const read = (id: string, from: number, to: number) => call(id, { title: "Read a.rs", kind: "read", locations: [["a.rs", from]] }, { end_line: to });
 
-let monitor = new AdvisorMonitor();
+let monitor = new LoopMonitor();
 beforeEach(() => {
-  monitor = new AdvisorMonitor();
+  monitor = new LoopMonitor();
 });
 const observe = (...calls: ToolCall[]) => calls.map((one) => monitor.observe(one)).at(-1);
 const three = { nudge: { failures: 3 } };
@@ -72,13 +72,10 @@ it("sees a loop only when something in it fails", () => {
   expect(observe(cycle("bad", 101).at(-1) as ToolCall)).toEqual({ nudge: "loop" });
 });
 
-it("drops everything once the agent asks by itself, also through a check that already said so", () => {
+it("resets once the agent delegates by itself", () => {
   observe(run("1", "a", 101), run("2", "b", 101));
-  expect(observe(call("3", { title: "m4code: ask_advisor" }))).toBe("advised");
+  expect(observe(call("3", { title: "m4code: delegate" }))).toBe("delegated");
   expect(observe(run("4", "c", 101))).toBeNull();
-  monitor.resetTurn();
-  const check = call("5", { title: "m4code: run_check" }, { response: "FAILED (exit 1)\nConsider `ask_advisor`." });
-  expect(observe(run("6", "a", 101), run("7", "b", 101), check, run("8", "c", 101))).toBeNull();
 });
 
 it("ignores calls that have not settled", () => {
@@ -87,7 +84,7 @@ it("ignores calls that have not settled", () => {
 
 it("only ever tells the agent, never the user", () => {
   for (const reason of [{ failures: 3 }, "loop"] as const) {
-    expect(isHiddenPrompt(advisorNudgePrompt(reason))).toBe(true);
-    expect(advisorNudgePrompt(reason)).toContain("ask_advisor");
+    expect(isHiddenPrompt(loopNudgePrompt(reason))).toBe(true);
+    expect(loopNudgePrompt(reason)).toContain("delegate");
   }
 });

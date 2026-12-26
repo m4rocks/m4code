@@ -212,7 +212,7 @@ it("usage pace is steered in with a notice on the timeline and the other agents'
   expect(words).toContain("[m4code usage notice]");
   expect(words).toContain("ahead of pace");
   expect(words).toContain("Codex (`codex`) [headroom]:");
-  expect(words).toContain("spawn_subagent");
+  expect(words).toContain("`delegate`");
   b.agent.steers[0]?.answer({ outcome: "injected" });
   await b.settle();
   await b.pass(250);

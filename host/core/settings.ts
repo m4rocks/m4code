@@ -151,15 +151,3 @@ export class SettingsService {
     return null;
   }
 }
-
-/** One-time move of the old on/off switch at `client.intelligence.scout` into `scout_model`. */
-export function migrateScoutSetting(db: Db): void {
-  const client = db.setting("environment", "client");
-  if (!isObject(client) || !isObject(client["intelligence"]) || !Object.hasOwn(client["intelligence"], "scout")) return;
-  const { scout, ...intelligence } = client["intelligence"];
-  db.setSetting("environment", "client", { ...client, intelligence });
-  if (scout !== false) return;
-  const stored = db.setting("environment", "settings");
-  const settings = isObject(stored) ? stored : {};
-  if (!Object.hasOwn(settings, "scout_model")) db.setSetting("environment", "settings", { ...settings, scout_model: "none" });
-}

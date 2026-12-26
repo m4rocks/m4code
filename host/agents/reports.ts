@@ -60,7 +60,7 @@ export interface Turn {
 /** Entries leave when they are used; this only guards against a pile-up. */
 const MAX_KEPT = 1_000;
 
-/** Makes sure a child's report reaches its parent once, whichever of `wait_subagent` and the watcher sees the turn end
+/** Makes sure a child's report reaches its parent once, whichever of `delegate_wait` and the watcher sees the turn end
  * first, and never after the child was stopped. */
 export class Reports {
   readonly #turns = new Map<string, Turn>();

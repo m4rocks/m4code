@@ -75,7 +75,6 @@ test("the helper a session is started with serves its tools and reaches the host
     worktrees: { describe: () => Effect.succeed("- main"), switchAfterTurn: () => Effect.succeed("") },
     architecture: { tool: () => Effect.succeed("") },
     lsp: { tool: () => Effect.succeed("") },
-    advice: h.advice,
     usage: h.usage,
     transport: { request: () => Effect.die("no desktop") },
     peers: () => [],

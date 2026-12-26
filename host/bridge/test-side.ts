@@ -75,7 +75,6 @@ export async function side(transport?: PeerTransport, cancels = false): Promise<
     worktrees: createWorktrees(h.host, { store: join(h.folder, "worktrees") }),
     architecture: { tool: (_asking, name) => Effect.succeed(`${name} answered`) },
     lsp: { tool: (_asking, name) => Effect.succeed(`${name} answered`) },
-    advice: h.advice,
     usage: h.usage,
     transport: {
       request: (method, url, token, body, patience) => {

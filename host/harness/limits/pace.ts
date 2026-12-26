@@ -141,9 +141,9 @@ function tagOf(peer: PeerUsage): string {
 
 const KEEP_GOING =
   "\n\nKeep completing the user's task thoroughly — do not stop early, skip verification, or switch this session's model on your own. To stretch remaining quota and improve pacing:\n" +
-  "- Prefer targeted LSP/symbol lookups, scout_context, and focused reads over broad file dumps or repeated retries.";
+  "- Prefer targeted LSP/symbol lookups and focused reads over broad file dumps or repeated retries.";
 const OFFLOAD =
-  "\n- Consider offloading self-contained research, implementation, or verification subtasks via `spawn_subagent` (or `scout_context` / `offload_fix`) to a permitted harness marked [headroom] or [available] above. Call `list_models` to see available models and live pace.";
+  "\n- Consider offloading self-contained research, implementation, or verification subtasks via `delegate` (use `read_only: true` for read-only research) to a permitted harness marked [headroom] or [available] above. Call `list_models` to see available models and live pace.";
 
 function paceMessage(harnessName: string, windows: readonly PaceWindow[], peers: readonly PeerUsage[], now: number): string {
   const summary = windows

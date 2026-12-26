@@ -4,9 +4,7 @@ import { afterEach, beforeAll, expect, it } from "vite-plus/test";
 
 import type { Harness } from "@/protocol/Harness";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
-import { OneShot } from "../../base/one-shot.ts";
 import { makeBench, testAdapter, warmBench, WARM_BENCH_TIMEOUT } from "../bench.ts";
-import type { WorkerResult } from "../handle.ts";
 
 const benches: ReturnType<typeof makeBench>[] = [];
 beforeAll(warmBench, WARM_BENCH_TIMEOUT);
@@ -20,22 +18,34 @@ afterEach(async () => {
   for (const b of benches.splice(0)) await b.close();
 });
 
-// session.rs:4052: partial worker replies are never a successful result.
-it.each(["end_turn", "cancelled", "max_tokens", "failed"])("worker completion: %s", async (stop) => {
+// Read-only delegated children stay read-only across a session restart (e.g. `delegate_send` after stop).
+it("read-only delegated worker keeps auto-declining permission prompts after a restart", async () => {
   const b = bench("opencode");
-  const t = b.add({ harness: "opencode" });
-  const started = new OneShot<true>();
-  const reply = new OneShot<WorkerResult>();
-  b.session(t.id).send({ type: "worker", message: message("investigate"), started, reply });
+  const t = b.add({ harness: "opencode", permission: "read-only" });
+  b.db.setThreadMeta(t.id, { mcpProfile: "readonly_worker" });
+  b.send(t.id, "first pass");
   await b.settle();
-  expect(await Effect.runPromise(started.wait)).toBe(true);
-  b.agent.says("partial or final");
-  if (stop === "failed") b.agent.prompts[0]?.refuse("worker failed");
-  else b.agent.prompts[0]?.answer({ stopReason: stop });
+  b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
   await b.settle();
-  const result = await Effect.runPromise(reply.wait);
-  if (stop === "end_turn") expect(result).toEqual({ text: "partial or final" });
-  else expect(result).toHaveProperty("failure");
+  await Effect.runPromise(b.session(t.id).stop());
+
+  b.send(t.id, "follow-up after restart");
+  await b.settle();
+  b.agent.emit({
+    type: "permission",
+    id: 77,
+    params: {
+      sessionId: "s1",
+      toolCall: { title: "rm -rf /tmp/x", kind: "execute" },
+      options: [
+        { optionId: "allow", kind: "allow_once", name: "Allow" },
+        { optionId: "decline", kind: "reject_once", name: "Decline" },
+      ],
+    },
+  });
+  await b.settle();
+  expect(b.db.thread(t.id)?.status).toBe("working");
+  expect(b.agent.answered).toEqual([{ id: 77, result: { outcome: { outcome: "selected", optionId: "decline" } } }]);
 });
 
 // session.rs:4173: explicit stop reasons survive a race with a completed turn.

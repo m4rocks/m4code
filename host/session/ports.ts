@@ -184,8 +184,6 @@ export interface InsightSupport {
   readonly rewound: (threadId: string, length: number) => void;
   /** How long this session's prompt cache was seen to last, in minutes. */
   readonly measuredMinutes: (thread: ThreadSummary) => number | null;
-  /** Whether this session could ask an advisor. */
-  readonly canAdvise: (thread: ThreadSummary) => boolean;
 }
 
 export interface WorkspaceSupport {

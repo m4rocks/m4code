@@ -6,6 +6,7 @@ import type { ThreadDetails } from "@/runtime/store";
 
 import { harnessFromName, parseSubagentNotice } from "./notice.logic";
 import {
+  cardCall,
   extractReportPreview,
   phaseLabel,
   resolveSubagentNotices,
@@ -48,6 +49,33 @@ function noticeRow(index: number, text: string, timestamp: number | null = 18_00
 it("matches Vibe by CLI id and display name", () => {
   expect(harnessFromName("vibe")).toBe("vibe");
   expect(harnessFromName("Mistral Vibe")).toBe("vibe");
+});
+
+describe("cardCall", () => {
+  it("matches both delegate and legacy subagent spawn/send calls without matching delegate_wait or file paths", () => {
+    const base = {
+      id: "c1",
+      kind: "other",
+      status: "Done" as const,
+      locations: [],
+      content: [{ Text: "Started subagent child-1 on Codex. Its report arrives automatically." }],
+      details: undefined,
+      subagent: null,
+      child_thread_id: null,
+    };
+    const expected = { ref: { action: "spawned", id: "child-1", harnessName: "Codex" } };
+    for (const title of ["mcp__m4code__delegate", "m4code: delegate", "delegate", "mcp__m4code__spawn_subagent", "spawn_subagent"]) {
+      expect(cardCall({ ...base, title })).toEqual(expected);
+    }
+    const sendBase = { ...base, content: [{ Text: "Sent to child-1. Its report arrives as a message." }] };
+    const sendExpected = { ref: { action: "resumed", id: "child-1", harnessName: null } };
+    for (const title of ["mcp__m4code__delegate_send", "m4code: send_subagent_message"]) {
+      expect(cardCall({ ...sendBase, title })).toEqual(sendExpected);
+    }
+    for (const title of ["mcp__m4code__delegate_wait", "delegate_wait", "delegate_list", "delegate_stop", "Read src/delegate.ts"]) {
+      expect(cardCall({ ...base, title })).toBeNull();
+    }
+  });
 });
 
 describe("parseSubagentNotice", () => {

@@ -23,7 +23,7 @@ export function promptGuidance(off: readonly string[], profile: McpProfile, hasT
   }
   let text = words.MODEL_ROUTING + words.PREFER_M4CODE + words.SKILL_TRIGGERING;
   if (!isOff(off, "ask_user")) text += off.includes(SHORT_WAIT) ? words.CHOICES_ASYNC : words.CHOICES;
-  if (hasTargets && !isOff(off, "spawn_subagent")) text += words.DELEGATION;
+  if (hasTargets && !isOff(off, "delegate")) text += words.DELEGATION;
   if (!isOff(off, "list_worktrees")) text += " Use list_worktrees to check the current worktree and find existing ones.";
   if (!isOff(off, "switch_worktree")) {
     text +=
@@ -53,7 +53,7 @@ function instructions(off: readonly string[], profile: McpProfile, hasTargets: b
   if (!off.includes("model")) text += words.MODEL_INSTRUCTIONS;
   if (!off.includes("sessions")) {
     text += words.LINK_INSTRUCTIONS + words.BRIDGE_INSTRUCTIONS;
-    if (hasTargets && !isOff(off, "spawn_subagent")) text += words.SUBAGENT_INSTRUCTIONS;
+    if (hasTargets && !isOff(off, "delegate")) text += words.SUBAGENT_INSTRUCTIONS;
     const single = BRIDGE_TOOLS.filter((tool) => off.includes(tool));
     if (single.length > 0) text += ` This session doesn't have ${single.join(" or ")}.`;
   }

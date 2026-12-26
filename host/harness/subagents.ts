@@ -1,6 +1,6 @@
 /**
  * What adapters share: finding their programs, the server of a harness that runs the same way as a subagent, and the
- * hooks most of them answer alike. Cross-harness delegation runs through m4code's MCP server (`spawn_subagent`).
+ * hooks most of them answer alike. Cross-harness delegation runs through m4code's MCP server (`delegate`).
  */
 import { statSync } from "node:fs";
 import { join } from "node:path";

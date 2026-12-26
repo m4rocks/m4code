@@ -5,7 +5,7 @@ import type { Harness } from "@/protocol/Harness";
 
 import { v7 } from "../base/uuid.ts";
 import { closeTestHosts, testHost, type TestHost } from "../test-host.ts";
-import { effortFor, fitted } from "./advice.ts";
+import { fitted } from "./advice.ts";
 import { SYNC_ROWS } from "./observations.ts";
 
 afterEach(closeTestHosts);
@@ -38,12 +38,6 @@ describe("an effort", () => {
       [some, "medium", "high"], [some, "xhigh", "high"], [some, "low", "low"], [[], "medium", "medium"], [["max"], "medium", "max"], [some, null, null], [some, "minimal", "minimal"], [["low", "max"], "high", "low"],
     ];
     for (const [levels, wanted, fits] of cases) expect([levels, wanted, fitted(levels, wanted)]).toEqual([levels, wanted, fits]);
-  });
-
-  it("of a worker is the lowest for quick work, else the usual one, and never max", () => {
-    const all: Effort[] = ["low", "medium", "high", "xhigh", "max"];
-    expect([effortFor("light", all, null), effortFor("light", ["high", "max"], null), effortFor("light", ["max"], null), effortFor("light", [], null)]).toEqual(["low", "high", null, null]);
-    expect([effortFor("normal", all, "medium"), effortFor("normal", ["low"], "medium"), effortFor("normal", all, null)]).toEqual(["medium", null, null]);
   });
 });
 
@@ -102,38 +96,6 @@ describe("a suggestion", () => {
     expect(kind(live.id)).toBeNull();
     h.host.live.setState(live.id, { ...h.host.live.state(live.id), cacheExpired: true });
     expect(kind(live.id)).toBe("cache");
-  });
-});
-
-describe("the advisor", () => {
-  it("chosen for a session beats the setting, and null clears it", async () => {
-    const h = await testHost();
-    const { id } = h.add();
-    const pick = (model: unknown) => h.call(h.client(), "intelligence.advisor", { id, model });
-    expect(h.advice.preferredAdvisor(id)).toBeNull();
-    h.host.settings.set([["advisor_model", { harness: "codex", id: "gpt-pro" }]], false);
-    expect(h.advice.preferredAdvisor(id)).toBe("codex:gpt-pro");
-    expect(await pick({ harness: "claude", id: "opus" })).toBe(true);
-    expect(h.advice.preferredAdvisor(id)).toBe("claude:opus");
-    expect(await h.call(h.client(["read"]), "intelligence.session", { id })).toEqual({ advisor: { harness: "claude", id: "opus" } });
-    await pick(null);
-    expect(h.advice.preferredAdvisor(id)).toBe("codex:gpt-pro");
-    expect(await pick({ harness: "nope", id: "x" })).toMatchObject({ code: "bad_request" });
-  });
-
-  it("takes only the advisor role, and refuses the retired review role without changing the choice", async () => {
-    const h = await testHost();
-    const { id } = h.add();
-    const pick = (role: unknown) =>
-      h.call(h.client(), "intelligence.advisor", { id, role, model: { harness: "claude", id: "opus" } });
-    expect(await pick("advisor")).toBe(true);
-    expect(h.advice.preferredAdvisor(id)).toBe("claude:opus");
-    for (const role of ["review", null, 1]) {
-      expect(await pick(role)).toMatchObject({ code: "bad_request" });
-      expect(h.advice.preferredAdvisor(id)).toBe("claude:opus");
-    }
-    expect(await h.call(h.client(), "intelligence.advisor", { id, role: "review", model: null })).toMatchObject({ code: "bad_request" });
-    expect(h.host.db.threadMeta(id)["advisorModel"]).toEqual({ harness: "claude", id: "opus" });
   });
 });
 

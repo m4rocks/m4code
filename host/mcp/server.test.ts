@@ -70,12 +70,12 @@ const instructions = (off: readonly string[], hasTargets: boolean, profile: McpP
   sessionInstructions(off, profile, hasTargets, null);
 const never = () => Promise.reject(new Error("the call must not reach the host"));
 
-test("reviews never fall back to agent CLIs", () => {
+test("delegation never falls back to agent CLIs", () => {
   for (const off of [[], ["prefer_own_tools"], ["sessions"], ["model"]]) {
     const text = instructions(off, true);
     expect(text).toContain("Never invoke another model through a CLI");
-    expect(text.includes("use spawn_subagent rather than your own")).toBe(!off.includes("sessions"));
-    expect(instructions(off, false)).not.toContain("spawn_subagent");
+    expect(text.includes("m4code's `delegate` MCP tool")).toBe(!off.includes("sessions"));
+    expect(instructions(off, false)).not.toContain("`delegate`");
   }
 });
 
@@ -89,9 +89,9 @@ test("worktree guidance matches the tools there are, before discovery", () => {
 });
 
 // session.rs:3969
-test("the first prompt routes reviews to m4code before any tool is discovered", () => {
+test("the first prompt routes delegation to m4code before any tool is discovered", () => {
   const guidance = promptGuidance([], "main", true);
-  for (const words of ["spawn_subagent", "switch_worktree", "Markdown table", "json-render", "suggestions", "ask_user"]) {
+  for (const words of ["delegate", "switch_worktree", "Markdown table", "json-render", "suggestions", "ask_user"]) {
     expect(guidance).toContain(words);
   }
 });
@@ -116,13 +116,12 @@ test("instructions ask for file links and generative UI", () => {
   expect(instructions(["list_devices"], true)).toContain("This session doesn't have list_devices.");
 });
 
-test("the advisor is encouraged, and m4code's tools are preferred", () => {
+test("delegate is loaded upfront, and m4code's tools are preferred", () => {
   for (const off of [[], ["prefer_own_tools"]]) {
     const text = instructions(off, true);
     for (const words of [
       "Always prefer m4code's MCP tools",
-      "Always prefer m4code's workflow tools",
-      "Proactively consult ask_advisor",
+      "Always prefer m4code's `delegate` MCP tool",
       "Always prefer run_check",
       "Always prefer lsp_diagnostics",
       "always prefer architecture_map",
@@ -130,9 +129,11 @@ test("the advisor is encouraged, and m4code's tools are preferred", () => {
       expect(text).toContain(words);
     }
   }
-  for (const tool of allTools([]).filter((tool) => ["ask_advisor", "scout_context", "offload_fix"].includes(tool.name))) {
-    expect(tool.description.toLowerCase()).toContain("prefer");
-  }
+  const delegate = allTools(["claude"]).find((tool) => tool.name === "delegate");
+  expect(delegate?._meta).toEqual({ "anthropic/alwaysLoad": true });
+  expect(allTools(["claude"]).map((t) => t.name)).not.toContain("ask_advisor");
+  expect(allTools(["claude"]).map((t) => t.name)).not.toContain("scout_context");
+  expect(allTools(["claude"]).map((t) => t.name)).not.toContain("offload_fix");
 });
 
 test("m4code's own tools are known by the titles harnesses give them, and run_check is never one that runs unasked", () => {
@@ -164,10 +165,10 @@ test("m4code's own tools are known by the titles harnesses give them, and run_ch
     expect(isOwnTool(title), title).toBe(false);
   }
   for (const prefix of ["mcp__m4code__", "mcp_m4code.", "mcp_m4code_", "Run mcp_m4code_", "m4code: ", "m4code/", "m4code__"]) {
-    expect(m4codeToolName(`${prefix}ask_advisor`), prefix).toBe("ask_advisor");
-    expect(isNamedTool(`${prefix}ask_advisor`, "ask_advisor")).toBe(true);
+    expect(m4codeToolName(`${prefix}delegate`), prefix).toBe("delegate");
+    expect(isNamedTool(`${prefix}delegate`, "delegate")).toBe(true);
   }
-  expect(isNamedTool("Bash ask_advisor", "ask_advisor")).toBe(false);
+  expect(isNamedTool("Bash delegate", "delegate")).toBe(false);
   expect(m4codeToolName("mcp_m4code.run_check")).toBe("run_check");
   expect(m4codeToolName("m4code.rs")).toBe(null);
   expect(m4codeToolName("m4code/src/main.rs")).toBe(null);
@@ -178,7 +179,7 @@ test("m4code's own tools are known by the titles harnesses give them, and run_ch
 test("a launch exposes its workspace and only the subagent targets it was given", async () => {
   const data = tempDir();
   const context = JSON.stringify(workspace(data, null));
-  const replies = await talk([initialize, list, call(3, "workspace_context"), call(4, "spawn_subagent", { harness: "claude" })], {
+  const replies = await talk([initialize, list, call(3, "workspace_context"), call(4, "delegate", { harness: "claude" })], {
     data,
     workspace: context,
     targets: ["codex"],
@@ -188,18 +189,18 @@ test("a launch exposes its workspace and only the subagent targets it was given"
   expect(started.result?.instructions).toContain(DELEGATION);
   expect(started.result?.protocolVersion).toBe("2025-06-18");
   expect(started.result?.capabilities?.tools?.listChanged).toBe(true);
-  const spawn = listed.result?.tools?.find((tool) => tool.name === "spawn_subagent");
+  const spawn = listed.result?.tools?.find((tool) => tool.name === "delegate");
   expect(spawn?.inputSchema.properties["harness"]?.enum).toEqual(["codex"]);
   expect(JSON.parse(here.result?.content?.[0]?.text ?? "")).toEqual(JSON.parse(context));
   expect(said(spawned)).toEqual([true, "Choose an enabled subagent adapter from the tool schema."]);
 });
 
 test("a session with no targets is offered nothing that needs one, and calling it is refused", async () => {
-  const replies = await talk([list, call(2, "spawn_subagent", { harness: "codex" }), call(3, "ask_advisor", { question: "q" })], {
+  const replies = await talk([list, call(2, "delegate", { harness: "codex" }), call(3, "ask_advisor", { question: "q" })], {
     targets: [],
     ask: never,
   });
-  for (const tool of ["spawn_subagent", "ask_advisor", "scout_context", "offload_fix"]) {
+  for (const tool of ["delegate", "ask_advisor", "scout_context", "offload_fix"]) {
     expect(names(replies[0]!)).not.toContain(tool);
   }
   expect(replies.slice(1).map(said)).toEqual([
@@ -250,11 +251,9 @@ test("worker profiles get only what they may use, and calls outside it never rea
   const [main, sub, readOnly] = [await run("main"), await run("subagent"), await run("readonly_worker")];
   expect(main.names).toContain("start_code_session");
   expect(main.instructions).toContain("Generative UI:");
-  for (const tool of ["ask_advisor", "scout_context", "offload_fix"]) {
-    expect(main.names).toContain(tool);
-    expect(main.instructions).toContain(tool);
-    expect(readOnly.names).not.toContain(tool);
-  }
+  expect(main.names).toContain("delegate");
+  expect(main.instructions).toContain("delegate");
+  expect(readOnly.names).not.toContain("delegate");
   expect(sub.size).toBeLessThan(main.size / 2);
   expect(sub.instructions).not.toContain("Generative UI:");
   expect(sub.names).toEqual(
@@ -286,7 +285,7 @@ test("worker profiles get only what they may use, and calls outside it never rea
       "start_code_session",
       "close_session",
       "ask_user",
-      "spawn_subagent",
+      "delegate",
     ]) {
       expect(reached).not.toContain(tool);
     }
@@ -433,7 +432,7 @@ test("a pushed config updates the listed tools and sends list_changed, and a cal
   await push(list);
   await new Promise((done) => setTimeout(done, 10));
   const firstList = out.find((r) => "id" in r && r.id === 1) as Reply;
-  const firstSpawn = firstList.result?.tools?.find((tool) => tool.name === "spawn_subagent");
+  const firstSpawn = firstList.result?.tools?.find((tool) => tool.name === "delegate");
   expect(firstSpawn?.inputSchema.properties["harness"]?.enum).toEqual(["claude"]);
 
   // The host pushes a config that adds vibe; the server picks it up on its next poll.
@@ -445,11 +444,11 @@ test("a pushed config updates the listed tools and sends list_changed, and a cal
   await push({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   await new Promise((done) => setTimeout(done, 10));
   const secondList = out.find((r) => "id" in r && r.id === 2) as Reply;
-  const secondSpawn = secondList.result?.tools?.find((tool) => tool.name === "spawn_subagent");
+  const secondSpawn = secondList.result?.tools?.find((tool) => tool.name === "delegate");
   expect(secondSpawn?.inputSchema.properties["harness"]?.enum).toEqual(["claude", "vibe"]);
 
   // A call with the new harness passes the server's own check and reaches the host.
-  await push(call(3, "spawn_subagent", { harness: "vibe", prompt: "do it" }));
+  await push(call(3, "delegate", { harness: "vibe", prompt: "do it" }));
   await new Promise((done) => setTimeout(done, 10));
   const spawned = out.find((r) => "id" in r && r.id === 3) as Reply;
   expect(said(spawned)).toEqual([false, "spawned"]);
@@ -486,7 +485,7 @@ test("a pushed config that turns tools off hides them and refuses their calls", 
   await push(list);
   await new Promise((done) => setTimeout(done, 10));
   const firstList = out.find((r) => "id" in r && r.id === 1) as Reply;
-  expect(names(firstList)).toContain("spawn_subagent");
+  expect(names(firstList)).toContain("delegate");
 
   // The host pushes a config that turns the sessions group off.
   writeConfig(data, "s1", { targets: ["claude"], off: ["sessions"] });
@@ -496,10 +495,10 @@ test("a pushed config that turns tools off hides them and refuses their calls", 
   await push({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   await new Promise((done) => setTimeout(done, 10));
   const secondList = out.find((r) => "id" in r && r.id === 2) as Reply;
-  expect(names(secondList)).not.toContain("spawn_subagent");
+  expect(names(secondList)).not.toContain("delegate");
 
   // A call to a now-hidden tool is refused by the server itself.
-  await push(call(3, "spawn_subagent", { harness: "claude", prompt: "do it" }));
+  await push(call(3, "delegate", { harness: "claude", prompt: "do it" }));
   await new Promise((done) => setTimeout(done, 10));
   const refused = out.find((r) => "id" in r && r.id === 3) as Reply;
   expect(said(refused)).toEqual([true, "unknown tool"]);
@@ -548,7 +547,7 @@ test("a pushed config preserves session-specific off flags merged by the host", 
   await new Promise((done) => setTimeout(done, 10));
   const secondList = out.find((r) => "id" in r && r.id === 2) as Reply;
   // Sessions tools are now hidden…
-  expect(names(secondList)).not.toContain("spawn_subagent");
+  expect(names(secondList)).not.toContain("delegate");
   // …and the session-specific flags are still honoured.
   expect(names(secondList)).not.toContain("run_check");
   expect(names(secondList)).not.toContain("lsp_hover");

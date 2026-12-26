@@ -33,49 +33,36 @@ const agentOf = async (s: Side, index: number) => {
 const rest = (s: Side, id: string) => vi.waitFor(() => expect(s.h.host.db.thread(id)!.status).toBe("idle"), WAIT);
 const delivered = (s: Side, id: string) => s.h.host.db.entryOrigins(id).filter((origin) => origin?.kind === "check").length;
 
-test("an advisor that takes long: a handle, no second advisor on a retry, one answer as a message", async () => {
-  const { s, thread, agent } = await world();
-  const args = { question: "Which way?" };
-  expect(await s.tool(thread, "ask_advisor", args)).toContain("don't poll");
-  expect(await s.tool(thread, "ask_advisor", args)).toContain("don't poll");
-  const advisor = await agentOf(s, 1);
-  agent.prompts[0]!.answer({ stopReason: "end_turn" });
-  await rest(s, thread.id);
-  advisor.says("Take the second.");
-  advisor.prompts[0]!.answer({ stopReason: "end_turn" });
-  await vi.waitFor(() => expect(agent.prompts).toHaveLength(2), WAIT);
-  await settle();
-  expect(agent.promptText(1)).toContain("Result of ask_advisor:\nTake the second.");
-  expect(delivered(s, thread.id)).toBe(1);
-  expect(s.h.agents).toHaveLength(2);
-});
-
-test("an agent with no limit waits for its advisor", async () => {
+test("an agent with no limit waits for a long tool call", async () => {
   const { s } = await world();
+  const other = s.h.add({ harness: "claude", title: "Other" });
   const patient = (await started(s.h, { harness: "claude", permission: "full-access" })).thread;
   let answered = false;
-  const call = s.tool(patient, "ask_advisor", { question: "Which way?" }).then((words) => ((answered = true), words));
-  const advisor = await agentOf(s, 2);
+  const call = s
+    .tool(patient, "send_session_message", { id: other.id, message: "Which way?", wait: true })
+    .then((words) => ((answered = true), words));
+  const target = await agentOf(s, 2);
   await new Promise((done) => setTimeout(done, 1_500));
   expect(answered).toBe(false);
-  advisor.says("Either.");
-  advisor.prompts[0]!.answer({ stopReason: "end_turn" });
-  expect(await call).toBe("Either.");
+  target.says("Either.");
+  target.prompts[0]!.answer({ stopReason: "end_turn" });
+  expect(await call).toContain("Either.");
 });
 
-test("Stop and closing end an advisor that goes on, and no turn starts", async () => {
+test("Stop and closing end a background wait that goes on, and no turn starts", async () => {
   for (const end of ["stop", "close"] as const) {
     const { s, thread, agent } = await world();
-    await s.tool(thread, "ask_advisor", { question: "Which way?" });
-    const advisor = await agentOf(s, 1);
+    const other = s.h.add({ harness: "claude", title: "Other" });
+    await s.tool(thread, "send_session_message", { id: other.id, message: "Which way?", wait: true });
+    await agentOf(s, 1);
     agent.prompts[0]!.answer({ stopReason: "end_turn" });
     await rest(s, thread.id);
     if (end === "stop") s.h.host.sessions.tellRunning(thread.id, { type: "interrupt" });
     else expect(setClosed(s.h.host, thread.id, true)).toBeNull();
-    await vi.waitFor(() => expect(advisor.terminated).toBe(true), WAIT);
     await settle();
     expect(agent.prompts).toHaveLength(1);
-    if (end === "stop") expect(JSON.stringify(s.h.host.db.entries(thread.id))).toContain("The background ask_advisor was cancelled.");
+    if (end === "stop")
+      expect(JSON.stringify(s.h.host.db.entries(thread.id))).toContain("The background send_session_message was cancelled.");
   }
 });
 
@@ -131,11 +118,11 @@ test("an approval declined is the one result, and one stopped or dismissed wakes
 
 test("a wait for a subagent ends within the limit, and its report comes by itself, once", async () => {
   const { s, thread, agent } = await world();
-  const spawned = await s.tool(thread, "spawn_subagent", { harness: "claude", prompt: "look" });
+  const spawned = await s.tool(thread, "delegate", { harness: "claude", prompt: "look" });
   const id = /Started subagent (\S+)/.exec(spawned)![1]!;
   const child = await agentOf(s, 1);
   const since = Date.now();
-  expect(await s.tool(thread, "wait_subagent", { id, timeout_seconds: 240 })).toContain("still working");
+  expect(await s.tool(thread, "delegate_wait", { id, timeout_seconds: 240 })).toContain("still working");
   expect(Date.now() - since).toBeLessThan(10_000);
   agent.prompts[0]!.answer({ stopReason: "end_turn" });
   child.says("Found it.");

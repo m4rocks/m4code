@@ -129,10 +129,10 @@ describe("a Claude Code launch", () => {
 
   it("allows m4code's tools unasked, without those switched off", () => {
     const all = allowedTools([]);
-    expect(all).toContain("mcp__m4code__spawn_subagent");
+    expect(all).toContain("mcp__m4code__delegate");
     expect(all).not.toContain("mcp__m4code__run_check");
     const off = allowedTools(["sessions", "lsp", "set_model"]);
-    expect(off).not.toContain("mcp__m4code__spawn_subagent");
+    expect(off).not.toContain("mcp__m4code__delegate");
     expect(off).not.toContain("mcp__m4code__lsp_hover");
     expect(off).not.toContain("mcp__m4code__set_model");
     expect(off).toContain("mcp__m4code__list_models");

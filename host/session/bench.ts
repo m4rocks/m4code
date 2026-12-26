@@ -273,7 +273,7 @@ export function makeBench(adapter: Adapter, override: Partial<SessionHost> = {})
       refreshAfterTurn: () => undefined,
       applyLimitPolicy: note("limitPolicy"),
     },
-    insight: { record: () => undefined, rewound: () => undefined, measuredMinutes: () => null, canAdvise: () => true },
+    insight: { record: () => undefined, rewound: () => undefined, measuredMinutes: () => null },
     workspace: {
       checkpoint: () => Effect.succeed("refs/test"),
       mainCheckout: (cwd) => Effect.succeed(cwd),

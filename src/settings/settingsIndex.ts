@@ -25,8 +25,6 @@ export const SETTINGS_INDEX: readonly { page: PageId; label: string; words?: str
   { page: "sessions", label: "Storage on this device", words: "offline conversations" },
   { page: "sessions", label: "Titles and commit messages", words: "text model" },
   { page: "sessions", label: "Architecture", words: "map model" },
-  { page: "sessions", label: "Advisor", words: "second opinion model" },
-  { page: "sessions", label: "Context scout", words: "search model" },
   { page: "skills", label: "Skills", words: "installed catalog repo prompt" },
   { page: "notifications", label: "Notifications", words: "alerts push sound desktop finished approval" },
   { page: "about", label: "Updates", words: "about version release check automatic" },

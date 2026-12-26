@@ -4,8 +4,6 @@ import { isAbsolute, join } from "node:path";
 
 import { Clock, Deferred, Effect } from "effect";
 
-import type { ThreadSummary } from "@/protocol/ThreadSummary";
-
 import { failure, type Failure } from "../base/errors.ts";
 import { at, text } from "../base/json.ts";
 import { firstChars } from "../base/text.ts";
@@ -37,10 +35,7 @@ export class Checks {
       if (running.session === session && (id === null || id === key)) Effect.runSync(Deferred.succeed(running.stop, undefined));
   }
 }
-export interface CheckNeeds extends Approvals {
-  readonly canFix: (thread: ThreadSummary) => boolean;
-  readonly canAdvise: (thread: ThreadSummary) => boolean;
-}
+export type CheckNeeds = Approvals;
 export interface ShellResult {
   readonly code: number;
   readonly raw: string;
@@ -179,34 +174,5 @@ export const runCheck = (
     const result = yield* executeShell(command, cwd, Math.min(Math.max(5, Math.min(300, requested)), remaining) * 1000, stop);
     const elapsed = (yield* Clock.currentTimeMillis) - started;
     const log = yield* writeLog(host.data, command, cwd, result.raw);
-    let summary = distill(command, optString(args, "runner"), result.raw, result.code, elapsed, log, result.timedOut);
-    if (result.code === 0 && !result.timedOut)
-      host.db.updateThreadMeta(asking, (meta) => {
-        if (Object.hasOwn(meta, "consecutiveCheckFailures")) meta["consecutiveCheckFailures"] = 0;
-      });
-    else {
-      const streak = host.db.updateThreadMeta(asking, (meta) => {
-        const before = meta["consecutiveCheckFailures"];
-        const streak = (typeof before === "number" && Number.isSafeInteger(before) && before >= 0 ? before : 0) + 1;
-        meta["consecutiveCheckFailures"] = streak;
-        return streak;
-      });
-      const sessionsOn = thread.parentId === null && !settings.m4code_tools_off.includes("sessions");
-      const canFix = sessionsOn && needs.canFix(thread);
-      const canAdvise = sessionsOn && needs.canAdvise(thread);
-      if (streak === 3) {
-        if (canFix && canAdvise)
-          summary +=
-            "\n\nTip: Three consecutive check failures in this session. Call `ask_advisor` for a focused second opinion if the root cause is unclear, or `offload_fix` to delegate a mechanical repair loop to a fast worker without bloating this context.";
-        else if (canFix)
-          summary +=
-            "\n\nTip: Three consecutive check failures in this session. Consider calling `offload_fix` to delegate the mechanical repair loop to a fast worker without bloating this context.";
-        else if (canAdvise)
-          summary +=
-            "\n\nTip: Three consecutive check failures in this session. Call `ask_advisor` with the failing output and what you tried for a focused second opinion before retrying.";
-      } else if (streak === 4 && canAdvise)
-        summary +=
-          "\n\nTip: Four consecutive check failures in this session. Pause and call `ask_advisor` with the exact failure and what you tried so a strong read-only advisor can help diagnose the root cause instead of repeating failed fixes.";
-    }
-    return summary;
+    return distill(command, optString(args, "runner"), result.raw, result.code, elapsed, log, result.timedOut);
   });

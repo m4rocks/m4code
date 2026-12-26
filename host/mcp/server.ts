@@ -173,7 +173,7 @@ export async function serve(lines: AsyncIterable<string>, write: (line: string) 
     const name = at(params, "name");
     const args = at(params, "arguments") ?? null;
     if (typeof name !== "string" || !available(name)) return send({ id, result: reply("unknown tool", true) });
-    if (name === "spawn_subagent" && !targets.includes(text(at(args, "harness")) ?? "")) {
+    if (name === "delegate" && !targets.includes(text(at(args, "harness")) ?? "")) {
       return send({ id, result: reply("Choose an enabled subagent adapter from the tool schema.", true) });
     }
     if (answeredByHost.has(name)) return forward(id, name, args);

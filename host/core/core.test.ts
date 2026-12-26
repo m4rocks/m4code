@@ -30,7 +30,7 @@ import { type Options, readOptions } from "./options.ts";
 import { PeerBook } from "./peer-book.ts";
 import { Presence } from "./presence.ts";
 import { HOST_STOPPED, newThread, Sessions, UPDATE_BUSY, UPDATE_TERMINALS } from "./sessions.ts";
-import { migrateScoutSetting, SettingsService, setPath } from "./settings.ts";
+import { SettingsService, setPath } from "./settings.ts";
 import { cleanTitle, titleExcerpt, Titles } from "./titles.ts";
 import { testHost } from "../test-host.ts";
 import { newMessage } from "../threads/create.ts";
@@ -391,16 +391,6 @@ describe("settings", () => {
     setPath(target, "a.b", 1);
     setPath(target, "a.b.c", 2);
     expect(target["a"]).toEqual({ b: { c: 2 } });
-  });
-
-  it("the old scout switch moves once", () => {
-    db.setSetting("environment", "client", { intelligence: { scout: false, other: 1 }, theme: "x" });
-    migrateScoutSetting(db);
-    expect(db.setting("environment", "client")).toEqual({ intelligence: { other: 1 }, theme: "x" });
-    expect(stored()).toEqual({ scout_model: "none" });
-    db.setSetting("environment", "settings", { scout_model: null });
-    migrateScoutSetting(db);
-    expect(stored()).toEqual({ scout_model: null });
   });
 });
 

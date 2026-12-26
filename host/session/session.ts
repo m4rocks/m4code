@@ -33,14 +33,14 @@ import { handoffPrompt } from "../harness/thread/prompt.ts";
 import { Thread } from "../harness/thread/thread.ts";
 import { cacheReads, parseTurnUsage } from "../harness/thread/usage.ts";
 import { isOwnTool } from "../mcp/tool-names.ts";
-import { advisorNudgePrompt } from "./advisor-monitor.ts";
+import { loopNudgePrompt } from "./loop-monitor.ts";
 import { Agent, type AgentNews } from "./agent.ts";
 import { LIVE_BRIEF } from "./brief.ts";
 import { NativeChildren } from "./children.ts";
-import type { Asker, SessionCommand, SessionMailbox, WorkerResult } from "./handle.ts";
+import type { Asker, SessionCommand, SessionMailbox } from "./handle.ts";
 import { Owed } from "./owed.ts";
-import type { SessionHost } from "./ports.ts";
-import { type AdvisorNudge, Prompting, resetsContext } from "./prompting.ts";
+import { parseProfile, type SessionHost } from "./ports.ts";
+import { type LoopNudge, Prompting, resetsContext } from "./prompting.ts";
 import { Questions } from "./questions.ts";
 import { clearResumeOnStartup, forgetOpening, isParked, markResumeOnStartup, queueStopped, rememberOpening, setQueueStopped } from "./queue-state.ts";
 import { answerMessage, automaticOutcome, currentStepOf, decideSteer, isNativeWorktreeTool, isNewWork, isUnsettled, promptText } from "./rules.ts";
@@ -156,7 +156,6 @@ export class Session {
   #compaction: Compaction | null = null;
   /** The compaction command in flight was started by m4code while idle, not by the user. */
   #automaticCompaction = false;
-  #worker: OneShot<WorkerResult> | null = null;
   /** Reports steered into the running turn that the agent has not been seen to take up: whether it did anything since. */
   #unread: { readonly message: QueuedMessage; heard: boolean }[] = [];
   #brief: { readonly reply: OneShot<string>; text: string } | null = null;
@@ -481,7 +480,6 @@ export class Session {
       this.#flushPublish();
       this.#save();
       const ending = this.#agent.end();
-      this.#worker?.drop();
       this.#brief?.reply.drop();
       const row = host.db.thread(id);
       const turn = this.#turn;
@@ -643,11 +641,6 @@ export class Session {
         }
         case "redirectChild":
           return yield* this.#onRedirect(command.requestId, command.message, command.accepted);
-        case "worker":
-          if (command.reply.isClosed) return;
-          command.started.send(true);
-          this.#worker = command.reply;
-          return yield* this.#submit(command.message, false, false);
         case "brief":
           return yield* this.#onBrief(command.reply);
         case "stopBrief":
@@ -809,7 +802,6 @@ export class Session {
       this.#questions.isEmpty &&
       this.#compaction === null &&
       this.#brief === null &&
-      this.#worker === null &&
       !this.#gone
     );
   }
@@ -1130,7 +1122,7 @@ export class Session {
       this.#save();
       const taken = yield* this.#unlessStopped(this.#agent.inject(prompt, "90 seconds"));
       if (taken === null) {
-        if (prepared.advisor !== null) this.#prompting.waiting = prepared.advisor;
+        if (prepared.loop !== null) this.#prompting.waiting = prepared.loop;
         return this.#deferSteer(message);
       }
       if (taken) {
@@ -1138,7 +1130,7 @@ export class Session {
         this.#given(prepared);
         return;
       }
-      if (prepared.advisor !== null) this.#prompting.waiting = prepared.advisor;
+      if (prepared.loop !== null) this.#prompting.waiting = prepared.loop;
       if (this.#turn !== null) return this.#restartWith(message);
       this.#deferSteer(message);
       yield* this.#sendNext();
@@ -1257,8 +1249,7 @@ export class Session {
       const { message } = gathered;
       const from = this.#thread.entries.length;
       const taken = [message.id, ...gathered.taken];
-      const own = this.#brief === null && this.#worker === null;
-      // A worker's message has no one to answer once the host restarts.
+      const own = this.#brief === null;
       if (own) rememberOpening(host.db, id, from, taken);
       for (const sent of taken) host.db.setQueued(sent, "sent", null);
       host.queue.noteSend(message.id, from);
@@ -1326,15 +1317,18 @@ export class Session {
   }
 
   /** The warnings in a prompt that goes out count as given. */
-  #given({ advisor, pace }: { readonly advisor: AdvisorNudge | null; readonly pace: PaceNudge | null }): void {
-    if (advisor !== null) this.#notice(advisor.notice);
+  #given({ loop, pace }: { readonly loop: LoopNudge | null; readonly pace: PaceNudge | null }): void {
+    if (loop !== null) this.#notice(loop.notice);
     if (pace === null) return;
     this.#prompting.pace.commit(pace);
     this.#notice(pace.notice);
   }
 
   get #isReadOnlyWorker(): boolean {
-    return this.#worker !== null && this.#agent.chosenPermission === "read-only";
+    const profile = parseProfile(this.#host.db.threadMeta(this.#id)["mcpProfile"]);
+    if (profile !== "readonly_worker") return false;
+    const permission = this.#agent.permission() ?? this.#agent.chosenPermission ?? this.#host.db.thread(this.#id)?.permission ?? null;
+    return permission === "read-only";
   }
 
   // ---- compaction ----------------------------------------------------------------------------------------------------
@@ -1776,16 +1770,6 @@ export class Session {
         compaction?.failure ??
         refused ??
         ("error" in outcome ? outcome.error : cancelled ? "it was stopped." : completed ? null : `the agent stopped early (${stop ?? "no reason"}).`);
-      const worker = this.#worker;
-      this.#worker = null;
-      if (worker !== null) {
-        const said = thread.entries.slice(turn.from);
-        const at = said.findLastIndex((entry) => "Agent" in entry && entry.Agent.trim() !== "");
-        const reply = said[at];
-        const words = reply !== undefined && "Agent" in reply ? reply.Agent.trim() : null;
-        const unfinished = said.slice(at + 1).some((entry) => "Tool" in entry);
-        worker.send(failure !== null ? { failure } : words === null ? { failure: "The worker gave an empty answer." } : unfinished ? { text: words, unfinished } : { text: words });
-      }
       this.#endCompaction(failure);
       if (compaction === null && this.#idleDue === null && turn.pausedIdle !== null && this.#cacheDeadline !== null) this.#idleDue = Math.max(turn.pausedIdle, this.#now());
       if ("error" in outcome) return yield* this.#turnFailed(turn, outcome, { automatic, moving, compacted: compaction !== null });
@@ -1959,33 +1943,33 @@ export class Session {
     });
 
   #evaluatePace(): PaceNudge | null {
-    if (this.#brief !== null || this.#worker !== null || this.#compaction !== null) return null;
+    if (this.#brief !== null || this.#compaction !== null) return null;
     const [host, { harness, name, mcpOff }] = [this.#host, this.#adapter];
     const settings = host.settings();
     const thread = settings.notify_model_on_limit ? host.db.thread(this.#id) : null;
     if (thread === null || isSubagent(thread)) return null;
     const windows = host.usage.paceWindows(harness, this.#agent.choice("model") ?? thread.model);
     if (windows.length === 0) return null;
-    const delegates = !settings.m4code_tools_off.includes("sessions") && !mcpOff.includes("spawn_subagent");
+    const delegates = !settings.m4code_tools_off.includes("sessions") && !mcpOff.includes("delegate");
     const now = this.#now();
     return this.#prompting.pace.evaluate(name, windows, delegates ? host.usage.peers(harness, now) : [], now);
   }
 
   readonly #maybeNudgeAdvisor = (index: number) =>
     Effect.gen({ self: this }, function* () {
-      if (this.#turn === null || this.#turn.hold !== null || this.#brief !== null || this.#worker !== null || this.#compaction !== null) return;
+      if (this.#turn === null || this.#turn.hold !== null || this.#brief !== null || this.#compaction !== null) return;
       const entry = this.#thread.entries[index];
       const outcome = entry !== undefined && "Tool" in entry ? this.#prompting.monitor.observe(entry.Tool) : null;
       if (outcome === null) return;
-      if (outcome === "advised") {
+      if (outcome === "delegated") {
         this.#prompting.waiting = null;
         return;
       }
       const thread = this.#host.db.thread(this.#id);
-      if (thread === null || isSubagent(thread) || this.#host.settings().m4code_tools_off.includes("sessions") || !this.#host.insight.canAdvise(thread)) return;
+      if (thread === null || isSubagent(thread)) return;
       this.#prompting.monitor.noteNudged();
       const why = outcome.nudge === "loop" ? "repeating tool calls" : `${outcome.nudge.failures} consecutive tool failures`;
-      const nudge = { prompt: advisorNudgePrompt(outcome.nudge), notice: `Nudged the agent to consult the advisor (${why}).` };
+      const nudge = { prompt: loopNudgePrompt(outcome.nudge), notice: `Nudged the agent to reassess (${why}).` };
       if (!(yield* this.#deliverHidden(nudge.prompt, nudge.notice))) this.#prompting.waiting = nudge;
     });
 
@@ -2172,7 +2156,6 @@ export class Session {
 /** Nobody will answer this command any more: tell whoever waits. */
 function dropReply(command: SessionCommand): void {
   if ("reply" in command) command.reply.drop();
-  if (command.type === "worker") command.started.drop();
   if (command.type === "redirectChild") command.accepted.drop();
   if (command.type === "ask" && command.asker.kind === "tool") command.asker.reply.drop();
 }

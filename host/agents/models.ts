@@ -1,6 +1,6 @@
 import type { Harness } from "@/protocol/Harness";
 
-import { type Failure, failure } from "../base/errors.ts";
+import { Failure, failure } from "../base/errors.ts";
 import type { CatalogModel, Settings } from "../store/settings.ts";
 import { HARNESSES } from "../store/wire.ts";
 
@@ -45,7 +45,11 @@ export function modelToRun(
   harness: Harness,
   named: string | null,
 ): CatalogModel | Failure | null {
-  if (named !== null) return findModel(models, named.includes(":") ? named : `${harness}:${named}`);
+  if (named !== null) {
+    const found = findModel(models, named.includes(":") ? named : `${harness}:${named}`);
+    if (found instanceof Failure) return found;
+    return found.harness === harness ? found : failure(`Model “${named.trim()}” belongs to ${found.harness}, not ${harness}.`);
+  }
   const usual = settings.new_session.model;
   return settings.harness === harness ? (models.find((model) => model.harness === harness && model.id === usual) ?? null) : null;
 }

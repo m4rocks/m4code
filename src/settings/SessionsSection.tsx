@@ -160,8 +160,6 @@ export function SessionsSection() {
 
   const generation = useModelSetting("text_generation_model", "Local summary");
   const architecture = useModelSetting("architecture_model", null);
-  const advisor = useModelSetting("advisor_model", "Automatic");
-  const scout = useModelSetting("scout_model", "Automatic", { none: true });
 
   const threshold = compactThresholdK(settings);
   const auto = intelligenceConfig(settings);
@@ -332,13 +330,6 @@ export function SessionsSection() {
           resetLabel="Revert text generation model to default"
         />
         <ModelRow label="Architecture" name="Architecture model" {...architecture} resetLabel="Clear the architecture model" />
-        <ModelRow label="Advisor" name="Advisor model" {...advisor} resetLabel="Revert the advisor model to automatic" />
-        <ModelRow
-          label="Context scout"
-          name="Context scout model"
-          {...scout}
-          resetLabel="Revert the context scout model to automatic"
-        />
       </SettingsSection>
     </div>
   );

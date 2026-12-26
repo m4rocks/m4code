@@ -96,6 +96,8 @@ export function noticeStep(row: Notice): NoticeStepInfo | null {
     if (!/^(Usage pacing is (ahead|running high)|Approaching\b.*\busage limit)/i.test(text)) return null;
     return { kind: "pacing", label: /^Approaching\b/i.test(text) ? "near usage limit" : "usage pacing" };
   }
-  if (kind === "info" && /^Nudged the agent to consult the advisor\b/i.test(text)) return { kind: "advisor", label: "advisor nudged" };
+  if (kind === "info" && /^Nudged the agent to (?:consult the advisor|reassess)\b/i.test(text)) {
+    return { kind: "advisor", label: /^Nudged the agent to reassess\b/i.test(text) ? "loop nudged" : "advisor nudged" };
+  }
   return null;
 }

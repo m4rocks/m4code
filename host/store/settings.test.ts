@@ -84,7 +84,7 @@ describe("settings", () => {
     expect(JSON.stringify(defaultSettings())).toBe(
       '{"claude_path":null,"shell":null,"update_url":null,"editor":null,"scale":null,"chrome_default":false,"harness":"claude",' +
         '"limit_policy":{"kind":"pause"},"enabled_harnesses":null,"new_session":{"model":null,"effort":null,"permission_mode":null},' +
-        '"text_generation_model":null,"architecture_model":null,"advisor_model":null,"scout_model":null,"m4code_tools_off":[],' +
+        '"text_generation_model":null,"architecture_model":null,"m4code_tools_off":[],' +
         '"trimmed_tools":[],"applied_trims":[],"limits":{"skills_off":[]},"custom_subagents":{' +
         ["codex", "opencode", "antigravity", "vibe"]
           .map((a) => `"${a}":true,"${a}_models":[],"${a}_edits":true,"${a}_catalog":[],"${a}_cross_harness":true`)
@@ -138,10 +138,9 @@ describe("settings", () => {
       "unknown variant `yolo`, expected one of `ask`, `dontAsk`, `manual`, `plan`, `read-only`, `acceptEdits`, `auto`, `bypassPermissions`, `full-access`",
     );
     expect(why("applied_trims", {})).toBe("invalid type: map, expected a sequence");
-    expect(why("advisor_model", { id: "x" })).toBe("missing field `harness`");
+    expect(why("text_generation_model", { id: "x" })).toBe("missing field `harness`");
     expect(why("usage_groups", { antigravity: "gemini-models" })).toBeNull();
     expect(why("usage_groups", { antigravity: 1 })).toBe('invalid type: integer `1`, expected a string');
-    expect(why("scout_model", "off")).toBe("data did not match any variant of untagged enum ScoutModel");
     expect(why("unknown", 1)).toBeNull();
   });
 
@@ -154,7 +153,6 @@ describe("settings", () => {
     expect(load({ mode_id: "build" })).toBe("auto");
     expect(load({ mode_id: "custom" })).toBeNull();
     expect(decodeSettings({ m4code_tools_off: ["visual", "github", 3] }).m4code_tools_off).toEqual(["github"]);
-    expect(decodeSettings({ scout_model: "none" }).scout_model).toBe("none");
     expect(decodeSettings({ claude_models: [{ id: "a", name: "A" }] }).claude_models).toEqual([{ efforts: null, id: "a", name: "A" }]);
     expect(decodeSettings({ skills: { installed: [{ name: "n", source: "o/r", skill_id: "n" }] } }).skills.installed[0]).toEqual({
       name: "n",

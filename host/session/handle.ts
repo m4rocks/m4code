@@ -22,15 +22,10 @@ export type Asker =
    * stopped waiting). Such a question outlives the turn that asked it. */
   | { readonly kind: "message" };
 
-/** `unfinished` marks words the worker wrote before its last tool call, with nothing after them. */
-export type WorkerResult = { readonly text: string; readonly unfinished?: boolean } | { readonly failure: string };
-
 /** What the host can ask of a running session. */
 export type SessionCommand =
   /** End the session if nothing is going on in it. Answers whether it does. */
   | { readonly type: "stopIfIdle"; readonly reply: OneShot<boolean> }
-  /** Run one bounded turn and answer with its last words. `started` fires once the agent is up. */
-  | { readonly type: "worker"; readonly message: QueuedMessage; readonly started: OneShot<true>; readonly reply: OneShot<WorkerResult> }
   /** Ask the agent for a hand-off summary, while it still remembers. */
   | { readonly type: "brief"; readonly reply: OneShot<string> }
   /** The one who asked for the brief stopped waiting: end it if it is what runs, and never a turn of the user's. */

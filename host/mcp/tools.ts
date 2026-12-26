@@ -313,87 +313,49 @@ function bridgeTools(): Tool[] {
 }
 
 function subagentTools(targets: readonly string[]): Tool[] {
-  const id = text("The subagent id returned by spawn_subagent");
+  const id = text("The subagent id returned by delegate");
   const prompt = text("The task or follow-up, at most 20,000 characters");
   return [
-    tool(
-      "spawn_subagent",
-      "Start a model-owned worker for delegated work within the current session. Its report returns to this chat. Sessions are user-owned conversations; use a subagent when you need another agent to help with your task. Returns at once. Follow the user's and project's delegation rules. The child uses the configured edit permissions; read-only parents cannot grant edits. Use list_models for model ids and the efforts each model supports; omit `effort` for the model's default.",
-      {
-        harness: { type: "string", enum: targets },
-        model: { type: "string" },
-        effort: {
-          type: "string",
-          enum: EFFORTS,
-          description: "Optional; list_models shows the levels the chosen model supports. Omit for the model's default.",
+    {
+      ...tool(
+        "delegate",
+        "Start a model-owned worker for delegated work within the current session. Its report returns to this chat. Sessions are user-owned conversations; use delegate when you need another agent to help with your task (parallel work, second opinions, scouting, reviews, or fix loops). Returns at once. Follow the user's and project's delegation rules. Pass `read_only: true` to force host-enforced read-only mode (narrows access only and refuses harnesses without read-only support); otherwise the child uses the configured edit permissions and read-only parents cannot grant edits. Use list_models for model ids and the efforts each model supports; omit `effort` for the model's default.",
+        {
+          harness: { type: "string", enum: targets },
+          model: { type: "string" },
+          effort: {
+            type: "string",
+            enum: EFFORTS,
+            description: "Optional; list_models shows the levels the chosen model supports. Omit for the model's default.",
+          },
+          read_only: flag("Run in host-enforced read-only mode (narrows access only; refuses harnesses without read-only support)."),
+          prompt,
         },
-        prompt,
-      },
-      ["harness", "prompt"],
-    ),
-    tool("list_subagents", "List this session's children, their states and latest reports.", {}, []),
+        ["harness", "prompt"],
+      ),
+      _meta: upfront,
+    },
+    tool("delegate_list", "List this session's children, their states and latest reports.", {}, []),
     tool(
-      "send_subagent_message",
+      "delegate_send",
       "Send a follow-up to a child, resuming it if stopped. A message sent during its turn runs after that turn. Its report arrives as a message. If the child is blocked on a request, pass the exact decline_request_id from its notice to decline that request and give alternative instructions. This never approves access or answers as the user. Leave decisions that require the user pending.",
       { id, prompt, decline_request_id: { type: "string", minLength: 1 } },
       ["id", "prompt"],
     ),
     tool(
-      "wait_subagent",
+      "delegate_wait",
       "Block this turn until a child's turn finishes and return its latest report; a report the wait returns does not also arrive as a message. Only needed when you can't go on without it. Returns early when the child is blocked on a question or permission request; calling it again returns at once until that request is settled. A timeout returns its current state without stopping it.",
       { id, timeout_seconds: { type: "integer", minimum: 1, maximum: 240 } },
       ["id"],
     ),
     tool(
-      "stop_subagent",
+      "delegate_stop",
       "Stop this session's child and its descendants. Keep their conversations for later follow-ups.",
       { id },
       ["id"],
     ),
   ];
 }
-
-const asymmetricTools = (): Tool[] => [
-  tool(
-    "ask_advisor",
-    "Consult a strong allowed model for a concise read-only second opinion whenever facing a non-trivial design decision, tricky bug, uncertainty, independent diff review, or repeated failures. Always prefer this over guessing, looping, or any built-in advisor; it sees the workspace and your supplied context, not the conversation. To have it review a diff, set `review`: the answer then states its scope, verdict, evidence and uncovered files, and fails as incomplete rather than pass for a clean review.",
-    {
-      question: { type: "string", maxLength: 2000 },
-      context: { type: "string", maxLength: 24000, description: "Key facts, constraints and attempts" },
-      review: { type: "boolean", description: "Review the changed files (uncommitted ones unless `base` says otherwise). Leave out for design questions" },
-      base: text("With `review`: the commit or branch to compare with (default HEAD)"),
-      paths: { type: "array", items: { type: "string" }, description: "With `review`: limit it to these changed files or folders" },
-      harness: { type: "string" },
-      model: text("Model id or harness:model-id"),
-    },
-    ["question"],
-  ),
-  tool(
-    "scout_context",
-    "Prefer this over bulk file reads or built-in research subagents: run a bounded read-only scout on a fast/small allowed subagent (with architecture and LSP tools) to gather a compact Context Pack of exact files, line ranges, symbols and invariants before diving into edits.",
-    {
-      question: text("What to locate or understand in the codebase"),
-      focus_paths: { type: "array", items: { type: "string" }, description: "Optional paths to inspect first" },
-      max_files: whole(1, 20, "Max files to include in the Context Pack (default 8)"),
-      harness: text("Optional allowed subagent harness (defaults to a fast/small enabled model)"),
-      model: text("Optional model id on that harness"),
-    },
-    ["question"],
-  ),
-  tool(
-    "offload_fix",
-    "Prefer this over manual retry loops or built-in fixers: delegate a deterministic compile, typecheck, lint, or test repair loop to a bounded fast/small fixer subagent with only the failing command, distilled diagnostics, and affected files.",
-    {
-      command: text("The failing verification command to make green"),
-      diagnostics: text("Distilled error/failure output"),
-      files: { type: "array", items: { type: "string" }, description: "Affected file paths relative to the workspace" },
-      constraints: text("Optional constraints the fixer must preserve"),
-      harness: text("Optional allowed subagent harness (defaults to a fast/small enabled model)"),
-      model: text("Optional model id on that harness"),
-    },
-    ["command", "diagnostics", "files"],
-  ),
-];
 
 export const WORKSPACE = tool(
   "workspace_context",
@@ -412,5 +374,4 @@ export const allTools = (targets: readonly string[]): Tool[] => [
   ...checkTools(),
   ...bridgeTools(),
   ...subagentTools(targets),
-  ...asymmetricTools(),
 ];

@@ -29,7 +29,6 @@ import { useShallow } from "zustand/react/shallow";
 import { continueFreshThread } from "@/chat/actions";
 import { useFind } from "@/chat/find/useFind";
 import { HarnessLogo } from "@/components/HarnessLogo";
-import { ModelPicker, modelCatalog, type PickerModel } from "@/components/ModelPicker";
 import { MeterBar } from "@/components/MeterBar";
 import { basename } from "@/editor/editor.logic";
 import { useEditor } from "@/editor/editorStore";
@@ -38,14 +37,13 @@ import { messageOf } from "@/lib/errors";
 import { harnessColorClass } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import type { AttachedGithub } from "@/protocol/AttachedGithub";
-import type { Harness } from "@/protocol/Harness";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadStatus } from "@/protocol/ThreadStatus";
-import { api, callForSession } from "@/runtime/api";
+import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
 import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
-import { compactThresholdK, modelSetting, settingFlag } from "@/settings/settings.logic";
+import { compactThresholdK, settingFlag } from "@/settings/settings.logic";
 import { APP_SHORTCUTS, formatShortcut } from "@/shell/commands/keybindings";
 import { useShellLayout } from "@/shell/layout";
 import { toggleTerminal, useTerminalOpen } from "@/terminal/tabs.logic";
@@ -571,79 +569,10 @@ function contextCaption(used: number, size: number): string {
   return `${Math.trunc(used / 1000)}k of ${Math.trunc(size / 1000)}k tokens`;
 }
 
-type ChosenModel = { harness: Harness; id: string };
-
-interface SessionRoles {
-  advisor: ChosenModel | null;
-}
-
-const ADVISOR = { setting: "advisor_model", label: "advisor model" } as const;
-
-/**
- * The model picker for the session's advisor: its own choice, else the Settings one, which falls back to Automatic.
- */
-function useSessionModelPicker(threadId: string | null): PickerModel | null {
-  const hostId = useAppStore((s) => (threadId ? s.threadHosts[threadId] ?? s.primaryHostId : s.primaryHostId));
-  const settings = useAppStore((s) => (hostId ? s.environments[hostId]?.settings : undefined) ?? s.settings);
-  const infos = useAppStore((s) => (hostId ? s.environments[hostId]?.harnesses : undefined) ?? s.harnesses);
-  const queryClient = useQueryClient();
-  const key = ["session-models", threadId] as const;
-  const session = useQuery({
-    queryKey: key,
-    enabled: threadId !== null,
-    queryFn: () => callForSession<SessionRoles>("intelligence.session", { id: threadId }),
-  });
-  if (threadId === null) return null;
-
-  const { setting, label } = ADVISOR;
-  const nameOf = (model: ChosenModel) =>
-    infos.find((info) => info.harness === model.harness)?.models.find((m) => m.id === model.id)?.name ?? model.id;
-  const own: ChosenModel | null = session.data?.advisor ?? null;
-  const inherited = modelSetting(settings, setting);
-  const save = (model: ChosenModel | null) => {
-    queryClient.setQueryData(key, { ...session.data, advisor: model });
-    void callForSession("intelligence.advisor", { id: threadId, model }).catch((cause: unknown) => {
-      toast.error(`Could not set the ${label}`, { description: messageOf(cause) });
-      void queryClient.invalidateQueries({ queryKey: key });
-    });
-  };
-  const same = (a: ChosenModel, b: ChosenModel) => a.harness === b.harness && a.id === b.id;
-  // Picking what Settings already says leaves no override behind, so the list keeps one checked entry.
-  const pick = (choice: ChosenModel) => save(inherited !== null && same(choice, inherited) ? null : choice);
-  const chosen = own ?? inherited;
-  const settingsDefault = {
-    label: "Settings default",
-    model: inherited === null ? null : { harness: inherited.harness, name: nameOf(inherited) },
-    selected: false,
-    onPick: () => save(null),
-  };
-  return {
-    models: modelCatalog(infos),
-    selected: { harness: chosen?.harness ?? null, model: chosen?.id ?? null },
-    modelName: chosen !== null ? nameOf(chosen) : "Automatic",
-    effortName: null,
-    // Only a session choice the Settings default cannot explain needs a way back; the checked model says the rest.
-    defaultOption: own !== null && (inherited === null || !same(own, inherited)) ? settingsDefault : null,
-    onPickModel: (choice) => pick({ harness: choice.harness, id: choice.id }),
-    thinking: null,
-  };
-}
-
-function SessionModelRow({ picker, label, name, title }: { picker: PickerModel | null; label: string; name: string; title: string }) {
-  if (picker === null) return null;
-  return (
-    <div className="flex items-center justify-between gap-2 pl-2.5" title={title}>
-      <span className="shrink-0 text-[13px] text-muted-foreground">{label}</span>
-      <ModelPicker picker={picker} side="bottom" align="end" ariaLabel={name} className="min-w-0 border-0 bg-transparent px-2 text-[13px] dark:bg-transparent" />
-    </div>
-  );
-}
-
 function Status() {
   const threadId = useSelection((s) => s.threadId);
   const thread = useAppStore((s) => (threadId === null ? undefined : s.threads[threadId]));
   const settings = useAppStore((s) => s.settings);
-  const advisor = useSessionModelPicker(threadId);
   const autoCompact = settingFlag(settings, "auto_compact", true);
   const threshold = compactThresholdK(settings);
   const context = thread?.context ?? null;
@@ -671,7 +600,6 @@ function Status() {
           className="w-full flex-none"
         />}
       </div>
-      <SessionModelRow picker={advisor} label="Second opinion" name="Advisor model" title="The model this session's agent asks when it wants a second opinion" />
     </Panel>
   );
 }

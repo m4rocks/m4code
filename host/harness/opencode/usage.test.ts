@@ -213,8 +213,6 @@ describe("a host with OpenCode Go", () => {
       expect(h.usage.limits("opencode", free)).toEqual({ five_hour: null, seven_day: null });
       expect(h.usage.paceWindows("opencode", free)).toEqual([]);
     }
-    expect(h.advice.roomLeft("opencode", "opencode-go/kimi")).toBe(0);
-    expect(h.advice.roomLeft("opencode", "opencode/big-pickle")).toBeNull();
     expect(h.usage.peers("claude", Date.now())).toMatchObject([{ harnessKey: "opencode", hasHeadroom: true, knownUsage: true }]);
     expect(h.usage.overview(Date.now())).toContain("- OpenCode (opencode): OpenCode Go 5-hour: 30% used");
     expect(inspect([h.events, windows], { depth: 10 })).not.toContain(SECRET);

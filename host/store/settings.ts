@@ -17,9 +17,6 @@ export interface TextGenerationModel {
   id: string;
 }
 
-/** How Context Scout picks its model: a model, or `"none"` to disable it. `null` is Automatic. */
-export type ScoutModel = TextGenerationModel | "none";
-
 export type Editor = "VsCode" | "Zed";
 export type UsageDisplay = "used" | "left";
 /** What a message sent while the agent works does: wait for the turn to end, or reach the agent in it. */
@@ -90,8 +87,6 @@ export interface Settings {
   new_session: NewSessionDefaults;
   text_generation_model: TextGenerationModel | null;
   architecture_model: TextGenerationModel | null;
-  advisor_model: TextGenerationModel | null;
-  scout_model: ScoutModel | null;
   m4code_tools_off: Feature[];
   trimmed_tools: Trim[];
   applied_trims: string[];
@@ -162,13 +157,6 @@ const strings = d.array(d.string);
 const textGenerationModel: d.Decoder<TextGenerationModel> = (value) => {
   const fields = d.object(value, "struct TextGenerationModel");
   return { harness: d.required(fields, "harness", harness), id: d.required(fields, "id", d.string) };
-};
-
-const scoutModel: d.Decoder<ScoutModel> = (value) => {
-  if (value === "none") return value;
-  const model = d.attempt(textGenerationModel, value);
-  if (model === null) throw new d.Invalid("data did not match any variant of untagged enum ScoutModel");
-  return model;
 };
 
 const limitPolicy: d.Decoder<LimitPolicy> = (value) => {
@@ -309,8 +297,6 @@ const FIELDS: { readonly [K in keyof Settings]: Field<Settings[K]> } = {
   new_session: field(newSession, () => ({ model: null, effort: null, permission_mode: null })),
   text_generation_model: optionField(textGenerationModel),
   architecture_model: optionField(textGenerationModel),
-  advisor_model: optionField(textGenerationModel),
-  scout_model: optionField(scoutModel),
   m4code_tools_off: field(features, () => []),
   trimmed_tools: list(d.variant(TRIMS)),
   applied_trims: list(d.string),

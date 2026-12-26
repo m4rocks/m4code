@@ -93,13 +93,13 @@ describe("the pace warning", () => {
     expect(early?.notice).toBe("Usage pacing is ahead (+15 pts on 5-hour, 35% used) — told the agent.");
     expect(early?.message).toMatch(/^\[m4code usage notice\] Your Claude Code subscription is spending ahead of pace — 5-hour: 35% used \(20% elapsed, \+15 pts ahead, resets in 4h\)\.\n\n/);
     expect(early?.message).toContain("- Codex (`codex`) [headroom]: 5-hour: 10% used");
-    expect(early?.message).toContain("spawn_subagent");
+    expect(early?.message).toContain("`delegate`");
     // The same level is not repeated, also when the reset time wobbles.
     expect(observe([window(38, resetsAt + 2_000)])).toBeNull();
     const high = observe([window(48)], [peer(false)]);
     expect(high?.notice).toBe("Usage pacing is running high (+28 pts on 5-hour, 48% used) — reminded the agent.");
     expect(high?.message).toContain("Codex (`codex`) [low/ahead]:");
-    expect(high?.message).not.toContain("spawn_subagent");
+    expect(high?.message).not.toContain("`delegate`");
     expect(observe([window(65)])).toBeNull();
     const next = resetsAt + 60 * MIN;
     expect(observe([window(35, resetsAt + 300 * MIN, next)], [], next)).toMatchObject({ escalated: false });

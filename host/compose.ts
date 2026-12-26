@@ -17,7 +17,7 @@ import { Notifier } from "./core/notify.ts";
 import { PeerBook } from "./core/peer-book.ts";
 import { Presence } from "./core/presence.ts";
 import { HOST_STOPPED, isBusy, isSubagent, newThread, Sessions } from "./core/sessions.ts";
-import { migrateScoutSetting, SettingsService } from "./core/settings.ts";
+import { SettingsService } from "./core/settings.ts";
 import { Titles } from "./core/titles.ts";
 import type { Adapter } from "./harness/adapter.ts";
 import { Thread } from "./harness/thread/thread.ts";
@@ -66,7 +66,6 @@ export interface Extensions {
   readonly github: GithubSupport;
   readonly launch: LaunchSupport;
   readonly workspace: Omit<WorkspaceSupport, "attachment">;
-  readonly canAdvise: SessionHost["insight"]["canAdvise"];
   readonly syncSkills: Host["syncSkills"];
   /** Push live MCP config (targets, off) to every running session's server. */
   readonly pushMcpConfig: () => void;
@@ -95,7 +94,6 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
       (opened) => Effect.sync(() => opened.close()),
     );
     db.releaseAllCommands();
-    migrateScoutSetting(db);
     recover(db);
 
     const adapters = new Map(outside.adapters.map((adapter) => [adapter.harness, adapter]));
@@ -270,7 +268,6 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
         },
         rewound: (id, length) => observations.rewound(id, length),
         measuredMinutes: (thread) => observations.measuredMinutes(thread),
-        canAdvise: (thread) => later().canAdvise(thread),
       },
       get workspace() {
         return { ...later().workspace, attachment: (id: string, threadId: string) => host.attachments.block(id, threadId) };

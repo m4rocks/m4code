@@ -120,7 +120,6 @@ export async function testHost(options: TestHostOptions = {}): Promise<TestHost>
       isSameFolder: (a, b) => a === b,
       cancelChecks: () => undefined,
     },
-    canAdvise: () => false,
     syncSkills: () => note("sync skills"),
     pushMcpConfig: () => undefined,
     ...options.extensions,

@@ -224,7 +224,7 @@ describe("tool calls", () => {
     expect(withoutImages({ Tool: { ...newCall("c"), content: kept ?? [] } })).toMatchObject({ Tool: { content: [{}, {}, { Image: { data: "" } }] } });
   });
 
-  it.each(["mcp__m4code__ask_advisor", "mcp_m4code.ask_advisor", "Run mcp_m4code_list_models", "m4code: ask_advisor", "m4code_ask_advisor"])(
+  it.each(["mcp__m4code__delegate", "mcp_m4code.delegate", "Run mcp_m4code_list_models", "m4code: delegate", "m4code_delegate"])(
     "knows %s as m4code's own server and keeps what went in and out",
     (title) => {
       const made = thread(

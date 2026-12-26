@@ -42,8 +42,8 @@ export type NewSession = Partial<Omit<CreateThread, "cwd">> & {
   readonly origin?: EntryOrigin;
   /** The folder may be one the host does not work in yet, which then becomes a trusted project. */
   readonly anywhere: boolean;
-  /** A session m4code runs for one bounded task. */
-  readonly worker?: { readonly profile: McpProfile; readonly kind: string; readonly title: string };
+  /** Restricts which of m4code's MCP tools this session receives (`readonly_worker` for read-only delegates). */
+  readonly mcpProfile?: McpProfile;
 };
 
 interface Chosen {
@@ -120,11 +120,11 @@ export const storeThread = (host: Host, wanted: NewSession): Effect.Effect<Threa
       effort: host.insight.fitEffort(harness, options.model, options.effort),
       parentId,
       side: wanted.side ?? false,
-      title: wanted.worker?.title ?? row.title,
+      title: row.title,
     };
     yield* Effect.try({ try: () => db.insertThread(thread), catch: (error) => refuse("failed", (error as Error).message) });
     // The session reads what tools it gets before it takes its first message.
-    if (wanted.worker !== undefined) db.setThreadMeta(thread.id, { mcpProfile: wanted.worker.profile, asymmetricKind: wanted.worker.kind });
+    if (wanted.mcpProfile !== undefined) db.setThreadMeta(thread.id, { mcpProfile: wanted.mcpProfile });
     return thread;
   });
 

@@ -13,7 +13,7 @@ import { eventually, git, Host } from "./lib/host.ts";
 async function spawnSubagents(host: Host, parent: string, prompts: string[]) {
   const helper = host.mcp(parent);
   for (const prompt of prompts) {
-    const result = await helper.tool("spawn_subagent", { harness: "claude", prompt });
+    const result = await helper.tool("delegate", { harness: "claude", prompt });
     expect(result).toMatchObject({ isError: false });
   }
   await helper.close();
@@ -193,7 +193,7 @@ describe("the host demo", () => {
       "An attachment is no longer available on this device. Remove it and attach it again.");
   });
 
-  test("an MCP scout and advisor answer from a focused prompt, without the parent's transcript", async () => {
+  test("a read-only delegate answers from a focused prompt, without the parent's transcript", async () => {
     await client.call("settings.set", { updates: [{ path: "claude_models", value: [
       { id: "fake-default", name: "Fake Default", efforts: ["low", "medium", "high"] },
       { id: "fake-fast", name: "Fake Fast", efforts: ["low", "medium"] },
@@ -201,16 +201,20 @@ describe("the host demo", () => {
     const heavy = "Investigate how the session host tracks prompt cache expiry, idle timers, and MCP schema profiles across adapters, then design a safe refactor.";
     const parent = await client.chat(host.work, heavy, { model: "fake-default" });
     const helper = host.mcp(parent.id);
-    for (const [name, model, expected] of [
-      ["scout_context", "claude:fake-fast", "[Context Scout pack]"],
-      ["ask_advisor", "claude:fake-default", "Give a read-only second opinion"],
-    ]) {
-      const result = await helper.tool(name, { question: "Locate the cache timer", model });
-      expect(result.isError).toBe(false);
-      expect(result.text).toContain(expected);
-      expect(result.text).toContain("Locate the cache timer");
-      expect(result.text).not.toContain(heavy);
-    }
+    const started = await helper.tool("delegate", {
+      harness: "claude",
+      model: "claude:fake-fast",
+      read_only: true,
+      prompt: "Locate the cache timer",
+    });
+    expect(started.isError).toBe(false);
+    const childId = /Started subagent (\S+) on/.exec(started.text)?.[1];
+    expect(childId).toBeTruthy();
+    const reply = await helper.tool("delegate_wait", { id: childId, timeout_seconds: 30 });
+    expect(reply.isError).toBe(false);
+    expect(reply.text).toContain("Locate the cache timer");
+    expect(reply.text).not.toContain(heavy);
+    expect(client.threads[childId!]?.permission).toBe("read-only");
     await helper.close();
   });
 

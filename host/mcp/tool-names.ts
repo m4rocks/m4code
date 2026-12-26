@@ -6,11 +6,8 @@ export const OWN_TOOLS = ["link_session", "unlink_session"] as const;
 /** Tools that change this session's model; m4code answers them, whatever the harness. */
 export const MODEL_TOOLS = ["list_models", "set_model"] as const;
 
-/** Tools that reach other sessions. */
-export const SUBAGENT_TOOLS = ["spawn_subagent", "list_subagents", "send_subagent_message", "wait_subagent", "stop_subagent"] as const;
-
-/** Asymmetric multi-model workflow primitives. */
-export const ASYMMETRIC_TOOLS = ["ask_advisor", "scout_context", "offload_fix"] as const;
+/** Tools that delegate work to other agents. */
+export const SUBAGENT_TOOLS = ["delegate", "delegate_list", "delegate_send", "delegate_wait", "delegate_stop"] as const;
 
 /** Read-only host-owned LSP tools. */
 export const LSP_TOOLS = ["lsp_diagnostics", "lsp_definition", "lsp_references", "lsp_symbols", "lsp_hover"] as const;
@@ -50,7 +47,6 @@ export const UNASKED_TOOLS: readonly string[] = [
   ...LSP_TOOLS,
   ...BRIDGE_TOOLS,
   ...SUBAGENT_TOOLS,
-  ...ASYMMETRIC_TOOLS,
 ];
 
 const unasked = new Set([...UNASKED_TOOLS, WORKSPACE_TOOL]);

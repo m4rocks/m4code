@@ -299,23 +299,6 @@ describe("usage.windows", () => {
 });
 
 describe("intelligence", () => {
-  test("intelligence.advisor sets one session's model, and session reads it", async () => {
-    const thread = await client.chat(host.work);
-    const read = () => client.call("intelligence.session", { id: thread.id });
-    expect(await read()).toEqual({ advisor: null });
-    expect(await client.call("intelligence.advisor", { id: thread.id, model: { harness: "codex", id: "m" } })).toBe(true);
-    expect(await read()).toEqual({ advisor: { harness: "codex", id: "m" } });
-    await client.call("intelligence.advisor", { id: thread.id, model: null });
-    expect(await read()).toEqual({ advisor: null });
-  });
-
-  test("malformed requests are refused", async () => {
-    for (const params of [{}, { id: 1 }]) {
-      await refuses(client.call("intelligence.session", params), "bad_request", "Malformed intelligence request.");
-    }
-    await refuses(client.call("intelligence.advisor", { id: "x", model: { harness: "nope" } }), "bad_request", "Malformed intelligence request.");
-  });
-
   test("intelligence.nudge is null without a reason, and names another agent when this one is nearly spent", async () => {
     const fresh = await Host.start();
     const c = await fresh.connect();

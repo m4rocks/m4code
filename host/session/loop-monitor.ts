@@ -5,11 +5,11 @@ import { isHarnessStart } from "../harness/thread/entry.ts";
 import { detailsOf } from "../harness/thread/tool.ts";
 import { isNamedTool } from "../mcp/tool-names.ts";
 
-/** Why the agent should ask for a second opinion: this many failures in a row, or the same steps over and over. */
+/** Why the agent should pause and reassess: this many failures in a row, or the same steps over and over. */
 export type NudgeReason = { readonly failures: number } | "loop";
 
-/** `advised` when the agent just asked by itself, which makes a waiting nudge pointless. */
-export type MonitorOutcome = { readonly nudge: NudgeReason } | "advised" | null;
+/** `delegated` when the agent already delegated for a second opinion, which makes a waiting nudge pointless. */
+export type MonitorOutcome = { readonly nudge: NudgeReason } | "delegated" | null;
 
 const WINDOW = 8;
 const REPEAT_WINDOW = 6;
@@ -29,10 +29,10 @@ interface Settled {
 }
 
 /**
- * Watches settled tool calls in a live turn for a streak of failures or a failing loop, so m4code can tell the model to
- * consult `ask_advisor`.
+ * Watches settled tool calls in a live turn for a streak of failures or a failing loop, so m4code can nudge the model to
+ * pause and reassess or get a read-only second opinion with `delegate`.
  */
-export class AdvisorMonitor {
+export class LoopMonitor {
   readonly #seen = new Map<string, boolean>();
   #recent: Settled[] = [];
   #settled = 0;
@@ -62,23 +62,13 @@ export class AdvisorMonitor {
 
   observe(call: ToolCall): MonitorOutcome {
     if (isHarnessStart(call) || call.id === "" || (call.status !== "Done" && call.status !== "Failed")) return null;
-    if (isM4codeTool(call, "ask_advisor")) {
+    if (isM4codeTool(call, "delegate")) {
       this.#seen.set(call.id, call.status === "Failed");
       this.#startOver();
-      return "advised";
+      return "delegated";
     }
     const isCheck = isM4codeTool(call, "run_check");
     const response = isCheck ? responseText(call) : null;
-    // `run_check` adds the same advice to its own answer on a streak; take the cooldown here, so the agent is not told
-    // twice.
-    if (response?.includes("`ask_advisor`")) {
-      if (!this.#seen.has(call.id)) {
-        this.#settled++;
-        this.noteNudged();
-      }
-      this.#seen.set(call.id, true);
-      return null;
-    }
     if (!this.#take(call, isCheck, callFailed(call, response))) return null;
     if (this.#nudges >= MAX_NUDGES_PER_TURN) return null;
     if (this.#lastNudgeAt !== null && this.#settled - this.#lastNudgeAt < COOLDOWN_CALLS) return null;
@@ -165,18 +155,10 @@ function signatureOf(call: ToolCall): string {
 }
 
 /** What the agent is told, which the user never sees: it starts as a hidden notice. */
-export function advisorNudgePrompt(reason: NudgeReason): string {
-  if (reason === "loop") {
-    return (
-      "[m4code notice] A repeating loop of similar tool calls was detected. Pause instead of repeating the same steps and call " +
-      "m4code's `ask_advisor` MCP tool with the specific decision or blocker and concise context so a strong read-only advisor can " +
-      "help you break out of the loop. Always prefer m4code's MCP tools over repeating ad-hoc loops."
-    );
-  }
-  return (
-    `[m4code notice] ${reason.failures} consecutive tool or command calls failed. Pause before retrying the same approach and call ` +
-    "m4code's `ask_advisor` MCP tool with the specific blocker, key evidence, and what you already tried so a strong read-only " +
-    "advisor can give you a focused second opinion. Always prefer m4code's MCP tools (`ask_advisor`, `offload_fix`, `lsp_*`, " +
-    "`run_check`) over repeating ad-hoc commands."
-  );
+export function loopNudgePrompt(reason: NudgeReason): string {
+  const intro =
+    reason === "loop"
+      ? "[m4code notice] A repeating loop of similar tool calls was detected."
+      : `[m4code notice] ${reason.failures} consecutive tool or command calls failed.`;
+  return `${intro} Stop repeating this. Reassess, or get a read-only second opinion with \`delegate\`.`;
 }

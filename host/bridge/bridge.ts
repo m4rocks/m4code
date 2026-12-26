@@ -5,7 +5,6 @@
 import { Cause, Effect, type Scope } from "effect";
 
 import type { PeerSummary } from "@/protocol/PeerSummary";
-import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 import { word } from "../agents/args.ts";
 import type { SubagentTools } from "../agents/subagents.ts";
@@ -15,12 +14,10 @@ import { at, count, isObject, text } from "../base/json.ts";
 import { firstChars } from "../base/text.ts";
 import { Checks, runCheck } from "../checks/checks.ts";
 import type { Host } from "../host.ts";
-import type { Advice } from "../insight/advice.ts";
-import { createAsymmetric } from "../insight/asymmetric.ts";
 import type { LspPool } from "../lsp/pool.ts";
 import { profileAllows } from "../mcp/features.ts";
 import { type Answer, answerRequest, type BridgeRequest, CANCEL, DETACH_ASK, GATED_TOOLS, takeRequests } from "../mcp/files.ts";
-import { ASYMMETRIC_TOOLS, LSP_TOOLS, SUBAGENT_TOOLS } from "../mcp/tool-names.ts";
+import { LSP_TOOLS, SUBAGENT_TOOLS } from "../mcp/tool-names.ts";
 import type { PeerTransport } from "../peers/peers.ts";
 import type { Identity } from "../server/auth.ts";
 import type { PeerAnswer } from "../server/http.ts";
@@ -43,7 +40,6 @@ export interface BridgeNeeds {
   readonly worktrees: Pick<WorktreeService, "describe" | "switchAfterTurn">;
   readonly architecture: Pick<Architecture, "tool">;
   readonly lsp: Pick<LspPool, "tool">;
-  readonly advice: Advice;
   readonly usage: Pick<Usage, "overview">;
   readonly transport: PeerTransport;
   /** This host's linked and discovered desktops, as `peers.list` answers them. */
@@ -56,8 +52,6 @@ export interface Bridge {
   /** `POST /peer-bridge`. */
   readonly peerHttp: (caller: Identity, body: unknown) => Effect.Effect<PeerAnswer>;
   readonly cancelChecks: (sessionId: string) => void;
-  /** Whether a call of this session went on after it answered, and its result is still to come. */
-  readonly canAdvise: (thread: ThreadSummary) => boolean;
   /** One call of a session's agent. */
   readonly handle: (request: BridgeRequest) => Effect.Effect<string, Failure>;
 }
@@ -65,7 +59,6 @@ export interface Bridge {
 /** The tools a call of which can outlast an agent's patience, and whether it may be cut off while it runs: the others
  * are changing something once allowed, so a stop only takes their question back. */
 const LONG_TOOLS: ReadonlyMap<string, "stoppable" | "once allowed"> = new Map([
-  ...ASYMMETRIC_TOOLS.map((tool) => [tool, "stoppable"] as const),
   ["send_session_message", "stoppable"],
   ...[...GATED_TOOLS].filter((tool) => tool !== "send_session_message").map((tool) => [tool, "once allowed"] as const),
 ]);
@@ -84,10 +77,9 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
   const read = reading(host, { forward, peers: needs.peers, usage: needs.usage });
   const manage = managing(host, { forward, peers: needs.peers, subagents: needs.subagents });
   const ask = questions(host);
-  const asymmetric = createAsymmetric(host, { advice: needs.advice, targets: (parent) => needs.subagents.targets(parent) });
   const checks = new Checks();
-  const checkNeeds = { ...ask.approval, canFix: asymmetric.canFix, canAdvise: asymmetric.canAdvise };
-  const lastingNeeds = { ...checkNeeds, ...ask.lastingApproval };
+  const checkNeeds = ask.approval;
+  const lastingNeeds = ask.lastingApproval;
   const background = backgroundCalls(host, checks);
 
   /**
@@ -141,7 +133,6 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
         return ask.askLater(asking, args);
     }
     if ((LSP_TOOLS as readonly string[]).includes(tool)) return needs.lsp.tool(asking, tool, args);
-    if ((ASYMMETRIC_TOOLS as readonly string[]).includes(tool)) return asymmetric.tool(asking, tool, args, deadline);
     if ((SUBAGENT_TOOLS as readonly string[]).includes(tool)) return needs.subagents.tool(asking, tool, args, deadline);
     return Effect.fail(failure(`m4code has no answer for ${tool}.`));
   };
@@ -203,7 +194,7 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
       const how = LONG_TOOLS.get(request.tool);
       if (how !== undefined) return longCall(asking, request, windowMs, how);
       // The child's report arrives by itself, so a wait only has to end in time. Two seconds are for `timeLeft`.
-      if (request.tool === "wait_subagent") {
+      if (request.tool === "delegate_wait") {
         const deadline = Math.ceil((Date.now() + windowMs) / 1000) + 2;
         return Effect.suspend(() => answer(asking, { ...request, deadline }, NOT_GATED));
       }
@@ -311,7 +302,6 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
   return {
     start,
     cancelChecks: (sessionId) => checks.cancel(sessionId),
-    canAdvise: asymmetric.canAdvise,
     handle: begin,
     peerHttp: (caller, body) => {
       if (!caller.scopes.includes("orchestrate")) return Effect.succeed({ status: 403, body: null });

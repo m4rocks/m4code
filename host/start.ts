@@ -225,7 +225,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       let languageServers: LanguageServers | null = null;
 
       const composed = yield* Scope.provide(
-        compose(outside, ({ host, observations, advice, usage }): Extensions => {
+        compose(outside, ({ host, observations, usage }): Extensions => {
           made = host;
           const trees = createWorktrees(host);
           const copies = createReplication(host, { transport });
@@ -257,7 +257,6 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
             worktrees: trees,
             architecture: maps,
             lsp: { tool: (...asked) => Effect.flatMap(poolReady!, (ready) => ready.tool(...asked)) },
-            advice,
             usage,
             transport,
             peers: peers.list,
@@ -282,7 +281,6 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
               isSameFolder: (a, b) => pathKey(a) === pathKey(b),
               cancelChecks: tools.cancelChecks,
             },
-            canAdvise: tools.canAdvise,
             syncSkills: (extra) => skillSync(extra),
             pushMcpConfig: () => {
               const settings = host.settings.current;

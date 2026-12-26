@@ -6,7 +6,7 @@ import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 import { refuse, type RpcError } from "../base/errors.ts";
-import { at, count, isObject, list, text } from "../base/json.ts";
+import { at, count, list, text } from "../base/json.ts";
 import type { LiveSessions } from "../core/live.ts";
 import { isBusy } from "../core/sessions.ts";
 import type { SettingsService } from "../core/settings.ts";
@@ -29,17 +29,6 @@ export function fitted(levels: readonly Effort[], wanted: string | null): string
   const sorted = EFFORTS.filter((effort) => levels.includes(effort));
   const up = sorted.find((effort) => EFFORTS.indexOf(effort) > rank && effort !== "max");
   return up ?? sorted.findLast((effort) => EFFORTS.indexOf(effort) < rank) ?? sorted[0] ?? wanted;
-}
-
-/** How much thinking a worker does: a strong worker gets the user's default effort, a fast one the lowest. */
-export type Level = "light" | "normal";
-
-/** Null keeps the agent's own default. Max is never chosen: it is the user's to pick. */
-export function effortFor(level: Level, levels: readonly Effort[], usual: Effort | null): Effort | null {
-  const usable = EFFORTS.filter((effort) => effort !== "max" && levels.includes(effort));
-  if (usable.length === 0) return null;
-  if (level === "light") return usable[0] ?? null;
-  return usual !== null && levels.includes(usual) ? usual : null;
 }
 
 /** A suggestion to go on with another agent. */
@@ -99,15 +88,6 @@ export class Advice {
     return this.#config.suggestions;
   }
 
-  get reserve(): number {
-    return this.#config.reserve;
-  }
-
-  /** The share left of a model's tightest usage window that was read in the last hour; null when none was. */
-  roomLeft(harness: Harness, model: string | null, now = Date.now()): number | null {
-    return roomIn(this.#needs.db.usageWindows(), harness, model, now)?.left ?? null;
-  }
-
   /** The efforts a model takes, as far as its agent said. */
   #efforts(harness: Harness, model: string | null): readonly Effort[] {
     const info = this.#needs.agents().find((agent) => agent.harness === harness);
@@ -117,10 +97,6 @@ export class Advice {
   /** A default effort the model lacks would otherwise fail the session's first request. */
   fitEffort(harness: Harness, model: string | null, wanted: string | null): string | null {
     return fitted(this.#efforts(harness, model), wanted);
-  }
-
-  workerEffort(harness: Harness, model: string | null, level: Level): Effort | null {
-    return effortFor(level, this.#efforts(harness, model), this.#needs.settings.current.new_session.effort);
   }
 
   bust(threadId: string, why: string): void {
@@ -205,41 +181,10 @@ export class Advice {
     return suggest("unused", `${nameOf(soon.harness)}'s ${soon.label} limit resets in ${until(soon.reset)} with ${percent(soon.left)} unused.`, soon.harness);
   }
 
-  /** The advisor chosen for this session, else the one in the settings, as `harness:model`. */
-  preferredAdvisor(threadId: string): string | null {
-    const { db, settings } = this.#needs;
-    const chosen = readModel(db.threadMeta(threadId)["advisorModel"]) ?? settings.current.advisor_model;
-    return chosen === null ? null : `${chosen.harness}:${chosen.id}`;
-  }
-
   /** `intelligence.*`. */
   readonly methods: Area = (_client, method, params) =>
     Effect.suspend((): Effect.Effect<unknown, RpcError> => {
-      const { db } = this.#needs;
-      const id = text(at(params, "id"));
-      if (method === "intelligence.nudge") return Effect.succeed(this.nudge(id, text(at(params, "harness"))));
-      const malformed = refuse("bad_request", "Malformed intelligence request.");
-      if (method === "intelligence.session") {
-        if (id === null) return malformed;
-        return Effect.succeed({ advisor: db.threadMeta(id)["advisorModel"] ?? null });
-      }
-      if (method !== "intelligence.advisor") return refuse("unsupported", "Unknown intelligence method.");
-      // `{ harness, id }`, or null to follow the setting.
-      const asked = at(params, "model") ?? null;
-      const role = at(params, "role");
-      if (role !== undefined && role !== "advisor") return malformed;
-      const model = readModel(asked);
-      if (id === null || (asked !== null && model === null)) return malformed;
-      db.updateThreadMeta(id, (meta) => {
-        meta["advisorModel"] = model;
-      });
-      return Effect.succeed(true);
+      if (method === "intelligence.nudge") return Effect.succeed(this.nudge(text(at(params, "id")), text(at(params, "harness"))));
+      return refuse("unsupported", "Unknown intelligence method.");
     });
-}
-
-
-function readModel(value: unknown): { readonly harness: Harness; readonly id: string } | null {
-  if (!isObject(value)) return null;
-  const [harness, id] = [HARNESSES.find((known) => known === value["harness"]), text(value["id"])];
-  return harness === undefined || id === null ? null : { harness, id };
 }

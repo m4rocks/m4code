@@ -44,7 +44,6 @@ const READS: ReadonlySet<string> = new Set([
   "threads.toolImage",
   "threads.unsubscribe",
   "usage.windows",
-  "intelligence.session",
   "intelligence.nudge",
   // A device says where its own notices go: what reaches it is what it may read already.
   "push.subscribe",

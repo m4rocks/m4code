@@ -8,6 +8,7 @@ import { childThreads, subagentCurrentStep, subagentPhaseOfStatus, type Subagent
 import { plural, thoughtPreview } from "../markdown/markdown.logic";
 import type { SubagentNoticeRow } from "./fold.logic";
 import { parseSubagentNotice, type SubagentNoticeAction } from "./notice.logic";
+import { m4codeToolName } from "./timeline.logic";
 
 /**
  * Pure matching and summary helpers for subagent notices in the chat timeline.
@@ -65,12 +66,21 @@ const CARD_ANSWERS: readonly [CardRef["action"], RegExp][] = [
   ["messaged", /\bsent guidance to ([\w-]+)\. Its report\b/],
 ];
 
+/** Both current and legacy delegation tool names that a subagent card stands for. */
+const CARD_TOOLS: ReadonlySet<string> = new Set([
+  "delegate",
+  "delegate_send",
+  "spawn_subagent",
+  "send_subagent_message",
+]);
+
 /**
  * A call a subagent card stands for, so it is no step of the work: one that started or messaged a subagent. Null for any
  * other call, a failed one among them. `ref` is null until the answer names the subagent.
  */
 export function cardCall(call: ToolCall): { ref: CardRef | null } | null {
-  if (!/spawn_subagent|send_subagent_message/i.test(call.title)) {
+  const direct = m4codeToolName(call) ?? call.title.trim();
+  if (!CARD_TOOLS.has(direct)) {
     return call.child_thread_id ? { ref: null } : null;
   }
   const { response, output, stdout } = call.details ?? {};

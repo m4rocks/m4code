@@ -13,8 +13,6 @@ import { Checks, executeShell, runCheck, CANCELLED } from "./checks.ts";
 
 afterEach(closeTestHosts);
 const needs = {
-  canFix: () => false,
-  canAdvise: () => true,
   approve: () => Effect.succeed(true),
   withdraw: () => undefined,
   defer: () => undefined,
@@ -80,22 +78,6 @@ test("a check cancelled before it begins starts nothing and ownership limits can
     failure: { message: CANCELLED },
   });
   checks.end("id");
-});
-
-test("consecutive failures tip advisor and reset on pass", async () => {
-  const h = await testHost();
-  h.host.db.addProject(h.folder, "test", true);
-  const t = h.add({ permission: "full-access" });
-  const stop = Deferred.makeUnsafe<void>();
-  const check = (command: string) => Effect.runPromise(runCheck(h.host, needs, t.id, { command }, Date.now() + 60_000, stop));
-  expect(await check("exit 1")).not.toContain("ask_advisor");
-  expect(await check("exit 1")).not.toContain("consecutive check failures");
-  const third = await check("exit 1");
-  expect(third).toContain("Three consecutive check failures");
-  expect(third).toContain("ask_advisor");
-  expect(await check("exit 1")).toContain("Pause and call `ask_advisor`");
-  expect(await check("echo ok")).toContain("PASSED");
-  expect(h.host.db.threadMeta(t.id)["consecutiveCheckFailures"]).toBe(0);
 });
 
 test("output survives a helper that outlives the command", async () => {

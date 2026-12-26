@@ -54,7 +54,7 @@ export const mcpConfig = (inherited: string | undefined, tools: SessionTools): E
       args: tools.args,
       env: Object.fromEntries(tools.env),
       required: true,
-      // Codex cuts a tool call off after 60 seconds by default; `ask_user` and `wait_subagent` wait for longer.
+      // Codex cuts a tool call off after 60 seconds by default; `ask_user` and `delegate_wait` wait for longer.
       tool_timeout_sec: TOOL_TIMEOUT_SECS,
     };
     return Effect.succeed(JSON.stringify({ ...config, mcp_servers: { ...servers, m4code } }));

@@ -104,20 +104,13 @@ it.each([true, false])("redirect chooses reject_once only, available=%s", async 
   expect(b.db.queued(t.id)).toHaveLength(1);
 });
 
-// session.rs:4073: bounded read-only workers decline without cancelling the prompt.
+// session.rs:4073: read-only delegated workers decline permission prompts without cancelling or entering needsYou.
 it.each([false, true])("read-only worker avoids a cancellation option=%s", async (cancelNamed) => {
   const b = bench();
   const t = b.add({ permission: "read-only" satisfies Permission });
-  const started = new OneShot<true>();
-  const reply = new OneShot<{ text: string } | { failure: string }>();
-  b.session(t.id).send({
-    type: "worker",
-    message: { id: randomUUID(), text: "review diff", attachments: [], createdAt: 0 },
-    started,
-    reply,
-  });
+  b.db.setThreadMeta(t.id, { mcpProfile: "readonly_worker" });
+  b.send(t.id, "review diff");
   await b.settle();
-  expect(await Effect.runPromise(started.wait)).toBe(true);
   b.agent.emit({
     type: "permission",
     id: 41,
@@ -133,6 +126,7 @@ it.each([false, true])("read-only worker avoids a cancellation option=%s", async
     },
   });
   await b.settle();
+  expect(b.db.thread(t.id)?.status).toBe("working");
   expect(b.agent.answered).toEqual([
     { id: 41, result: { outcome: { outcome: "selected", optionId: cancelNamed ? "decline" : "opt-reject_once" } } },
   ]);
