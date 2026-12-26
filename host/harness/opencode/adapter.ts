@@ -39,24 +39,37 @@ const CONFIG_ENV = "OPENCODE_CONFIG_CONTENT";
  * and searching files is allowed: OpenCode has no sandbox that would let a command run without changing anything.
  */
 export function readOnlyConfig(): object {
-  const ours = [...LSP_TOOLS, ...ARCHITECTURE_TOOLS, WORKSPACE_TOOL].map((tool) => [`m4code_${tool}`, "allow"]);
-  const permission = { "*": "deny", read: "allow", glob: "allow", grep: "allow", list: "allow", ...Object.fromEntries(ours) };
-  return { default_agent: "build", permission, agent: { build: { permission } } };
+  const tools = [...LSP_TOOLS, ...ARCHITECTURE_TOOLS, WORKSPACE_TOOL].map((tool) => `m4code_${tool}`);
+  const permission = { "*": "deny", read: "allow", glob: "allow", grep: "allow", list: "allow", ...Object.fromEntries(tools.map((tool) => [tool, "allow"])) };
+  // OpenCode 2.6 reads `agents` (plural) with `permissions` rule arrays: the singular `agent` key is ignored
+  // (verified against 2.6.7 with `opencode debug agents`), and the rule-array format is what its docs specify.
+  // Broad rules come first and the specific allows after, as in OpenCode's own examples.
+  const permissions = [
+    { action: "*", resource: "*", effect: "deny" },
+    ...["read", "glob", "grep", "list", ...tools].map((action) => ({ action, resource: "*", effect: "allow" })),
+  ];
+  return { default_agent: "build", permission, agents: { build: { permissions } } };
 }
 
 /** The config a session runs with: the user's inline one, the session's on top, and m4code's own compaction. */
 export const managedConfig = (inherited: string | undefined, session: string | undefined): Effect.Effect<string, Failure> =>
   Effect.gen(function* () {
     const label = "OpenCode inline config must be a JSON object";
-    const config: JsonObject = { ...(yield* parseConfig(inherited, label)), ...(yield* parseConfig(session, label)) };
+    const fromUser = yield* parseConfig(inherited, label);
+    const fromSession = yield* parseConfig(session, label);
+    const config: JsonObject = { ...fromUser, ...fromSession };
     const compaction = config["compaction"] ?? {};
     if (!isObject(compaction)) return yield* failure("OpenCode compaction config must be an object.");
     // OpenCode's built-in `question` tool is not supported over ACP, so the model uses m4code's `ask_user`. One word
     // for every permission ("allow") has to be spelled out for the tool to be named beside it.
     const given = config["permission"] ?? {};
     const rules = typeof given === "string" ? { "*": given } : given;
-    const agents = config["agents"] ?? {};
-    if (!isObject(agents)) return yield* failure("OpenCode agents config must be an object.");
+    // Both sides may define agents; a shallow spread would let the session's drop the user's.
+    const userAgents = fromUser["agents"];
+    const sessionAgents = fromSession["agents"];
+    if (userAgents !== undefined && !isObject(userAgents)) return yield* failure("OpenCode agents config must be an object.");
+    if (sessionAgents !== undefined && !isObject(sessionAgents)) return yield* failure("OpenCode agents config must be an object.");
+    const agents = { ...(isObject(userAgents) ? userAgents : {}), ...(isObject(sessionAgents) ? sessionAgents : {}) };
     const title = agents["title"];
     return JSON.stringify({
       ...config,
@@ -154,9 +167,13 @@ const textGeneration = () =>
       ...inherited,
       default_agent: "build",
       permission: denied,
-      agent: { build: { permission: denied } },
-      // One-shot runs are new sessions too, so they would start the hidden title agent's call as well.
-      agents: { ...agents, title: { ...(isObject(title) ? title : {}), disabled: true } },
+      // Same key and rule format as readOnlyConfig.
+      agents: {
+        ...agents,
+        build: { permissions: [{ action: "*", resource: "*", effect: "deny" }] },
+        // One-shot runs are new sessions too, so they would start the hidden title agent's call as well.
+        title: { ...(isObject(title) ? title : {}), disabled: true },
+      },
     };
     return { env: [[CONFIG_ENV, JSON.stringify(config)] as const], args: [], meta: null };
   });

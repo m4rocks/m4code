@@ -28,6 +28,13 @@ const READ_ONLY = {
   m4code_workspace_context: "allow",
 };
 
+const READ_ONLY_RULES = [
+  { action: "*", resource: "*", effect: "deny" },
+  ...["read", "glob", "grep", "list", "m4code_lsp_diagnostics", "m4code_lsp_definition", "m4code_lsp_references", "m4code_lsp_symbols", "m4code_lsp_hover", "m4code_architecture_map", "m4code_architecture_lookup", "m4code_workspace_context"].map(
+    (action) => ({ action, resource: "*", effect: "allow" }),
+  ),
+];
+
 describe("OpenCode's config", () => {
   it("overrides compaction and keeps the user's config and a child's permissions", async () => {
     const value = await config(
@@ -36,11 +43,19 @@ describe("OpenCode's config", () => {
     );
     expect(value["model"]).toBe("provider/model");
     expect(value["compaction"]).toEqual({ auto: false, background: false, keep: { tokens: 24000 } });
-    expect(value).toHaveProperty("agent.build.permission", READ_ONLY);
+    expect(value["agents"]).toHaveProperty("build.permissions", READ_ONLY_RULES);
+    expect(value["agents"]).toHaveProperty("title.disabled", true);
     expect(value["permission"]).toEqual({ ...READ_ONLY, question: "deny" });
     expect(value["provider"]).toEqual({ local: {} });
     await expect(config("[]")).rejects.toThrow("OpenCode inline config must be a JSON object");
     await expect(config('{"compaction":false}')).rejects.toThrow("OpenCode compaction config must be an object.");
+  });
+
+  it("merges the user's agents with a child's instead of dropping them", async () => {
+    const value = await config('{"agents":{"reviewer":{"mode":"subagent"}}}', JSON.stringify(readOnlyConfig()));
+    expect(value["agents"]).toHaveProperty("reviewer.mode", "subagent");
+    expect(value["agents"]).toHaveProperty("build.permissions", READ_ONLY_RULES);
+    expect(value["agents"]).toHaveProperty("title.disabled", true);
   });
 
   it("switches the question tool off also when one word stood for every permission", async () => {
@@ -74,8 +89,10 @@ describe("OpenCode's config", () => {
       model: "m",
       default_agent: "build",
       permission: { "*": "deny" },
-      agent: { build: { permission: { "*": "deny" } } },
-      agents: { title: { disabled: true } },
+      agents: {
+        build: { permissions: [{ action: "*", resource: "*", effect: "deny" }] },
+        title: { disabled: true },
+      },
     });
   });
 
@@ -87,7 +104,9 @@ describe("OpenCode's config", () => {
     // A one-shot text run is a new session too, so it gets the same override.
     process.env["OPENCODE_CONFIG_CONTENT"] = '{"agents":{"title":{"model":"m"}}}';
     const plan = await run(opencode.textGeneration("."));
-    expect(JSON.parse(plan.env[0]![1])["agents"]).toEqual({ title: { model: "m", disabled: true } });
+    const agents = JSON.parse(plan.env[0]![1])["agents"] as Record<string, unknown>;
+    expect(agents["title"]).toEqual({ model: "m", disabled: true });
+    expect(agents["build"]).toEqual({ permissions: [{ action: "*", resource: "*", effect: "deny" }] });
   });
 
   it("lives in the XDG folder on Unix, else in .config", () => {
