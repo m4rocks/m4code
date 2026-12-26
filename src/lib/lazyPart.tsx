@@ -1,28 +1,62 @@
-import { lazy, useState, type ComponentType } from "react";
+import { createContext, useContext, useEffect, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 
 /** A chunk that did not arrive, as opposed to a part that broke, which is the app's error screen to report. */
 export class ChunkError extends Error {}
 
+/** The fallback of the nearest `LazyBoundary`, shown while a `lazyPart` inside it arrives. */
+export const LazyFallback = createContext<ReactNode>(null);
+
+interface PartState<P> {
+  component: ComponentType<P> | null;
+  error: ChunkError | null;
+}
+
 /**
- * `React.lazy` for a part of the app. `load()` fetches it ahead of its first render, and a part already fetched renders
- * at once: `lazy` alone suspends on its first render however long ago the chunk arrived.
+ * A part of the app loaded on demand. `load()` fetches it ahead of its first render; a part already fetched renders
+ * at once. Unlike `React.lazy`, a first open does not suspend through `Suspense`, whose fallback throttles showing the
+ * content for 300ms after the fallback appeared.
  */
 export function lazyPart<P extends object>(fetch: () => Promise<ComponentType<P>>) {
-  let loaded: ComponentType<P> | undefined;
+  let state: PartState<P> = { component: null, error: null };
   let pending: Promise<ComponentType<P>> | undefined;
+  const listeners = new Set<() => void>();
+  const put = (next: PartState<P>) => {
+    state = next;
+    for (const notify of listeners) notify();
+  };
   const load = () =>
     (pending ??= fetch().then(
-      (component) => (loaded = component),
+      (component) => {
+        put({ component, error: null });
+        return component;
+      },
       (cause: unknown) => {
         pending = undefined;
-        throw new ChunkError("A part of the app did not load.", { cause });
+        const chunkError = new ChunkError("A part of the app did not load.", { cause });
+        // A failure nobody is showing yet is retried when the part is opened; one on screen reports itself.
+        if (listeners.size > 0) put({ component: null, error: chunkError });
+        throw chunkError;
       },
     ));
-  const Deferred = lazy(() => load().then((component) => ({ default: component }))) as unknown as ComponentType<P>;
+  const subscribe = (onChange: () => void) => {
+    listeners.add(onChange);
+    return () => {
+      listeners.delete(onChange);
+    };
+  };
+  const snapshot = () => state;
   function Part(props: P) {
-    // Chosen once per mount: changing the component under a mounted part would remount it.
-    const [Chosen] = useState(() => loaded ?? Deferred);
-    return <Chosen {...props} />;
+    const current = useSyncExternalStore(subscribe, snapshot);
+    const fallback = useContext(LazyFallback);
+    useEffect(() => {
+      if (current.component === null && current.error === null) void load().catch(() => undefined);
+    }, [current.component, current.error]);
+    if (current.component !== null) {
+      const Chosen = current.component;
+      return <Chosen {...props} />;
+    }
+    if (current.error !== null) throw current.error;
+    return <>{fallback}</>;
   }
   return Object.assign(Part, { load });
 }

@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { LazyBoundary } from "@/components/LazyBoundary";
-import { lazyPart } from "@/lib/lazyPart";
+import { lazyWarm } from "@/lib/warm";
 import { pushHistoryEntry } from "@/lib/backEntries";
 import { registerCommands } from "@/shell/commands/registry";
 import { ignoreNextNavPop, setSettingsHistoryActive } from "@/shell/useMobileNavigation";
 
 import { useUpdateChecks } from "./updates";
 
-const SettingsDialogModal = lazyPart(() => import("./SettingsDialogBody").then((m) => m.SettingsDialogModal));
+const SettingsDialogModal = lazyWarm(() => import("./SettingsDialogBody").then((m) => m.SettingsDialogModal));
 
 export type PageId = "general" | "sessions" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "updates" | "about";
 

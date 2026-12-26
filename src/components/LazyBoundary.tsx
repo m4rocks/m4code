@@ -1,6 +1,6 @@
 import { Component, Suspense, type ReactNode } from "react";
 
-import { ChunkError } from "@/lib/lazyPart";
+import { ChunkError, LazyFallback } from "@/lib/lazyPart";
 import { lazyToast } from "@/runtime/lazyToast";
 
 interface Props {
@@ -32,7 +32,12 @@ export class LazyBoundary extends Component<Props, State> {
 
   override render(): ReactNode {
     const { error } = this.state;
-    if (error === null) return <Suspense fallback={this.props.fallback ?? null}>{this.props.children}</Suspense>;
+    if (error === null)
+      return (
+        <LazyFallback.Provider value={this.props.fallback ?? null}>
+          <Suspense fallback={this.props.fallback ?? null}>{this.props.children}</Suspense>
+        </LazyFallback.Provider>
+      );
     if (!(error instanceof ChunkError)) throw error;
     return null;
   }

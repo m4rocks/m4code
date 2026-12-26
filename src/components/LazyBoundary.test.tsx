@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { Component, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -42,6 +42,16 @@ describe("a part of the app", () => {
     };
     render(<Outer><LazyBoundary><Crashes /></LazyBoundary></Outer>);
     expect(screen.getByText("a render bug")).toBeTruthy();
+  });
+
+  it("shows its fallback until the part arrives", async () => {
+    let resolve: ((component: () => ReactNode) => void) | undefined;
+    const Waiting = lazyPart<object>(() => new Promise((done) => (resolve = done)));
+    render(<LazyBoundary fallback="waiting"><Waiting /></LazyBoundary>);
+    expect(screen.getByText("waiting")).toBeTruthy();
+    await act(async () => resolve?.(() => <>ready</>));
+    expect(await screen.findByText("ready")).toBeTruthy();
+    expect(screen.queryByText("waiting")).toBeNull();
   });
 
   it("renders without its fallback once it was fetched ahead", async () => {
