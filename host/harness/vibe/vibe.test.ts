@@ -15,6 +15,7 @@ import { availableMode, nativeMode } from "../permission.ts";
 import { scratch, throwawayHome } from "../test-kit.ts";
 import { Thread } from "../thread/thread.ts";
 import { rewriteUpdate, vibe } from "./adapter.ts";
+import { LAUNCH_ENV } from "./env.ts";
 import { parseVibeAccount, vibeLimits } from "./usage.ts";
 
 const folder = scratch("vibe");
@@ -66,6 +67,34 @@ describe("Vibe", () => {
     await expect(prepare(false)).rejects.toThrow(READ_ONLY);
     await expect(prepare(true)).resolves.toBeDefined();
     await expect(run(vibe.textGeneration("."))).rejects.toThrow("Vibe has no tool-free ACP launch for background text generation.");
+  });
+
+  it("launches vibe-acp with Vibe's own title calls and update checks off", async () => {
+    const plan = await run(
+      vibe.prepare({ cwd: ".", name: null, childEdits: true, settings: defaultSettings(), executableOverride: null, chrome: false, off: [] }),
+    );
+    expect(plan.env).toEqual(LAUNCH_ENV);
+    // The plan keeps its env once m4code's MCP server is added, and the model probe gets the same overrides.
+    const withMcp = await run(vibe.configureMcp({ command: "m4code", args: [], env: [] }, plan));
+    expect(withMcp.env).toEqual(LAUNCH_ENV);
+    expect(await run(vibe.probeEnv(null))).toEqual(LAUNCH_ENV);
+  });
+
+  it("turns Vibe's commit signature off only when Credit agents is off", async () => {
+    const prepare = (disable_agent_attribution: boolean) =>
+      run(
+        vibe.prepare({
+          cwd: ".",
+          name: null,
+          childEdits: true,
+          settings: { ...defaultSettings(), disable_agent_attribution },
+          executableOverride: null,
+          chrome: false,
+          off: [],
+        }),
+      );
+    expect((await prepare(false)).env).toEqual(LAUNCH_ENV);
+    expect((await prepare(true)).env).toEqual([...LAUNCH_ENV, ["VIBE_INCLUDE_COMMIT_SIGNATURE", "false"]]);
   });
 
   it("takes m4code's tools over stdio", async () => {

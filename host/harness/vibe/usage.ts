@@ -18,6 +18,7 @@ import type { Provider } from "../adapter.ts";
 import type { Pool } from "../limits/pool.ts";
 import { monthMinutes, parseRfc3339 } from "../limits/rfc3339.ts";
 import { agentEnv, locate } from "../subagents.ts";
+import { LAUNCH_ENV } from "./env.ts";
 
 /** Stop waiting before the host's 20 s usage refresh timeout fires. */
 const TIMEOUT_SECS = 18;
@@ -73,7 +74,7 @@ export const vibeLimits = (provider: Provider): Effect.Effect<readonly Pool[], F
     const program = yield* locate(provider);
     if (program === null) return [];
     const cwd = mkdtempSync(join(tmpdir(), "m4code-vibe-usage-"));
-    const env = yield* agentEnv([]);
+    const env = yield* agentEnv(LAUNCH_ENV);
     const read = Effect.scoped(
       Effect.gen(function* () {
         const connection = yield* launch({ program, args: [...provider.args], cwd, env }, () => {});

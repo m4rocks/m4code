@@ -9,7 +9,8 @@ import { at, isObject, text } from "../../base/json.ts";
 import { type Adapter, DEFAULT_PROTOCOL, EMPTY_PLAN, type Provider } from "../adapter.ts";
 import { sharedCapabilities, supported, type Terms, unsupported } from "../capabilities.ts";
 import { callNews, compactionUpdate } from "../compaction.ts";
-import { find, locate, noLaunchArgs, noProbeEnv, stdioMcp, subagentServer } from "../subagents.ts";
+import { find, locate, noLaunchArgs, stdioMcp, subagentServer } from "../subagents.ts";
+import { LAUNCH_ENV, sessionEnv } from "./env.ts";
 import { vibeLimits } from "./usage.ts";
 
 const PROGRAM = "vibe-acp";
@@ -61,14 +62,17 @@ export const vibe: Adapter = {
   reopen: "load",
   probeEachModel: false,
   deleteModelSession: true,
-  prepare: (input) => (input.childEdits === false ? Effect.fail(failure(READ_ONLY)) : Effect.succeed(EMPTY_PLAN)),
+  prepare: (input) =>
+    input.childEdits === false
+      ? Effect.fail(failure(READ_ONLY))
+      : Effect.succeed({ ...EMPTY_PLAN, env: sessionEnv(input.settings.disable_agent_attribution) }),
   configureMcp: stdioMcp,
   launchArgs: noLaunchArgs,
   // Vibe 3.2 separates approval policies from agent profiles. Explore is a subagent only.
   modes: { "read-only": { unavailable: READ_ONLY }, auto: { native: "ask" }, "full-access": { native: "auto-approve" }, aliases: {} },
   discover: () => locate(PROVIDER),
   customPath: false,
-  probeEnv: noProbeEnv,
+  probeEnv: () => Effect.succeed(LAUNCH_ENV),
   configRoot,
   globalSkills: (home) => join(configRoot(home), "skills"),
   projectSkills: ".vibe/skills",
