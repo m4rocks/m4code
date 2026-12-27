@@ -24,18 +24,29 @@ const timer = setInterval(() => {
   return { server: `node ${script} ${gate} ${fakeAgent()}`, open: () => writeFileSync(gate, "") };
 }
 
+const seenFile = (host: Host, piece: number | "") => join(host.folders.root, `seen-${piece}`);
+
+/** Lets {@link pictureAgent} go on after its `piece`th streamed piece, counting from 0. */
+export const seen = (host: Host, piece: number) => writeFileSync(seenFile(host, piece), "");
+
 /**
- * An agent whose tool answers with a picture, which streams a message and a thought a piece at a time, and which can
+ * An agent whose tool answers with a picture, which streams a message and a thought a piece at a time, each after the
+ * first once {@link seen} says the one before it arrived (the host may send two that come together as one), and which can
  * run out of usage the way a harness does: an error that is not ACP's `-32000` (that one means "sign in"). A prompt
  * holding `stubborn` it never answers, and it heeds no cancel. Everything else it echoes.
  */
 export function pictureAgent(host: Host): string {
   const script = join(host.folders.root, "picture-agent.mjs");
   writeFileSync(script, `
+import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
 const update = (sessionId, u) => send({ method: "session/update", params: { sessionId, update: u } });
-const wait = () => new Promise((resolve) => setTimeout(resolve, 60));
+let sent = 0;
+const wait = async () => {
+  const gate = ${JSON.stringify(seenFile(host, ""))} + sent++;
+  while (!existsSync(gate)) await new Promise((resolve) => setTimeout(resolve, 10));
+};
 createInterface({ input: process.stdin }).on("line", async (line) => {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined) return;
@@ -60,7 +71,7 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
     }
   } else update("p1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok: " + text } });
   send({ id, result: { stopReason: "end_turn" } });
-});
+}).on("close", () => process.exit(0));
 `);
   return `node ${script}`;
 }

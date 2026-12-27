@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, test } from "vite-plus/test";
 
 import { refuses, type Client, type Json } from "./lib/client.ts";
-import { pictureAgent } from "./lib/agents.ts";
+import { pictureAgent, seen } from "./lib/agents.ts";
 import { eventually, git, Host, outsideDir, stopProcess } from "./lib/host.ts";
 
 let host: Host;
@@ -161,7 +161,12 @@ describe("growing messages", () => {
     await fresh.boot({ env: { M4CODE_ACP_SERVER: pictureAgent(fresh) } });
     const c = await fresh.connect({ appends: true });
     const thread = await c.create(fresh.work, { prompt: "stream" });
-    await c.until("the whole answer", () => c.said(thread.id).includes("one two three") && c.status(thread.id) === "idle");
+    const steps = [["Thought", "thé "], ["Thought", "thé 🎉 "], ["Thought", "thé 🎉 end"], ["Agent", "one "], ["Agent", "one two "], ["Agent", "one two three"]] as const;
+    for (const [piece, [kind, text]] of steps.entries()) {
+      await c.until(text, () => c.entries[thread.id]?.some((entry) => entry?.[kind] === text) ?? false);
+      seen(fresh, piece);
+    }
+    await c.until("the turn to end", () => c.status(thread.id) === "idle");
     const appends = c.events.filter((e) => e.type === "append" && e.threadId === thread.id);
     expect(appends.map((e) => [e.at, e.text])).toEqual([
       ["thé ".length, "🎉 "], ["thé 🎉 ".length, "end"], [4, "two "], [8, "three"],
