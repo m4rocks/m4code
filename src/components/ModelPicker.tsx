@@ -33,6 +33,8 @@ export interface ModelChoice {
   checking?: boolean;
   /** Why the last lookup failed, in words; these are still the last known models. */
   modelsError?: string | null;
+  /** The agent's CLI says it is signed out; its models stay pickable so the composer can offer sign-in. */
+  signedOut?: boolean;
 }
 
 export interface Choice {
@@ -88,7 +90,8 @@ export function modelCatalog(
           : info.models.map((model) => [model.id, model.name] as [string, string]);
       const checking = info.checking === true;
       const modelsError = info.modelsError ?? null;
-      return models.map(([id, name]) => ({ harness: info.harness, harnessName: info.name, id, name, checking, modelsError }));
+      const signedOut = info.signedOut;
+      return models.map(([id, name]) => ({ harness: info.harness, harnessName: info.name, id, name, checking, modelsError, signedOut }));
     });
 }
 
@@ -442,7 +445,11 @@ export function ModelPicker({
                       last known
                     </span>
                   ) : null}
-                  {shownUsage && <AgentUsage harness={group[0].harness} windows={shownUsage} />}
+                  {group[0].signedOut === true ? (
+                    <span className="ms-auto text-[11px] font-normal text-warning">Signed out</span>
+                  ) : shownUsage ? (
+                    <AgentUsage harness={group[0].harness} windows={shownUsage} />
+                  ) : null}
                 </span>
               }>
                 {group.map((model) => {

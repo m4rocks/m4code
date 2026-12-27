@@ -286,4 +286,16 @@ describe("ModelPicker while an agent is checking or its last check failed", () =
     expect(screen.getByText("40% used")).toBeDefined();
     expect(screen.queryByText("10% used")).toBeNull();
   });
+
+  describe("signed out", () => {
+    it("says Signed out in the group heading where the usage would show, and keeps the models pickable", () => {
+      const choices = modelCatalog([info({ signedOut: true, models: [{ id: "opus", name: "Opus" }] })]);
+      const onPick = vi.fn();
+      render(<ModelPicker picker={picker(choices, onPick)} />);
+      fireEvent.click(screen.getByRole("button", { name: "Model: Opus" }));
+      expect(screen.getByText("Signed out")).toBeDefined();
+      fireEvent.click(screen.getByRole("option", { name: /Opus/ }));
+      expect(onPick).toHaveBeenCalledWith(choices[0]);
+    });
+  });
 });

@@ -6,7 +6,7 @@ import type { UsageWindow } from "@/protocol/UsageWindow";
 
 import { type Failure, refuse } from "../base/errors.ts";
 import { at, integer } from "../base/json.ts";
-import type { Harnesses } from "../core/harnesses.ts";
+import { canRun, type Harnesses } from "../core/harnesses.ts";
 import type { SettingsService } from "../core/settings.ts";
 import type { Adapter } from "../harness/adapter.ts";
 import type { PaceWindow, PeerUsage } from "../harness/limits/pace.ts";
@@ -159,7 +159,7 @@ export class Usage {
     const allowed = targets(parent);
     const stored = db.usageWindows();
     return harnesses.atOnce
-      .filter((info) => info.harness !== parent && allowed.includes(info.harness) && info.enabled && info.problem === null && info.models.length > 0)
+      .filter((info) => info.harness !== parent && allowed.includes(info.harness) && canRun(info) && info.models.length > 0)
       .map(({ harness, models }) => {
         const names = { harnessKey: harness, harnessName: adapter(harness).name };
         const rows = freshWindows(stored, harness, now);

@@ -151,8 +151,12 @@ export interface SignIn {
   /** The sign-in CLI, given the executable set in Settings. */
   readonly locate: (configured: string | null) => Effect.Effect<string | null>;
   readonly args: readonly string[];
-  /** How the CLI says whether it is signed in; null for one with no command that answers without asking the user. */
+  /** How the agent says whether it is signed in: its CLI's status command, or a reading that asks the agent itself. Null
+   * for one whose sign-in cannot be read without asking the user. */
   readonly status: AuthStatus | null;
+  /** The agent runs without a sign-in (free models, zero credentials): its status is still read and shown in Settings,
+   * but it never marks the harness signed out and never blocks a message. */
+  readonly optional?: boolean;
   /** Arguments to clear saved credentials before switching accounts; empty when it has none. */
   readonly logoutArgs: readonly string[];
   /** When an open session finds the agent signed out. */
@@ -161,11 +165,14 @@ export interface SignIn {
   readonly runHint: string;
 }
 
-export interface AuthStatus {
-  readonly args: readonly string[];
-  /** `ok`: the command exited with success. */
-  readonly read: (ok: boolean, stdout: string, stderr: string) => AuthReading;
-}
+/**
+ * How an agent says whether it is signed in: a command to run and how to read its answer, or a reading that asks the
+ * agent itself, for one with no command that answers without asking the user. A read that cannot be had says unknown,
+ * never signed out.
+ */
+export type AuthStatus =
+  | { readonly args: readonly string[]; readonly read: (ok: boolean, stdout: string, stderr: string) => AuthReading }
+  | { readonly ask: () => Effect.Effect<AuthReading, Failure> };
 
 /** Whether a CLI is signed in, and as whom. Null where its answer does not say. */
 export interface AuthReading {

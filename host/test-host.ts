@@ -68,12 +68,15 @@ export async function testHost(options: TestHostOptions = {}): Promise<TestHost>
   const asked: string[] = [];
   const note = (words: string) => void asked.push(words);
   const agents: PlayedAgent[] = [];
+  // Inert: no real CLI is ever found or asked about in a test host unless a test says so.
+  const maintenance = createMaintenance({ fakeAgent: true, find: () => Effect.succeed(null) });
   const outside: Outside = {
     data: options.data ?? join(folder, "data"),
     hostName: "test host",
     machine: () => "desktop",
     fork: (effect) => void Effect.runFork(Effect.catchCause(effect, (cause) => Effect.logError("a background job broke", cause))),
     adapters: HARNESSES.map((harness) => testAdapter(harness, options.adapters?.[harness])),
+    maintenance,
     probe: () => Effect.fail(failure("not asked in tests")),
     alone: (_harness, read) => read,
     complete: () => Effect.fail(failure("no model in tests")),
@@ -138,7 +141,7 @@ export async function testHost(options: TestHostOptions = {}): Promise<TestHost>
   const harnessUpdater =
     options.harnessUpdater?.(host) ??
     new HarnessUpdater({
-      maintenance: createMaintenance({ fakeAgent: true, find: () => Effect.succeed(null) }),
+      maintenance: outside.maintenance,
       adapters: () => outside.adapters,
       configured: () => null,
       busyCount: () => 0,

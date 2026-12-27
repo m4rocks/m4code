@@ -208,6 +208,7 @@ export function makeBench(adapter: Adapter, override: Partial<SessionHost> = {})
       return null;
     },
     adapter: (harness) => (harness === adapter.harness ? adapter : testAdapter(harness)),
+    recheckSignIn: note("recheckSignIn"),
     publishThread: publish,
     publishRow: row,
     publishNew: (thread) => publish({ type: "thread", seq: 0, thread }),

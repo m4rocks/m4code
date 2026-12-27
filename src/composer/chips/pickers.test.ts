@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
-import type { NewSessionDraft } from "../controls.logic";
+import type { Project } from "@/protocol/Project";
+import { initialNewSession, type NewSessionDraft } from "../controls.logic";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { newSessionPicker, threadPicker } from "./pickers";
@@ -57,5 +58,22 @@ describe("model effort availability", () => {
     const picker = newSessionPicker({ value: { ...draft, effort: "high" }, onChange, harnesses: [info], defaults: { effort: null, permission: null } });
     picker.onPickModel(picker.models[1]!);
     expect(onChange.mock.calls[0]![0].effort).toBe("high");
+  });
+});
+
+describe("initialNewSession", () => {
+  const projects: Project[] = [{ id: "p1", name: "One", path: "/work/one", branch: null, remote: null, trusted: true, addedAt: 1 }];
+  const make = (harnesses: HarnessInfo[]) => initialNewSession({ projects, threads: [], harnesses, permission: null });
+
+  it("prefers a signed-in agent as the new session's default", () => {
+    const signedOutCodex: HarnessInfo = { ...info, harness: "codex", name: "Codex", signedOut: true };
+    expect(make([signedOutCodex, info]).harness).toBe("claude");
+    expect(make([info, signedOutCodex]).harness).toBe("claude");
+  });
+
+  it("falls back to a signed-out agent when every agent is signed out", () => {
+    expect(make([{ ...info, signedOut: true }]).harness).toBe("claude");
+    // Signed out since before its models could be listed.
+    expect(make([{ ...info, signedOut: true, models: [] }]).harness).toBe("claude");
   });
 });

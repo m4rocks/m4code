@@ -134,6 +134,18 @@ describe("a turn", () => {
     expect(said(b.entries(thread.id)).at(-1)).toEqual({ Notice: { text: "The model is overloaded.", error: true } });
     expect(b.notified).toMatchObject([{ kind: "failed", body: "The model is overloaded." }]);
   });
+
+  it("rechecks the sign-in when starting the agent is turned away for authentication", async () => {
+    const b = bench();
+    const thread = b.add();
+    b.onConnect = (agent) => {
+      agent.replies["session/new"] = new Error("Not logged in");
+    };
+    b.send(thread.id, "hello");
+    await b.settle();
+    expect(b.calls).toContain("recheckSignIn claude");
+    expect(b.db.thread(thread.id)?.status).toBe("failed");
+  });
 });
 
 describe("the user", () => {

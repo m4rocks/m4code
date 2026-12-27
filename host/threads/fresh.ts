@@ -43,6 +43,8 @@ export const continueFresh = (host: Host, id: string): Effect.Effect<ThreadSumma
     yield* mayFork(host, source);
     // A summary would be of half a turn.
     if (isBusy(source.status)) return yield* refuse("bad_request", "Wait for the current turn to finish before continuing in a fresh session.");
+    // The fresh session's first message goes to the same harness: refused when it is known signed out.
+    yield* host.harnesses.refuseSignedOut(source.harness);
     const entries = host.db.entries(id);
     const summary = (yield* liveBrief(host, id)) ?? (yield* summarize(host, source.title, entries));
     const { cwd, harness, model, effort, permission } = source;

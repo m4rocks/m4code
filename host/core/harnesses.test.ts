@@ -2,7 +2,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Deferred, Effect } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
@@ -11,10 +11,11 @@ import type { Harness } from "@/protocol/Harness";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
 
 import { failure, type Failure } from "../base/errors.ts";
-import type { Adapter, HarnessCatalog } from "../harness/adapter.ts";
+import { AUTH_UNKNOWN, type Adapter, type AuthReading, type HarnessCatalog, SIGNED_OUT, signedInAs } from "../harness/adapter.ts";
+import { createMaintenance } from "../harness/maintenance.ts";
 import { testAdapter } from "../session/bench.ts";
 import { Db } from "../store/db.ts";
-import { Harnesses } from "./harnesses.ts";
+import { canRun, Harnesses } from "./harnesses.ts";
 import { SettingsService } from "./settings.ts";
 
 let folder: string;
@@ -71,6 +72,16 @@ const claudeInfo = (events: readonly Event[]): HarnessInfo | undefined => {
   return found;
 };
 
+/** A stand-in for the maintenance's readings: what `read` answers is recorded as that agent's last one. */
+function recorded(read: (adapter: Adapter) => Effect.Effect<AuthReading>, forget: (harness: Harness) => void = () => undefined) {
+  const last = new Map<Harness, AuthReading>();
+  return {
+    reading: (adapter: Adapter) => Effect.tap(read(adapter), (reading) => Effect.sync(() => void last.set(adapter.harness, reading))),
+    last: (harness: Harness) => last.get(harness) ?? AUTH_UNKNOWN,
+    forget,
+  };
+}
+
 /** Runs a Harnesses whose one enabled agent is Claude, driven by `probe`, with Effect's TestClock for its timers. */
 async function withAgents<T>(
   probe: (adapter: Adapter) => Effect.Effect<HarnessCatalog, Failure>,
@@ -78,6 +89,7 @@ async function withAgents<T>(
     agents: Harnesses,
     state: { readonly events: Event[]; readonly probes: () => number; readonly most: () => number; readonly settings: SettingsService },
   ) => Effect.Effect<T>,
+  signIn: { readonly reading?: (adapter: Adapter) => Effect.Effect<AuthReading>; readonly forget?: (harness: Harness) => void } = {},
 ): Promise<T> {
   const events: Event[] = [];
   let probes = 0;
@@ -95,6 +107,7 @@ async function withAgents<T>(
         publish: (event) => void events.push(event),
         fork: (effect) => void Effect.runForkWith(services)(effect),
         fakeAgent: false,
+        signIn: recorded(signIn.reading ?? (() => Effect.succeed(AUTH_UNKNOWN)), signIn.forget),
         probe: (adapter) =>
           adapter.harness !== "claude"
             ? Effect.fail(failure("only Claude is enabled"))
@@ -209,6 +222,7 @@ describe("the agents' model checks", () => {
           publish: (event) => void events.push(event),
           fork: (effect) => void Effect.runForkWith(services)(effect),
           fakeAgent: false,
+          signIn: recorded(() => Effect.succeed(AUTH_UNKNOWN)),
           probe: () =>
             Effect.suspend(() => {
               asked = true;
@@ -324,6 +338,7 @@ describe("the agents' model checks", () => {
           publish: (event) => void events.push(event),
           fork: (effect) => void Effect.runForkWith(services)(effect),
           fakeAgent: false,
+          signIn: recorded(() => Effect.succeed(AUTH_UNKNOWN)),
           probe: () =>
             Effect.suspend(() => {
               probes++;
@@ -336,6 +351,266 @@ describe("the agents' model checks", () => {
         yield* flush();
         expect(probes).toBe(1);
       }).pipe(Effect.provide(TestClock.layer())),
+    );
+  });
+});
+
+describe("the agents' sign-in", () => {
+  it("fills signedOut from the sign-in reading, and clears it when a fresh reading says otherwise", async () => {
+    let reading: AuthReading = SIGNED_OUT;
+    await withAgents(
+      () => Effect.succeed(catalog("opus")),
+      (agents, { settings }) =>
+        Effect.gen(function* () {
+          agents.refreshModelsOf("claude");
+          yield* waitFor(() => settings.current.claude_models.length === 1);
+          const claude = () => Effect.map(agents.list, (known) => known.find((info) => info.harness === "claude")!);
+          const before = yield* claude();
+          expect(before.signedOut).toBe(true);
+          expect(canRun(before)).toBe(false);
+          expect(yield* agents.models).toEqual([]);
+
+          reading = signedInAs("dev@example.com");
+          const after = (yield* agents.refreshed).find((info) => info.harness === "claude")!;
+          expect(after.signedOut).toBeUndefined();
+          expect(canRun(after)).toBe(true);
+          expect(yield* agents.models).toEqual([{ harness: "claude", id: "opus", name: "Opus", efforts: null }]);
+
+          // A completed read that says nothing clears signedOut too.
+          reading = AUTH_UNKNOWN;
+          expect((yield* agents.refreshed).find((info) => info.harness === "claude")!.signedOut).toBeUndefined();
+        }),
+      { reading: () => Effect.succeed(reading) },
+    );
+  });
+
+  it("reads sign-in status only for enabled harnesses", async () => {
+    const read: Harness[] = [];
+    await withAgents(
+      () => Effect.succeed(catalog("opus")),
+      (agents) =>
+        Effect.gen(function* () {
+          yield* agents.refreshed;
+          expect(read).toEqual(["claude"]);
+        }),
+      {
+        reading: (adapter) =>
+          Effect.sync(() => {
+            read.push(adapter.harness);
+            return AUTH_UNKNOWN;
+          }),
+      },
+    );
+  });
+
+  it("rechecks the sign-in when turned away, and republishes what the CLI says", async () => {
+    let reading: AuthReading = signedInAs("dev@example.com");
+    await withAgents(
+      () => Effect.succeed(catalog("opus")),
+      (agents, { events }) =>
+        Effect.gen(function* () {
+          yield* agents.list;
+          expect(agents.isSignedOut("claude")).toBe(false);
+          reading = SIGNED_OUT;
+          agents.recheckSignIn("claude");
+          yield* waitFor(() => agents.isSignedOut("claude"));
+          expect(
+            events.some(
+              (event) => event.type === "harnesses" && event.harnesses.some((info) => info.harness === "claude" && info.signedOut === true),
+            ),
+          ).toBe(true);
+
+          // Turned away while the CLI reports signed in: no signedOut, and nothing blocks.
+          reading = signedInAs("dev@example.com");
+          agents.recheckSignIn("claude");
+          yield* waitFor(() => !agents.isSignedOut("claude"));
+          expect((yield* agents.list).find((info) => info.harness === "claude")!.signedOut).toBeUndefined();
+        }),
+      { reading: () => Effect.succeed(reading) },
+    );
+  });
+
+  it("sets signedOut when a lookup is turned away and the CLI says signed out", async () => {
+    const adapter = testAdapter("claude");
+    await withAgents(
+      () => Effect.fail(failure(adapter.signIn.runHint)),
+      (agents) =>
+        Effect.gen(function* () {
+          agents.refreshModelsOf("claude");
+          yield* waitFor(() => agents.isSignedOut("claude"));
+          const info = (yield* agents.list).find((known) => known.harness === "claude")!;
+          expect(info.signedOut).toBe(true);
+          expect(info.modelsError).toBe(adapter.signIn.runHint);
+        }),
+      { reading: () => Effect.succeed(SIGNED_OUT) },
+    );
+  });
+
+  it("does not set signedOut when a lookup is turned away but the CLI reports signed in", async () => {
+    const adapter = testAdapter("claude");
+    let reads = 0;
+    await withAgents(
+      () => Effect.fail(failure(adapter.signIn.runHint)),
+      (agents) =>
+        Effect.gen(function* () {
+          agents.refreshModelsOf("claude");
+          yield* waitFor(() => reads > 0);
+          expect(agents.isSignedOut("claude")).toBe(false);
+          expect((yield* agents.list).find((known) => known.harness === "claude")!.signedOut).toBeUndefined();
+        }),
+      {
+        reading: () =>
+          Effect.sync(() => {
+            reads++;
+            return signedInAs("dev@example.com");
+          }),
+      },
+    );
+  });
+
+  it("refuses new work only when a fresh reading says signed out", async () => {
+    let reading: AuthReading = SIGNED_OUT;
+    const forgotten: Harness[] = [];
+    await withAgents(
+      () => Effect.succeed(catalog("opus")),
+      (agents) =>
+        Effect.gen(function* () {
+          const attempt = (harness: Harness) => Effect.result(agents.refuseSignedOut(harness));
+          // Nothing read yet: nothing known, nothing refused, nothing re-read.
+          expect((yield* attempt("claude"))._tag).toBe("Success");
+          expect(forgotten).toEqual([]);
+
+          yield* agents.refreshed;
+          expect(agents.isSignedOut("claude")).toBe(true);
+          const refused = yield* attempt("claude");
+          expect(refused._tag).toBe("Failure");
+          if (refused._tag === "Failure") {
+            expect(refused.failure).toMatchObject({ code: "unauthorized", message: "Sign in, then retry the session." });
+          }
+          expect(forgotten).toEqual(["claude"]);
+
+          // Signed in since: the re-read lets the work through and clears signedOut.
+          reading = signedInAs("dev@example.com");
+          expect((yield* attempt("claude"))._tag).toBe("Success");
+          expect(agents.isSignedOut("claude")).toBe(false);
+
+          // A reading that says nothing never blocks, and clears signedOut.
+          reading = SIGNED_OUT;
+          yield* agents.refreshed;
+          reading = AUTH_UNKNOWN;
+          expect((yield* attempt("claude"))._tag).toBe("Success");
+          expect(agents.isSignedOut("claude")).toBe(false);
+          expect(forgotten).toEqual(["claude", "claude", "claude"]);
+        }),
+      {
+        reading: () => Effect.succeed(reading),
+        forget: (harness) => void forgotten.push(harness),
+      },
+    );
+  });
+
+  it("still reads a switched-off agent that is signed out, so its open sessions can be unblocked", async () => {
+    let reading: AuthReading = SIGNED_OUT;
+    await withAgents(
+      () => Effect.succeed(catalog("opus")),
+      (agents, { settings }) =>
+        Effect.gen(function* () {
+          yield* agents.refreshed;
+          expect(agents.isSignedOut("claude")).toBe(true);
+          expect(settings.set([["enabled_harnesses", ["codex"] satisfies Harness[]]], false)).toBe(null);
+          reading = signedInAs(null);
+          yield* agents.refreshed;
+          expect(agents.isSignedOut("claude")).toBe(false);
+        }),
+      { reading: () => Effect.succeed(reading) },
+    );
+  });
+
+  it("never shows or blocks a harness that runs without a sign-in", async () => {
+    const settings = settingsOn(db);
+    expect(settings.set([["enabled_harnesses", ["opencode"] satisfies Harness[]]], false)).toBe(null);
+    const opencode = testAdapter("opencode");
+    const optional: Adapter = { ...opencode, signIn: { ...opencode.signIn, optional: true } };
+    const forgotten: Harness[] = [];
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const services = yield* Effect.context<never>();
+        const agents = new Harnesses({
+          adapters: [optional],
+          settings,
+          publish: () => undefined,
+          fork: (effect) => void Effect.runForkWith(services)(effect),
+          fakeAgent: false,
+          signIn: recorded(() => Effect.succeed(SIGNED_OUT), (harness) => void forgotten.push(harness)),
+          probe: () => Effect.fail(failure("not asked")),
+        });
+        // The reading says signed out, but the agent runs without one.
+        const info = (yield* agents.refreshed).find((known) => known.harness === "opencode")!;
+        expect(info.signedOut).toBeUndefined();
+        expect(agents.isSignedOut("opencode")).toBe(false);
+        expect((yield* Effect.result(agents.refuseSignedOut("opencode")))._tag).toBe("Success");
+        expect(forgotten).toEqual([]);
+      }),
+    );
+  });
+
+  it("answers the last reading when the probe lock is busy, so concurrent gates both refuse", async () => {
+    const maintenance = createMaintenance({ fakeAgent: false });
+    const gate = Deferred.makeUnsafe<void>();
+    let asks = 0;
+    let hang = false;
+    const base = testAdapter("claude");
+    const adapter: Adapter = {
+      ...base,
+      signIn: {
+        ...base.signIn,
+        status: {
+          ask: () =>
+            Effect.gen(function* () {
+              asks++;
+              if (hang) yield* Deferred.await(gate);
+              return SIGNED_OUT;
+            }),
+        },
+      },
+    };
+    const settings = settingsOn(db);
+    onlyClaude(settings);
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const services = yield* Effect.context<never>();
+        const agents = new Harnesses({
+          adapters: [adapter],
+          settings,
+          publish: () => undefined,
+          fork: (effect) => void Effect.runForkWith(services)(effect),
+          fakeAgent: false,
+          signIn: {
+            reading: (known) => maintenance.authReading(known, null),
+            last: (harness) => maintenance.lastReading(harness),
+            forget: (harness) => maintenance.invalidate(harness),
+          },
+          probe: () => Effect.fail(failure("not asked")),
+        });
+        // A first look reads signed out and remembers it.
+        yield* agents.refreshed;
+        expect(agents.isSignedOut("claude")).toBe(true);
+        expect(asks).toBe(1);
+
+        // The next read hangs while holding the probe lock.
+        hang = true;
+        const first = yield* Effect.forkChild(Effect.result(agents.refuseSignedOut("claude")));
+        yield* waitFor(() => asks === 2);
+
+        // A second gate and a look both find the lock busy: they answer the last reading, signed out.
+        expect((yield* Effect.result(agents.refuseSignedOut("claude")))._tag).toBe("Failure");
+        yield* agents.refreshed;
+        expect(agents.isSignedOut("claude")).toBe(true);
+
+        // The hung read finishes, still signed out: the first gate refuses too.
+        yield* Deferred.succeed(gate, undefined);
+        expect((yield* Fiber.join(first))._tag).toBe("Failure");
+      }),
     );
   });
 });

@@ -8,12 +8,13 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { launch } from "../acp/connection.ts";
 import { initializeParams } from "../acp/messages.ts";
-import type { Provider } from "../adapter.ts";
+import { AUTH_UNKNOWN, type Provider } from "../adapter.ts";
 import { defaultSettings } from "../../store/settings.ts";
 import { installCommand } from "../maintenance.ts";
 import { availableMode, nativeMode } from "../permission.ts";
 import { scratch, throwawayHome } from "../test-kit.ts";
 import { Thread } from "../thread/thread.ts";
+import { vibeSignIn } from "./auth.ts";
 import { rewriteUpdate, vibe } from "./adapter.ts";
 import { LAUNCH_ENV } from "./env.ts";
 import { parseVibeAccount, vibeLimits } from "./usage.ts";
@@ -209,7 +210,7 @@ process.stdin.on("data", (chunk) => {
     } else if (message.method === "session/new") {
       reply = { jsonrpc: "2.0", id: message.id, result: { sessionId: "s1" } };
     } else if (message.method === "_auth/status") {
-      reply = { jsonrpc: "2.0", id: message.id, result: { authenticated: true } };
+      reply = { jsonrpc: "2.0", id: message.id, result: { authenticated: process.env.M4CODE_TEST_AUTH !== "false" } };
     } else {
       reply = { jsonrpc: "2.0", id: message.id, result: {} };
     }
@@ -237,6 +238,30 @@ describe("the account read", () => {
   it("fails the read when _account/read errors, so the stored readings stay", async () => {
     process.env["M4CODE_TEST_ACCOUNT_ERROR"] = "-32603";
     await expect(run(vibeLimits(provider))).rejects.toThrow("the account read failed");
+  });
+});
+
+describe("the sign-in reading", () => {
+  const script = join(folder("fake-acp"), "fake-vibe-acp.mjs");
+  writeFileSync(script, FAKE_ACP);
+  const provider: Provider = {
+    program: process.execPath,
+    args: [script],
+    windowsFallback: null,
+    missing: "the fake vibe-acp was not found",
+    resumesAfterBackground: false,
+  };
+
+  it("reads signed in and signed out from _auth/status", async () => {
+    process.env["M4CODE_TEST_AUTH"] = "true";
+    expect(await run(vibeSignIn(provider))).toEqual({ authenticated: true, account: null });
+    process.env["M4CODE_TEST_AUTH"] = "false";
+    expect(await run(vibeSignIn(provider))).toEqual({ authenticated: false, account: null });
+    delete process.env["M4CODE_TEST_AUTH"];
+  });
+
+  it("says nothing when vibe-acp cannot be found", async () => {
+    expect(await run(vibeSignIn({ ...provider, program: join(folder("fake-acp"), "gone") }))).toEqual(AUTH_UNKNOWN);
   });
 });
 

@@ -154,7 +154,11 @@ describe("a child's run", () => {
 });
 
 it("reads its credentials list as the signed-in account, and an empty list as signed out", () => {
-  const read = opencode.signIn.status!.read;
+  const status = opencode.signIn.status;
+  if (status === null || !("read" in status)) throw new Error("opencode's sign-in status runs a command");
+  const read = status.read;
+  // Free models run with zero credentials: the status is shown in Settings but never blocks.
+  expect(opencode.signIn.optional).toBe(true);
   expect(read(true, "Credentials ~/.local/share/opencode/auth.json\n● Anthropic\n1 credential\n", "")).toEqual({ authenticated: true, account: "Anthropic" });
   expect(read(true, "Credentials ~/.local/share/opencode/auth.json\n0 credentials\n", "")).toEqual({ authenticated: false, account: null });
 });

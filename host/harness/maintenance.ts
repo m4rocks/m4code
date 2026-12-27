@@ -16,7 +16,7 @@ import { run } from "../platform/command.ts";
 import { findExecutable, loginPathEnv, reloadPath } from "../platform/find.ts";
 import { homeDir, pathKey } from "../platform/paths.ts";
 import { powershell } from "../platform/powershell.ts";
-import { type Adapter, AUTH_UNKNOWN, type AuthReading } from "./adapter.ts";
+import { type Adapter, AUTH_UNKNOWN, type AuthReading, type AuthStatus } from "./adapter.ts";
 import { probeLock } from "./probe.ts";
 
 /** How long a CLI gets to answer. */
@@ -109,9 +109,10 @@ export function createMaintenance(needs: MaintenanceNeeds) {
   const find = needs.find ?? findExecutable;
   const reload = needs.reloadPath ?? reloadPath;
   const busy = new Set<Harness>();
-  const readings = new Map<Harness, { readonly executable: string; readonly at: number; readonly reading: AuthReading }>();
-  /** The last status actually read from each CLI, kept across cache invalidations so a change is noticed. */
-  const lastReads = new Map<Harness, AuthReading>();
+  const readings = new Map<Harness, { readonly executable: string | null; readonly at: number; readonly reading: AuthReading }>();
+  /** The last status actually read from each CLI, kept across cache invalidations so a change is noticed, and answered
+   * when the probe lock is busy. */
+  const lastReads = new Map<Harness, { readonly executable: string | null; readonly reading: AuthReading }>();
   /** Raised by every invalidation, so a probe that was already running does not put back what was thrown away. */
   let generation = 0;
 
@@ -141,9 +142,26 @@ export function createMaintenance(needs: MaintenanceNeeds) {
       });
     });
 
-  const signInStatus = (adapter: Adapter, executable: string): Effect.Effect<AuthReading> =>
+  /** Reads the sign-in status: the status command run on the executable `locate` found, or the adapter's own asking, for
+   * one with no such command. A read that cannot be had says unknown, never signed out. */
+  const readStatus = (status: AuthStatus, executable: string | null): Effect.Effect<AuthReading> =>
+    "ask" in status
+      ? status.ask().pipe(
+          Effect.timeoutOption(PATIENCE),
+          Effect.map(Option.getOrElse(() => AUTH_UNKNOWN)),
+          Effect.orElseSucceed(() => AUTH_UNKNOWN),
+        )
+      : Effect.gen(function* () {
+          if (executable === null) return AUTH_UNKNOWN;
+          const out = yield* runQuiet(executable, status.args);
+          return out === null ? AUTH_UNKNOWN : status.read(out.ok, out.stdout, out.stderr);
+        });
+
+  const signInStatus = (adapter: Adapter, executable: string | null): Effect.Effect<AuthReading> =>
     Effect.gen(function* () {
       const { harness, signIn } = adapter;
+      const { status } = signIn;
+      if (status === null) return AUTH_UNKNOWN;
       const known = Effect.map(Clock.currentTimeMillis, (now) => {
         const last = readings.get(harness);
         return last !== undefined && last.executable === executable && now - last.at < AUTH_FOR ? last.reading : null;
@@ -151,36 +169,63 @@ export function createMaintenance(needs: MaintenanceNeeds) {
       const cached = yield* known;
       if (cached !== null) return cached;
       // Alone with the other lookups of this agent: two processes refreshing one login would lose it. A model check
-      // that holds the lock must not hold up the agent's page, so a busy lock reads as unknown until the next visit.
+      // that holds the lock must not hold up the agent's page: a busy lock answers the last reading actually made on
+      // the same executable, so it neither clears nor invents a sign-in state.
       return yield* probeLock(harness)
         .withPermitsIfAvailable(1)(
           Effect.gen(function* () {
             const meanwhile = yield* known;
             if (meanwhile !== null) return meanwhile;
-            const started = generation;
-            const { status } = signIn;
-            const out = status === null ? null : yield* runQuiet(executable, status.args);
-            const reading = status === null || out === null ? AUTH_UNKNOWN : status.read(out.ok, out.stdout, out.stderr);
-            if (started === generation) {
-              const previous = lastReads.get(harness);
-              lastReads.set(harness, reading);
-              readings.set(harness, { executable, at: yield* Clock.currentTimeMillis, reading });
-              if (previous !== undefined && !sameReading(previous, reading) && needs.onAuthChanged !== undefined) {
-                yield* needs.onAuthChanged(harness);
-              }
+            // A read overtaken by an invalidation may show the old sign-in, and whoever invalidated could not get
+            // the lock to read again, so it is read again here before anything is recorded.
+            let started: number;
+            let reading: AuthReading;
+            do {
+              started = generation;
+              reading = yield* readStatus(status, executable);
+            } while (started !== generation);
+            const previous = lastReads.get(harness)?.reading;
+            lastReads.set(harness, { executable, reading });
+            readings.set(harness, { executable, at: yield* Clock.currentTimeMillis, reading });
+            if (previous !== undefined && !sameReading(previous, reading) && needs.onAuthChanged !== undefined) {
+              yield* needs.onAuthChanged(harness);
             }
             return reading;
           }),
         )
-        .pipe(Effect.map(Option.getOrElse(() => AUTH_UNKNOWN)));
+        .pipe(
+          Effect.map(
+            Option.getOrElse(() => {
+              const last = lastReads.get(harness);
+              return last !== undefined && last.executable === executable ? last.reading : AUTH_UNKNOWN;
+            }),
+          ),
+        );
     });
+
+  /** The sign-in reading of an adapter, cached like `setup` reads it: its status command run on the executable `locate`
+   * finds, or its own asking. Fake-agent hosts never run a real CLI, so they read unknown. */
+  const authReading = (adapter: Adapter, configured: string | null): Effect.Effect<AuthReading> =>
+    Effect.gen(function* () {
+      if (needs.fakeAgent) return AUTH_UNKNOWN;
+      const { status } = adapter.signIn;
+      if (status === null) return AUTH_UNKNOWN;
+      if ("ask" in status) return yield* signInStatus(adapter, null);
+      const executable = yield* adapter.signIn.locate(configured);
+      if (executable !== null) return yield* signInStatus(adapter, executable);
+      // With no CLI to ask, nothing read from an earlier one still holds.
+      lastReads.delete(adapter.harness);
+      return AUTH_UNKNOWN;
+    });
+
+  /** The last sign-in actually read, without reading again. */
+  const lastReading = (harness: Harness): AuthReading => lastReads.get(harness)?.reading ?? AUTH_UNKNOWN;
 
   const setup = (adapter: Adapter, configured: string | null): Effect.Effect<HarnessSetup> =>
     Effect.gen(function* () {
       const signInExecutable = yield* adapter.signIn.locate(configured);
       const found = signInExecutable ?? (yield* adapter.discover(configured));
-      const reading =
-        signInExecutable === null || needs.fakeAgent ? AUTH_UNKNOWN : yield* signInStatus(adapter, signInExecutable);
+      const reading = yield* authReading(adapter, configured);
       return {
         installed: found !== null,
         executable: found,
@@ -322,5 +367,5 @@ export function createMaintenance(needs: MaintenanceNeeds) {
       return executable;
     });
 
-  return { claim, invalidate, setup, checkUpdate, installPlan, prepareAuth, reloadPath: reload };
+  return { claim, invalidate, authReading, lastReading, setup, checkUpdate, installPlan, prepareAuth, reloadPath: reload };
 }

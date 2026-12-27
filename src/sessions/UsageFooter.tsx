@@ -1,8 +1,9 @@
-import { ExternalLink, Gauge, TrendingDown, TrendingUp } from "lucide-react";
+import { ExternalLink, Gauge, LogIn, TrendingDown, TrendingUp } from "lucide-react";
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
+import type { HarnessTerminalAction } from "@/components/HarnessTerminalDialog";
 import { meterAlarm, MeterBar, meterTone, MeterTrack } from "@/components/MeterBar";
 import { RefreshButton } from "@/components/RefreshButton";
 import { formatDuration, formatResetIn } from "@/context/format.logic";
@@ -17,6 +18,8 @@ import type { Pace } from "@/protocol/Pace";
 import type { UsageWindow } from "@/protocol/UsageWindow";
 import { api } from "@/runtime/api";
 import { useAppStore, type EnvironmentState } from "@/runtime/store";
+import { HarnessTerminal } from "@/settings/harness/HarnessAction";
+import { refreshHarnesses } from "@/settings/harness/harnessApi";
 import { DeviceScopeSelect } from "@/settings/rows";
 import { settingChoice } from "@/settings/settings.logic";
 import { Button } from "@/ui/button";
@@ -132,7 +135,7 @@ function WindowDetails({ label, window, left, now }: { label: string; window: Us
   );
 }
 
-/** Whose limits are shown, and a line for every enabled agent that has any. */
+/** Whose limits are shown, and a line for every enabled agent that has any or needs a sign-in. */
 function useUsageSource() {
   const environments = useAppStore((state) => state.environments);
   const primary = useAppStore((state) => state.primaryHostId);
@@ -150,12 +153,14 @@ function useUsageSource() {
     .filter((info) => info.enabled)
     .map((info) => ({
       harness: info.harness,
+      name: harnessLabel(info.harness, info),
+      signedOut: info.signedOut === true,
       bars: info.capabilities.includes("usage") && (!PLAN_ONLY.has(info.harness) || windows.some((window) => window.harness === info.harness)),
       dashboard: DASHBOARDS[info.harness] ?? null,
     }))
-    .filter((row) => row.bars || row.dashboard !== null)
-    // Bars stay together, with the links that stand in for one under them.
-    .sort((a, b) => Number(b.bars) - Number(a.bars));
+    .filter((row) => row.signedOut || row.bars || row.dashboard !== null)
+    // Bars stay together, with the lines that stand in for one under them.
+    .sort((a, b) => Number(b.bars || b.signedOut) - Number(a.bars || a.signedOut));
 
   return { devices, source, windows, rows, empty: rows.length === 0 && devices.length < 2 };
 }
@@ -210,6 +215,21 @@ function DashboardLine({ harness, url }: { harness: Harness; url: string }) {
       end={<ExternalLink aria-hidden className="size-3" />}
     >
       <span className="truncate">Dashboard</span>
+    </UsageLine>
+  );
+}
+
+/** An agent whose CLI is signed out: the line its meter would be, warning coloured, ending in the way to sign in. */
+function SignedOutLine({ harness, name, onSignIn }: { harness: Harness; name: string; onSignIn: () => void }) {
+  return (
+    <UsageLine
+      harness={harness}
+      aria-label={`${name} signed out: sign in`}
+      onClick={onSignIn}
+      className="text-warning"
+      end={<LogIn aria-hidden className="size-3" />}
+    >
+      <span className="truncate">Signed out</span>
     </UsageLine>
   );
 }
@@ -367,53 +387,105 @@ function AgentLine({ harness, dashboard, usage, popover, left, now }: { harness:
   );
 }
 
-/** A phone's way to the limits: one button, coloured once an agent runs short, over a sheet with the same lines. */
-export function UsageButton() {
-  const { windows, rows, empty } = useUsageSource();
-  const now = useNow();
-  if (empty) return null;
-  const alarm = meterAlarm(Math.max(0, ...rows.map((row) => tightestRoom(windows, row.harness, now)?.used ?? 0)) / 100);
+/** A sign-in terminal to keep open, and the device it runs on, captured when its line was pressed. */
+type SignInTerminal = { action: HarnessTerminalAction; hostId: string | null };
+
+/**
+ * The sign-in terminal a signed-out line opens, on the shown device. It stays mounted after its line clears, so the
+ * result of a sign-in stays visible; finishing asks the host about its agents again, which clears the line.
+ */
+function SignInTerminalDialog({
+  terminal,
+  setTerminal,
+}: {
+  terminal: SignInTerminal | null;
+  setTerminal: (next: SignInTerminal | null) => void;
+}) {
   return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label={alarm === null ? "Usage limits" : "Usage limits, running low"}
-          title="Usage limits"
-          className={alarm === "high" ? "text-destructive" : alarm === "near" ? "text-warning" : "text-muted-foreground"}
-        >
-          <Gauge aria-hidden className="size-[19px]" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent aria-label="Usage limits" className="p-0">
-        <UsageFooter className="mx-1.5" />
-      </PopoverContent>
-    </Popover>
+    <HarnessTerminal
+      action={terminal?.action ?? null}
+      hostId={terminal?.hostId}
+      onClose={() => setTerminal(null)}
+      onFinished={() => {
+        if (terminal === null) return;
+        void refreshHarnesses(terminal.hostId).catch((cause: unknown) =>
+          toast.error("Could not refresh the agents", { description: messageOf(cause) }),
+        );
+      }}
+      onNextAction={(action) => setTerminal(terminal === null ? null : { ...terminal, action })}
+    />
   );
 }
 
-export function UsageFooter({ className }: { className?: string }) {
+/** A phone's way to the limits: one button, coloured once an agent runs short or needs a sign-in, over a sheet with the same lines. */
+export function UsageButton() {
+  const { windows, rows, empty } = useUsageSource();
+  const now = useNow();
+  const [terminal, setTerminal] = useState<SignInTerminal | null>(null);
+  // The terminal sits outside the popover: the sheet closing must not unmount a sign-in in progress.
+  if (empty) return terminal === null ? null : <SignInTerminalDialog terminal={terminal} setTerminal={setTerminal} />;
+  const signedOut = rows.some((row) => row.signedOut);
+  const alarm = meterAlarm(Math.max(0, ...rows.map((row) => tightestRoom(windows, row.harness, now)?.used ?? 0)) / 100);
+  return (
+    <>
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={signedOut ? "Usage limits, an agent is signed out" : alarm === null ? "Usage limits" : "Usage limits, running low"}
+            title="Usage limits"
+            className={signedOut ? "text-warning" : alarm === "high" ? "text-destructive" : alarm === "near" ? "text-warning" : "text-muted-foreground"}
+          >
+            <Gauge aria-hidden className="size-[19px]" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent aria-label="Usage limits" className="p-0">
+          <UsageFooter className="mx-1.5" onSignIn={setTerminal} />
+        </PopoverContent>
+      </Popover>
+      <SignInTerminalDialog terminal={terminal} setTerminal={setTerminal} />
+    </>
+  );
+}
+
+export function UsageFooter({ className, onSignIn }: { className?: string; onSignIn?: (terminal: SignInTerminal) => void }) {
   const usage = useUsageSource();
   const settings = useAppStore((state) => state.settings);
   const left = settingChoice(settings, "usage_display", ["used", "left"] as const, "used") === "left";
   const now = useNow();
   const details = useUsageDetails();
-  if (usage.empty) return null;
+  const [terminal, setTerminal] = useState<SignInTerminal | null>(null);
+  // A phone's button owns the terminal, outside its popover; here the footer keeps it beside its lines.
+  const signIn: (terminal: SignInTerminal) => void = onSignIn ?? setTerminal;
+  // An open terminal outlives its line: a finished sign-in clears the line, and the footer with it.
+  if (usage.empty) return terminal === null ? null : <SignInTerminalDialog terminal={terminal} setTerminal={setTerminal} />;
 
   return (
-    <footer aria-label="Usage" className={cn("mx-2 mb-2 flex shrink-0 flex-col pt-2", className)}>
-      {/* The details hold the device picker; with no line to open them, it stands here. */}
-      {usage.rows.some((row) => row.bars) ? null : <UsageDevicePicker devices={usage.devices} source={usage.source} />}
-      {usage.rows.length === 0 ? <p className="px-2.5 py-1 text-xs text-muted-foreground">No usage available on this device.</p> : null}
-      {usage.rows.map(({ harness, bars, dashboard }) =>
-        bars ? (
-          <AgentLine key={harness} harness={harness} dashboard={dashboard} usage={usage} popover={details(harness)} left={left} now={now} />
-        ) : dashboard === null ? null : (
-          <DashboardLine key={harness} harness={harness} url={dashboard} />
-        ),
-      )}
-    </footer>
+    <>
+      <footer aria-label="Usage" className={cn("mx-2 mb-2 flex shrink-0 flex-col pt-2", className)}>
+        {/* The details hold the device picker; with no line to open them, it stands here. */}
+        {usage.rows.some((row) => row.bars && !row.signedOut) ? null : <UsageDevicePicker devices={usage.devices} source={usage.source} />}
+        {usage.rows.length === 0 ? <p className="px-2.5 py-1 text-xs text-muted-foreground">No usage available on this device.</p> : null}
+        {usage.rows.map((row) =>
+          row.signedOut ? (
+            <SignedOutLine
+              key={row.harness}
+              harness={row.harness}
+              name={row.name}
+              onSignIn={() =>
+                signIn({ action: { harness: row.harness, name: row.name, kind: "signIn" }, hostId: usage.source?.id ?? null })
+              }
+            />
+          ) : row.bars ? (
+            <AgentLine key={row.harness} harness={row.harness} dashboard={row.dashboard} usage={usage} popover={details(row.harness)} left={left} now={now} />
+          ) : row.dashboard === null ? null : (
+            <DashboardLine key={row.harness} harness={row.harness} url={row.dashboard} />
+          ),
+        )}
+      </footer>
+      <SignInTerminalDialog terminal={terminal} setTerminal={setTerminal} />
+    </>
   );
 }

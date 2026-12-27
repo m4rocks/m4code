@@ -8,7 +8,7 @@ import { refuse, type RpcError } from "../base/errors.ts";
 import { EventBus } from "../core/events.ts";
 import { UpdateController } from "../core/updates.ts";
 import { testAdapter } from "../session/bench.ts";
-import type { Adapter } from "./adapter.ts";
+import { AUTH_UNKNOWN, type Adapter } from "./adapter.ts";
 import type { InstallPlan, UpdateCheck } from "./maintenance.ts";
 import { createMaintenance } from "./maintenance.ts";
 import { HarnessUpdater, isHarnessReadyToInstall, newerStableVersion, type HarnessUpdaterNeeds } from "./updates.ts";
@@ -34,6 +34,8 @@ const fakeMaintenance = (
         });
       }),
     invalidate: () => undefined,
+    authReading: () => Effect.succeed(AUTH_UNKNOWN),
+    lastReading: () => AUTH_UNKNOWN,
     setup: () => Effect.die("not in tests"),
     checkUpdate: () => Effect.succeed(null),
     installPlan: () => Effect.die("not in tests"),

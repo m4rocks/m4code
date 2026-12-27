@@ -208,8 +208,10 @@ test("every harness declares an install command, and only antigravity updates it
 });
 
 test("reads each harness's sign-in status", () => {
-  const read = (harness: Harness, ok: boolean, stdout: string, stderr = "") =>
-    adapterOf(harness).signIn.status?.read(ok, stdout, stderr);
+  const read = (harness: Harness, ok: boolean, stdout: string, stderr = "") => {
+    const status = adapterOf(harness).signIn.status;
+    return status !== null && "read" in status ? status.read(ok, stdout, stderr) : undefined;
+  };
   expect(read("claude", true, '{"loggedIn":true,"email":"dev@example.com","authMethod":"claudeai"}')).toEqual(
     signedInAs("dev@example.com"),
   );
@@ -236,5 +238,7 @@ test("reads each harness's sign-in status", () => {
   expect(read("opencode", true, `${header}└  0 credentials\n`)).toEqual(SIGNED_OUT);
   expect(read("opencode", true, header)).toEqual(SIGNED_OUT);
   expect(read("opencode", false, `${header}●  Anthropic`)).toEqual(AUTH_UNKNOWN);
-  expect(adapterOf("vibe").signIn.status).toBe(null);
+  // Vibe has no status command: its sign-in is asked of vibe-acp over ACP.
+  const vibe = adapterOf("vibe").signIn.status;
+  expect(vibe !== null && "ask" in vibe).toBe(true);
 });

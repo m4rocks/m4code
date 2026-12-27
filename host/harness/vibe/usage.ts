@@ -18,15 +18,13 @@ import type { Provider } from "../adapter.ts";
 import type { Pool } from "../limits/pool.ts";
 import { monthMinutes, parseRfc3339 } from "../limits/rfc3339.ts";
 import { agentEnv, locate } from "../subagents.ts";
+import { asFailure, authStatusOf } from "./auth.ts";
 import { LAUNCH_ENV } from "./env.ts";
 
 /** Stop waiting before the host's 20 s usage refresh timeout fires. */
 const TIMEOUT_SECS = 18;
 
 const clampUtilization = (percent: number): number => Math.fround(Math.min(Math.max(percent / 100, 0), 1));
-
-const asFailure = (error: { readonly _tag: string; readonly message: string }): Failure =>
-  error._tag === "Failure" ? (error as Failure) : failure(error.message, error);
 
 /**
  * Parses `vibe-acp`'s `_account/read` response into m4code's `UsageLimits`.
@@ -79,8 +77,8 @@ export const vibeLimits = (provider: Provider): Effect.Effect<readonly Pool[], F
       Effect.gen(function* () {
         const connection = yield* launch({ program, args: [...provider.args], cwd, env }, () => {});
         yield* connection.request("initialize", initializeParams());
-        const auth = yield* connection.request("_auth/status", {}).pipe(Effect.orElseSucceed(() => null));
-        if (isObject(auth) && auth["authenticated"] === false) return null;
+        // Signed out: no plan budget to read.
+        if ((yield* authStatusOf(connection)).authenticated === false) return null;
         const created = yield* connection.request("session/new", { cwd, mcpServers: [] });
         const sessionId = text(at(created, "sessionId"));
         if (!sessionId) return yield* failure("vibe-acp did not return a session id");

@@ -89,7 +89,12 @@ export function initialNewSession(input: {
   /** The Settings default (`new_session.permission_mode`). */
   permission: unknown;
 }): NewSessionDraft {
-  const harness = availableHarnesses(input.harnesses)[0] ?? null;
+  // A signed-out agent takes no message, so a signed-in one is the default. With none, a signed-out one is, even one
+  // that could never list its models, so that the composer can offer its sign-in.
+  const candidates = availableHarnesses(input.harnesses);
+  const harness = candidates.find((info) => info.signedOut !== true)
+    ?? input.harnesses.find((info) => info.enabled && info.signedOut === true)
+    ?? null;
   const preferred = input.preferredProjectId ?? null;
   const projectId =
     preferred !== null && input.projects.some((project) => project.id === preferred)

@@ -7,8 +7,34 @@ import type { Welcome } from "@/protocol/Welcome";
 import type { Platform } from "@/platform";
 import { PlatformProvider } from "@/platform/usePlatform";
 import { useAppStore } from "@/runtime/store";
+import { refreshHarnesses } from "@/settings/harness/harnessApi";
 
 import { UsageButton, UsageFooter } from "./UsageFooter";
+
+vi.mock("@/settings/harness/harnessApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/settings/harness/harnessApi")>()),
+  refreshHarnesses: vi.fn(async () => {}),
+}));
+
+vi.mock("@/settings/harness/HarnessAction", () => ({
+  HarnessTerminal: ({
+    action,
+    hostId,
+    onFinished,
+  }: {
+    action: { harness: string; name: string; kind: string } | null;
+    hostId?: string | null;
+    onFinished?: () => void;
+  }) =>
+    action === null ? null : (
+      <div data-testid="sign-in-terminal" data-host-id={hostId ?? ""}>
+        {`${action.harness}:${action.kind}`}
+        <button type="button" onClick={onFinished}>
+          finish
+        </button>
+      </div>
+    ),
+}));
 
 const MINUTE = 60_000;
 const NOW = new Date(2026, 11, 14, 12, 0, 0).getTime();
@@ -47,6 +73,7 @@ function usageWindow(overrides: Partial<UsageWindow> = {}): UsageWindow {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
+  vi.mocked(refreshHarnesses).mockClear();
   useAppStore.setState({
     harnesses: [claudeHarness()],
     usage: [],
@@ -348,5 +375,104 @@ describe("UsageFooter", () => {
 
     expect(screen.getByLabelText("Claude Code usage: 70% used")).toBeTruthy();
     expect(screen.queryByLabelText("Claude Code usage: 45% used")).toBeNull();
+  });
+
+  it("gives a signed-out agent a warning line with a sign-in affordance, even with no usage or dashboard", () => {
+    // Codex has no dashboard link, and without the usage capability it would have no line at all.
+    useAppStore.setState({
+      harnesses: [{ ...claudeHarness(), harness: "codex", name: "Codex", capabilities: [], signedOut: true }],
+      usage: [],
+    });
+    render(<UsageFooter />);
+    const signedOut = line("Codex signed out: sign in");
+    expect(signedOut.textContent).toContain("Signed out");
+    expect(signedOut.className).toContain("text-warning");
+    // Its mark, and the sign-in icon the line ends with, like the dashboard line's link icon.
+    expect(signedOut.querySelector("svg[aria-label='Codex']")).toBeTruthy();
+    expect(signedOut.querySelector("svg[aria-hidden]")).toBeTruthy();
+  });
+
+  it("replaces a signed-out agent's meter with its sign-in line", () => {
+    useAppStore.setState({ harnesses: [{ ...claudeHarness(), signedOut: true }], usage: [usageWindow()] });
+    render(<UsageFooter />);
+    expect(line("Claude Code signed out: sign in")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Claude Code usage:/ })).toBeNull();
+  });
+
+  it("keeps the sign-in terminal mounted when a finished sign-in clears the agent's line", () => {
+    useAppStore.setState({
+      harnesses: [{ ...claudeHarness(), harness: "codex", name: "Codex", capabilities: [], signedOut: true }],
+      usage: [],
+    });
+    render(<UsageFooter />);
+    fireEvent.click(line("Codex signed out: sign in"));
+    expect(screen.getByTestId("sign-in-terminal").textContent).toContain("codex:signIn");
+    // The host republishes the agent signed in; with no usage and no dashboard its line was the footer's only one.
+    act(() =>
+      useAppStore.setState({ harnesses: [{ ...claudeHarness(), harness: "codex", name: "Codex", capabilities: [] }] }),
+    );
+    expect(screen.queryByRole("button", { name: "Codex signed out: sign in" })).toBeNull();
+    expect(screen.getByTestId("sign-in-terminal")).toBeTruthy();
+  });
+
+  it("opens the sign-in terminal on the shown device and refreshes that device when it finishes", () => {
+    const welcomeFor = (id: string, name: string, signedOut: boolean): Welcome => ({
+      host: {
+        environmentId: id,
+        hostName: name,
+        address: null,
+        protocolVersion: 2,
+        version: "test",
+        capabilities: [],
+        pairingOpen: false,
+        machine: null,
+      },
+      home: "/tmp",
+      projects: [],
+      threads: [],
+      harnesses: [{ ...claudeHarness(), harness: "codex", name: "Codex", capabilities: [], signedOut }],
+      usage: [],
+      settings: {},
+      peers: [],
+      seq: 0,
+    });
+    const store = useAppStore.getState();
+    useAppStore.setState({ environments: {}, primaryHostId: null });
+    store.applyEnvironmentWelcome("env-a", welcomeFor("env-a", "Laptop", false), { isLocal: false });
+    store.applyEnvironmentWelcome("env-b", welcomeFor("env-b", "Desktop", true), { isLocal: false });
+    store.setEnvironmentStatus("env-a", "open");
+    store.setEnvironmentStatus("env-b", "open");
+    useAppStore.setState({ usageHostId: "env-b" });
+
+    render(<UsageFooter />);
+    fireEvent.click(line("Codex signed out: sign in"));
+    const terminal = screen.getByTestId("sign-in-terminal");
+    expect(terminal.getAttribute("data-host-id")).toBe("env-b");
+    fireEvent.click(screen.getByRole("button", { name: "finish" }));
+    expect(vi.mocked(refreshHarnesses)).toHaveBeenCalledWith("env-b");
+  });
+
+  it("opens the sign-in terminal from the phone's sheet, owned outside its popover", () => {
+    useAppStore.setState({
+      harnesses: [{ ...claudeHarness(), harness: "codex", name: "Codex", capabilities: [], signedOut: true }],
+      usage: [],
+    });
+    render(<UsageButton />);
+    fireEvent.click(line("Usage limits, an agent is signed out"));
+    fireEvent.click(line("Codex signed out: sign in"));
+    expect(screen.getByTestId("sign-in-terminal")).toBeTruthy();
+  });
+
+  it("colours and labels the phone's button when any agent is signed out", () => {
+    useAppStore.setState({
+      harnesses: [{ ...claudeHarness(), harness: "codex", name: "Codex", capabilities: [], signedOut: true }],
+      usage: [],
+    });
+    const { unmount } = render(<UsageButton />);
+    expect(line("Usage limits, an agent is signed out").className).toContain("text-warning");
+    unmount();
+    useAppStore.setState({ harnesses: [claudeHarness()], usage: [usageWindow({ usedPct: 10 })] });
+    render(<UsageButton />);
+    expect(line("Usage limits")).toBeTruthy();
   });
 });

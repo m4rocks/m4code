@@ -12,6 +12,11 @@ export type HarnessInfo = { harness: Harness, name: string, enabled: boolean,
  */
 problem: string | null,
 /**
+ * Its CLI says it is signed out and it cannot run without a sign-in. No new message can be sent to it until it is signed
+ * in again. Absent when it is signed in or its CLI cannot say.
+ */
+signedOut?: boolean,
+/**
  * Whether a background lookup of its models and modes is running now.
  */
 checking?: boolean,

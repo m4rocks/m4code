@@ -6,6 +6,7 @@ import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { Attachment } from "@/protocol/Attachment";
+import type { Harness } from "@/protocol/Harness";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useComposerDraft } from "@/composer/composerDraft";
@@ -28,6 +29,8 @@ const setThreadHarness = vi.fn();
 const interruptThread = vi.fn();
 const warmThread = vi.fn();
 const setThreadProject = vi.fn();
+const doctorCall = vi.fn();
+const respondQuestion = vi.fn();
 const callForSession = vi.fn((..._args: unknown[]) => Promise.resolve(null as unknown));
 let checkpointValue: number | null = null;
 
@@ -48,11 +51,29 @@ vi.mock("@/runtime/api", () => ({
     interruptThread: (...args: unknown[]) => interruptThread(...args),
     warmThread: (...args: unknown[]) => warmThread(...args),
     setThreadProject: (...args: unknown[]) => setThreadProject(...args),
+    respondQuestion: (...args: unknown[]) => respondQuestion(...args),
     branches: () => Promise.resolve({ current: "main", local: ["main"] }),
     triageThread: () => Promise.resolve(null),
     unsubscribeThread: () => Promise.resolve(null),
   },
+  call: (...args: unknown[]) => doctorCall(...args),
   callForSession: (...args: unknown[]) => callForSession(...args),
+}));
+
+// The real sign-in button and terminal dialog pull in the PTY stack; the composer's wiring is what these tests cover.
+vi.mock("@/settings/harness/HarnessAction", () => ({
+  HarnessActionButton: ({ harness, name, kind, onAction }: {
+    harness: string;
+    name: string;
+    kind: string;
+    onAction: (action: { harness: string; name: string; kind: string }) => void;
+  }) => (
+    <button type="button" aria-label={`Sign in to ${name}`} onClick={() => onAction({ harness, name, kind })}>
+      Sign in
+    </button>
+  ),
+  HarnessTerminal: ({ action }: { action: { harness: string; name: string; kind: string } | null }) =>
+    action === null ? null : <div data-testid="harness-terminal" />,
 }));
 
 /** The branch chip reads the folder's branches through React Query, so every composer needs a client. */
@@ -168,6 +189,8 @@ beforeEach(() => {
   interruptThread.mockReset().mockResolvedValue(null);
   warmThread.mockReset().mockResolvedValue(null);
   setThreadProject.mockReset().mockResolvedValue(null);
+  doctorCall.mockReset().mockResolvedValue({});
+  respondQuestion.mockReset().mockResolvedValue(true);
   checkpointValue = null;
   useComposerDraft.setState({ pending: {}, handoff: {} });
   useNewSessionTarget.setState({ hostId: null, projectId: null, explicitHost: false, explicitProject: false, attachmentHostId: null, picked: {} });
@@ -1490,5 +1513,147 @@ describe("Composer", () => {
     fireEvent.click(chip);
     expect(screen.getByText("Continue on device")).toBeTruthy();
     expect(screen.getByRole("option", { name: /Office desktop/ })).toBeTruthy();
+  });
+
+  describe("a signed-out agent", () => {
+    const signOut = (harness: Harness) =>
+      useAppStore.setState((current) => ({
+        harnesses: current.harnesses.map((info) => (info.harness === harness ? { ...info, signedOut: true } : info)),
+      }));
+    const addHarness = (harness: Harness, name: string, signedOut = false) =>
+      useAppStore.setState((current) => ({
+        harnesses: [
+          ...current.harnesses.filter((info) => info.harness !== harness),
+          { ...current.harnesses[0]!, harness, name, signedOut, models: [{ id: "m1", name: "Model One", efforts: [] }] },
+        ],
+      }));
+    /** A connected, open desktop owning t1: without one the composer counts the host unreachable and no button state means anything. */
+    const connect = () => {
+      const { projects, harnesses, threads } = useAppStore.getState();
+      useAppStore.setState({
+        environments: {
+          h: { id: "h", name: "here", url: "", address: null, isLocal: true, status: "open", welcome: null, projects, threads, harnesses, usage: [], settings: null, peers: [] },
+        },
+        threadHosts: { t1: "h" },
+        primaryHostId: "h",
+      });
+    };
+
+    it("says the agent is signed out, blocks sending and keeps the draft, but still stops the turn", () => {
+      seed({ status: "working" });
+      signOut("claude");
+      connect();
+      renderComposer();
+      expect(screen.getByText(/is signed out\. Sign in to send messages\./)).toBeTruthy();
+      const box = screen.getByLabelText("Message the agent");
+      type(box, "held back");
+      expect((screen.getByLabelText("Steer message") as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.keyDown(box, { key: "Enter" });
+      fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(editorOf(box).getText()).toBe("held back");
+      fireEvent.keyDown(box, { key: "Escape" });
+      expect(interruptThread).toHaveBeenCalledWith("t1");
+    });
+
+    it("still answers the agent's own pending question", async () => {
+      seed();
+      signOut("claude");
+      const pending: ThreadState["pending"] = [{
+        id: "q", kind: "question", title: "Colour?", fields: [{
+          title: "Colour?", field: "colour", kind: "Choice",
+          options: [{ label: "Red", value: "red", description: null }],
+          note: { field: "comment", value: "None of the above" },
+        }],
+      }];
+      useAppStore.setState({ details: { t1: { entries: [], state: { ...state(), pending } } } });
+      connect();
+      renderComposer();
+      const box = screen.getByLabelText("Message the agent");
+      type(box, "blue");
+      expect((screen.getByLabelText("Send your answer") as HTMLButtonElement).disabled).toBe(false);
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(respondQuestion).toHaveBeenCalledWith("t1", "q", { colour: "blue" }));
+      expect(sendMessage).not.toHaveBeenCalled();
+    });
+
+    it("blocks a staged handoff to a signed-out agent", () => {
+      seed();
+      addHarness("codex", "Codex", true);
+      useComposerDraft.setState({ pending: {}, handoff: { t1: { harness: "codex", model: "m1", effort: null } } });
+      renderComposer();
+      expect(screen.getByText(/is signed out\. Sign in to send messages\./)).toBeTruthy();
+      const box = screen.getByLabelText("Message the agent");
+      type(box, "take over");
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(editorOf(box).getText()).toBe("take over");
+    });
+
+    it("offers sign-in instead of starting a new session, and coming back to the window rechecks it", async () => {
+      seed();
+      signOut("claude");
+      connect();
+      render(<Composer threadId={null} />);
+      expect(screen.getByText(/is signed out\. Sign in to send messages\./)).toBeTruthy();
+      const box = screen.getByLabelText("First message");
+      type(box, "build it");
+      expect((screen.getByLabelText("Start the session") as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(createThread).not.toHaveBeenCalled();
+      expect(editorOf(box).getText()).toBe("build it");
+      expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+      expect(doctorCall).not.toHaveBeenCalled();
+      fireEvent.focus(window);
+      await waitFor(() => expect(doctorCall).toHaveBeenCalledWith("harness.doctor", {}, "h"));
+    });
+
+    it("opens the sign-in terminal from the notice and keeps it mounted once the agent is signed in", () => {
+      seed();
+      signOut("claude");
+      renderComposer();
+      fireEvent.click(screen.getByRole("button", { name: "Sign in to Claude Code" }));
+      expect(screen.getByTestId("harness-terminal")).toBeTruthy();
+      act(() =>
+        useAppStore.setState((current) => ({
+          harnesses: current.harnesses.map((info) => ({ ...info, signedOut: false })),
+        })),
+      );
+      expect(screen.queryByText(/is signed out/)).toBeNull();
+      expect(screen.getByTestId("harness-terminal")).toBeTruthy();
+    });
+
+    it("never offers a signed-out agent as a switch", async () => {
+      seed();
+      callForSession.mockImplementation((method: unknown) => Promise.resolve(method === "intelligence.nudge"
+        ? { kind: "limit", text: "Claude Code has 8% of its 5-hour limit left. Codex has 70%.", harness: "codex", model: "m1" }
+        : null));
+      // The same nudge offers the switch while Codex is signed in…
+      addHarness("codex", "Codex");
+      const first = renderComposer();
+      fireEvent.click(await screen.findByRole("button", { name: "Switch to Codex" }));
+      expect(useComposerDraft.getState().handoff.t1?.harness).toBe("codex");
+      first.unmount();
+      useComposerDraft.setState({ pending: {}, handoff: {} });
+      // …and offers nothing once Codex is signed out.
+      addHarness("codex", "Codex", true);
+      renderComposer();
+      await waitFor(() => expect(callForSession).toHaveBeenCalledTimes(2));
+      await act(async () => {});
+      expect(screen.queryByRole("button", { name: "Switch to Codex" })).toBeNull();
+      expect(screen.queryByText(/Codex has 70%/)).toBeNull();
+      expect(useComposerDraft.getState().handoff.t1).toBeUndefined();
+      callForSession.mockImplementation(() => Promise.resolve(null));
+    });
+
+    it("lists no signed-out agent among a limited session's ways to continue", async () => {
+      seed({ status: "limited", statusReason: "Out of usage" });
+      addHarness("codex", "Codex", true);
+      addHarness("antigravity", "Antigravity");
+      renderComposer();
+      fireEvent.pointerDown(screen.getByRole("button", { name: "More ways to continue" }), { button: 0, pointerType: "mouse" });
+      expect(await screen.findByRole("menuitem", { name: /Antigravity/ })).toBeTruthy();
+      expect(screen.queryByRole("menuitem", { name: /Codex/ })).toBeNull();
+    });
   });
 });
