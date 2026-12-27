@@ -82,6 +82,7 @@ function fakePlatform(kind: PlatformKind): Platform {
       return Promise.resolve();
     },
     pickFolder: null,
+    revealFolder: null,
     window: null,
   };
 }

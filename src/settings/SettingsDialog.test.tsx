@@ -260,6 +260,7 @@ describe("SettingsDialog", () => {
       openExternal: vi.fn(async () => undefined),
       notify: vi.fn(async () => undefined),
       pickFolder: null,
+      revealFolder: null,
       window: null,
     };
     useAppStore.setState({
@@ -342,6 +343,7 @@ describe("SettingsDialog", () => {
       openExternal: vi.fn(async () => undefined),
       notify: vi.fn(async () => undefined),
       pickFolder: null,
+      revealFolder: null,
       window: null,
     };
     useAppStore.setState({
