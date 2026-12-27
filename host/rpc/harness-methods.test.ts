@@ -184,7 +184,8 @@ test("a probe that was running when the cache was cleared does not put its old a
   s.say("status.json", '{"loggedIn":true}');
   await s.call("harness.doctor", {});
   s.say("go", "");
-  expect((await before).setup.authenticated).toBe(false);
+  // It reads again before answering, so even the page that was waiting gets the new sign-in.
+  expect((await before).setup.authenticated).toBe(true);
   expect((await config(s.call)).setup.authenticated).toBe(true);
 }, 60_000);
 

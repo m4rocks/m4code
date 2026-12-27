@@ -12,6 +12,8 @@ thread state takes its place, so a slow client gets the latest rather than every
 before the `Welcome` with a `seq` above `Welcome.seq` is newer than what the welcome says.
 Mutating methods accept an optional `commandId` (UUIDv7, client-generated); a retry with the same id returns the first result.
 
+`HarnessInfo.signedOut` is set exactly when the harness's latest sign-in reading says `authenticated: false`; a `harnesses` event carries it. When a session, request or model lookup is turned away for authentication, the host drops the cached reading, re-reads the sign-in and republishes — an MCP server's 401 changes nothing, and only a reading that itself says signed out blocks. While `signedOut` is set, the user's own actions refuse new work for that harness with `unauthorized` and its sign-in hint, before anything is queued or a session is started: `threads.create` (with a first message), `message.send` (sent, steered or handed off), `threads.setHarness` and `threads.continueFresh`. Before refusing, the host re-reads the sign-in once (the user may have signed in outside m4code); a reading that says nothing never blocks. A harness whose adapter declares its sign-in `optional` (OpenCode runs free models with zero credentials) never shows `signedOut` and never blocks; its status is still read and shown in Settings. Signed-out harnesses are left out where the host picks agents that can run.
+
 All types are in `src/protocol/*.ts` (hand-edited; shared by the host and the client).
 
 | Method | Params | Result |
@@ -28,13 +30,13 @@ All types are in `src/protocol/*.ts` (hand-edited; shared by the host and the cl
 | `threads.warm` | `{ id }` | `null`. Starts a closed session's agent because a message is being written to it; it stops again if none is sent |
 | `threads.get` | `{ id }` | `ThreadDetail`; also subscribes this socket to the thread's `entry`/`truncate`/`state` events |
 | `threads.unsubscribe` | `{ id }` | `null` |
-| `threads.create` | `CreateThread` | `ThreadSummary`. `worktreeName` starts it in an existing worktree of the project, or makes a new one from `worktreeBase`. A null `cwd` starts a session with no project, in `chats/<id>` under the data folder |
+| `threads.create` | `CreateThread` | `ThreadSummary`. `worktreeName` starts it in an existing worktree of the project, or makes a new one from `worktreeBase`. A null `cwd` starts a session with no project, in `chats/<id>` under the data folder. Refused `unauthorized` with the harness's sign-in hint when it carries a first message and the harness is known signed out |
 | `threads.rename` | `{ id, title }` | `null` |
 | `threads.regenerateTitle` | `{ id }` | `string` (the generated title) |
 | `threads.delete` | `{ id }` | `null` |
 | `threads.setOption` | `{ id, category, value }` (category from `ConfigOption.category`: `model`, `thought_level`, …) | `null` |
 | `threads.setPermission` | `{ id, permission: Permission }` | `null` |
-| `threads.setHarness` | `{ id, harness, model?, effort? }` hands the conversation to another harness | `null` |
+| `threads.setHarness` | `{ id, harness, model?, effort? }` hands the conversation to another harness | `null`; refused `unauthorized` with the target's sign-in hint when it is known signed out |
 | `threads.resumeAtReset` | `{ id, on: boolean }` for a `limited` session: carry on by itself when the spent usage window resets. Refused while no reset time is known | `null` |
 | `threads.triage` | `{ id, action: "pin"\|"unpin"\|"close"\|"reopen"\|"snooze"\|"unsnooze"\|"read"\|"unread"\|"move", until?: number, position?: number }`; `move` sets where the session sorts in the list, on the ms scale of `createdAt`. `close` also stops the session's agent and every subagent under it; what is queued waits until the user sends again | `null` |
 | `threads.interrupt` | `{ id }` stops the running turn | `null` |
@@ -49,7 +51,7 @@ All types are in `src/protocol/*.ts` (hand-edited; shared by the host and the cl
 | `threads.fork` | `{ id, entryIndex }` | `ThreadSummary` |
 | `threads.setProject` | `{ id, projectId }` | `null`: moves a top-level, idle session into the project's folder, out of any worktree. Its agent starts over there, given the conversation so far |
 | `threads.continueFresh` | `{ id }` | `ThreadSummary`. Summarizes the session into a linked fresh session |
-| `message.send` | `SendMessage` (with optional `handoff` to move to another harness on send; while a turn runs, or while others wait for another harness, it queues, and the session moves when its turn comes, and optional `origin`, of which only `retry` is kept). One socket's messages to a session are taken in the order they were sent | `{ queued: boolean }` |
+| `message.send` | `SendMessage` (with optional `handoff` to move to another harness on send; while a turn runs, or while others wait for another harness, it queues, and the session moves when its turn comes, and optional `origin`, of which only `retry` is kept). One socket's messages to a session are taken in the order they were sent | `{ queued: boolean }`; refused `unauthorized` with the sign-in hint when the harness the message would run on is known signed out — before it is queued or steered, and never into the history |
 | `queue.remove` | `{ threadId, id }` | `null` |
 | `queue.sendNow` | `{ threadId, id }` | `null`. Promote the queued message if it is still waiting. |
 | `approval.respond` | `{ threadId, requestId, optionId: string \| null }` (null rejects) | `null` |
@@ -107,9 +109,9 @@ All types are in `src/protocol/*.ts` (hand-edited; shared by the host and the cl
 | `harness.models` | `{ harness, query? }` (`query` filters on every word of the name or id) | `HarnessModelRow[]`: what the adapter offers, then any ticked id it no longer offers, marked `offered: false`. A failed refresh keeps the last known rows |
 | `harness.setModels` | `{ harness, picked: string[] }` (empty means every model on, as the page stores an untouched harness) | `null` |
 | `harness.install` | `{ harness: Harness, cols?, rows? }` | `HarnessActionTerminal`: starts a PTY running the harness's global installer and refreshes PATH/harnesses on exit. Refuses an existing Antigravity CLI (`Unsupported`): agy self-updates, so its installer would only print a notice |
-| `harness.signIn` | `{ harness: Harness, switchAccount?: boolean, cols?, rows? }` | `HarnessActionTerminal`: optionally signs out first when `switchAccount` is true, then starts a PTY running the CLI's interactive sign-in and refreshes harnesses on exit |
-| `harness.signOut` | `{ harness: Harness }` | `null`: clears the CLI's saved credentials and refreshes harnesses |
-| `harness.doctor` | `{}` | `HarnessInfo[]` as they stand; also asks every enabled harness's adapter for its models and permission modes in the background (a `harnesses` event carries the answers; a failed lookup sets `modelsError` and keeps the last known `models`, retrying with growing pauses). The host does the same at start and when `enabled_harnesses` or `claude_path` changes; the first page view asks again at most once a minute |
+| `harness.signIn` | `{ harness: Harness, switchAccount?: boolean, cols?, rows? }` | `HarnessActionTerminal`: optionally signs out first when `switchAccount` is true, then starts a PTY running the CLI's interactive sign-in; on exit the cached sign-in reading is dropped and read again, so `signedOut` clears |
+| `harness.signOut` | `{ harness: Harness }` | `null`: clears the CLI's saved credentials, drops the cached sign-in reading and refreshes harnesses |
+| `harness.doctor` | `{}` | `HarnessInfo[]` as they stand; also asks every enabled harness's adapter for its models and permission modes in the background (a `harnesses` event carries the answers; a failed lookup sets `modelsError` and keeps the last known `models`, retrying with growing pauses). The host does the same at start and when `enabled_harnesses` or `claude_path` changes; the first page view asks again at most once a minute. Every cached sign-in reading is dropped and read again first |
 | `devices.list` | `{}` | `Device[]` |
 | `devices.pair` | `{}` | `Pairing` |
 | `devices.revoke` | `{ id }` | `null` |

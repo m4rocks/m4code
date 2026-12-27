@@ -150,8 +150,10 @@ export const createThread = (host: Host, wanted: NewSession): Effect.Effect<Thre
     const prompt = wanted.prompt ?? "";
     const missing = host.attachments.check(attachments);
     if (missing !== null) return yield* missing;
-    const thread = yield* storeThread(host, wanted);
     const says = prompt.trim() !== "" || attachments.length > 0;
+    // A harness known signed out takes no new message until its sign-in is read again, before a session is created.
+    if (says) yield* host.harnesses.refuseSignedOut(wanted.harness ?? host.settings.current.harness);
+    const thread = yield* storeThread(host, wanted);
     openThread(host, thread, says ? newMessage(prompt, { attachments, ...(origin === undefined ? {} : { origin }) }) : null);
     return thread;
   });

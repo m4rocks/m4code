@@ -132,6 +132,9 @@ export const threadMethods =
         }
         case "threads.setHarness": {
           const { id, target } = yield* read(params, (p) => ({ id: d.required(p, "id", d.string), target: handoffTarget(p) }));
+          // A harness known signed out takes no session until its sign-in is read again; refused here, where the error
+          // reaches the user, not in the move itself (a queued handoff must not silently fall back to the current agent).
+          yield* host.harnesses.refuseSignedOut(target.harness);
           return yield* handoff(host, id, target);
         }
         case "threads.resumeAtReset": {
@@ -304,6 +307,9 @@ const send = (host: Host, params: unknown): Effect.Effect<{ readonly queued: boo
     if (words.trim() === "" && attachments.length === 0) return yield* refuse("bad_request", "Nothing to send.");
     const missing = host.attachments.check(attachments);
     if (missing !== null) return yield* missing;
+    // A harness known signed out takes no new message until its sign-in is read again: not queued, not steered, not
+    // handed off to. The harness this message would run on is the handoff target's, when one is named.
+    yield* host.harnesses.refuseSignedOut(target?.harness ?? thread.harness);
     const answer = (outcome: SendOutcome) => ({ queued: outcome === "queued", outcome });
     const busy = isBusy(thread.status);
     // A slash command never joins a running turn: it queues behind it for every agent.

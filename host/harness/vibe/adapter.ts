@@ -10,6 +10,7 @@ import { type Adapter, DEFAULT_PROTOCOL, EMPTY_PLAN, type Provider } from "../ad
 import { sharedCapabilities, supported, type Terms, unsupported } from "../capabilities.ts";
 import { callNews, compactionUpdate } from "../compaction.ts";
 import { find, locate, noLaunchArgs, stdioMcp, subagentServer } from "../subagents.ts";
+import { vibeSignIn } from "./auth.ts";
 import { LAUNCH_ENV, sessionEnv } from "./env.ts";
 import { vibeLimits } from "./usage.ts";
 
@@ -92,7 +93,8 @@ export const vibe: Adapter = {
     program: "vibe",
     locate: () => find("vibe"),
     args: ["--setup"],
-    status: null,
+    // Vibe has no status command that answers without asking the user; vibe-acp answers `_auth/status` over ACP.
+    status: { ask: () => vibeSignIn(PROVIDER) },
     logoutArgs: ["logout"],
     sessionHint: "Sign in with `vibe --setup`, then retry the session.",
     runHint: "Run `vibe --setup` to sign in or register an API key.",

@@ -181,7 +181,9 @@ describe("a Claude Code launch", () => {
   });
 
   it("reads a sign-in status in its own words, and says nothing it cannot read", () => {
-    const read = claude.signIn.status!.read;
+    const status = claude.signIn.status;
+    if (status === null || !("read" in status)) throw new Error("claude's sign-in status runs a command");
+    const read = status.read;
     expect(read(true, '{"loggedIn":true,"email":"dev@example.com","authMethod":"claudeai"}', "")).toEqual({
       authenticated: true,
       account: "dev@example.com",

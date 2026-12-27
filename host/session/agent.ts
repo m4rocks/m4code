@@ -9,7 +9,7 @@ import { isSubagent } from "../core/sessions.ts";
 import { UNNAMED } from "../core/titles.ts";
 import type { AgentEvent, Connection } from "../harness/acp/connection.ts";
 import { CANNOT_REOPEN, initializeParams, initialMode, reopenMethod } from "../harness/acp/messages.ts";
-import { RequestError } from "../harness/acp/errors.ts";
+import { authenticationRequired, RequestError } from "../harness/acp/errors.ts";
 import { type Adapter, EMPTY_PLAN, type LiveSteering, type SessionPlan } from "../harness/adapter.ts";
 import { availableMode, isHostApproved, nativeMode, PERMISSION_LABELS, permissionOf } from "../harness/permission.ts";
 import type { Thread } from "../harness/thread/thread.ts";
@@ -123,6 +123,15 @@ export class Agent {
     const { connection } = this;
     if (connection === null) return Effect.fail(new RequestError({ message: "the agent stopped" }));
     return Effect.timeoutOption(connection.request(method, params), patience).pipe(
+      Effect.tapError((error) =>
+        Effect.sync(() => {
+          // A request turned away for authentication (starting the agent or its session, say) re-reads the sign-in, so
+          // signedOut follows what the CLI says now.
+          if (authenticationRequired({ code: error.code ?? null, message: error.message, data: null })) {
+            this.#owner.host.recheckSignIn(this.#owner.adapter.harness);
+          }
+        }),
+      ),
       Effect.flatMap(
         Option.match({
           onNone: () => Effect.fail(new RequestError({ message: `Timed out while ${step}.` })),

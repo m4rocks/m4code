@@ -276,7 +276,9 @@ describe("the app server's answer", () => {
 });
 
 it("reads a sign-in status in each CLI's own words, and says nothing it cannot read", () => {
-  const read = codex.signIn.status!.read;
+  const status = codex.signIn.status;
+  if (status === null || !("read" in status)) throw new Error("codex's sign-in status runs a command");
+  const read = status.read;
   expect(read(true, "Logged in using ChatGPT\n", "")).toEqual({ authenticated: true, account: "ChatGPT" });
   expect(read(false, "", "Not logged in")).toEqual({ authenticated: false, account: null });
   expect(read(false, "", "Permission denied")).toEqual({ authenticated: null, account: null });

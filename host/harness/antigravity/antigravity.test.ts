@@ -283,7 +283,9 @@ if (args.startsWith("-p")) console.log(${JSON.stringify(READING)});
 });
 
 it("reads a sign-in status in its own words, and says nothing it cannot read", () => {
-  const read = antigravity.signIn.status!.read;
+  const status = antigravity.signIn.status;
+  if (status === null || !("read" in status)) throw new Error("antigravity's sign-in status runs a command");
+  const read = status.read;
   expect(read(true, "Not signed in", "")).toEqual({ authenticated: false, account: null });
   expect(read(true, "Signed in as dev@example.com (Google OAuth).\n", "")).toEqual({ authenticated: true, account: "dev@example.com" });
   expect(read(false, "Not signed in", "")).toEqual({ authenticated: false, account: null });

@@ -9,6 +9,7 @@ import { ArrowLeftRight, ArrowUp, Bot, Clock, CornerDownRight, GitBranch, Paperc
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
+import type { HarnessTerminalAction } from "@/components/HarnessTerminalDialog";
 import { ModelPicker, modelCatalog, type ModelChoice } from "@/components/ModelPicker";
 import { agentRoom, shownUsageWindows, roomLabel } from "@/context/usage.logic";
 import { config as intelligenceConfig } from "@/intelligence/config";
@@ -26,6 +27,8 @@ import { useSelection } from "@/runtime/selection";
 import { hostOffline, patchThreadOptimistic, useAppStore } from "@/runtime/store";
 import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
 import { closedWithParent, placeName, wakeTimeLabel } from "@/sessions/sessionList.logic";
+import { HarnessActionButton, HarnessTerminal } from "@/settings/harness/HarnessAction";
+import { refreshHarnesses } from "@/settings/harness/harnessApi";
 import { followUpSetting, readSetting, settingChoice } from "@/settings/settings.logic";
 import { runCommand } from "@/shell/commands/registry";
 import { Button } from "@/ui/button";
@@ -167,6 +170,7 @@ export function Composer({
   type Nudge = { kind: string; text: string; harness: string; model: string | null };
   const [nudge, setNudge] = useState<(Nudge & { key: string }) | null>(null);
   const [dismissed, setDismissed] = useState<string[]>([]);
+  const [terminalAction, setTerminalAction] = useState<HarnessTerminalAction | null>(null);
   const narrow = useNarrow();
 
   // Keep the new session on the host that owns its uploaded attachments, as switching devices would leave invalid IDs.
@@ -304,6 +308,8 @@ export function Composer({
   const staged = rawStaged !== null && summary !== undefined && (leaving || rawStaged.harness !== summary.harness) ? rawStaged : null;
   const effectiveHarness = threadId === null ? newSession.harness : (staged?.harness ?? summary?.harness ?? null);
   const activeHarnessInfo = harnesses.find((info) => info.harness === effectiveHarness);
+  // A signed-out agent takes no message until it is signed in again; the composer says so and offers the way back.
+  const signedOut = activeHarnessInfo?.signedOut === true;
   const canSteer = staged !== null || (activeHarnessInfo?.steering ?? "followUp") !== "queueOnly";
   const steeringReason = staged !== null ? null : (activeHarnessInfo?.steeringReason ?? null);
   const primaryFollowUp: "queue" | "steer" = !canSteer || isSlash ? "queue" : followUp;
@@ -350,11 +356,21 @@ export function Composer({
             sessions,
           });
   const highlighted = clampIndex(menu?.index ?? 0, rows.length);
+  // Typed under a question that takes an answer of the user's own, a message is that answer.
+  const asked = state?.pending[0];
+  // A question arriving mid-draft must not turn a follow-up into an answer.
+  const [question, setQuestion] = useState({ id: asked?.id, useBox: empty });
+  if (question.id !== asked?.id) setQuestion({ id: asked?.id, useBox: empty && attachmentCount === 0 });
+  const answerField = question.useBox ? ownAnswerField(asked) : null;
+  const answers = asked !== undefined && answerField !== null ? { request: asked.id, field: answerField } : null;
+
   const canStart = threadId !== null || newSession.harness !== null;
   const stoppable = threadId !== null && (working || sentPending);
   const nothingToSend = empty && attachmentCount === 0 && uploading === 0;
+  // A signed-out agent blocks sending, but not answering its own pending question.
   const canSend =
-    (!empty || attachmentCount > 0) && uploading === 0 && (threadId !== null || !sending) && canStart && !unreachable;
+    (!empty || attachmentCount > 0) && uploading === 0 && (threadId !== null || !sending) && canStart && !unreachable
+    && (!signedOut || (answers !== null && attachmentCount === 0));
   const modLabel = modifierLabel(navigator.userAgent);
 
   useEffect(() => {
@@ -499,14 +515,6 @@ export function Composer({
     }
   };
 
-  // Typed under a question that takes an answer of the user's own, a message is that answer.
-  const asked = state?.pending[0];
-  // A question arriving mid-draft must not turn a follow-up into an answer.
-  const [question, setQuestion] = useState({ id: asked?.id, useBox: empty });
-  if (question.id !== asked?.id) setQuestion({ id: asked?.id, useBox: empty && attachmentCount === 0 });
-  const answerField = question.useBox ? ownAnswerField(asked) : null;
-  const answers = asked !== undefined && answerField !== null ? { request: asked.id, field: answerField } : null;
-
   const submit = async (intent: "send" | "queue" | "steer") => {
     const box = editorRef.current;
     if (box === null || uploading > 0 || !canStart) return;
@@ -521,6 +529,8 @@ export function Composer({
         useComposerDraft.getState().insert(threadId, { kind: "text", text });
       return;
     }
+    // A signed-out agent takes no message, however it would be sent; the draft stays in the box.
+    if (signedOut) return;
     if (threadId === null) {
       sendingRef.current = true;
       setSending(true);
@@ -665,10 +675,12 @@ export function Composer({
     }
   };
 
-  const shownNudge = auto.suggestions && nudge !== null && nudge.key.startsWith(nudgeKey + ":") && !dismissed.includes(nudge.key)
+  // A nudge never offers an agent that is signed out: there is nowhere to switch to until it is signed in.
+  const nudgeSignedOut = nudge !== null && harnesses.some((info) => info.harness === nudge.harness && info.signedOut === true);
+  const shownNudge = auto.suggestions && nudge !== null && !nudgeSignedOut && nudge.key.startsWith(nudgeKey + ":") && !dismissed.includes(nudge.key)
     && !working && staged === null ? nudge : null;
   const nudgeChoice = shownNudge === null ? undefined
-    : modelCatalog(harnesses).find((m) => m.harness === shownNudge.harness && (shownNudge.model === null || m.id === shownNudge.model));
+    : modelCatalog(harnesses).find((m) => m.signedOut !== true && m.harness === shownNudge.harness && (shownNudge.model === null || m.id === shownNudge.model));
 
   const takeNudge = (choice: ModelChoice, key: string) => {
     picker.onPickModel(choice);
@@ -682,7 +694,7 @@ export function Composer({
   const now = useNow();
   const left = settingChoice(settings, "usage_display", ["used", "left"] as const, "used") === "left";
   const otherAgents = summary?.status !== "limited" ? [] : modelCatalog(harnesses)
-    .filter((model, at, all) => model.harness !== summary.harness && all.findIndex((other) => other.harness === model.harness) === at)
+    .filter((model, at, all) => model.signedOut !== true && model.harness !== summary.harness && all.findIndex((other) => other.harness === model.harness) === at)
     .map((model) => {
       // The model a press would switch to: its own limits, not those of the agent's other models.
       const room = agentRoom(shownUsage, model.harness, now, model.id);
@@ -712,6 +724,19 @@ export function Composer({
   const menuId = useId();
   const cacheExpired = state?.cacheExpired === true && !working && staged === null && !dismissed.includes(cacheNotice);
   const dismiss = (key: string) => setDismissed((keys) => [...keys, key]);
+
+  // Asks the host to look at every agent again; the answer arrives as a `harnesses` event that clears the notice.
+  const recheckAgents = useCallback(() => {
+    void refreshHarnesses(targetHostId).catch((error: unknown) => notifyFailure("Could not check the agents again", error));
+  }, [targetHostId]);
+  // The user may have signed in from their own terminal: before this composer showed the agent, or on the way back to
+  // this window.
+  useEffect(() => {
+    if (!signedOut) return;
+    recheckAgents();
+    window.addEventListener("focus", recheckAgents);
+    return () => window.removeEventListener("focus", recheckAgents);
+  }, [signedOut, effectiveHarness, recheckAgents]);
 
   // Prevent a file dropped just outside the message box from navigating the browser tab away from the app.
   useEffect(() => {
@@ -755,6 +780,23 @@ export function Composer({
             {threadId !== null && state?.pending.length ? (
               <PendingRequestCard threadId={threadId} requests={state.pending} answeredBelow={answers !== null} embedded={beside} />
             ) : null}
+            {signedOut && activeHarnessInfo && (
+              <ComposerNotice
+                icon={<HarnessLogo harness={activeHarnessInfo.harness} className="size-3" />}
+                tone="warning"
+                action={
+                  <HarnessActionButton
+                    harness={activeHarnessInfo.harness}
+                    name={activeHarnessInfo.name}
+                    kind="signIn"
+                    variant="default"
+                    onAction={setTerminalAction}
+                  />
+                }
+              >
+                <span className="font-medium text-foreground">{activeHarnessInfo.name}</span> is signed out. Sign in to send messages.
+              </ComposerNotice>
+            )}
             {threadId !== null && (
               <SessionStatusNotice
                 thread={summary}
@@ -1035,6 +1077,14 @@ export function Composer({
           )}
         </div>
       </div>
+      {/* Outside the signed-out notice's conditional: a sign-in terminal stays mounted after the agent is signed in. */}
+      <HarnessTerminal
+        action={terminalAction}
+        hostId={targetHostId}
+        onClose={() => setTerminalAction(null)}
+        onNextAction={setTerminalAction}
+        onFinished={recheckAgents}
+      />
     </TooltipProvider>
   );
 }

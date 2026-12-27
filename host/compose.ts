@@ -21,6 +21,7 @@ import { SettingsService } from "./core/settings.ts";
 import { Titles } from "./core/titles.ts";
 import { UpdateController } from "./core/updates.ts";
 import type { Adapter } from "./harness/adapter.ts";
+import { createMaintenance } from "./harness/maintenance.ts";
 import { Thread } from "./harness/thread/thread.ts";
 import type { Host, Network, Peers, Subagents, Worktrees } from "./host.ts";
 import { SubagentTools } from "./agents/subagents.ts";
@@ -33,6 +34,7 @@ import { markResumeOnStartup, requeueUnsent } from "./session/queue-state.ts";
 import type { GithubSupport, LaunchSupport, SessionHost, SubagentSupport, WorkspaceSupport } from "./session/ports.ts";
 import { startSession } from "./session/start.ts";
 import { Db } from "./store/db.ts";
+import { executablePath } from "./store/settings.ts";
 import type { StoredWindow } from "./store/usage.ts";
 import { startQueuedHandoff } from "./threads/move.ts";
 import { Usage, type UsageNeeds } from "./usage/usage.ts";
@@ -45,6 +47,8 @@ export interface Outside {
   readonly fork: (effect: Effect.Effect<unknown>) => void;
   readonly adapters: readonly Adapter[];
   readonly probe: HarnessesNeeds["probe"];
+  /** The one maintenance this host shares: its sign-in readings fill `HarnessInfo.signedOut` and its cache they reuse. */
+  readonly maintenance: ReturnType<typeof createMaintenance>;
   readonly alone: UsageNeeds["alone"];
   readonly complete: Host["complete"];
   /** A test host's agent stands in for every harness. */
@@ -120,6 +124,19 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
     });
     const presence: Presence = new Presence(() => later().github.refresh());
     const live: LiveSessions = new LiveSessions(db, events, (thread) => resumes({ db, settings }, thread));
+    const harnesses: Harnesses = new Harnesses({
+      adapters: outside.adapters,
+      settings,
+      publish: (event) => events.publish(event),
+      fork,
+      probe: outside.probe,
+      signIn: {
+        reading: (adapter) => outside.maintenance.authReading(adapter, executablePath(settings.current, adapter.harness)),
+        last: (harness) => outside.maintenance.lastReading(harness),
+        forget: (harness) => outside.maintenance.invalidate(harness),
+      },
+      fakeAgent: outside.fakeAgent,
+    });
     const sessions: Sessions = new Sessions({
       db,
       live,
@@ -127,14 +144,6 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
       terminalsOpen: outside.terminalsOpen,
       autoResumeOnStartup: () => settings.current.auto_resume_on_startup,
       spawn: (threadId, ahead) => startSession(sessionHost, threadId, ahead),
-    });
-    const harnesses: Harnesses = new Harnesses({
-      adapters: outside.adapters,
-      settings,
-      publish: (event) => events.publish(event),
-      fork,
-      probe: outside.probe,
-      fakeAgent: outside.fakeAgent,
     });
     const observations = new Observations(db);
     const advice = new Advice({ db, settings, live, observations, agents: () => harnesses.atOnce, nameOf: (harness) => adapter(harness).name });
@@ -225,6 +234,8 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
       settings: () => settings.current,
       editSettings: (change) => settings.edit(change),
       adapter,
+      /** A request was turned away for authentication: drop the cached sign-in reading, read it again and republish. */
+      recheckSignIn: (harness) => harnesses.recheckSignIn(harness),
       publishThread: (event, id) => events.publishThread(event, id),
       publishRow: (id) => void live.publishRow(id),
       publishNew: (thread) => live.publishNew(thread),

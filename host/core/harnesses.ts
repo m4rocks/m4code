@@ -5,9 +5,9 @@ import type { Event } from "@/protocol/Event";
 import type { Harness } from "@/protocol/Harness";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
 
-import type { Failure } from "../base/errors.ts";
+import { type Failure, refuse, type RpcError } from "../base/errors.ts";
 import { retryWait } from "../base/retry.ts";
-import type { Adapter, HarnessCatalog } from "../harness/adapter.ts";
+import type { Adapter, AuthReading, HarnessCatalog } from "../harness/adapter.ts";
 import { allows, type Group, GROUPS } from "../harness/capabilities.ts";
 import { offeredPermissions } from "../harness/permission.ts";
 import {
@@ -33,6 +33,14 @@ export interface HarnessesNeeds {
   readonly fork: (effect: Effect.Effect<unknown>) => void;
   /** Ask an agent which models and modes it offers this account. */
   readonly probe: (adapter: Adapter) => Effect.Effect<HarnessCatalog, Failure>;
+  /** The sign-in readings of the one maintenance the host shares, which alone keeps them: `reading` reads an adapter's
+   * sign-in (from its cache while fresh), `last` is the last one it recorded, and `forget` drops the cache so the next
+   * reading is fresh. */
+  readonly signIn: {
+    readonly reading: (adapter: Adapter) => Effect.Effect<AuthReading>;
+    readonly last: (harness: Harness) => AuthReading;
+    readonly forget: (harness: Harness) => void;
+  };
   /** A dev or test host's agent stands in for every harness, whose real programs must then stay out of it. */
   readonly fakeAgent: boolean;
 }
@@ -87,7 +95,13 @@ export class Harnesses {
         }),
       { concurrency: "unbounded" },
     );
-    return Effect.map(missing, (found) => {
+    // A switched-off agent is read only while it is known signed out: its open sessions are blocked until it is not.
+    const signIns = Effect.forEach(
+      this.#needs.adapters.filter((adapter) => this.#enabled(adapter.harness) || this.isSignedOut(adapter.harness)),
+      (adapter) => this.#needs.signIn.reading(adapter),
+      { concurrency: "unbounded", discard: true },
+    );
+    return Effect.map(Effect.all([missing, signIns]), ([found]) => {
       const problems = new Map(found);
       return this.#build((harness) => problems.get(harness) ?? null);
     });
@@ -115,6 +129,7 @@ export class Harnesses {
         steeringInterruptsTools: adapter.steeringInterruptsTools,
         steeringAcceptsAttachments: adapter.steeringAcceptsAttachments,
         ...(steeringReason === null ? {} : { steeringReason }),
+        ...(this.isSignedOut(harness) ? { signedOut: true } : {}),
         commands: ownValue(settings.harness_commands, harness) ?? [],
       };
     });
@@ -125,12 +140,72 @@ export class Harnesses {
     if (this.#known.length === 0) return;
     const settings = this.#needs.settings.current;
     this.#known = this.#known.map((info) => ({
-      ...info,
+      ...this.#withSignIn(info),
       checking: this.#probing.has(info.harness),
       modelsError: this.#lookupErrors.get(info.harness) ?? null,
       models: info.problem === null ? modelsOf(settings, info.harness) : [],
     }));
     this.#needs.publish({ type: "harnesses", harnesses: [...this.#known] });
+  }
+
+  /** Whether an agent is known signed out: the last recorded sign-in reading says authenticated === false. An agent that runs
+   * without a sign-in never is, whatever its status says. */
+  isSignedOut(harness: Harness): boolean {
+    const adapter = this.#needs.adapters.find((known) => known.harness === harness);
+    if (adapter === undefined || adapter.signIn.optional === true) return false;
+    return this.#needs.signIn.last(harness).authenticated === false;
+  }
+
+  /** The info with its signed-out mark as the latest reading says now. */
+  #withSignIn(info: HarnessInfo): HarnessInfo {
+    const signedOut = this.isSignedOut(info.harness);
+    if (signedOut === (info.signedOut === true)) return info;
+    const next = { ...info };
+    if (signedOut) next.signedOut = true;
+    else delete next.signedOut;
+    return next;
+  }
+
+  /** Tell every client the agents' signed-out marks as they stand now, when any changed. */
+  #publishSignIn(): void {
+    if (this.#known.length === 0) return;
+    const mapped = this.#known.map((info) => this.#withSignIn(info));
+    if (mapped.every((info, at) => info === this.#known[at])) return;
+    this.#known = mapped;
+    this.#needs.publish({ type: "harnesses", harnesses: [...mapped] });
+  }
+
+  /**
+   * A session, request or model lookup was turned away for authentication: drop the cached reading, read the sign-in
+   * again and republish. signedOut follows what the CLI says now — an MCP server's 401 changes nothing, and only a
+   * reading that says signed out blocks.
+   */
+  recheckSignIn(harness: Harness): void {
+    const adapter = this.#needs.adapters.find((known) => known.harness === harness);
+    if (adapter === undefined) return;
+    this.#needs.fork(
+      Effect.gen({ self: this }, function* () {
+        this.#needs.signIn.forget(harness);
+        yield* this.#needs.signIn.reading(adapter);
+        this.#publishSignIn();
+      }),
+    );
+  }
+
+  /**
+   * Refuse new work for an agent whose latest reading says signed out, with its sign-in hint: before refusing, its
+   * sign-in is read once more, since the user may have signed in outside m4code. A reading that says nothing never
+   * blocks.
+   */
+  refuseSignedOut(harness: Harness): Effect.Effect<void, RpcError> {
+    return Effect.gen({ self: this }, function* () {
+      const adapter = this.#needs.adapters.find((known) => known.harness === harness);
+      if (adapter === undefined || !this.isSignedOut(harness)) return;
+      this.#needs.signIn.forget(harness);
+      yield* this.#needs.signIn.reading(adapter);
+      this.#publishSignIn();
+      if (this.isSignedOut(harness)) return yield* refuse("unauthorized", adapter.signIn.sessionHint);
+    });
   }
 
   /** Look again and tell every client, in the background. */
@@ -249,7 +324,10 @@ export class Harnesses {
       yield* Effect.logWarning("a harness did not list its models", { harness, why: error.message, attempt });
       if (this.#needs.fakeAgent) return;
       // Non-transient local state (not installed or not signed in) is re-checked on install, sign-in or doctor.
-      if (error.message === adapter.signIn.runHint) return;
+      if (error.message === adapter.signIn.runHint) {
+        this.recheckSignIn(harness);
+        return;
+      }
       const missing = yield* Effect.match(adapter.server, { onFailure: () => true, onSuccess: () => false });
       if (missing) return;
       this.#failures.set(harness, attempt + 1);
@@ -275,11 +353,14 @@ export class Harnesses {
   /** The models of every enabled agent that can run. */
   get models(): Effect.Effect<readonly CatalogModel[]> {
     return Effect.map(this.list, (agents) => {
-      const ready = agents.filter((info) => info.enabled && info.problem === null).map((info) => info.harness);
+      const ready = agents.filter(canRun).map((info) => info.harness);
       return aggregatedModelsFor(this.#needs.settings.current, ready);
     });
   }
 }
+
+/** Whether an agent can take new work: enabled, able to run, and signed in. */
+export const canRun = (info: HarnessInfo): boolean => info.enabled && info.problem === null && info.signedOut !== true;
 
 function modelsOf(settings: Settings, harness: Harness): HarnessInfo["models"] {
   const known = harnessModels(settings, harness);

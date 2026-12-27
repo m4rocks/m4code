@@ -245,6 +245,8 @@ export const opencode: Adapter = {
     locate: () => find("opencode"),
     args: ["auth", "login"],
     status: { args: ["auth", "list"], read: (ok, stdout) => (ok ? readCredentials(stdout) : AUTH_UNKNOWN) },
+    // OpenCode runs free models with zero credentials: its status is shown in Settings but never blocks.
+    optional: true,
     logoutArgs: [],
     sessionHint: "Sign in with `opencode auth login`, then retry the session.",
     runHint: "OpenCode isn't signed in. Run `opencode auth login`, then try again.",

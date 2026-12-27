@@ -1458,7 +1458,10 @@ export class Session {
         case "elicitation":
           return this.#onElicitation(event.id, event.params);
         case "requestFailed":
-          if (authenticationRequired(event.error)) this.#fail(this.#adapter.signIn.sessionHint);
+          if (authenticationRequired(event.error)) {
+            this.#host.recheckSignIn(this.#adapter.harness);
+            this.#fail(this.#adapter.signIn.sessionHint);
+          }
           return;
         case "authentication":
           return;

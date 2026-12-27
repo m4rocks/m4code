@@ -200,6 +200,10 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
         machine: () => machine,
         fork,
         adapters: ADAPTERS,
+        maintenance: createMaintenance({
+          fakeAgent,
+          onAuthChanged: (harness) => made?.harnesses.refreshModelsOnAuthChange(harness) ?? Effect.void,
+        }),
         probe: probe({ cwd: data, configured: (adapter) => executablePath(made!.settings.current, adapter.harness) }),
         alone,
         complete: (model, system, prompt, patienceMs) =>
@@ -236,11 +240,9 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
           made = host;
           const trees = createWorktrees(host);
           const copies = createReplication(host, { transport });
-          // One maintenance shared by the harness pages and the harness updater, so their claims on a CLI exclude each other.
-          const shared = createMaintenance({
-            fakeAgent,
-            onAuthChanged: (harness) => host.harnesses.refreshModelsOnAuthChange(harness),
-          });
+          // One maintenance shared by the harness pages, the harness updater and the harnesses' sign-in readings, so
+          // their claims on a CLI exclude each other and their cache is one.
+          const shared = outside.maintenance;
           maintenance = shared;
           const harnessUpdater = new HarnessUpdater({
             maintenance: shared,

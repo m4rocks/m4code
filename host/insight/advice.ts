@@ -7,6 +7,7 @@ import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 import { refuse, type RpcError } from "../base/errors.ts";
 import { at, count, list, text } from "../base/json.ts";
+import { canRun } from "../core/harnesses.ts";
 import type { LiveSessions } from "../core/live.ts";
 import { isBusy } from "../core/sessions.ts";
 import type { SettingsService } from "../core/settings.ts";
@@ -149,7 +150,7 @@ export class Advice {
     const here = roomIn(windows, current, thread?.model ?? this.#modelOn(current), now);
     if (here === null) return null;
     const others = agents().flatMap((agent) => {
-      if (!agent.enabled || agent.problem !== null || agent.harness === current || agent.models.length === 0) return [];
+      if (!canRun(agent) || agent.harness === current || agent.models.length === 0) return [];
       const room = roomIn(windows, agent.harness, this.#modelOn(agent.harness), now);
       return room === null ? [] : [{ harness: agent.harness, ...room }];
     });

@@ -5,7 +5,7 @@ import type { Harness } from "@/protocol/Harness";
 import type { UpdateState } from "@/protocol/UpdateState";
 
 import { refuse, type RpcError } from "../base/errors.ts";
-import type { Adapter } from "../harness/adapter.ts";
+import { AUTH_UNKNOWN, type Adapter } from "../harness/adapter.ts";
 import type { InstallPlan, UpdateCheck } from "../harness/maintenance.ts";
 import { createMaintenance } from "../harness/maintenance.ts";
 import { HarnessUpdater } from "../harness/updates.ts";
@@ -43,6 +43,8 @@ const maintenance = (over: {
         });
       }),
     invalidate: () => undefined,
+    authReading: () => Effect.succeed(AUTH_UNKNOWN),
+    lastReading: () => AUTH_UNKNOWN,
     setup: () => Effect.die("not in tests"),
     checkUpdate: over.checkUpdate ?? (() => Effect.succeed(checked())),
     installPlan: over.installPlan ?? (() => Effect.succeed(PLAN)),

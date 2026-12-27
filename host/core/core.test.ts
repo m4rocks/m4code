@@ -11,6 +11,7 @@ import type { Event } from "@/protocol/Event";
 import type { NotifyKind } from "@/protocol/NotifyKind";
 
 import { failure } from "../base/errors.ts";
+import { AUTH_UNKNOWN } from "../harness/adapter.ts";
 import { appDataDir, dataDir } from "../datadir.ts";
 import { testAdapter } from "../session/bench.ts";
 import { OneShot } from "../base/one-shot.ts";
@@ -874,6 +875,7 @@ describe("the agents", () => {
         publish: (event) => void events.push(event),
         fork,
         fakeAgent,
+        signIn: { reading: () => Effect.succeed(AUTH_UNKNOWN), last: () => AUTH_UNKNOWN, forget: () => undefined },
         probe: (adapter) => (adapter.harness === "claude" ? Effect.suspend(() => (probes++, probe())) : Effect.fail(failure("no"))),
       });
     return { make, events, settings, probes: () => probes };

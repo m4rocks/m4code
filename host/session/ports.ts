@@ -40,6 +40,9 @@ export interface SessionHost {
   readonly settings: () => Settings;
   readonly editSettings: (change: (settings: Settings) => void) => Failure | null;
   readonly adapter: (harness: Harness) => Adapter;
+  /** A request was turned away for authentication: drop the cached sign-in reading, read it again and republish, so
+   * signedOut follows what the CLI says now. */
+  readonly recheckSignIn: (harness: Harness) => void;
 
   readonly publishThread: (event: Event, threadId: string) => void;
   /** Send a thread's row as it now reads in the store. */
