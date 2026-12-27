@@ -1,11 +1,11 @@
 import { CircleQuestionMark, ArrowLeft, Ellipsis, Minus, PanelLeft, PanelRight, Square, SquareTerminal, X } from "lucide-react";
 import type { ComponentProps } from "react";
 
-import { lastPathSegment } from "@/lib/path";
 import { cn } from "@/lib/utils";
 import { IconButton } from "@/ui/button";
 import { usePlatform } from "@/platform/usePlatform";
 import { useSelection } from "@/runtime/selection";
+import { placeName } from "@/sessions/sessionList.logic";
 import { useAppStore } from "@/runtime/store";
 import { toggleTerminal, useTerminalOpen } from "@/terminal/tabs.logic";
 
@@ -87,7 +87,7 @@ function useSessionPlace(threadId: string | null): string | null {
     const host = hostId === null ? undefined : state.environments[hostId];
     const project = (host?.projects ?? state.projects).find((candidate) => candidate.id === thread.projectId);
     const device = host?.name ?? (hostId === null ? undefined : state.remoteHosts[hostId]?.name);
-    return [project?.name ?? lastPathSegment(thread.cwd), device].filter(Boolean).join(" · ");
+    return [placeName(thread, project?.name), device].filter(Boolean).join(" · ");
   });
 }
 
@@ -112,7 +112,8 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
 
   const place = useSessionPlace(activeThreadId);
   const title = mobilePane === "terminal" ? "Terminal" : (thread?.title ?? (narrow ? "New session" : "m4code"));
-  const cwd = thread?.cwd ?? null;
+  // A session with no project works in a scratch folder, whose path says nothing.
+  const cwd = thread === undefined || (thread.projectId === null && thread.parentId === null) ? null : thread.cwd;
 
   return (
     <header

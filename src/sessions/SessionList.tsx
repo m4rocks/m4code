@@ -23,6 +23,7 @@ import {
   sessionStatus,
   type SessionShelf,
   type SessionThread,
+  placeName,
 } from "./sessionList.logic";
 import { SessionRow } from "./SessionRow";
 import { SessionShelfRow } from "./SessionShelfRow";
@@ -199,7 +200,7 @@ export function SessionList({
       const owner = threadHosts[thread.id];
       return [
         thread.title,
-        thread.projectId === null ? "" : (projectNames.get(thread.projectId) ?? ""),
+        placeName(thread, projectNames.get(thread.projectId ?? "")),
         owner ? (envMeta.get(owner)?.name ?? "") : "",
         thread.cwd,
       ].some((text) => text.toLowerCase().includes(query));
@@ -298,7 +299,7 @@ export function SessionList({
             {live.length === 0 && shelves.length === 0 ? (
               loaded ? (
                 <p className="px-2 py-3 text-[13px] text-subtle-foreground">
-                  {projects.length === 0 ? "Add a project to start a session." : "No sessions yet."}
+                  No sessions yet.
                 </p>
               ) : null
             ) : visible.length === 0 && folded.length === 0 && query !== "" ? (

@@ -15,6 +15,7 @@ import { checkDiffPath, relative, relatives } from "../git/paths.ts";
 import { root } from "../git/root.ts";
 import { status } from "../git/status.ts";
 import { checkTitle, createPr } from "../github/create.ts";
+import { samePlace } from "../threads/history.ts";
 import type { Host } from "../host.ts";
 import * as d from "../store/decode.ts";
 import type { Area } from "./dispatch.ts";
@@ -82,6 +83,15 @@ export const gitMethods =
           const thread = host.db.thread(p.id);
           if (thread === null) return yield* notFound("thread");
           const cwd = yield* workerFolder(host.folders, thread.cwd);
+          // A turn's changes run from its checkpoint to the next one, so both have to be of this repository.
+          const made = host.db.checkpoints(p.id);
+          const from = made.findIndex((checkpoint) => checkpoint.ordinal === p.ordinal);
+          for (const { ordinal } of from < 0 ? [] : made.slice(from, from + 2)) {
+            const taken = host.db.checkpointRepo(p.id, ordinal);
+            if (taken !== null && !samePlace(taken, thread.cwd)) {
+              return yield* refuse("failed", `This checkpoint was made in ${taken}, and the session now works in ${thread.cwd}.`);
+            }
+          }
           if (method === "git.checkpointDiff") return yield* failed(checkpointDiff(cwd, host.db.checkpoints(p.id), p.ordinal));
           return yield* failed(checkpointFiles(cwd, host.db.checkpoints(p.id), p.ordinal));
         }

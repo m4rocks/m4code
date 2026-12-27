@@ -10,6 +10,7 @@ import * as logging from "../logging.ts";
 import { removeConfig } from "../mcp/config.ts";
 import { notFound } from "../rpc/params.ts";
 import { queueStopped, setQueueStopped } from "../session/queue-state.ts";
+import { dropChatFolder } from "./chats.ts";
 import { treeOf } from "./tree.ts";
 
 /** Stopping, closing and deleting sessions. */
@@ -89,9 +90,12 @@ export const deleteThread = (host: Host, id: string): Effect.Effect<void, RpcErr
         // Its checkpoints' refs are in the project's repository, which its worktree may no longer be there to name.
         const project = db.projects().find((known) => known.id === row.projectId)?.path ?? null;
         const folder = isFolder(row.cwd) ? row.cwd : project;
-        if (folder !== null) yield* forget(folder, thread);
+        // A session that moved to another project left checkpoints in the repository it came from.
+        const repos = db.checkpoints(thread).flatMap(({ ordinal }) => db.checkpointRepo(thread, ordinal) ?? []);
+        for (const repo of new Set([...(folder === null ? [] : [folder]), ...repos.filter(isFolder)])) yield* forget(repo, thread);
       }
       db.deleteThread(thread);
+      if (row !== null) dropChatFolder(host, row.cwd);
       forgetConfig(host, thread);
       events.publish({ type: "threadRemoved", seq: events.nextSeq(), id: thread });
     }

@@ -27,6 +27,7 @@ const uploadAttachment = vi.fn();
 const setThreadHarness = vi.fn();
 const interruptThread = vi.fn();
 const warmThread = vi.fn();
+const setThreadProject = vi.fn();
 const callForSession = vi.fn((..._args: unknown[]) => Promise.resolve(null as unknown));
 let checkpointValue: number | null = null;
 
@@ -46,6 +47,7 @@ vi.mock("@/runtime/api", () => ({
     setThreadHarness: (...args: unknown[]) => setThreadHarness(...args),
     interruptThread: (...args: unknown[]) => interruptThread(...args),
     warmThread: (...args: unknown[]) => warmThread(...args),
+    setThreadProject: (...args: unknown[]) => setThreadProject(...args),
     branches: () => Promise.resolve({ current: "main", local: ["main"] }),
     triageThread: () => Promise.resolve(null),
     unsubscribeThread: () => Promise.resolve(null),
@@ -165,6 +167,7 @@ beforeEach(() => {
   setThreadHarness.mockReset().mockResolvedValue(null);
   interruptThread.mockReset().mockResolvedValue(null);
   warmThread.mockReset().mockResolvedValue(null);
+  setThreadProject.mockReset().mockResolvedValue(null);
   checkpointValue = null;
   useComposerDraft.setState({ pending: {}, handoff: {} });
   useNewSessionTarget.setState({ hostId: null, projectId: null, explicitHost: false, explicitProject: false, attachmentHostId: null, picked: {} });
@@ -570,6 +573,66 @@ describe("Composer", () => {
 
     expect(await screen.findByRole("option", { name: /main\.ts/ })).toBeTruthy();
     expect(searchFiles).toHaveBeenCalledWith("/work/one", "src", 20);
+  });
+
+  it("starts a session with no project once that is picked", async () => {
+    seed();
+    createThread.mockResolvedValue({ id: "t2" });
+    render(<Composer threadId={null} />);
+    fireEvent.click(screen.getByLabelText("Project: One"));
+    fireEvent.click(await screen.findByRole("option", { name: /No project/ }));
+    expect(screen.getByLabelText("Project: No project")).toBeTruthy();
+    const box = screen.getByLabelText("First message");
+    type(box, "just talk @src");
+    expect(screen.queryByLabelText(/branch/i)).toBeNull();
+    expect(searchFiles).not.toHaveBeenCalled();
+    type(box, "just talk");
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    await waitFor(() => expect(createThread).toHaveBeenCalledTimes(1));
+    expect(createThread.mock.calls[0]?.[0]).toMatchObject({ cwd: null, worktree: false, prompt: "just talk" });
+  });
+
+  it("starts without a project when there is none to start in", async () => {
+    seed();
+    useAppStore.setState({ projects: [], threads: {} });
+    createThread.mockResolvedValue({ id: "t2" });
+    render(<Composer threadId={null} />);
+    expect(screen.getByLabelText("Project: No project")).toBeTruthy();
+    const box = screen.getByLabelText("First message");
+    type(box, "hi");
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    await waitFor(() => expect(createThread.mock.calls[0]?.[0]).toMatchObject({ cwd: null }));
+  });
+
+  /** An open session on a desktop this client is connected to, the only kind that can be moved. */
+  const openConnected = (overrides: Partial<ThreadSummary>) => {
+    seed(overrides);
+    const { projects, harnesses, threads } = useAppStore.getState();
+    useAppStore.setState({
+      environments: { h: { id: "h", name: "here", url: "", address: null, isLocal: true, status: "open", welcome: null, projects, threads, harnesses, usage: [], settings: null, peers: [] } },
+      threadHosts: { t1: "h" },
+      primaryHostId: "h",
+    });
+    renderComposer();
+  };
+
+  it("moves an open session with no project into the one picked", async () => {
+    openConnected({ projectId: null, cwd: "/data/chats/t1" });
+    fireEvent.click(screen.getByLabelText("Project: No project"));
+    expect(screen.queryByRole("option", { name: /No project/ })).toBeNull();
+    fireEvent.click(await screen.findByRole("option", { name: /One/ }));
+
+    expect(setThreadProject).toHaveBeenCalledWith("t1", "p1");
+  });
+
+  it("offers no move for a subagent, nor while a turn runs", () => {
+    openConnected({ status: "working" });
+    expect((screen.getByLabelText("Project: One") as HTMLButtonElement).disabled).toBe(true);
+    cleanup();
+    openConnected({ parentId: "p" });
+    expect(screen.getByLabelText("Project: One").tagName).toBe("SPAN");
   });
 
   it("keeps the line break on Shift+Enter without sending", () => {

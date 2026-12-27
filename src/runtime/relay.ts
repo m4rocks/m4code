@@ -435,13 +435,17 @@ export async function continueOnDevice(id: string, hostId: string): Promise<void
   const row = replicaFor(owner, id);
   if (!row?.summary || !row.checkpoint?.chunks) throw new Error("No complete conversation is available yet.");
   if (source?.status === "open" && (active(row) || row.contentVersion !== row.checkpoint.version)) throw new Error("Wait for the current turn to finish.");
-  const projects = target.projects.filter((p) => p.trusted);
-  if (!projects.length) throw new Error("Add a trusted project on the destination first.");
-  const match = projects.filter((p) => p.name === row?.projectName);
-  const projectId = match.length === 1 ? match[0]!.id : await choose(`Continue on ${target.name}`,
-    `Choose the local project for ${row.projectName ?? row.summary.title}. Files stay on the original desktop.`,
-    projects.map((p) => ({ id: p.id, name: p.path })));
-  if (!projectId) return;
+  // A session with no project goes on as one.
+  let projectId: string | null = null;
+  if (row.summary.projectId !== null) {
+    const projects = target.projects.filter((p) => p.trusted);
+    if (!projects.length) throw new Error("Add a trusted project on the destination first.");
+    const match = projects.filter((p) => p.name === row?.projectName);
+    projectId = match.length === 1 ? match[0]!.id : await choose(`Continue on ${target.name}`,
+      `Choose the local project for ${row.projectName ?? row.summary.title}. Files stay on the original desktop.`,
+      projects.map((p) => ({ id: p.id, name: p.path })));
+    if (!projectId) return;
+  }
   const working = workingUnder(id, threads);
   if (working > 0 && !await choose(`Continue on ${target.name}?`,
     `${plural(working, "subagent is", "subagents are")} still working on ${row.hostName}. Continuing stops ${working === 1 ? "it" : "them"}, and unfinished work does not come along.`,

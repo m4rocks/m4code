@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   activeSubagentParents,
+  placeName,
   sessionStatus,
   showsUnreadDot,
   type SessionThread,
@@ -186,5 +187,13 @@ describe("sessionStatus", () => {
 
     expect(showsUnreadDot(parent, NOW, sessionStatus(parent, active))).toBe(false);
     expect(showsUnreadDot(parent, NOW, sessionStatus(parent, byId(parent)))).toBe(true);
+  });
+});
+
+describe("where a session works", () => {
+  it("is its project, else nothing but the folder's name, unless it has no project", () => {
+    expect(placeName(thread("a", { projectId: "p" }), "One")).toBe("One");
+    expect(placeName(thread("a", { projectId: "p" }), undefined)).toBe("app");
+    expect(placeName(thread("a"), undefined)).toBe("No project");
   });
 });

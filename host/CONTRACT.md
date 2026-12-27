@@ -24,11 +24,11 @@ All types are in `src/protocol/*.ts` (hand-edited; shared by the host and the cl
 | `replicas.missing` | `{ blocks: string[] }` | Missing digests to upload. |
 | `replicas.upload` | `{ hash, data }` | `null`. Stage a verified block of at most 256 KiB. |
 | `replicas.apply` | `{ rows?: Replica[], changes?: CloseChange[] }` | `{ stale: string[], unlinked: string[] }`. A change to another desktop's session goes out to this host's clients as a `closeChange` event. Commit manifests and triage decisions atomically. Stale operation IDs and unlinked host IDs are skipped. A missing block aborts the transaction. |
-| `replicas.continue` | `{ hostId, id, version, projectId, confirmed? }` | `{ warning: string }` to confirm a checkout mismatch, or `{ thread: ThreadSummary }`. A retry for the same source checkpoint and project returns the same local continuation. |
+| `replicas.continue` | `{ hostId, id, version, projectId, confirmed? }` (`projectId` null for a session with no project) | `{ warning: string }` to confirm a checkout mismatch, or `{ thread: ThreadSummary }`. A retry for the same source checkpoint and project returns the same local continuation. |
 | `threads.warm` | `{ id }` | `null`. Starts a closed session's agent because a message is being written to it; it stops again if none is sent |
 | `threads.get` | `{ id }` | `ThreadDetail`; also subscribes this socket to the thread's `entry`/`truncate`/`state` events |
 | `threads.unsubscribe` | `{ id }` | `null` |
-| `threads.create` | `CreateThread` | `ThreadSummary`. `worktreeName` starts it in an existing worktree of the project, or makes a new one from `worktreeBase` |
+| `threads.create` | `CreateThread` | `ThreadSummary`. `worktreeName` starts it in an existing worktree of the project, or makes a new one from `worktreeBase`. A null `cwd` starts a session with no project, in `chats/<id>` under the data folder |
 | `threads.rename` | `{ id, title }` | `null` |
 | `threads.regenerateTitle` | `{ id }` | `string` (the generated title) |
 | `threads.delete` | `{ id }` | `null` |
@@ -47,6 +47,7 @@ All types are in `src/protocol/*.ts` (hand-edited; shared by the host and the cl
 | `threads.entryAttachments` | `{ id, entryIndex }` | `string[]`: the ids of the files that user message went out with |
 | `threads.toolImage` | `{ id, toolId, part }`, where `part` is the picture's place in the tool call's `content` | `string`: the picture's base64 |
 | `threads.fork` | `{ id, entryIndex }` | `ThreadSummary` |
+| `threads.setProject` | `{ id, projectId }` | `null`: moves a top-level, idle session into the project's folder, out of any worktree. Its agent starts over there, given the conversation so far |
 | `threads.continueFresh` | `{ id }` | `ThreadSummary`. Summarizes the session into a linked fresh session |
 | `message.send` | `SendMessage` (with optional `handoff` to move to another harness on send; while a turn runs, or while others wait for another harness, it queues, and the session moves when its turn comes, and optional `origin`, of which only `retry` is kept). One socket's messages to a session are taken in the order they were sent | `{ queued: boolean }` |
 | `queue.remove` | `{ threadId, id }` | `null` |

@@ -624,3 +624,22 @@ describe("projects", () => {
     await refuses(client.call("projects.add", {}), "bad_request", /^Bad parameters: missing field `path`/);
   });
 });
+
+describe("a session with no project", () => {
+  test("threads.setProject moves it into one, and its agent goes on there", async () => {
+    const chat = await create({ cwd: null, prompt: "just talking" });
+    expect(chat.projectId).toBeNull();
+    expect(chat.cwd).toContain(join("chats", chat.id));
+    await client.call("threads.get", { id: chat.id });
+    await client.replied(chat.id, "ok: just talking");
+    await client.until("its turn to end", () => row(chat.id)?.status === "idle");
+    const project = await client.call("projects.add", { path: host.work });
+    expect(await client.call("threads.setProject", { id: chat.id, projectId: project.id })).toBeNull();
+    await client.until("moved", () => row(chat.id)?.projectId === project.id && row(chat.id)?.cwd === host.work);
+    await client.turn(chat.id, "and here");
+    const detail = await client.call("threads.get", { id: chat.id });
+    expect(users(detail.entries)).toEqual(["just talking", "and here"]);
+    expect(detail.entries.filter((entry: Json) => entry.WorkspaceBoundary)).toEqual([{ WorkspaceBoundary: chat.cwd }]);
+    await refuses(client.call("threads.setProject", { id: chat.id, projectId: "nope" }), "not_found", /project/i);
+  });
+});

@@ -1,4 +1,4 @@
-import { Folder, Plus } from "lucide-react";
+import { Folder, MessageCircle, Plus } from "lucide-react";
 import type { ReactElement } from "react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -24,6 +24,7 @@ export function ProjectMenu({
   disabled,
   addHostId,
   side = "bottom",
+  offerNone = false,
   onPick,
   onAdded,
   children,
@@ -34,6 +35,8 @@ export function ProjectMenu({
   /** Host to add a new project on; defaults to the primary/local host when omitted. */
   addHostId?: string | null;
   side?: "top" | "bottom";
+  /** Lists "No project" first, which picks null. */
+  offerNone?: boolean;
   onPick: (projectId: string | null) => void;
   /** Called after a new project is added from this menu. */
   onAdded?: (project: Project) => void;
@@ -73,13 +76,27 @@ export function ProjectMenu({
           {children}
         </PopoverTrigger>
         <PickerContent side={side}>
-          <Command defaultValue={value ?? undefined} className="min-h-0 flex-1">
+          <Command defaultValue={value ?? "no-project"} className="min-h-0 flex-1">
             <PickerSearch placeholder="Search projects" />
             <CommandList className="min-h-0 flex-1">
               <CommandEmpty className="py-4 text-center text-[13px] text-subtle-foreground">
                 {projects.length === 0 ? "No projects yet." : "No projects match."}
               </CommandEmpty>
               <PickerGroup>
+                {offerNone && (
+                  <PickerRow
+                    value="no-project"
+                    keywords={["No project", "chat"]}
+                    icon={<MessageCircle aria-hidden />}
+                    title="No project"
+                    detail="Just talk, and move to a project later"
+                    selected={value === null}
+                    onSelect={() => {
+                      onPick(null);
+                      setOpen(false);
+                    }}
+                  />
+                )}
                 {projects.map((project) => (
                   <PickerRow
                     key={project.id}

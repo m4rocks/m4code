@@ -54,3 +54,28 @@ test("all cwd calls refuse before running git, with validation in Rust order", a
     await closeTestHosts();
   }
 });
+
+test("a checkpoint from the repository a session moved out of is not read in the one it is in", async () => {
+  const h = await testHost();
+  try {
+    h.host.db.addProject(h.folder, "test", true);
+    const [from, to] = [await repo(join(h.folder, "from")), await repo(join(h.folder, "to"))];
+    const thread = h.add({ cwd: to });
+    h.host.db.addCheckpoint(thread.id, from, { ordinal: 1, gitRef: "refs/m4code/x", entryIndex: 0, createdAt: 0, prompt: "" });
+    // Moved back: the first turn ends at a checkpoint of the other repository.
+    const back = h.add({ cwd: from });
+    for (const [ordinal, at] of [[1, from], [2, to]] as const) {
+      h.host.db.addCheckpoint(back.id, at, { ordinal, gitRef: "refs/m4code/x", entryIndex: 0, createdAt: 0, prompt: "" });
+    }
+    expect(
+      await Effect.runPromise(gitMethods(h.host)(h.client(), "git.checkpointDiff", { threadId: back.id, ordinal: 1 }).pipe(Effect.result)),
+    ).toMatchObject({ _tag: "Failure", failure: { message: `This checkpoint was made in ${to}, and the session now works in ${from}.` } });
+    for (const method of ["git.checkpointFiles", "git.checkpointDiff"]) {
+      expect(
+        await Effect.runPromise(gitMethods(h.host)(h.client(), method, { threadId: thread.id, ordinal: 1 }).pipe(Effect.result)),
+      ).toMatchObject({ _tag: "Failure", failure: { message: `This checkpoint was made in ${from}, and the session now works in ${to}.` } });
+    }
+  } finally {
+    await closeTestHosts();
+  }
+});

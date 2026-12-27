@@ -82,7 +82,7 @@ const allowed = (host: Host, thread: ThreadSummary, group: "rewind" | "fork"): E
 
 const asRpc = (error: Failure): RpcError => refuse("failed", error.message);
 
-const samePlace = (a: string, b: string): boolean => pathKey(canonical(a) ?? a) === pathKey(canonical(b) ?? b);
+export const samePlace = (a: string, b: string): boolean => pathKey(canonical(a) ?? a) === pathKey(canonical(b) ?? b);
 
 /** Cut a conversation back to a checkpoint, and with `files` put the folder's files back as they were then. */
 export const rewind = (host: Host, id: string, ordinal: number, files: boolean): Effect.Effect<void, RpcError> =>
@@ -121,6 +121,8 @@ export const rewind = (host: Host, id: string, ordinal: number, files: boolean):
       db.saveEntries(id, [], Math.min(length, db.entryCount(id)));
       db.updateThreadMeta(id, (meta) => {
         meta["seedHistory"] = length > 0;
+        // A brief written before the cut still says what was cut.
+        delete meta["handoffBrief"];
       });
       db.setSessionId(id, null);
       events.publishThread({ type: "truncate", threadId: id, len: length }, id);

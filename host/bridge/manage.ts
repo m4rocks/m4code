@@ -485,7 +485,9 @@ export function managing(host: Host, needs: ManagingNeeds) {
       }
       const transfer: Transfer = {
         title: thread.title,
-        projectName: host.db.projects().find((project) => project.id === thread.projectId)?.name ?? pathLabel(thread.cwd),
+        // Null for a session with no project, which arrives as one.
+        projectName:
+          thread.projectId === null ? null : (host.db.projects().find((project) => project.id === thread.projectId)?.name ?? pathLabel(thread.cwd)),
         harness: thread.harness,
         model: thread.model,
         effort: thread.effort,
@@ -499,18 +501,14 @@ export function managing(host: Host, needs: ManagingNeeds) {
     Effect.gen(function* () {
       const transfer = yield* readTransfer(at(args, "transfer"), "Invalid session transfer payload");
       const wanted = word(args, "folder") ?? transfer.projectName;
-      if (wanted === null) {
-        const names = host.db
-          .projects()
-          .map((project) => project.name)
-          .join(", ");
-        return yield* failure(`Specify \`folder\` on ${host.hostName}. Projects: ${names}.`);
-      }
-      const path = yield* resolveFolder("", wanted).pipe(
-        Effect.mapError((error) =>
-          failure(`On ${host.hostName}: ${error.message} Pass \`folder\` explicitly to choose a project or folder there.`),
-        ),
-      );
+      const path =
+        wanted === null
+          ? null
+          : yield* resolveFolder("", wanted).pipe(
+              Effect.mapError((error) =>
+                failure(`On ${host.hostName}: ${error.message} Pass \`folder\` explicitly to choose a project or folder there.`),
+              ),
+            );
       const settings = host.settings.current;
       const named = word(args, "model");
       let harness = transfer.harness;
@@ -549,7 +547,7 @@ export function managing(host: Host, needs: ManagingNeeds) {
       host.live.publishNew(host.db.thread(created.id) ?? created);
       host.sessions.start(created.id);
       if (prompt !== null) host.sessions.deliver(created.id, newMessage(prompt), false);
-      return JSON.stringify({ id: created.id, title: transfer.title, folder: path });
+      return JSON.stringify({ id: created.id, title: transfer.title, folder: created.cwd });
     });
 
   const move = (asking: string, args: unknown, gate: Gate) =>
