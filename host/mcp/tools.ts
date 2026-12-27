@@ -267,7 +267,7 @@ function bridgeTools(): Tool[] {
     ),
     tool(
       "set_session_device",
-      "Move this session (or another session named by `id`) to another linked device, carrying its conversation history and closing the old copy. Only call when the user asks to move a session to another device. If moving this session, end your turn right after.",
+      "Move this session (or another session named by `id`) to another linked device, carrying its conversation history and deleting the old copy. Only call when the user asks to move a session to another device. If moving this session, end your turn right after.",
       {
         device: text("Target device name or host id from list_devices"),
         id: text("Optional session id to move (defaults to this session)"),

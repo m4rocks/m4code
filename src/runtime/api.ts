@@ -491,7 +491,7 @@ export const api = {
   replicasUpload: (hash: string, data: string, hostId: string) =>
     call<null>("replicas.upload", { hash, data }, hostId),
   replicasApply: (rows: Replica[], changes: CloseChange[], hostId: string) =>
-    call<{ stale: string[]; unlinked: string[] }>("replicas.apply", { rows, changes }, hostId),
+    call<{ stale: string[]; unlinked: string[]; moved?: string[] }>("replicas.apply", { rows, changes }, hostId),
   replicasContinue: (
     params: { hostId: string; id: string; version: number; projectId: string | null; confirmed?: boolean },
     hostId: string,

@@ -4,6 +4,7 @@ import { useShellLayout } from "@/shell/layout";
 import { evictCachedThread } from "@/runtime/details";
 import { useSelection } from "@/runtime/selection";
 import { patchThreadOptimistic, removeThreadOptimistic, useAppStore } from "@/runtime/store";
+import { whileChanging } from "@/runtime/sessionChanges";
 import { call, report, setClosed, setSnoozed } from "@/runtime/writes";
 
 import { buildSessionList, type SessionThread } from "./sessionList.logic";
@@ -23,7 +24,8 @@ export function renameSession(id: string, title: string): void {
 
 export function regenerateSessionTitle(id: string): void {
   call(
-    api.regenerateThreadTitle(id).then((title) => {
+    whileChanging(id, "title", async () => {
+      const title = await api.regenerateThreadTitle(id);
       patchThreadOptimistic(id, { title });
     }),
     "Cannot regenerate the title",

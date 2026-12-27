@@ -288,8 +288,11 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
         return manage.sendLocal("", origin, from, args, deadline, ALREADY_ALLOWED);
       case "set_model":
         return manage.setModelLocal("", args, ALREADY_ALLOWED);
-      case "close_session":
-        return manage.closeLocal(args, ALREADY_ALLOWED);
+      case "close_session": {
+        // Set only by the desktop moving a session, never by an agent: how many entries it took along.
+        const [moved, thread] = [count(at(args, "moved")), text(at(args, "id"))];
+        return moved !== null && thread !== null ? manage.leaveMoved(thread, moved) : manage.closeLocal(args, ALREADY_ALLOWED);
+      }
       case "export_session":
         return manage.exportLocal(args);
       case "receive_session":

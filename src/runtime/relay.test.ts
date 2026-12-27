@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { acceptChange, forgetHost, pendingCloses } from "./sessionCache";
+import type { Replica } from "@/protocol/Replica";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
+
+import { useSelection } from "./selection";
+import { acceptChange, forgetHost, pendingCloses, replicaKey, replicas } from "./sessionCache";
+import { useSessionChanges } from "./sessionChanges";
 import { useAppStore } from "./store";
 
 const mocks = vi.hoisted(() => ({
@@ -8,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   readReplicas: vi.fn(),
   writeReplicas: vi.fn(),
   replicasApply: vi.fn(),
+  replicasContinue: vi.fn(),
+  triageThread: vi.fn(),
   info: vi.fn(),
 }));
 
@@ -18,9 +25,11 @@ vi.mock("./api", () => ({
     replicasList: (known: unknown, hostId: string) => mocks.replicasList(known, hostId),
     replicasSnapshot: vi.fn(),
     replicasBlock: vi.fn(),
-    replicasMissing: vi.fn(),
+    replicasMissing: vi.fn(async () => []),
     replicasUpload: vi.fn(),
     replicasApply: (rows: unknown, changes: unknown, hostId: string) => mocks.replicasApply(rows, changes, hostId),
+    replicasContinue: (params: unknown, hostId: string) => mocks.replicasContinue(params, hostId),
+    triageThread: (id: string, action: string) => mocks.triageThread(id, action),
   },
 }));
 
@@ -150,5 +159,64 @@ describe("relayed snoozes", () => {
     expect(mocks.info).toHaveBeenCalledTimes(told);
     stop();
     forgetHost("env-1");
+  });
+});
+
+describe("continuing on another device", () => {
+  const OLD = { id: "old", title: "Session", projectId: null, parentId: null, status: "idle", lastActivity: 1, closedAt: null, snoozedUntil: null } as unknown as ThreadSummary;
+  const NEW = { ...OLD, id: "new" };
+  const source: Replica = {
+    hostId: "source", hostName: "source", id: "old", version: 3, guard: 1, contentVersion: 2, floor: 1, summary: OLD, projectName: null,
+    checkpoint: { version: 2, savedAt: 1, branch: null, head: null, dirty: null, blocks: ["h"], chunks: ["[]"] },
+  };
+  const news = { ...source, hostId: "env-1", id: "new", summary: NEW, continuedFrom: { hostId: "source", id: "old", version: 2 } };
+
+  async function move(status: "open" | "offline", moved?: string[]) {
+    openDesktop(["session-replication-v2"]);
+    const target = useAppStore.getState().environments["env-1"]!;
+    const peer = (hostId: string) => [{ hostId, linked: true, threads: [] }] as unknown as typeof target.peers;
+    useAppStore.setState({
+      environments: {
+        "env-1": { ...target, peers: peer("source") },
+        source: { ...target, id: "source", status, peers: peer("env-1"), threads: { old: OLD } },
+      },
+      threads: { old: OLD },
+      threadHosts: { old: "source" },
+    });
+    replicas.set(replicaKey("source", "old"), source);
+    mocks.replicasList.mockImplementation(async (_known: unknown, via: string) => ({ heads: {}, rows: via === "env-1" ? [news] : [], changes: [] }));
+    mocks.replicasApply.mockImplementation(async (_rows: unknown, _changes: unknown, to: string) => ({ stale: [], unlinked: [], ...(to === "source" && moved ? { moved } : {}) }));
+    mocks.replicasContinue.mockResolvedValue({ thread: NEW });
+    mocks.triageThread.mockResolvedValue(null);
+    const { continueOnDevice } = await import("./relay");
+    await continueOnDevice("old", "env-1");
+    expect(useSelection.getState().threadId).toBe("new");
+    // Out of the list from the moment the other one is in it.
+    expect(useSessionChanges.getState().changing).toEqual({ old: ["moved"] });
+    await vi.waitFor(() => expect(useSessionChanges.getState().changing).toEqual({}));
+  }
+
+  afterEach(() => {
+    replicas.clear();
+    localStorage.clear();
+    mocks.triageThread.mockReset();
+    useSelection.setState({ threadId: null });
+  });
+
+  it("has the desktop it came from delete its copy, and closes nothing", async () => {
+    await move("open", ["old"]);
+    expect(mocks.replicasApply).toHaveBeenLastCalledWith([{ ...news, checkpoint: undefined }], [], "source");
+    expect(mocks.triageThread).not.toHaveBeenCalledWith("old", expect.anything());
+  });
+
+  it("closes a copy that desktop kept, or one it is too old to delete", async () => {
+    await move("open");
+    expect(mocks.triageThread).toHaveBeenCalledWith("old", "close");
+  });
+
+  it("closes the copy of a desktop that is away until it hears of the move", async () => {
+    await move("offline");
+    expect(mocks.triageThread).not.toHaveBeenCalledWith("old", expect.anything());
+    expect(pendingCloses("source")).toMatchObject([{ id: "old", closedAt: expect.any(Number) }]);
   });
 });

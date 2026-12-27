@@ -28,7 +28,7 @@ import * as d from "../store/decode.ts";
 import { enabledHarnessesList } from "../store/settings.ts";
 import { entry, harness as harnessName, permission } from "../store/wire.ts";
 import { createThread, newMessage, storeThread } from "../threads/create.ts";
-import { setClosed, turnEnds } from "../threads/end.ts";
+import { deleteMoved, setClosed, turnEnds } from "../threads/end.ts";
 import { handoff, setOptions } from "../threads/move.ts";
 import type { Gate } from "./consent.ts";
 import { type Forward, originOf, PEER_PATIENCE_MS, targetOf } from "./routing.ts";
@@ -411,15 +411,31 @@ export function managing(host: Host, needs: ManagingNeeds) {
 
   // ---- closing -----------------------------------------------------------------------------------------------------
 
-  /** Close a session that asked for it itself once its turn has ended, since closing stops its agent. One with a message
-   * of the user's waiting stays open to answer it. */
-  const closeAfterTurn = (id: string): void =>
+  /** Close a session that asked for it itself once its turn has ended, since closing stops its agent, or delete the one
+   * that `moved` itself to another device. One with a message of the user's waiting stays open to answer it. */
+  const endAfterTurn = (id: string, how: "close" | "moved"): void =>
     host.fork(
       Effect.gen(function* () {
         if (!(yield* turnEnds(host, id, HANDOFF_PATIENCE_MS, HANDOFF_POLL_MS))) return;
-        if (host.db.queued(id).length === 0) setClosed(host, id, true);
-      }),
+        if (host.db.queued(id).length > 0) return;
+        // What it said after the move is only the end of the turn that asked for it.
+        if (how === "moved" && (yield* deleteMoved(host, id, () => true))) return;
+        setClosed(host, id, true);
+      }).pipe(Effect.catch((error) => Effect.logWarning("deleting a moved session failed", { thread: id, why: error.message }))),
     );
+
+  /**
+   * Ends the copy of a session that moved to another device with `entries` entries: deleted, or only closed when more was
+   * said here meanwhile. Answers which.
+   */
+  const leaveMoved = (id: string, entries: number): Effect.Effect<"deleted" | "closed", Failure> =>
+    Effect.gen(function* () {
+      const deleted = yield* deleteMoved(host, id, () => host.db.entries(id).length === entries);
+      if (deleted) return "deleted" as const;
+      const refused = setClosed(host, id, true);
+      if (refused !== null) return yield* refused;
+      return "closed" as const;
+    }).pipe(Effect.mapError((error) => failure(error.message)));
 
   const closeLocal = (args: unknown, gate: Gate): Effect.Effect<string, Failure> =>
     Effect.gen(function* () {
@@ -460,10 +476,10 @@ export function managing(host: Host, needs: ManagingNeeds) {
             message: null,
           }));
         }
-        return yield* needs.forward(peer, "close_session", args, asking);
+        return yield* needs.forward(peer, "close_session", { id, closed: at(args, "closed") !== false }, asking);
       }
       if (id === asking && at(args, "closed") !== false) {
-        closeAfterTurn(id);
+        endAfterTurn(id, "close");
         return "This session closes when your turn ends. End it now: reply in one line and make no more tool calls.";
       }
       return yield* closeLocal(args, gate);
@@ -477,7 +493,7 @@ export function managing(host: Host, needs: ManagingNeeds) {
       if (id === null) return Effect.fail(failure("Pass the session's `id`."));
       const thread = host.db.thread(id);
       if (thread === null) return Effect.fail(failure("No session has that id."));
-      // The queue does not travel, and a message left in a closed copy would be answered there or not at all.
+      // The queue does not travel, and a message left in the old copy would be lost with it.
       const waiting = host.db.queued(id).length;
       if (waiting > 0) {
         const messages = waiting === 1 ? "a queued message" : `${waiting} queued messages`;
@@ -561,8 +577,8 @@ export function managing(host: Host, needs: ManagingNeeds) {
       if (source?.hostId === destination?.hostId) {
         return `Session ${targetId} is already on ${destination?.hostName ?? host.hostName}.`;
       }
-      // Another session's turn keeps writing to its history after the export: the move would leave its last words behind
-      // in the closed copy. Its own session may move, since it ends its turn right after.
+      // Another session's turn keeps writing to its history after the export: the move would lose its last words
+      // with the old copy. Its own session may move, since it ends its turn right after.
       const movingSelf = source === null && asking !== "" && targetId === asking;
       const moving = () =>
         source === null ? host.db.thread(targetId) : host.peerBook.threadsOf(source.hostId).find((t) => t.id === targetId);
@@ -590,7 +606,7 @@ export function managing(host: Host, needs: ManagingNeeds) {
           message: word(args, "prompt"),
         };
       });
-      // Export without changing the source, import, and only then close the old copy.
+      // Export without changing the source, import, and only then delete the old copy.
       const exported =
         source === null
           ? yield* exportLocal({ id: targetId })
@@ -615,23 +631,24 @@ export function managing(host: Host, needs: ManagingNeeds) {
         return yield* failure("The destination did not confirm a new session ID. The original was left in place.");
       const title = text(at(created, "title")) ?? transfer.title;
       const folder = text(at(created, "folder")) ?? "";
-      const partial = (why: string) => failure(`Created session ${newId} on ${label}, but could not close ${targetId}: ${why}`);
-      if (source === null) {
-        host.sessions.addNotice(targetId, `Moved to ${label} (session ${newId}).`);
-        if (movingSelf) closeAfterTurn(targetId);
-        else {
-          const refused = setClosed(host, targetId, true);
-          if (refused !== null) return yield* partial(refused.message);
-        }
+      const partial = (why: string) => failure(`Created session ${newId} on ${label}, but could not delete ${targetId}: ${why}`);
+      const entries = transfer.entries.length;
+      let left = "deleted";
+      if (movingSelf) endAfterTurn(targetId, "moved");
+      else if (source === null) {
+        left = yield* leaveMoved(targetId, entries).pipe(Effect.mapError((error) => partial(error.message)));
+        if (left === "closed") host.sessions.addNotice(targetId, `Moved to ${label} (session ${newId}).`);
       } else {
-        yield* needs
-          .forward(source, "close_session", { id: targetId, closed: true }, asking)
+        // A desktop from before `moved` only closes its copy.
+        const reply = yield* needs
+          .forward(source, "close_session", { id: targetId, closed: true, moved: entries }, asking)
           .pipe(Effect.mapError((error) => partial(error.message)));
+        if (reply !== "deleted") left = "closed";
       }
       return movingSelf
         ? `Moved “${title}” to ${label} (new id ${newId} in ${folder}). End your turn now: reply in one line and make no more tool calls.`
-        : `Moved “${title}” to ${label} (new id ${newId} in ${folder}) and closed the old copy.`;
+        : `Moved “${title}” to ${label} (new id ${newId} in ${folder}) and ${left} the old copy.`;
     });
 
-  return { setModel, setModelLocal, start, startLocal, send, sendLocal, close, closeLocal, exportLocal, receiveLocal, move };
+  return { setModel, setModelLocal, start, startLocal, send, sendLocal, close, closeLocal, leaveMoved, exportLocal, receiveLocal, move };
 }

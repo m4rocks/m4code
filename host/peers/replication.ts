@@ -9,6 +9,7 @@ import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import type { Replica } from "@/protocol/Replica";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
+import * as logging from "../logging.ts";
 import { messageOf, refuse, RpcError } from "../base/errors.ts";
 import { at, text } from "../base/json.ts";
 import { versionRefusal } from "../base/protocol.ts";
@@ -29,7 +30,7 @@ import type { PeerAnswer } from "../server/http.ts";
 import { THREAD_COLUMNS, threadRow } from "../store/threads.ts";
 import { entry, entryOrigin } from "../store/wire.ts";
 import { startingOptions } from "../threads/create.ts";
-import { publishClose } from "../threads/end.ts";
+import { deleteMoved, publishClose, waitUntil } from "../threads/end.ts";
 import type { PeerTransport } from "./peers.ts";
 import { threadSummary } from "./wire.ts";
 
@@ -371,11 +372,31 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
       ) > 0
     );
   };
-  const apply = (batch: Batch): Effect.Effect<{ stale: string[]; unlinked: string[] }, RpcError> =>
+  /** Sessions being deleted because they went on elsewhere: two desktops can bring that news at once. */
+  const leaving = new Set<string>();
+  /** Deletes this desktop's copy of a session that went on elsewhere from `version`, unless it has moved on since. */
+  const leave = (id: string, version: number): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (leaving.has(id)) return;
+      leaving.add(id);
+      const whole = () => Number(db.prepare("SELECT content FROM session_versions WHERE id=?1").get(id)?.["content"]) === version;
+      const deleted = yield* deleteMoved(host, id, whole).pipe(
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            logging.log("WARN", "deleting a moved session failed", { threadId: id, error: error.message });
+            return false;
+          }),
+        ),
+        Effect.ensuring(Effect.sync(() => leaving.delete(id))),
+      );
+      // One that stays is listed beside the session that continues it.
+      if (!deleted) host.live.publishState(id);
+    });
+  const apply = (batch: Batch): Effect.Effect<{ stale: string[]; unlinked: string[]; moved: string[] }, RpcError> =>
     Effect.gen(function* () {
       const published: [string, boolean][] = [];
       const relayed: CloseChange[] = [];
-      const attached: string[] = [];
+      const continued = new Map<string, number>();
       let replicasUpdated = false;
       const result = yield* sql(() =>
         db.transaction(() => {
@@ -393,7 +414,7 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
               db.prepare("SELECT 1 FROM threads WHERE id=?1").get(row.continuedFrom.id) !== undefined &&
               linkNow(row.continuedFrom.id, row.id)
             )
-              attached.push(row.continuedFrom.id);
+              continued.set(row.continuedFrom.id, row.continuedFrom.version);
             if (store(row)) replicasUpdated = true;
           }
           for (const edit of batch.changes ?? []) {
@@ -443,11 +464,18 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
           return { stale, unlinked };
         }),
       );
-      for (const [id, closed] of published) publishClose(host, id, closed);
       for (const change of relayed) host.events.publish({ type: "closeChange", change });
-      for (const id of attached) host.live.publishState(id);
       if (replicasUpdated) host.events.publish({ type: "replicasChanged" });
-      return result;
+      // Before the closes: closing can write to a conversation, which would then look as if it had moved on.
+      for (const [id, version] of continued) yield* leave(id, version);
+      for (const [id, closed] of published) publishClose(host, id, closed);
+      const moved: string[] = [];
+      for (const { continuedFrom } of batch.rows ?? []) {
+        if (continuedFrom?.hostId !== host.environmentId) continue;
+        yield* waitUntil(() => !leaving.has(continuedFrom.id), 10_000, 50);
+        if (db.thread(continuedFrom.id) === null) moved.push(continuedFrom.id);
+      }
+      return { ...result, moved };
     });
   const resume = (request: Continue): Effect.Effect<{ thread: ThreadSummary } | { warning: string }, RpcError> =>
     Effect.gen(function* () {

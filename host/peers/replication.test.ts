@@ -317,3 +317,49 @@ test("apply publishes replicasChanged only when session_replicas actually change
   await Effect.runPromise(rb.apply({ rows: [row] }));
   expect(b.events.filter((e) => e.type === "replicasChanged")).toHaveLength(1);
 });
+
+test("a session that went on elsewhere is deleted here, unless it holds something newer", async () => {
+  const { a, b, t, ra, rb, close } = await setup();
+  a.host.db.upsertPeer({ ...b.host.db.peer(a.host.environmentId)!, hostId: b.host.environmentId, hostName: "B" });
+  const others = ["newer", "queued", "busy", "seen"].map((title) => {
+    const thread = a.add({ status: "idle", title });
+    a.host.db.saveEntries(thread.id, [[0, { User: title }]], 1);
+    return thread;
+  });
+  const own = (await Effect.runPromise(ra.inventory({}))).rows;
+  const projectId = b.host.db.addProject(b.folder, "project", true);
+  const news: Replica[] = [];
+  for (const { id, contentVersion: version } of own) {
+    const cp = await Effect.runPromise(ra.snapshot(id, version));
+    for (const hash of cp.blocks) await Effect.runPromise(rb.upload(hash, await Effect.runPromise(ra.block(hash))));
+    await Effect.runPromise(rb.apply({ rows: [{ ...own.find((row) => row.id === id)!, checkpoint: cp }] }));
+    const made = await Effect.runPromise(rb.continue({ hostId: a.host.environmentId, id, version, projectId, confirmed: true }));
+    if (!("thread" in made)) throw new Error("warning");
+    const row = (await Effect.runPromise(rb.inventory({}))).rows.find((one) => one.id === made.thread.id)!;
+    expect(row.continuedFrom).toMatchObject({ id, version });
+    news.push(row);
+  }
+  const [newer, queued, busy, seen] = others.map((thread) => thread.id);
+  a.host.db.saveEntries(newer!, [[1, { User: "said here since" }]], 2);
+  a.host.db.enqueue(queued!, { id: "q", text: "unsent", attachments: [], createdAt: 1 });
+  a.host.db.setStatus(busy!, "working", null, false);
+  const about = (id: string) => news.filter((row) => row.continuedFrom?.id === id);
+
+  // The close kept for a desktop that was away comes in the same batch. It went on twice, and both are heard of at once.
+  const edit = close((await Effect.runPromise(ra.inventory({}))).rows.find((row) => row.id === t.id)!);
+  const [first] = about(t.id);
+  const second = { ...first!, id: "second", summary: { ...first!.summary!, id: "second" } };
+  const both = await Promise.all([first!, second].map((row) => Effect.runPromise(ra.apply({ rows: [row], changes: [edit] }))));
+  expect(both.map(({ moved }) => moved)).toEqual([[t.id], [t.id]]);
+  expect(a.host.db.thread(t.id)).toBe(null);
+  expect(a.events.filter((event) => event.type === "threadRemoved")).toHaveLength(1);
+
+  expect((await Effect.runPromise(ra.apply({ rows: [...about(newer!), ...about(queued!), ...about(busy!)] }))).moved).toEqual([]);
+  for (const id of [newer!, queued!, busy!]) {
+    expect(a.host.db.thread(id)).not.toBe(null);
+    expect(a.host.db.linkedSessions(id)).toEqual([about(id)[0]!.id]);
+  }
+  // A continuation deleted before this desktop heard of it leaves the only copy alone.
+  expect((await Effect.runPromise(ra.apply({ rows: about(seen!).map((row) => ({ ...row, summary: null })) }))).moved).toEqual([]);
+  expect(a.host.db.thread(seen!)).not.toBe(null);
+});

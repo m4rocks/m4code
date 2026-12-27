@@ -186,7 +186,7 @@ test("reads, messages, closes and moves go across linked devices, and never a se
   a.h.host.live.appendEntries(moving.id, [{ User: "Prepare the release notes" }, { Agent: "Drafted the changelog for v1.0." }]);
 
   expect(await a.tool(other, "set_session_device", { id: moving.id, device: "Studio Mac" })).toContain("Studio Mac");
-  expect(a.h.host.db.thread(moving.id)?.closedAt).not.toBe(null);
+  expect(a.h.host.db.thread(moving.id)).toBe(null);
   const [moved, ...more] = b.h.host.db.threads();
   expect(more).toEqual([]);
   expect(moved).toMatchObject({ title: "Build release", effort: "high", permission: "auto", cwd: project });
@@ -203,6 +203,38 @@ test("reads, messages, closes and moves go across linked devices, and never a se
   expect(await a.refusal(other, "read_code_session", { device: "Studio Mac", id: "nobody" })).toContain("No session has that id");
   expect(a.sent.every((one) => one.url === "http://studio/peer-bridge")).toBe(true);
   expect(b.sent).toEqual([]);
+});
+
+test("a moved session leaves no copy behind, on whichever device it was", async () => {
+  const { a, b } = await linked();
+  // It moves itself: its copy goes once its turn has ended.
+  const { thread, agent } = await started(a.h, { projectId: null });
+  b.h.host.db.addProject(b.h.folder, "far", true);
+  expect(await a.tool(thread, "set_session_device", { device: "Studio Mac", folder: "far" })).toContain("End your turn now");
+  expect(a.h.host.db.thread(thread.id)).not.toBe(null);
+  agent.says("Moved.");
+  agent.prompts[0]!.answer({ stopReason: "end_turn" });
+  await vi.waitFor(() => expect(a.h.host.db.thread(thread.id)).toBe(null), WAIT);
+
+  // One pulled over from the other desktop.
+  const other = a.h.add();
+  a.h.host.db.addProject(a.h.folder, "near", true);
+  const far = b.h.add({ title: "Far", status: "idle" });
+  b.h.host.live.appendEntries(far.id, [{ User: "hello" }]);
+  const pull = { id: far.id, source_device: "Studio Mac", device: "local", folder: "near" };
+  expect(await a.tool(other, "set_session_device", pull)).toContain("deleted the old copy");
+  expect(b.h.host.db.thread(far.id)).toBe(null);
+
+  // What the desktop moving a session says about it is not an agent's to say.
+  const kept = b.h.add({ status: "idle" });
+  await a.tool(other, "close_session", { device: "Studio Mac", id: kept.id, moved: 0 });
+  expect(b.h.host.db.thread(kept.id)?.closedAt).toEqual(expect.any(Number));
+  // One that heard more than travelled only closes.
+  const grown = b.h.add({ status: "idle" });
+  b.h.host.live.appendEntries(grown.id, [{ User: "one" }, { User: "two" }]);
+  const said = await Effect.runPromise(b.bridge.peerHttp({ device: "d", scopes: ["orchestrate"] }, { tool: "close_session", args: { id: grown.id, moved: 1 } }));
+  expect(said.body).toEqual({ ok: true, text: "closed" });
+  expect(b.h.host.db.thread(grown.id)?.closedAt).toEqual(expect.any(Number));
 });
 
 test("a move is refused for a busy session, a queued message, this device and an unknown one", async () => {

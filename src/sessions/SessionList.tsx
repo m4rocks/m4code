@@ -7,8 +7,9 @@ import { memo, useCallback, useDeferredValue, useMemo, useRef, useState, type Re
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { cn } from "@/lib/utils";
+import { cn, without } from "@/lib/utils";
 import { hostOffline, useAppStore, type HostAway } from "@/runtime/store";
+import { useSessionChanges } from "@/runtime/sessionChanges";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/ui/context-menu";
 import { ScrollArea } from "@/ui/scroll-area";
 
@@ -123,7 +124,10 @@ export function SessionList({
   onOpenSession?: () => void;
 }) {
   const projects = useAppStore((state) => state.projects);
-  const threads = useAppStore((state) => state.threads);
+  const known = useAppStore((state) => state.threads);
+  // A session that went on elsewhere is out of the list while its old copy is put away.
+  const movedKey = useSessionChanges(({ changing }) => Object.keys(changing).filter((id) => changing[id]!.includes("moved")).join("\u0000"));
+  const threads = useMemo(() => (movedKey === "" ? known : movedKey.split("\u0000").reduce(without, known)), [known, movedKey]);
   const threadHosts = useAppStore((state) => state.threadHosts);
   const loaded = useAppStore(
     (state) => state.welcome !== null || Object.keys(state.threads).length > 0 || state.projects.length > 0,

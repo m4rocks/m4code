@@ -102,6 +102,18 @@ export const deleteThread = (host: Host, id: string): Effect.Effect<void, RpcErr
     for (const other of linked) live.publishState(other);
   });
 
+/**
+ * Deletes the copy of a session that goes on elsewhere, on another device. Answers false, leaving it alone, when it holds
+ * something the other one does not: `whole` says whether every entry travelled, and a queue never does.
+ */
+export const deleteMoved = (host: Host, id: string, whole: () => boolean): Effect.Effect<boolean, RpcError> =>
+  Effect.suspend(() => {
+    const thread = host.db.thread(id);
+    if (thread === null) return Effect.succeed(true);
+    if (isBusy(thread.status) || host.db.queued(id).length > 0 || !whole()) return Effect.succeed(false);
+    return Effect.as(deleteThread(host, id), true);
+  });
+
 /** Close or reopen a session. Closing stops everything in it and cleans up a merged worktree. */
 export function setClosed(host: Host, id: string, closed: boolean): RpcError | null {
   if (host.db.thread(id) === null) return notFound("thread");

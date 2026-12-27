@@ -24,6 +24,7 @@ import { api, callForSession } from "@/runtime/api";
 import { usePendingSends } from "@/runtime/pendingSends";
 import { useCheckpoint } from "@/runtime/relay";
 import { useSelection } from "@/runtime/selection";
+import { whileChanging } from "@/runtime/sessionChanges";
 import { hostOffline, patchThreadOptimistic, useAppStore } from "@/runtime/store";
 import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
 import { closedWithParent, placeName, wakeTimeLabel } from "@/sessions/sessionList.logic";
@@ -625,7 +626,7 @@ export function Composer({
   const moveToProject = (projectId: string) => {
     if (threadId === null || projectId === summary?.projectId) return;
     const name = projects.find((p) => p.id === projectId)?.name;
-    api.setThreadProject(threadId, projectId).then(
+    whileChanging(threadId, "project", () => api.setThreadProject(threadId, projectId)).then(
       () => toast.success(name === undefined ? "Moved to the project" : `Moved to ${name}`),
       (error: unknown) => notifyFailure("Could not move the session", error),
     );

@@ -7,7 +7,7 @@ import type { ConversationCheckpoint } from "@/protocol/ConversationCheckpoint";
 import type { Replica } from "@/protocol/Replica";
 
 import { api } from "./api";
-import { showCheckpoint } from "./details";
+import { evictCachedThread, showCheckpoint } from "./details";
 import { useHosts } from "./hosts";
 import { lazyToast } from "./lazyToast";
 import { mergeReplica, pruneCheckpoints, readReplicas, writeReplicas } from "./replicaDb";
@@ -22,6 +22,7 @@ import {
   superseded,
   upgradePendingCloses,
 } from "./sessionCache";
+import { whileChanging } from "./sessionChanges";
 import { refreshReplicas, STALE_BUSY, useAppStore, type AppState, type EnvironmentState } from "./store";
 import { setClosed } from "./writes";
 
@@ -429,8 +430,47 @@ function workingUnder(id: string, threads: AppState["threads"]): number {
     .reduce((count, child) => count + (STALE_BUSY.has(child.status) ? 1 : 0) + workingUnder(child.id, threads), 0);
 }
 
-/** Moves a session to another device: it goes on there, and closes here with everything still running in it. */
-export async function continueOnDevice(id: string, hostId: string): Promise<void> {
+/**
+ * Tells the desktop a session came from that it goes on as `continuedAs` on `hostId`, on which that desktop deletes its
+ * copy. False when it kept it: it is from before that, or its copy holds something newer.
+ */
+async function releaseSource(owner: string, id: string, hostId: string, continuedAs: string): Promise<boolean> {
+  try {
+    const target = useAppStore.getState().environments[hostId];
+    if (!target) return false;
+    const { rows } = await api.replicasList(headsFor(target), hostId);
+    const row = rows.find((one) => one.hostId === hostId && one.id === continuedAs) ?? replicaFor(hostId, continuedAs);
+    if (!row) return false;
+    const { moved } = await api.replicasApply([{ ...row, checkpoint: undefined }], [], owner);
+    return moved?.includes(id) ?? false;
+  } catch (error) {
+    console.warn("Could not delete the session that moved", error);
+    return false;
+  }
+}
+
+/**
+ * Puts away the old copy of a session that goes on elsewhere, unseen. One whose desktop is away closes, and is deleted
+ * there when the relay brings that desktop the session that continues it.
+ */
+function leaveSource(owner: string, id: string, hostId: string, continuedAs: string): Promise<void> {
+  return whileChanging(id, "moved", async () => {
+    if (useAppStore.getState().environments[owner]?.status === "open") {
+      if (await releaseSource(owner, id, hostId, continuedAs)) return evictCachedThread(id);
+    } else {
+      // The list has to draw without the session once, or the close below would play its send-off.
+      await new Promise((resolve) => window.setTimeout(resolve));
+    }
+    if (useAppStore.getState().threads[id]) setClosed(id, true);
+  });
+}
+
+/** Moves a session to another device: it goes on there, and is deleted here with everything still running in it. */
+export function continueOnDevice(id: string, hostId: string): Promise<void> {
+  return whileChanging(id, "device", () => moveToDevice(id, hostId));
+}
+
+async function moveToDevice(id: string, hostId: string): Promise<void> {
   const { environments, threadHosts, threads } = useAppStore.getState();
   const owner = threadHosts[id];
   const target = environments[hostId];
@@ -470,7 +510,7 @@ export async function continueOnDevice(id: string, hostId: string): Promise<void
   moveDraft(localDrafts(), id, result.thread.id);
   useAppStore.getState().applyEnvironmentEvent(hostId, { type: "thread", seq: 0, thread: result.thread });
   useSelection.getState().select(result.thread.id);
-  // The conversation goes on in one place: left open, the old copy stayed listed beside it and its subagents woke it.
-  setClosed(id, true);
+  // The conversation goes on in one place: left there, the old copy stayed listed beside it and its subagents woke it.
+  void leaveSource(owner, id, hostId, result.thread.id);
   void trimCache().catch(storageFailure);
 }

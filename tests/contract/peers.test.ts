@@ -190,7 +190,7 @@ describe("linked hosts", () => {
 
   test("replicas.apply skips an unlinked host, and rejects a manifest with a missing block", async () => {
     const row = { id: "r1", hostId: "stranger", hostName: "s", version: 1, guard: 1, contentVersion: 1, floor: 0, summary: null, projectName: null, checkpoint: null };
-    expect(await onA.call("replicas.apply", { rows: [row] })).toEqual({ stale: [], unlinked: ["stranger"] });
+    expect(await onA.call("replicas.apply", { rows: [row] })).toEqual({ stale: [], unlinked: ["stranger"], moved: [] });
     const summary = (await onA.call("threads.get", { id: thread.id })).summary;
     const broken = { ...row, id: thread.id, hostId: bId, summary, checkpoint: { version: 1, savedAt: 1, branch: null, head: null, dirty: null, blocks: [sha("absent")] } };
     await refuses(onA.call("replicas.apply", { rows: [broken] }), "conflict", "Incomplete conversation. Sync again.");
@@ -201,16 +201,16 @@ describe("linked hosts", () => {
     const owned = await onA.chat(a.work, "close me from afar");
     const state = (await onA.call("replicas.list", { known: {} })).rows.find((r: Json) => r.id === owned.id);
     const change = { op: "op-1", hostId: aId, id: owned.id, guard: state.guard, order: 1, closedAt: Date.now(), lastActivity: state.summary.lastActivity };
-    expect(await onA.call("replicas.apply", { changes: [{ ...change, op: "op-old", guard: state.guard - 1 }] })).toEqual({ stale: ["op-old"], unlinked: [] });
-    expect(await onA.call("replicas.apply", { changes: [change] })).toEqual({ stale: [], unlinked: [] });
+    expect(await onA.call("replicas.apply", { changes: [{ ...change, op: "op-old", guard: state.guard - 1 }] })).toEqual({ stale: ["op-old"], unlinked: [], moved: [] });
+    expect(await onA.call("replicas.apply", { changes: [change] })).toEqual({ stale: [], unlinked: [], moved: [] });
     await onA.until("closed", () => onA.threads[owned.id].closedAt !== null);
-    expect(await onA.call("replicas.apply", { changes: [{ ...change, op: "op-2", id: "gone" }] })).toEqual({ stale: ["op-2"], unlinked: [] });
+    expect(await onA.call("replicas.apply", { changes: [{ ...change, op: "op-2", id: "gone" }] })).toEqual({ stale: ["op-2"], unlinked: [], moved: [] });
   });
 
   test("a change to another desktop's session goes out to this host's clients as closeChange", async () => {
     const change = { op: "op-x", hostId: aId, id: "elsewhere", guard: 1, order: 1, closedAt: 1, lastActivity: 1 };
     const mark = onB.mark();
-    expect(await onB.call("replicas.apply", { changes: [change] })).toEqual({ stale: [], unlinked: [] });
+    expect(await onB.call("replicas.apply", { changes: [change] })).toEqual({ stale: [], unlinked: [], moved: [] });
     const event = await onB.event("closeChange", (e) => e.type === "closeChange", mark);
     expect(event.change).toMatchObject({ op: "op-x", hostId: aId, id: "elsewhere" });
   });
@@ -258,6 +258,11 @@ describe("linked hosts", () => {
     const detail = await onB.call("threads.get", { id: made.thread.id });
     expect(detail.entries[0]).toEqual({ User: "just talking" });
     expect(detail.entries.at(-1).Notice.text).toBe("Continued from alpha.");
+    // Hearing of it, the first host deletes its own copy, whichever client or host brings the news.
+    const row = (await onB.call("replicas.list", { known: {} })).rows.find((r: Json) => r.id === made.thread.id);
+    expect(await onA.call("replicas.apply", { rows: [{ ...row, checkpoint: undefined }] })).toMatchObject({ moved: [chat.id] });
+    await refuses(onA.call("threads.get", { id: chat.id }), "not_found", /.+/);
+    expect((await onB.call("threads.get", { id: made.thread.id })).entries[0]).toEqual({ User: "just talking" });
   });
 });
 

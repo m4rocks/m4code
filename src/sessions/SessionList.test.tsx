@@ -4,9 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import type { Project } from "@/protocol/Project";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useSelection } from "@/runtime/selection";
+import { whileChanging } from "@/runtime/sessionChanges";
 import { useAppStore, type EnvironmentState } from "@/runtime/store";
+import { setClosed } from "@/runtime/writes";
 
-import { moveSession } from "./sessionActions";
+import { moveSession, regenerateSessionTitle } from "./sessionActions";
 import { buildSessionMenu } from "./sessionMenu.logic";
 import { SessionList } from "./SessionList";
 
@@ -221,6 +223,42 @@ describe("the session list", () => {
     // The tint comes after the copied row in the copy, so the row's own background cannot bury it.
     expect([...ghost!.children].indexOf(wash)).toBeGreaterThan(0);
     await waitFor(() => expect(host.triageThread).toHaveBeenCalledWith("live", "close"), { timeout: 3000 });
+  });
+
+  it("shelves a session that moved to another device without a send-off", async () => {
+    seed([thread({ id: "live", title: "Live" }), thread({ id: "moved", title: "Moved" })]);
+    render(<SessionList />);
+    let putAway = () => {};
+    let done: Promise<void> | undefined;
+    act(() => {
+      done = whileChanging("moved", "moved", async () => {
+        await new Promise<void>((resolve) => (putAway = resolve));
+        setClosed("moved", true);
+      });
+    });
+    expect(listedIds()).toEqual(["live"]);
+    expect(screen.queryByRole("button", { name: /Closed/ })).toBeNull();
+    await act(async () => {
+      putAway();
+      await done;
+    });
+    expect(listedIds()).toEqual(["live"]);
+    expect(screen.getByRole("button", { name: /Closed/ })).toBeTruthy();
+    // Another test's copy may still be in the air.
+    const flying = [...document.body.querySelectorAll(":scope > [aria-hidden='true']")];
+    expect(flying.filter((copy) => copy.textContent?.includes("Moved"))).toEqual([]);
+  });
+
+  it("draws the title as a skeleton until the new one is there", async () => {
+    let answer = (_title: string) => {};
+    host.regenerateThreadTitle.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    seed([thread({ id: "t1", title: "Old title" })]);
+    render(<SessionList />);
+    act(() => regenerateSessionTitle("t1"));
+    expect(screen.getByText("Old title").className).toContain("skeleton");
+    expect(document.querySelectorAll(".skeleton")).toHaveLength(1);
+    await act(async () => answer("New title"));
+    expect(screen.getByText("New title").className).not.toContain("skeleton");
   });
 
   it("closes a live session on middle click without opening it", async () => {

@@ -30,6 +30,7 @@ import { harnessLabel } from "@/lib/harness";
 import { isImeKey } from "@/lib/ime";
 import { cn } from "@/lib/utils";
 import { useSelection } from "@/runtime/selection";
+import { useSessionChanges } from "@/runtime/sessionChanges";
 import type { HostAway } from "@/runtime/store";
 import { setClosed, setSnoozed } from "@/runtime/writes";
 import { IconButton } from "@/ui/button";
@@ -265,6 +266,7 @@ export const SessionRow = memo(function SessionRow({
   const why = status === "limited" ? (resets ?? thread.statusReason) : status === "failed" ? thread.statusReason : null;
   const worktree = thread.worktree === null ? null : lastPathSegment(thread.worktree);
   const project = placeName(thread, projectName);
+  const changing = useSessionChanges((state) => state.changing[thread.id]);
 
   const describe =
     `${thread.title}, ${STATUS_LABEL[status]}, ${harnessLabel(thread.harness)}` +
@@ -278,6 +280,7 @@ export const SessionRow = memo(function SessionRow({
       tabIndex={0}
       aria-label={describe}
       aria-current={selected ? "true" : undefined}
+      aria-busy={changing !== undefined || undefined}
       data-session-id={thread.id}
       data-joined={showSelected ? "" : undefined}
       onClick={() => {
@@ -309,7 +312,7 @@ export const SessionRow = memo(function SessionRow({
       <div className="flex h-[18px] min-w-0 items-center gap-1.5 text-[12.5px] text-subtle-foreground">
         <StatusIndicator thread={thread} status={status} />
         <HarnessLogo harness={thread.harness} className="size-3" />
-        <span className="min-w-0 truncate">{project}</span>
+        <span className={cn("min-w-0 truncate", changing?.includes("project") && "skeleton")}>{project}</span>
         {worktree !== null && (
           <span title={thread.worktree ?? undefined} className="flex min-w-0 items-center gap-1">
             <GitBranch aria-hidden className="size-[11px] shrink-0" />
@@ -360,7 +363,9 @@ export const SessionRow = memo(function SessionRow({
           // What you have not read yet stands out by its weight alone.
           <span
             className={cn(
-              "min-w-0 flex-1 truncate leading-5 text-foreground",
+              "min-w-0 truncate leading-5 text-foreground",
+              // As wide as the title it stands for, not as the line.
+              changing?.includes("title") ? "skeleton" : "flex-1",
               phone ? "text-[15px]" : "text-[14px]",
               unread || status === "needsYou" ? "font-semibold" : showSelected && "font-medium",
             )}
@@ -374,7 +379,7 @@ export const SessionRow = memo(function SessionRow({
       {hostName !== null && (
         <div title={hostName} className="flex min-w-0 items-center gap-1 ps-5 text-[12.5px] leading-[18px] text-subtle-foreground">
           <DeviceIcon hostId={hostId} name={hostName} className="size-[11px] shrink-0" />
-          <span className="truncate">{hostName}</span>
+          <span className={cn("truncate", changing?.includes("device") && "skeleton")}>{hostName}</span>
           {hostAway !== null && (
             <span className="shrink-0 text-subtle-foreground/70">· {hostAway === "offline" ? "offline" : "not connected"}</span>
           )}
