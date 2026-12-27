@@ -14,6 +14,7 @@ import { CAPABILITIES, PROTOCOL_VERSION, versionRefusal } from "../base/protocol
 import { VERSION } from "../base/version.ts";
 import { devicesOf } from "../core/devices.ts";
 import type { SettingUpdate } from "../core/settings.ts";
+import { isChatFolder } from "../threads/chats.ts";
 import type { Host } from "../host.ts";
 import { homeDir } from "../platform/paths.ts";
 import { parseSubscription } from "../push.ts";
@@ -127,6 +128,7 @@ export const projectMethods =
           // A folder outside home becomes a trusted project, so it takes the scope that means "this device runs things on
           // this machine", not the plain write scope.
           const path = yield* folders.workspace(asked, allowsScope(client.identity, "orchestrate"));
+          if (isChatFolder(host, path)) return yield* refuse("bad_request", "That folder belongs to a session with no project.");
           const id = db.addProject(path, basename(path) || path, true);
           publishProjects(host);
           host.syncSkills(null);

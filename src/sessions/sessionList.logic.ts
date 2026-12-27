@@ -1,3 +1,4 @@
+import { lastPathSegment } from "@/lib/path";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { isSubagentActive, subagentPhaseOfStatus } from "@/subagent/subagent.logic";
 
@@ -49,6 +50,11 @@ function ownSessionStatus(status: SessionThread["status"]): SessionStatus {
     case "stopped":
       return status;
   }
+}
+
+/** Where a session works, in a word: its project, "No project", or else its folder's name. */
+export function placeName(thread: { projectId: string | null; cwd: string }, project: string | undefined): string {
+  return project || (thread.projectId === null ? "No project" : lastPathSegment(thread.cwd));
 }
 
 /**

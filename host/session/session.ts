@@ -1023,6 +1023,7 @@ export class Session {
       agent.seedHistory = this.#thread.entries.length > 0;
       host.db.updateThreadMeta(id, (meta) => {
         meta["seedHistory"] = agent.seedHistory;
+        delete meta["handoffBrief"];
       });
       this.#setStatus("starting", null);
       const summary = host.db.thread(id);
@@ -1307,15 +1308,16 @@ export class Session {
   #withHistory(words: string, from: number): string {
     if (!this.#agent.seedHistory) return words;
     this.#agent.seedHistory = false;
-    const [previous, brief] = this.#host.db.updateThreadMeta(this.#id, (meta) => {
-      const seeds = [text(meta["seedFrom"]) ?? "previous", text(meta["handoffBrief"])] as const;
+    const [previous, brief, movedFrom] = this.#host.db.updateThreadMeta(this.#id, (meta) => {
+      const seeds = [text(meta["seedFrom"]) ?? "previous", text(meta["handoffBrief"]), text(meta["movedFrom"])] as const;
+      delete meta["movedFrom"];
       delete meta["seedFrom"];
       delete meta["handoffBrief"];
       meta["seedHistory"] = false;
       return seeds;
     });
     const history = brief ?? transcriptOf(this.#thread.entries.slice(0, from), 0, 400);
-    return history.trim() === "" ? words : handoffPrompt(previous, history, words);
+    return history.trim() === "" ? words : handoffPrompt(previous, history, words, movedFrom);
   }
 
   #prepare(words: string) {
@@ -1777,7 +1779,7 @@ export class Session {
       if (brief !== null) {
         const said = brief.text.trim();
         const summary = said.startsWith("HANDOFF:") ? said.slice("HANDOFF:".length).trim() : "";
-        const usable = completed && summary !== "" && brief.text.length < BRIEF_CHARS && (this.#queue.length === 0 || moving);
+        const usable = completed && summary !== "" && brief.text.length < BRIEF_CHARS && (this.#queue.length === 0 || host.queue.held(id));
         if (usable) brief.reply.send(summary);
         else brief.reply.drop();
       }

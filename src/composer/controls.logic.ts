@@ -45,6 +45,9 @@ export function harnessInfo(harnesses: HarnessInfo[], harness: Harness | null): 
   return harnesses.find((info) => info.harness === harness) ?? null;
 }
 
+/** The draft's `projectId` when the user chose to start without a project. Null there means "not chosen yet". */
+export const NO_PROJECT = "none";
+
 /** The composer's state before a session exists. */
 export interface NewSessionDraft {
   projectId: string | null;

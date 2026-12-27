@@ -1,3 +1,4 @@
+import { join } from "node:path";
 // `peers.*`, `replicas.*` and the routes hosts use between themselves, with two hosts on loopback.
 
 import { createHash } from "node:crypto";
@@ -227,6 +228,7 @@ describe("linked hosts", () => {
     const request = { hostId: aId, id: thread.id, version: source.checkpoint.version, projectId: project.id };
     const warned = await onB.call("replicas.continue", request);
     expect(warned.warning).toContain(`Continue in ${b.work}?`);
+    await refuses(onB.call("replicas.continue", { ...request, projectId: null }), "conflict", "Choose a trusted project on the destination.");
     const made = await onB.call("replicas.continue", { ...request, confirmed: true });
     expect(made.thread).toMatchObject({ cwd: b.work, projectId: project.id });
     expect(await onB.call("replicas.continue", { ...request, confirmed: true })).toMatchObject({ thread: { id: made.thread.id } });
@@ -236,6 +238,26 @@ describe("linked hosts", () => {
     await refuses(onB.call("replicas.continue", { ...request, projectId: "nope" }), "conflict", "Choose a trusted project on the destination.");
     await refuses(onB.call("replicas.continue", { ...request, id: "nope" }), "conflict", "Sync this session first.");
     await refuses(onB.call("replicas.continue", { ...request, version: 999 }), "conflict", "The checkpoint changed. Try again.");
+  });
+
+  test("replicas.continue keeps a session with no project as one, once", async () => {
+    const chat = await onA.call("threads.create", { cwd: null, harness: "claude", prompt: "just talking", attachments: [], side: false, worktree: false });
+    await onA.call("threads.get", { id: chat.id });
+    await onA.until("its turn to end", () => onA.threads[chat.id]?.status === "idle" && onA.states[chat.id]?.turns?.length === 1);
+    const source = await eventually("B to hold its checkpoint", async () => {
+      await onB.call("peers.sync");
+      const rows = (await onB.call("replicas.list", { known: {} })).rows;
+      return rows.find((r: Json) => r.id === chat.id && r.checkpoint);
+    });
+    expect(source.summary.projectId).toBeNull();
+    const request = { hostId: aId, id: chat.id, version: source.checkpoint.version, projectId: null };
+    const made = await onB.call("replicas.continue", request);
+    expect(made.thread.projectId).toBeNull();
+    expect(made.thread.cwd).toContain(join("chats", made.thread.id));
+    expect(await onB.call("replicas.continue", request)).toMatchObject({ thread: { id: made.thread.id } });
+    const detail = await onB.call("threads.get", { id: made.thread.id });
+    expect(detail.entries[0]).toEqual({ User: "just talking" });
+    expect(detail.entries.at(-1).Notice.text).toBe("Continued from alpha.");
   });
 });
 

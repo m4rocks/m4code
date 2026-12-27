@@ -1,8 +1,12 @@
 import { existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 
 import { Effect } from "effect";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
+import { git } from "../git/exec.ts";
+import { take } from "../git/snapshot.ts";
+import { commitAll, repo, write } from "../git/test-repo.ts";
 import { configPath, writeConfig } from "../mcp/config.ts";
 import { closeTestHosts, type TestHost, testHost } from "../test-host.ts";
 import { deleteThread, publishClose, setClosed } from "./end.ts";
@@ -134,4 +138,18 @@ test("a close published from outside setClosed also cleans up its config", async
   publishClose(h.host, thread.id, true);
 
   await vi.waitFor(() => expect(exists(h.host.data, thread.id)).toBe(false), WAIT);
+});
+
+test("deleting a session that moved removes its checkpoints' refs from the repository it left too", async () => {
+  const h = await testHost();
+  const [from, to] = [await repo(join(h.folder, "from")), await repo(join(h.folder, "to"))];
+  write(from, { "a.txt": "a" });
+  await commitAll(from, "first");
+  const thread = h.add({ cwd: to });
+  const ref = await Effect.runPromise(take(from, thread.id));
+  h.host.db.addCheckpoint(thread.id, from, { ordinal: 1, gitRef: ref, entryIndex: 0, createdAt: 0, prompt: "" });
+  const refs = () => Effect.runPromise(git(from, ["for-each-ref", "--format=%(refname)", "refs/m4code"]));
+  expect((await refs()).trim()).not.toBe("");
+  await Effect.runPromise(deleteThread(h.host, thread.id));
+  expect((await refs()).trim()).toBe("");
 });

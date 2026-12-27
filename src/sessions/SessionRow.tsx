@@ -46,6 +46,7 @@ import {
   wakeTimeLabel,
   type SessionStatus,
   type SessionThread,
+  placeName,
 } from "./sessionList.logic";
 import { clockNow, useClock } from "./useClock";
 
@@ -263,7 +264,7 @@ export const SessionRow = memo(function SessionRow({
   const resets = useClock((now) => thread.limitResetsAt === undefined ? null : `${thread.resumes ? "Carries on" : "Resets"} at ${wakeTimeLabel(thread.limitResetsAt, now)}`);
   const why = status === "limited" ? (resets ?? thread.statusReason) : status === "failed" ? thread.statusReason : null;
   const worktree = thread.worktree === null ? null : lastPathSegment(thread.worktree);
-  const project = projectName || lastPathSegment(thread.cwd);
+  const project = placeName(thread, projectName);
 
   const describe =
     `${thread.title}, ${STATUS_LABEL[status]}, ${harnessLabel(thread.harness)}` +

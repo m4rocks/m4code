@@ -279,6 +279,11 @@ export const withThreads = <T extends Base>(Parent: T) =>
       return this.write("UPDATE threads SET cwd = ?2, worktree = ?3 WHERE id = ?1", threadId, cwd, worktree) > 0;
     }
 
+    /** Into the project's own folder, out of any worktree. Throws when it could not be written. */
+    setThreadProject(threadId: string, projectId: string, cwd: string): void {
+      this.prepare("UPDATE threads SET project_id = ?2, cwd = ?3, worktree = NULL WHERE id = ?1").run(threadId, projectId, cwd);
+    }
+
     setSessionId(threadId: string, sessionId: string | null): void {
       this.write("UPDATE threads SET session_id = ?2 WHERE id = ?1", threadId, sessionId);
     }

@@ -275,6 +275,7 @@ export const api = {
   renameThread: (id: string, title: string) => onThread<null>("threads.rename", id, { title }),
   regenerateThreadTitle: (id: string) => onThread<string>("threads.regenerateTitle", id),
   deleteThread: (id: string) => onThread<null>("threads.delete", id),
+  setThreadProject: (id: string, projectId: string) => onThread<null>("threads.setProject", id, { projectId }),
   setThreadOption: (id: string, category: string, value: string) =>
     onThread<null>("threads.setOption", id, { category, value }),
   interruptThread: (id: string) => onThread<null>("threads.interrupt", id),
@@ -492,7 +493,7 @@ export const api = {
   replicasApply: (rows: Replica[], changes: CloseChange[], hostId: string) =>
     call<{ stale: string[]; unlinked: string[] }>("replicas.apply", { rows, changes }, hostId),
   replicasContinue: (
-    params: { hostId: string; id: string; version: number; projectId: string; confirmed?: boolean },
+    params: { hostId: string; id: string; version: number; projectId: string | null; confirmed?: boolean },
     hostId: string,
   ) => call<{ thread: ThreadSummary } | { warning: string }>("replicas.continue", params, hostId),
 

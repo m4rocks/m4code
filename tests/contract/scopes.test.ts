@@ -54,8 +54,8 @@ async function forbidden(client: Client, method: string): Promise<string | undef
   return undefined;
 }
 
-test("CONTRACT.md lists 130 methods, none twice", () => {
-  expect(METHODS).toHaveLength(130);
+test("CONTRACT.md lists 131 methods, none twice", () => {
+  expect(METHODS).toHaveLength(131);
   expect(new Set(METHODS).size).toBe(METHODS.length);
 });
 

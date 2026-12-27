@@ -541,3 +541,20 @@ test("an audit of a session adds times, results and workers, with secrets taken 
   expect(page).toContain("Showing lines 3–3 of 4");
   expect(page).toContain("Read .env");
 });
+
+test("a session with no project travels to another device as one", async () => {
+  const [from, to] = [await side(), await side()];
+  const forwarded = async (at: typeof from, tool: string, args: object) => {
+    const reply = await Effect.runPromise(at.bridge.peerHttp({ device: "d", scopes: ["orchestrate"] }, { tool, args }));
+    return JSON.parse((reply.body as { text: string }).text);
+  };
+  const made = from.h.add({ projectId: null, cwd: join(from.h.folder, "scratch"), title: "Just talking" });
+  from.h.host.db.saveEntries(made.id, [[0, { User: "hello" }]], 1);
+  const transfer = await forwarded(from, "export_session", { id: made.id });
+  expect(transfer.projectName).toBeNull();
+  const arrived = await forwarded(to, "receive_session", { transfer });
+  const row = to.h.host.db.thread(arrived.id);
+  expect(row).toMatchObject({ projectId: null, title: "Just talking", cwd: join(to.h.host.data, "chats", arrived.id) });
+  expect(arrived.folder).toBe(row?.cwd);
+  expect(to.h.host.db.projects()).toEqual([]);
+});

@@ -20,13 +20,15 @@ export function isHiddenPrompt(text: string): boolean {
 
 /**
  * The first message a hand-off sends the new agent: the conversation so far, then `userMessage`, empty when the agent
- * handed over on its own. The chat shows only `userMessage` (see `typedPart`).
+ * handed over on its own. The chat shows only `userMessage` (see `typedPart`). `movedFrom` is the folder the
+ * conversation happened in, when that is not this one.
  */
-export function handoffPrompt(from: string, transcript: string, userMessage: string): string {
+export function handoffPrompt(from: string, transcript: string, userMessage: string, movedFrom: string | null = null): string {
   const cut = byteLength(transcript) > HANDOFF_MAX_BYTES ? "[earlier messages left out]\n\n" : "";
   const next = userMessage === "" ? "carry on where the last agent message leaves off" : "answer the user's next message";
   return (
-    `${HANDOFF_OPENING}${from} session in this folder. Its conversation so far is below; tool steps show as ` +
+    `${HANDOFF_OPENING}${from} session ${movedFrom === null ? "in this folder" : `that ran in ${movedFrom}. You now work in a different folder`}. ` +
+    `Its conversation so far is below; tool steps show as ` +
     `[kind: title]. Read it, check the current state of the files, then ${next}.\n\n` +
     `<conversation>\n${cut}${lastBytes(transcript, HANDOFF_MAX_BYTES)}\n</conversation>${HANDOFF_NEXT}${userMessage}`
   );

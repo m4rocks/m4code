@@ -19,6 +19,7 @@ import { gitBranch } from "../platform/git-branch.ts";
 import { isSameOrUnder } from "../platform/paths.ts";
 import type { McpProfile } from "../session/ports.ts";
 import type { Settings } from "../store/settings.ts";
+import { isChatFolder, makeChatFolder } from "./chats.ts";
 
 /** A message made now. */
 export const newMessage = (words: string, rest: Partial<QueuedMessage> = {}): QueuedMessage => ({
@@ -37,7 +38,8 @@ export function publishProjects(host: Host): void {
 
 /** What the caller of a new session decides. What it leaves out follows the user's settings. */
 export type NewSession = Partial<Omit<CreateThread, "cwd">> & {
-  readonly cwd: string;
+  /** Null for a session with no project. */
+  readonly cwd: string | null;
   /** How its first message came about, when no user typed it. */
   readonly origin?: EntryOrigin;
   /** The folder may be one the host does not work in yet, which then becomes a trusted project. */
@@ -82,6 +84,7 @@ function projectAt(host: Host, folder: string): string | null {
  */
 const placeOf = (host: Host, folder: string): Effect.Effect<{ readonly projectId: string | null; readonly linked: boolean }> =>
   Effect.gen(function* () {
+    if (isChatFolder(host, folder)) return { projectId: null, linked: false };
     const direct = projectAt(host, folder);
     if (direct !== null) return { projectId: direct, linked: false };
     const git = yield* detect(folder);
@@ -95,19 +98,24 @@ const placeOf = (host: Host, folder: string): Effect.Effect<{ readonly projectId
 export const storeThread = (host: Host, wanted: NewSession): Effect.Effect<ThreadSummary, RpcError> =>
   Effect.gen(function* () {
     const { db } = host;
-    const cwd = yield* host.folders.workspace(wanted.cwd, wanted.anywhere);
+    const asked = wanted.cwd === null ? null : yield* host.folders.workspace(wanted.cwd, wanted.anywhere);
     const settings = host.settings.current;
     const harness = wanted.harness ?? settings.harness;
     const parentId = wanted.parentId ?? null;
+    if (asked === null && (wanted.worktree === true || (wanted.worktreeName?.trim() ?? "") !== "")) {
+      return yield* refuse("bad_request", "A session with no project has no worktrees.");
+    }
+    const id = v7();
+    const cwd = asked ?? makeChatFolder(host, id);
     const place = yield* placeOf(host, cwd);
     let { projectId } = place;
-    if (projectId === null && parentId === null) {
+    if (projectId === null && parentId === null && !isChatFolder(host, cwd)) {
       projectId = db.addProject(cwd, basename(cwd) || cwd, true);
       publishProjects(host);
     }
     const { model = null, effort = null, permission = null } = wanted;
     const options = startingOptions(settings, { harness, model, effort, permission, parented: parentId !== null });
-    const row = newThread(cwd, projectId, harness);
+    const row = { ...newThread(cwd, projectId, harness), id };
     const name = wanted.worktreeName?.trim() ?? "";
     let folder = place.linked ? cwd : null;
     if (name !== "" && name.toLowerCase() !== "main") folder = yield* host.worktrees.startIn(cwd, name, wanted.worktreeBase ?? "main");

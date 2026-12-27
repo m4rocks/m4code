@@ -17,7 +17,7 @@ import { createThread, newMessage } from "../threads/create.ts";
 import { deleteThread, setClosed } from "../threads/end.ts";
 import { continueFresh } from "../threads/fresh.ts";
 import { detailOf, entriesNow, fork, rewind, threadOf } from "../threads/history.ts";
-import { changeOptions, handoff } from "../threads/move.ts";
+import { changeOptions, handoff, moveToProject } from "../threads/move.ts";
 import type { Area } from "./dispatch.ts";
 import { notFound, read, readId } from "./params.ts";
 
@@ -78,7 +78,7 @@ export const threadMethods =
           const wanted = yield* read(params, (p) => {
             const [name, base] = [d.maybe(p, "worktreeName", d.string), d.maybe(p, "worktreeBase", worktreeBase)];
             return {
-              cwd: d.required(p, "cwd", d.string),
+              cwd: d.required(p, "cwd", d.nullable(d.string)),
               harness: d.maybe(p, "harness", harness),
               model: d.maybe(p, "model", d.string),
               effort: d.maybe(p, "effort", d.string),
@@ -117,6 +117,10 @@ export const threadMethods =
           live.publishRow(id);
           sessions.tellRunning(id, { type: "setOption", category, value });
           return null;
+        }
+        case "threads.setProject": {
+          const { id, projectId } = yield* read(params, (p) => ({ id: d.required(p, "id", d.string), projectId: d.required(p, "projectId", d.string) }));
+          return yield* moveToProject(host, id, projectId);
         }
         case "threads.setPermission": {
           const chosen = yield* read(params, (p) => ({ id: d.required(p, "id", d.string), permission: d.required(p, "permission", permission) }));

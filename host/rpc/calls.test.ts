@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { Effect } from "effect";
@@ -13,6 +13,7 @@ import { unsupported } from "../harness/capabilities.ts";
 import type { Entry } from "@/protocol/Entry";
 import { newCall } from "../harness/thread/entry.ts";
 import { HANGS } from "../session/bench.ts";
+import { queueStopped, setQueueStopped } from "../session/queue-state.ts";
 import { closeTestHosts, testHost } from "../test-host.ts";
 import { structuredSummary } from "../threads/fresh.ts";
 import { treeOf, isClosed } from "../threads/tree.ts";
@@ -534,4 +535,185 @@ it("a summary without a model keeps the requests, the key tools and the last rep
   expect(summary.match(/Read timeline\.logic\.ts/g)).toHaveLength(1);
   expect(summary).toContain("### Latest assistant response\nThe outline is in.");
   expect(summary).not.toContain("hidden");
+});
+
+describe("a session with no project", () => {
+  type Row = { id: string; cwd: string; projectId: string | null };
+  const chat = async (h: Awaited<ReturnType<typeof testHost>>, rest: object = {}) =>
+    (await h.call(h.client(), "threads.create", { ...NOTHING, cwd: null, ...rest })) as Row;
+  const move = (h: Awaited<ReturnType<typeof testHost>>, id: string, projectId: string) => h.call(h.client(), "threads.setProject", { id, projectId });
+
+  it("works in a folder of its own and makes no project, nor does what is continued from it", async () => {
+    const h = await testHost();
+    const made = await chat(h);
+    expect(made).toMatchObject({ projectId: null, cwd: join(h.host.data, "chats", made.id), worktree: null });
+    expect(existsSync(made.cwd)).toBe(true);
+    expect((await chat(h)).cwd).not.toBe(made.cwd);
+    const next = (await h.call(h.client(), "threads.continueFresh", { id: made.id })) as Row;
+    expect(next).toMatchObject({ projectId: null, cwd: made.cwd });
+    expect(await h.call(h.client(), "threads.create", { ...NOTHING, cwd: made.cwd })).toMatchObject({ projectId: null });
+    expect(h.host.db.projects()).toEqual([]);
+    // Nor does it join a project that happens to hold the data folder.
+    h.host.db.addProject(h.folder, "around", true);
+    expect(await chat(h)).toMatchObject({ projectId: null });
+  });
+
+  it("moves to a project, where its agent starts over knowing what was said", async () => {
+    const h = await testHost();
+    // With suggestions off no brief is asked for, so the transcript goes over.
+    h.host.db.setSetting("environment", "client", { intelligence: { suggestions: false } });
+    const made = await chat(h, { prompt: "hello there" });
+    await expect.poll(() => h.host.db.thread(made.id)?.status).toBe("working");
+    const projectId = h.host.db.addProject(h.folder, "work", true);
+    expect(await move(h, made.id, projectId)).toMatchObject({ code: "conflict", message: "Wait until the session finishes, then move it." });
+    h.agents[0]!.prompts[0]!.answer({ stopReason: "end_turn" });
+    await expect.poll(() => h.host.db.thread(made.id)?.status).toBe("idle");
+
+    expect(await move(h, made.id, projectId)).toBeNull();
+    expect(h.host.db.thread(made.id)).toMatchObject({ projectId, cwd: h.folder, worktree: null });
+    expect(h.host.db.entries(made.id).slice(-2)).toEqual([{ WorkspaceBoundary: made.cwd }, { Notice: { text: "Moved to the project work.", error: false } }]);
+    expect(existsSync(made.cwd)).toBe(false);
+
+    await h.call(h.client(), "message.send", says(made.id, "carry on here"));
+    await expect.poll(() => h.agents[1]?.prompts.length).toBe(1);
+    const told = h.agents[1]!.promptText(0);
+    expect(told).toContain(`session that ran in ${made.cwd}. You now work in a different folder.`);
+    expect(told).toContain("User: hello there");
+    expect(told).toContain("User's next message:\ncarry on here");
+    expect(h.agents[1]!.others.map((asked) => asked.method).filter((method) => /^session\/(new|load|resume)$/.test(method))).toEqual(["session/new"]);
+  });
+
+  it("carries the brief of an agent that still remembers, and holds what is sent meanwhile for the new one", async () => {
+    const h = await testHost();
+    const made = await chat(h, { prompt: "hello there" });
+    await expect.poll(() => h.agents[0]?.prompts.length).toBe(1);
+    h.agents[0]!.prompts[0]!.answer({ stopReason: "end_turn" });
+    await expect.poll(() => h.host.db.thread(made.id)?.status).toBe("idle");
+    const moving = move(h, made.id, h.host.db.addProject(h.folder, "work", true));
+    await expect.poll(() => h.agents[0]?.promptText(1)).toContain("Prepare a short transfer brief");
+    expect(await h.call(h.client(), "message.send", says(made.id, "carry on here"))).toMatchObject({ queued: true });
+    h.agents[0]!.says("HANDOFF: the goal is X");
+    h.agents[0]!.prompts[1]!.answer({ stopReason: "end_turn" });
+    expect(await moving).toBeNull();
+    expect(h.agents[0]!.terminated).toBe(true);
+    await expect.poll(() => h.agents[1]?.prompts.length).toBe(1);
+    expect(h.agents[0]!.prompts).toHaveLength(2);
+    expect(h.agents[1]!.promptText(0)).toContain("the goal is X");
+    expect(h.agents[1]!.promptText(0)).toContain("carry on here");
+    expect(h.host.db.thread(made.id)).toMatchObject({ cwd: h.folder });
+    expect(h.host.holds.held(made.id)).toBe(false);
+  });
+
+  it("remembers the folder it left, and the brief, until an agent is told", async () => {
+    const h = await testHost();
+    const made = await chat(h);
+    h.host.db.saveEntries(made.id, [[0, { User: "one" }], [1, { Agent: "two" }]], 2);
+    mkdirSync(join(h.folder, "a"));
+    mkdirSync(join(h.folder, "b"));
+    const [a, b] = ["a", "b"].map((name) => h.host.db.addProject(join(h.folder, name), name, true));
+    expect(await move(h, made.id, a!)).toBeNull();
+    h.host.db.updateThreadMeta(made.id, (meta) => Object.assign(meta, { handoffBrief: "unread" }));
+    expect(await move(h, made.id, b!)).toBeNull();
+    expect(h.host.db.thread(made.id)).toMatchObject({ projectId: b });
+    expect(h.host.db.threadMeta(made.id)).toMatchObject({ movedFrom: made.cwd, handoffBrief: "unread", seedHistory: true });
+  });
+
+  it.each(["running", "stopped"])("forgets a brief that a rewind cut into, with its session %s", async (session) => {
+    const h = await testHost();
+    const made = await chat(h);
+    h.host.db.saveEntries(made.id, [[0, { User: "one" }], [1, { Agent: "two" }], [2, { User: "three" }]], 3);
+    h.host.db.addCheckpoint(made.id, made.cwd, { ordinal: 1, gitRef: "refs/m4code/x", entryIndex: 2, createdAt: 0, prompt: "three" });
+    await move(h, made.id, h.host.db.addProject(h.folder, "work", true));
+    h.host.db.updateThreadMeta(made.id, (meta) => Object.assign(meta, { handoffBrief: "three was asked" }));
+    if (session === "stopped") await Effect.runPromise(h.host.sessions.stop([made.id], 5_000));
+    expect(await h.call(h.client(), "threads.rewind", { id: made.id, ordinal: 1, files: false })).toBeNull();
+    await expect.poll(() => h.host.db.threadMeta(made.id)["handoffBrief"]).toBeUndefined();
+  });
+
+  it("drops the issues it named by number alone, and refuses a scratch folder as a project or a worktree of nothing", async () => {
+    const h = await testHost();
+    const made = await chat(h);
+    h.host.live.attachGithub(made.id, { pull: true, number: 12 });
+    h.host.live.attachGithub(made.id, { pull: false, number: 3, repo: "a/b" });
+    await move(h, made.id, h.host.db.addProject(h.folder, "work", true));
+    expect(h.host.db.attachedGithub(made.id).map((item) => item.number)).toEqual([3]);
+    const other = await chat(h);
+    expect(await h.call(h.client(), "projects.add", { path: other.cwd })).toMatchObject({ code: "bad_request" });
+    for (const rest of [{ worktree: true }, { worktreeName: "fix" }]) {
+      expect(await h.call(h.client(), "threads.create", { ...NOTHING, cwd: null, ...rest })).toMatchObject({ code: "bad_request" });
+    }
+    expect(readdirSync(join(h.host.data, "chats"))).toEqual([other.id]);
+  });
+
+  /** A chat whose first turn ended, being moved and waiting on its agent's brief. */
+  const briefing = async (h: Awaited<ReturnType<typeof testHost>>) => {
+    const made = await chat(h, { prompt: "hello there" });
+    await expect.poll(() => h.agents[0]?.prompts.length).toBe(1);
+    h.agents[0]!.prompts[0]!.answer({ stopReason: "end_turn" });
+    await expect.poll(() => h.host.db.thread(made.id)?.status).toBe("idle");
+    const projectId = h.host.db.addProject(h.folder, "work", true);
+    const moving = move(h, made.id, projectId);
+    await expect.poll(() => h.agents[0]?.promptText(1)).toContain("Prepare a short transfer brief");
+    expect(await h.call(h.client(), "message.send", says(made.id, "carry on here"))).toMatchObject({ queued: true });
+    const briefed = () => {
+      h.agents[0]!.says("HANDOFF: the goal is X");
+      h.agents[0]!.prompts[1]!.answer({ stopReason: "end_turn" });
+    };
+    return { made, projectId, moving, briefed };
+  };
+
+  it("leaves what was queued for the user when the move fails, rather than send it to the old folder", async () => {
+    const h = await testHost();
+    const { made, projectId, moving, briefed } = await briefing(h);
+    h.host.db.removeProject(projectId);
+    briefed();
+    expect(await moving).toMatchObject({ code: "not_found" });
+    await settle();
+    expect(h.agents.flatMap((agent) => agent.prompts)).toHaveLength(2);
+    expect(h.host.db.queued(made.id).map((message) => message.text)).toEqual(["carry on here"]);
+    expect([h.host.holds.held(made.id), queueStopped(h.host.db, made.id)]).toEqual([false, true]);
+  });
+
+  it("moves a queue the user stopped without starting it", async () => {
+    const h = await testHost();
+    const { made, moving, briefed } = await briefing(h);
+    setQueueStopped(h.host.db, made.id, true);
+    briefed();
+    expect(await moving).toBeNull();
+    await settle();
+    expect(h.agents.flatMap((agent) => agent.prompts)).toHaveLength(2);
+    expect(h.host.db.queued(made.id).map((message) => message.text)).toEqual(["carry on here"]);
+    expect([h.host.holds.held(made.id), queueStopped(h.host.db, made.id)]).toEqual([false, true]);
+  });
+
+  it("only moves a session of its own to a project that exists", async () => {
+    const h = await testHost();
+    const made = await chat(h);
+    const projectId = h.host.db.addProject(h.folder, "work", true);
+    const child = h.add({ parentId: made.id });
+    expect(await move(h, child.id, projectId)).toMatchObject({ code: "bad_request" });
+    expect(await move(h, made.id, "gone")).toMatchObject({ code: "not_found" });
+    expect(await move(h, "gone", projectId)).toMatchObject({ code: "not_found" });
+    expect(h.host.db.thread(made.id)).toMatchObject({ projectId: null, cwd: made.cwd });
+  });
+
+  it("removes its folder only when it is empty and no session is left in it", async () => {
+    const h = await testHost();
+    const erase = (id: string) => h.call(h.client(), "threads.delete", { id });
+    const shared = await chat(h);
+    const other = (await h.call(h.client(), "threads.create", { ...NOTHING, cwd: shared.cwd })) as Row;
+    await erase(shared.id);
+    expect(existsSync(shared.cwd)).toBe(true);
+    await erase(other.id);
+    expect(existsSync(shared.cwd)).toBe(false);
+    const outer = await chat(h);
+    mkdirSync(join(outer.cwd, "output"));
+    const inner = (await h.call(h.client(), "threads.create", { ...NOTHING, cwd: join(outer.cwd, "output") })) as Row;
+    await erase(inner.id);
+    expect(existsSync(join(outer.cwd, "output"))).toBe(true);
+    const kept = await chat(h);
+    writeFileSync(join(kept.cwd, "notes.txt"), "mine");
+    await erase(kept.id);
+    expect(readFileSync(join(kept.cwd, "notes.txt"), "utf8")).toBe("mine");
+  });
 });

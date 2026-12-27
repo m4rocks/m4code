@@ -16,6 +16,7 @@ import { isBusy, newThread } from "../core/sessions.ts";
 import { gitMaybe } from "../git/exec.ts";
 import { detect } from "../git/info.ts";
 import { notice } from "../harness/thread/entry.ts";
+import { makeChatFolder } from "../threads/chats.ts";
 import type { Host } from "../host.ts";
 import type { Db } from "../store/db.ts";
 import type { Area } from "../rpc/dispatch.ts";
@@ -54,7 +55,8 @@ interface Continue {
   readonly hostId: string;
   readonly id: string;
   readonly version: number;
-  readonly projectId: string;
+  /** Null for a session with no project. */
+  readonly projectId: string | null;
   readonly confirmed: boolean;
 }
 
@@ -447,15 +449,17 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
     });
   const resume = (request: Continue): Effect.Effect<{ thread: ThreadSummary } | { warning: string }, RpcError> =>
     Effect.gen(function* () {
-      const project = host.db.projects().find((p) => p.id === request.projectId && p.trusted);
+      const project = request.projectId === null ? null : host.db.projects().find((p) => p.id === request.projectId && p.trusted);
       if (project === undefined) return yield* conflict("Choose a trusted project on the destination.");
-      const cwd = yield* host.folders.workspace(project.path, false);
-      const git = yield* checkout(cwd);
-      const info = yield* detect(cwd);
+      const cwd = project === null ? null : yield* host.folders.workspace(project.path, false);
+      const git = cwd === null ? null : yield* checkout(cwd);
+      const info = cwd === null ? null : yield* detect(cwd);
+      // What `continuations` keys a session with no project by: a null would never match its retry.
+      const key = project?.id ?? "";
       const existing = () => {
         const result = db
           .prepare("SELECT thread FROM continuations WHERE owner=?1 AND source=?2 AND revision=?3 AND project=?4")
-          .get(request.hostId, request.id, request.version, project.id);
+          .get(request.hostId, request.id, request.version, key);
         if (result === undefined) return null;
         const row = db.prepare(`SELECT ${THREAD_COLUMNS} FROM threads WHERE id=?1`).get(d.string(result["thread"]));
         if (row === undefined) throw conflict("The continuation was deleted.");
@@ -477,13 +481,16 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
       });
       if (loaded.retried !== undefined) return { thread: loaded.retried };
       const { row, source: sourceThread, cp } = loaded.loaded!;
+      if (request.projectId === null && sourceThread.projectId != null) return yield* conflict("Choose a trusted project on the destination.");
       const warnings: string[] = [];
-      if (cp.dirty === true) warnings.push("Changes on the source computer are not included.");
-      if (git.dirty === true) warnings.push("The destination has uncommitted changes.");
-      if (cp.head !== git.head) warnings.push("The two checkouts are at different commits.");
-      if (cp.head === null && git.head === null) warnings.push("Git could not verify that these projects match.");
+      if (git !== null) {
+        if (cp.dirty === true) warnings.push("Changes on the source computer are not included.");
+        if (git.dirty === true) warnings.push("The destination has uncommitted changes.");
+        if (cp.head !== git.head) warnings.push("The two checkouts are at different commits.");
+        if (cp.head === null && git.head === null) warnings.push("Git could not verify that these projects match.");
+      }
       if (cp.version !== row.contentVersion) warnings.push("Only an earlier conversation checkpoint is available.");
-      if (warnings.length > 0 && !request.confirmed) return { warning: `${warnings.join(" ")} Continue in ${cwd}?` };
+      if (warnings.length > 0 && !request.confirmed) return { warning: `${warnings.join(" ")} Continue${cwd === null ? "" : ` in ${cwd}`}?` };
       const data = yield* sql(() => cp.blocks.map(blockNow).join(""));
       const imported = yield* sql(() => {
         try {
@@ -505,7 +512,8 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
           const harness = enabledHarnessesList(settings).includes(current.source.harness)
             ? current.source.harness
             : settings.harness;
-          const thread = newThread(cwd, project.id, harness);
+          const made = newThread(cwd ?? "", project?.id ?? null, harness);
+          const thread = cwd === null ? { ...made, cwd: makeChatFolder(host, made.id) } : made;
           Object.assign(
             thread,
             startingOptions(settings, {
@@ -524,7 +532,7 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
             thread.id,
             imported,
             row.hostName,
-            `Continued from ${row.hostName} in ${project.name}.`,
+            `Continued from ${row.hostName}${project === null ? "" : ` in ${project.name}`}.`,
             { continuedFromReplica: { hostId: request.hostId, id: request.id, version: request.version } },
             thread.lastVisitedAt,
           );
@@ -532,7 +540,7 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
             request.hostId,
             request.id,
             request.version,
-            project.id,
+            key,
             thread.id,
           );
           return thread;
@@ -570,7 +578,7 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
               hostId: d.required(p, "hostId", d.string),
               id: d.required(p, "id", d.string),
               version: d.required(p, "version", d.i64),
-              projectId: d.required(p, "projectId", d.string),
+              projectId: d.required(p, "projectId", d.nullable(d.string)),
               confirmed: d.optional(p, "confirmed", d.boolean, false),
             })),
           );

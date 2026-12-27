@@ -17,7 +17,6 @@ import { rememberSentImages } from "@/composer/sentImages";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { useNow } from "@/hooks/useNow";
 import { useModifierHeld } from "@/hooks/useModifierHeld";
-import { lastPathSegment } from "@/lib/path";
 import { cn } from "@/lib/utils";
 import type { CodeSymbol } from "@/protocol/CodeSymbol";
 import { api, callForSession } from "@/runtime/api";
@@ -26,7 +25,7 @@ import { useCheckpoint } from "@/runtime/relay";
 import { useSelection } from "@/runtime/selection";
 import { hostOffline, patchThreadOptimistic, useAppStore } from "@/runtime/store";
 import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
-import { closedWithParent, wakeTimeLabel } from "@/sessions/sessionList.logic";
+import { closedWithParent, placeName, wakeTimeLabel } from "@/sessions/sessionList.logic";
 import { followUpSetting, readSetting, settingChoice } from "@/settings/settings.logic";
 import { runCommand } from "@/shell/commands/registry";
 import { Button } from "@/ui/button";
@@ -56,7 +55,7 @@ import {
   writeDraft,
   type MenuRow,
 } from "./composer.logic";
-import { availableHarnesses, defaultEffort, initialNewSession, type NewSessionDraft } from "./controls.logic";
+import { availableHarnesses, defaultEffort, initialNewSession, type NewSessionDraft, NO_PROJECT } from "./controls.logic";
 import { addToDraft, attachmentNodes, draftContent, nextImageNumber } from "./editor/draft.logic";
 import { MessageEditor, type EditorTrigger, type MessageEditorHandle } from "./editor/MessageEditor";
 
@@ -315,6 +314,9 @@ export function Composer({
   const commands = commandsFor(staged !== null ? undefined : state?.commands, harnesses, effectiveHarness);
   const project = threadId === null ? (projects.find((p) => p.id === newSession.projectId) ?? null) : null;
   const cwd = summary?.cwd ?? project?.path ?? null;
+  // The draft has no project when the user says so, and when there is none to default to.
+  const projectless =
+    threadId === null ? newSession.projectId === null || newSession.projectId === NO_PROJECT : summary?.projectId === null;
 
   const mentionRoot = `${targetHostId ?? ""}\u0000${cwd ?? ""}`;
   const mentionQuery = menu?.kind === "mention" ? menu.query : null;
@@ -328,7 +330,7 @@ export function Composer({
               id: t.id,
               title: t.title,
               // A desktop this client is not connected to passes on its sessions without its projects.
-              project: allProjects.find((p) => p.id === t.projectId)?.name ?? lastPathSegment(t.cwd),
+              project: placeName(t, allProjects.find((p) => p.id === t.projectId)?.name),
               device: owner === null || owner === targetHostId ? null : (environments[owner]?.name ?? remoteHosts[owner]?.name ?? null),
               lastActivity: t.lastActivity,
               subagent: t.parentId !== null,
@@ -348,7 +350,7 @@ export function Composer({
             sessions,
           });
   const highlighted = clampIndex(menu?.index ?? 0, rows.length);
-  const canStart = threadId !== null || (newSession.projectId !== null && newSession.harness !== null);
+  const canStart = threadId !== null || newSession.harness !== null;
   const stoppable = threadId !== null && (working || sentPending);
   const nothingToSend = empty && attachmentCount === 0 && uploading === 0;
   const canSend =
@@ -449,7 +451,7 @@ export function Composer({
   };
 
   const createSession = async (prompt: string, attachmentIds: string[], doc: JSONContent) => {
-    if (!project) return void toast.error("Pick a project first", { description: "A session runs inside a project folder." });
+    if (!project && !projectless) return void toast.error("Pick a project first", { description: "That one is not available right now." });
     if (!newSession.harness) return void toast.error("No agent can run", { description: "Enable one in Settings, or sign it in." });
     if (!prompt) return void toast.error("Write the first message", { description: "A session starts from what you ask it." });
     // Emptied now, as for any message: what is written while the session is made belongs to the next one.
@@ -463,7 +465,7 @@ export function Composer({
     });
     try {
       const payload = {
-        cwd: project.path,
+        cwd: project?.path ?? null,
         harness: newSession.harness,
         model: newSession.model,
         effort: newSession.effort,
@@ -609,6 +611,14 @@ export function Composer({
 
   const pick = (patch: Partial<NewSessionDraft>) => {
     useNewSessionTarget.getState().pick(patch, targetHostId);
+  };
+  const moveToProject = (projectId: string) => {
+    if (threadId === null || projectId === summary?.projectId) return;
+    const name = projects.find((p) => p.id === projectId)?.name;
+    api.setThreadProject(threadId, projectId).then(
+      () => toast.success(name === undefined ? "Moved to the project" : `Moved to ${name}`),
+      (error: unknown) => notifyFailure("Could not move the session", error),
+    );
   };
   const pickDevice = (nextHostId: string) => {
     if (nextHostId === targetHostId) return;
@@ -987,32 +997,40 @@ export function Composer({
               />
               <ProjectChip
                 projects={projects}
-                value={threadId === null ? newSession.projectId : (summary?.projectId ?? null)}
+                value={projectless ? null : threadId === null ? newSession.projectId : (summary?.projectId ?? null)}
                 hostId={targetHostId}
-                locked={threadId !== null}
-                onPick={(projectId) => pick({ projectId, worktree: false, worktreeName: null })}
-              />
-              <GitChip
-                cwd={cwd}
-                hostId={targetHostId}
-                threadId={threadId}
-                worktree={summary?.worktree ?? null}
-                choice={
-                  newSession.worktreeName === null
-                    ? null
-                    : { name: newSession.worktreeName, isNew: newSession.worktree, base: newSession.worktreeBase }
-                }
-                onChoose={
+                locked={threadId !== null && (summary === undefined || summary.parentId !== null || offlineHostName !== null)}
+                busy={working}
+                offerNone={threadId === null}
+                onPick={(projectId) =>
                   threadId === null
-                    ? (choice) =>
-                        pick(
-                          choice === null
-                            ? { worktree: false, worktreeName: null }
-                            : { worktree: choice.isNew, worktreeName: choice.name, worktreeBase: choice.base },
-                        )
-                    : undefined
+                    ? pick({ projectId: projectId ?? NO_PROJECT, worktree: false, worktreeName: null })
+                    : projectId !== null && moveToProject(projectId)
                 }
               />
+              {!projectless && (
+                <GitChip
+                  cwd={cwd}
+                  hostId={targetHostId}
+                  threadId={threadId}
+                  worktree={summary?.worktree ?? null}
+                  choice={
+                    newSession.worktreeName === null
+                      ? null
+                      : { name: newSession.worktreeName, isNew: newSession.worktree, base: newSession.worktreeBase }
+                  }
+                  onChoose={
+                    threadId === null
+                      ? (choice) =>
+                          pick(
+                            choice === null
+                              ? { worktree: false, worktreeName: null }
+                              : { worktree: choice.isNew, worktreeName: choice.name, worktreeBase: choice.base },
+                          )
+                      : undefined
+                  }
+                />
+              )}
             </div>
           )}
         </div>
