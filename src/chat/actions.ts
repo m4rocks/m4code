@@ -5,11 +5,12 @@ import { create } from "zustand";
 import { useEditor } from "@/editor/editorStore";
 import { NARROW_QUERY } from "@/hooks/useMediaQuery";
 import { messageOf } from "@/lib/errors";
+import { getPlatform } from "@/platform";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import type { Effort } from "@/protocol/Effort";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
-import { api } from "@/runtime/api";
+import { activeSessionHostId, api } from "@/runtime/api";
 import { usePendingSends } from "@/runtime/pendingSends";
 import { loadThread, releaseThread } from "@/runtime/details";
 import { useSelection } from "@/runtime/selection";
@@ -59,6 +60,20 @@ export function openFile(path: string, hostId?: string): void {
   const layout = useShellLayout.getState();
   if (layout.split?.kind !== "editor") layout.openSplit({ kind: "editor" });
   useEditor.getState().open({ kind: "file", path, hostId });
+}
+
+/**
+ * Opens `path` in the file manager and raises its window. On this Windows desktop the shell does it: the host
+ * process sits between the window and the click, and a spawn that far from the click's foreground lock cannot raise
+ * what it opens, so the folder would land as a background tab. Remote hosts and browsers keep the host's
+ * `platform.reveal`, which opens the folder on the machine that owns it.
+ */
+export async function revealFolder(path: string, hostId?: string | null): Promise<void> {
+  const platform = await getPlatform();
+  const id = hostId ?? activeSessionHostId();
+  const local = id !== null && (useAppStore.getState().environments[id]?.isLocal ?? false);
+  if (platform.revealFolder !== null && local) return platform.revealFolder(path);
+  await api.revealFolder(path, hostId);
 }
 
 async function writeClipboard(text: string): Promise<boolean> {

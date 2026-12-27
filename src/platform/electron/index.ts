@@ -15,6 +15,8 @@ export const platform: Platform = {
   platformName: platformName(),
   connection: () => bridge.connection(),
   openExternal: (url) => bridge.openExternal(url),
+  // The host's reveal cannot raise the window on Windows; the main process can, so the shell answers there.
+  revealFolder: platformName() === "windows" ? (path) => bridge.revealFolder(path) : null,
   notify: (title, body) => bridge.notify(title, body),
   pickFolder: () => bridge.pickFolder(),
   window: {

@@ -18,6 +18,7 @@ import { identity, registersScheme } from "./identity.ts";
 import { type Handlers, serveBridge, textArgument } from "./ipc.ts";
 import { menuTemplate } from "./menu.ts";
 import { backupDatabase, Moved, storageScript, tauriWindowState } from "./migrate.ts";
+import { revealFolder } from "./reveal.ts";
 import { allowsPermission, isExternal, originOf } from "./security.ts";
 import { readTauriStorage, removeStorageCopy } from "./storage-import.ts";
 import { createTray } from "./tray.ts";
@@ -371,6 +372,10 @@ async function desktop(): Promise<void> {
       const asked = textArgument(url);
       if (!isExternal(asked)) throw new Error(`Refusing to open ${asked}`);
       await shell.openExternal(asked);
+    },
+    revealFolder: async (path) => {
+      if (process.platform !== "win32") throw new Error("Refused.");
+      revealFolder(textArgument(path));
     },
     notify: async (title, body) => {
       new Notification({ title: textArgument(title), body: textArgument(body) }).show();

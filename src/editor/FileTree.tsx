@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 
-import { copyText, notifyFailure } from "@/chat/actions";
+import { copyText, notifyFailure, revealFolder } from "@/chat/actions";
 import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
 import { useFilesChanged } from "@/context/useGitStatus";
 import { messageOf } from "@/lib/errors";
@@ -183,7 +183,7 @@ function EntryMenu({
         )}
         <Entry
           icon={FolderSearch}
-          onSelect={() => void api.revealFolder(folder).catch((error: unknown) => notifyFailure("Could not open the folder", error))}
+          onSelect={() => void revealFolder(folder).catch((error: unknown) => notifyFailure("Could not open the folder", error))}
         >
           {revealLabel}
         </Entry>

@@ -26,7 +26,7 @@ import { useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 
-import { continueFreshThread } from "@/chat/actions";
+import { continueFreshThread, revealFolder } from "@/chat/actions";
 import { useFind } from "@/chat/find/useFind";
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { MeterBar } from "@/components/MeterBar";
@@ -181,7 +181,7 @@ function Tools({ cwd, hostId }: { cwd: string | null; hostId: string | null }) {
                     <ExternalLink aria-hidden />Open in {editor.label}
                   </DropdownMenuItem>
                 ))}
-                <DropdownMenuItem onSelect={() => void attempt(() => api.revealFolder(cwd, hostId), "Could not open the folder")}><FolderOpen aria-hidden />Open folder</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void attempt(() => revealFolder(cwd, hostId), "Could not open the folder")}><FolderOpen aria-hidden />Open folder</DropdownMenuItem>
               </>
             )}
           </DropdownMenuContent>

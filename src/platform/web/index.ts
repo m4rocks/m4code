@@ -58,5 +58,6 @@ export const platform: Platform = {
     else new Notification(title, { body });
   },
   pickFolder: null,
+  revealFolder: null,
   window: null,
 };
