@@ -234,7 +234,7 @@ function mergeThreads(
       if (replica?.summary === null) continue;
       const choice = pending.find((row) => pendingCloseApplies(row, hostId, summary));
       const thread = choice
-        ? { ...summary, closedAt: choice.closedAt, ...(choice.closedAt === null ? {} : { snoozedUntil: null }) }
+        ? { ...summary, closedAt: choice.closedAt, snoozedUntil: choice.snoozedUntil || null }
         : summary;
       const current = threads[thread.id];
       if (current && (threadHosts[thread.id] !== hostId || current.lastActivity >= thread.lastActivity)) continue;

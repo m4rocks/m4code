@@ -9,7 +9,7 @@ import type { Welcome } from "@/protocol/Welcome";
 import { useHosts } from "./hosts";
 import { forgetHost, pendingCloses, queueClose, rememberHost, syncCloses } from "./sessionCache";
 import { createAppStore, machineOf, placeEntry, removeThreadOptimistic, useAppStore } from "./store";
-import { setClosed } from "./writes";
+import { setClosed, setSnoozed } from "./writes";
 
 function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
   return {
@@ -279,6 +279,48 @@ describe("workspace store", () => {
     await syncCloses("away", updated, triage);
     expect(triage).toHaveBeenCalledTimes(2);
     expect(pendingCloses("away")).toEqual([]);
+  });
+
+  it("keeps an offline snooze and wake, and sends the latest on reconnect", async () => {
+    const away = () => thread({ id: "offline" });
+    rememberHost("away", "Away", [away()]);
+    useAppStore.getState().applyEnvironmentWelcome("env-a", welcome());
+    const until = Date.now() + 60_000;
+    setSnoozed("offline", until);
+    const fresh = createAppStore();
+    fresh.getState().applyEnvironmentWelcome("env-a", welcome());
+    expect(fresh.getState().threads.offline).toMatchObject({ snoozedUntil: until, closedAt: null });
+
+    const triage = vi.fn(async () => null);
+    await syncCloses("away", [away()], triage);
+    expect(triage.mock.calls).toEqual([["offline", "snooze", until]]);
+    expect(pendingCloses("away")).toEqual([]);
+
+    // Waking a session that the desktop has as snoozed, and snoozing one it has as closed.
+    setSnoozed("offline", null);
+    // Not the same as a reopen, which a desktop from before snoozes travelled would take it for.
+    expect(pendingCloses("away")).toMatchObject([{ closedAt: null, snoozedUntil: 0 }]);
+    fresh.getState().applyEnvironmentWelcome("env-a", welcome());
+    expect(fresh.getState().threads.offline?.snoozedUntil).toBeNull();
+    triage.mockClear();
+    await syncCloses("away", [{ ...away(), snoozedUntil: until }], triage);
+    expect(triage.mock.calls).toEqual([["offline", "unsnooze"]]);
+    setSnoozed("offline", until);
+    triage.mockClear();
+    await syncCloses("away", [{ ...away(), closedAt: 5 }], triage);
+    expect(triage.mock.calls).toEqual([["offline", "snooze", until]]);
+    forgetHost("away");
+  });
+
+  it("keeps a newer snooze chosen while an older choice was being sent", async () => {
+    const row = thread();
+    queueClose("away", row, null, 100);
+    await syncCloses("away", [row], async () => {
+      queueClose("away", row, null, 200);
+      return null;
+    });
+    expect(pendingCloses("away")).toMatchObject([{ snoozedUntil: 200 }]);
+    forgetHost("away");
   });
 
   it("lists the sessions of a desktop it is not connected to, as a peer passed them on or as remembered", () => {

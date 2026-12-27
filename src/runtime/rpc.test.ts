@@ -419,6 +419,23 @@ describe("Connection", () => {
     vi.useRealTimers();
   });
 
+  it("stays offline or reconnecting while it retries a host that was given up on", () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    for (let drop = 0; drop < 3; drop++) {
+      sockets.at(-1)!.close();
+      vi.advanceTimersByTime(drop === 2 ? 0 : 4_000);
+    }
+    expect(connection.getStatus()).toBe("offline");
+    const statuses: string[] = [];
+    connection.onStatus((s) => statuses.push(s));
+    // What a woken or refocused window does.
+    connection.check();
+    expect(statuses).toEqual(["reconnecting"]);
+    connection.close();
+    vi.useRealTimers();
+  });
+
   it("drops a socket that hangs in CONNECTING past the connect timeout", () => {
     vi.useFakeTimers();
     const sockets: FakeSocket[] = [];

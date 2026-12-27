@@ -157,6 +157,9 @@ async function download(via: string, row: Replica, cp: ConversationCheckpoint): 
   return { ...row, checkpoint: { ...cp, chunks } };
 }
 
+/** A snooze that ran out says the same as none: the owner drops it on its own. */
+const pendingSnooze = (until: number | null | undefined) => (until != null && until > Date.now() ? until : null);
+
 // Upload only missing blocks. None of them can be opened as a session until apply commits.
 async function send(host: string, rows: Replica[], changes: CloseChange[]) {
   const manifests: Replica[] = [];
@@ -169,12 +172,15 @@ async function send(host: string, rows: Replica[], changes: CloseChange[]) {
     }
     manifests.push({ ...row, checkpoint: { ...cp, chunks: undefined } });
   }
-  const { stale, unlinked } = await api.replicasApply(manifests, changes, host);
-  for (const edit of changes) {
+  // A desktop from before snoozes travelled would read one as a reopen: it waits for that desktop's update.
+  const snoozes = useAppStore.getState().environments[host]?.welcome?.host.capabilities.includes("offline-snooze");
+  const readable = snoozes ? changes : changes.filter((edit) => edit.snoozedUntil == null);
+  const { stale, unlinked } = await api.replicasApply(manifests, readable, host);
+  for (const edit of readable) {
     // Keep an accepted edit until the matching decision arrives. A quick undo still needs its order.
     if (edit.hostId === host && stale.includes(edit.op)) {
       acknowledge(edit);
-      lazyToast.info("Skipped an offline close change because the session changed.");
+      lazyToast.info("Skipped an offline close or snooze because the session changed.");
     }
   }
   return unlinked;
@@ -236,9 +242,10 @@ async function sync(id: string, requested?: string) {
       changed = true;
       const replica = replicaFor(edit.hostId, edit.id);
       const alreadyApplied = replica?.summary !== null && replica?.summary !== undefined &&
-        (replica.summary.closedAt !== null) === (edit.closedAt !== null);
+        (replica.summary.closedAt !== null) === (edit.closedAt !== null) &&
+        pendingSnooze(replica.summary.snoozedUntil) === pendingSnooze(edit.snoozedUntil);
       if (!alreadyApplied && edit.guard < (replica?.guard ?? 0)) {
-        lazyToast.info("Skipped an offline close change because the session changed.");
+        lazyToast.info("Skipped an offline close or snooze because the session changed.");
       }
       return false;
     }

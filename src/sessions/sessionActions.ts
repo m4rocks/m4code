@@ -4,7 +4,7 @@ import { useShellLayout } from "@/shell/layout";
 import { evictCachedThread } from "@/runtime/details";
 import { useSelection } from "@/runtime/selection";
 import { patchThreadOptimistic, removeThreadOptimistic, useAppStore } from "@/runtime/store";
-import { call, report, setClosed } from "@/runtime/writes";
+import { call, report, setClosed, setSnoozed } from "@/runtime/writes";
 
 import { buildSessionList, type SessionThread } from "./sessionList.logic";
 
@@ -33,18 +33,6 @@ export function regenerateSessionTitle(id: string): void {
 export function setPinned(id: string, pinned: boolean): void {
   const rollback = patchThreadOptimistic(id, { pinnedAt: pinned ? Date.now() : null, position: null });
   call(api.triageThread(id, pinned ? "pin" : "unpin"), pinned ? "Cannot pin the session" : "Cannot unpin the session", rollback);
-}
-
-export function setSnoozed(id: string, until: number | null): void {
-  const rollback = patchThreadOptimistic(id, {
-    snoozedUntil: until,
-    ...(until !== null ? { closedAt: null } : {}),
-  });
-  call(
-    until === null ? api.triageThread(id, "unsnooze") : api.triageThread(id, "snooze", until),
-    until === null ? "Cannot unsnooze the session" : "Cannot snooze the session",
-    rollback,
-  );
 }
 
 /**

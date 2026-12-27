@@ -31,11 +31,11 @@ import { isImeKey } from "@/lib/ime";
 import { cn } from "@/lib/utils";
 import { useSelection } from "@/runtime/selection";
 import type { HostAway } from "@/runtime/store";
-import { setClosed } from "@/runtime/writes";
+import { setClosed, setSnoozed } from "@/runtime/writes";
 import { IconButton } from "@/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 
-import { renameSession, setSnoozed } from "./sessionActions";
+import { renameSession } from "./sessionActions";
 import {
   isSnoozed,
   relativeTime,

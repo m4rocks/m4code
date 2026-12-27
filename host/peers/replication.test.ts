@@ -64,6 +64,45 @@ test("relay accepts late undo once; overwrite invalidates close and tombstones w
   expect((await Effect.runPromise(rb.inventory({}))).rows[0]?.summary).toBe(null);
 });
 
+test("a relayed snooze reaches the owner and replaces a close, but never a reader too old for it", async () => {
+  const { a, b, t, ra, rb, close } = await setup();
+  const until = Date.now() + 60_000;
+  a.host.db.setStamp(t.id, "closed", 5);
+  const row = (await Effect.runPromise(ra.inventory({}))).rows[0]!;
+  const edit = { ...close(row), closedAt: null, snoozedUntil: until };
+  await Effect.runPromise(rb.apply({ rows: [row], changes: [edit] }));
+  const read = async (body: object) =>
+    ((await Effect.runPromise(rb.peerRead(a.host.environmentId, { method: "list", known: {}, protocolVersion: 2, ...body }))) as { changes: CloseChange[] }).changes;
+  b.host.db.upsertPeer({ ...b.host.db.peer(a.host.environmentId)!, returnDeviceId: null });
+  expect(await read({})).toEqual([]);
+  const changes = await read({ snoozes: true });
+  expect(changes).toEqual([edit]);
+  await Effect.runPromise(ra.apply({ changes }));
+  expect(a.host.db.thread(t.id)).toMatchObject({ closedAt: null, snoozedUntil: until });
+  const snoozed = (await Effect.runPromise(ra.inventory({}))).rows[0]!;
+  await Effect.runPromise(ra.apply({ changes: [{ ...edit, order: 2, op: "wake", guard: snoozed.guard, snoozedUntil: 0 }] }));
+  expect(a.host.db.thread(t.id)?.snoozedUntil).toBe(null);
+  // Never both, whatever a sender says.
+  const woken = (await Effect.runPromise(ra.inventory({}))).rows[0]!;
+  await Effect.runPromise(ra.apply({ changes: [{ ...edit, order: 3, op: "both", guard: woken.guard, closedAt: 7 }] }));
+  expect(a.host.db.thread(t.id)?.snoozedUntil).toBe(null);
+});
+
+test("a pull asks for snoozes", async () => {
+  const { a, b, ra } = await setup();
+  const bodies: unknown[] = [];
+  const pulling = createReplication(b.host, {
+    transport: {
+      request: (_method, _url, _token, body) => {
+        bodies.push(body);
+        return ra.peerRead(b.host.environmentId, body).pipe(Effect.mapError((e) => failure(e.message)));
+      },
+    },
+  });
+  await Effect.runPromise(pulling.pull(b.host.db.peer(a.host.environmentId)!));
+  expect(bodies[0]).toMatchObject({ method: "list", snoozes: true });
+});
+
 test("direct pull fetches only the linked sender and publishes complete history", async () => {
   const { a, b, t, ra } = await setup();
   const seen: string[] = [];
