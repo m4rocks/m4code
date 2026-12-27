@@ -60,14 +60,25 @@ describe("Vibe", () => {
     expect(availableMode(vibe, "full-access", [["ask", "Ask"]])).toHaveProperty("refusal");
   });
 
-  it("refuses a read-only child, and text generation", async () => {
+  it("refuses a read-only child", async () => {
     const prepare = (childEdits: boolean) =>
       run(
         vibe.prepare({ cwd: ".", name: null, childEdits, settings: defaultSettings(), executableOverride: null, chrome: false, off: [] }),
       );
     await expect(prepare(false)).rejects.toThrow(READ_ONLY);
     await expect(prepare(true)).resolves.toBeDefined();
-    await expect(run(vibe.textGeneration("."))).rejects.toThrow("Vibe has no tool-free ACP launch for background text generation.");
+  });
+
+  it("generates text with every tool refused, and nothing of the user's started", async () => {
+    const plan = await run(vibe.textGeneration("."));
+    expect(Object.fromEntries(plan.env)).toEqual({
+      ...Object.fromEntries(LAUNCH_ENV),
+      VIBE_DISABLED_TOOLS: '["*"]',
+      VIBE_ENABLE_BACKGROUND_PROCESSES: "false",
+      VIBE_ENABLE_SUBAGENTS: "false",
+      VIBE_ENABLE_MCP: "false",
+      VIBE_ENABLE_CONNECTORS: "false",
+    });
   });
 
   it("launches vibe-acp with Vibe's own title calls and update checks off", async () => {

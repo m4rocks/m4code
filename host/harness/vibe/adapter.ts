@@ -7,16 +7,15 @@ import { Effect } from "effect";
 import { failure } from "../../base/errors.ts";
 import { at, isObject, text } from "../../base/json.ts";
 import { type Adapter, DEFAULT_PROTOCOL, EMPTY_PLAN, type Provider } from "../adapter.ts";
-import { sharedCapabilities, supported, type Terms, unsupported } from "../capabilities.ts";
+import { sharedCapabilities, supported, type Terms } from "../capabilities.ts";
 import { callNews, compactionUpdate } from "../compaction.ts";
 import { find, locate, noLaunchArgs, stdioMcp, subagentServer } from "../subagents.ts";
 import { vibeSignIn } from "./auth.ts";
-import { LAUNCH_ENV, sessionEnv } from "./env.ts";
+import { LAUNCH_ENV, sessionEnv, TEXT_ENV } from "./env.ts";
 import { vibeLimits } from "./usage.ts";
 
 const PROGRAM = "vibe-acp";
 const READ_ONLY = "Vibe's Ask policy can allow writes. Vibe has no read-only ACP mode.";
-const NO_TEXT = "Vibe has no tool-free ACP launch for background text generation.";
 
 function configRoot(home: string = homedir()): string {
   const root = process.env["VIBE_HOME"];
@@ -106,7 +105,7 @@ export const vibe: Adapter = {
     // Only a Mistral Vibe subscription plan has a budget; API-key accounts have none.
     optional: true,
   },
-  textGeneration: () => Effect.fail(failure(NO_TEXT)),
+  textGeneration: () => Effect.succeed({ env: TEXT_ENV, args: [], meta: null }),
   probeSessionMeta: null,
   copiesSkills: false,
   capabilities: {
@@ -120,7 +119,7 @@ export const vibe: Adapter = {
     windowing: supported(TERMS, "vibe::session_options_and_updates"),
     rewind: supported(TERMS, "db::a_turn_keeps_its_place_until_a_rewind_cuts_it_off"),
     subagents: supported(TERMS, "vibe::a_read_only_child_is_refused"),
-    textGeneration: unsupported(NO_TEXT, TERMS),
+    textGeneration: supported(TERMS, "vibe::text_generation_launch"),
     plans: supported(TERMS, "vibe::session_options_and_updates"),
   },
   steering: "active",

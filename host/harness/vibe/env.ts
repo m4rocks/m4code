@@ -22,3 +22,18 @@ export const LAUNCH_ENV: Environment = [
  */
 export const sessionEnv = (disableAgentAttribution: boolean): Environment =>
   disableAgentAttribution ? [...LAUNCH_ENV, ["VIBE_INCLUDE_COMMIT_SIGNATURE", "false"]] : LAUNCH_ENV;
+
+/**
+ * A text-generation run, in which no tool works whatever the user's config allows. Vibe still lists its core tools to
+ * the model, but `disabled_tools` makes it refuse every call to them, `run_typescript`'s included, even under
+ * auto-approve (verified against 3.2.9). Background processes and subagents are switched off by settings of their own,
+ * and MCP servers and connectors would otherwise start for nothing.
+ */
+export const TEXT_ENV: Environment = [
+  ...LAUNCH_ENV,
+  ["VIBE_DISABLED_TOOLS", '["*"]'],
+  ["VIBE_ENABLE_BACKGROUND_PROCESSES", "false"],
+  ["VIBE_ENABLE_SUBAGENTS", "false"],
+  ["VIBE_ENABLE_MCP", "false"],
+  ["VIBE_ENABLE_CONNECTORS", "false"],
+];
