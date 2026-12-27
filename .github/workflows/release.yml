@@ -82,7 +82,8 @@ jobs:
           path: release/*.app.tar.gz
           if-no-files-found: error
 
-  # The oldest Ubuntu runners, so the terminal module loads on older systems too.
+  # The oldest Ubuntu runners, so the terminal module loads on older systems too. No cache: it would bring one compiled
+  # on a newer Ubuntu.
   server:
     needs: version
     strategy:
@@ -98,7 +99,7 @@ jobs:
           version: 1.10.0
           node-version-file: .node-version
           run-install: false
-          cache: true
+          cache: false
       - run: vp install --frozen-lockfile
       - run: node build/package.mjs --server
       - uses: actions/upload-artifact@v4
