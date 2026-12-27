@@ -117,6 +117,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   host.detachGithub.mockClear();
+  host.editors.mockReset().mockResolvedValue([]);
   host.gitStatus.mockReset().mockResolvedValue({ branch: "main", upstream: "origin/main", ahead: 0, behind: 0, files: [] });
   host.pull.mockReset().mockResolvedValue("Already up to date.");
   host.callForSession.mockReset().mockImplementation(async (method: string) =>
@@ -164,6 +165,28 @@ describe("ContextPanelBody", () => {
     expect(screen.queryByText("Subagents")).toBeNull();
     expect(screen.queryByText("Context")).toBeNull();
         expect(screen.queryByText("Changes")).toBeNull();
+  });
+
+  it("offers Open in VS Code under More even when the editors probe returns nothing", async () => {
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({ threads: { t1: thread() }, details: { t1: { entries: [], state: state() } } });
+    draw();
+    fireEvent.pointerDown(screen.getByRole("button", { name: "More tools" }), { button: 0, pointerType: "mouse" });
+    expect(await screen.findByRole("menuitem", { name: "Open in VS Code" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Open folder" })).toBeTruthy();
+  });
+
+  it("lists other available editors beside VS Code without repeating it", async () => {
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({ threads: { t1: thread() }, details: { t1: { entries: [], state: state() } } });
+    host.editors.mockResolvedValue([
+      { id: "vscode", label: "VS Code", available: true, preferred: true },
+      { id: "zed", label: "Zed", available: true, preferred: false },
+    ] as never);
+    draw();
+    fireEvent.pointerDown(screen.getByRole("button", { name: "More tools" }), { button: 0, pointerType: "mouse" });
+    expect(await screen.findByRole("menuitem", { name: "Open in Zed" })).toBeTruthy();
+    expect(screen.getAllByRole("menuitem", { name: "Open in VS Code" })).toHaveLength(1);
   });
 
   it("reads changes again once the host of a cached session is connected", async () => {

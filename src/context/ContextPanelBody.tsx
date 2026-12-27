@@ -138,6 +138,11 @@ function Tools({ cwd, hostId }: { cwd: string | null; hostId: string | null }) {
   const client = useQueryClient();
   const editors = useQuery({ queryKey: ["editors", hostId], queryFn: () => api.editors(hostId), staleTime: 60_000, enabled: !narrow });
   const available = (editors.data ?? []).filter((e) => e.available);
+  // VS Code stays offered even while the probe has no answer: the host refuses with a clear message when it is not installed.
+  const offered: readonly { id: string; label: string }[] = [
+    { id: "vscode", label: "VS Code" },
+    ...available.filter((e) => e.id !== "vscode"),
+  ];
   const toggle = useShellLayout.getState().toggleSplit;
   return (
     <Panel className="p-1.5">
@@ -170,7 +175,7 @@ function Tools({ cwd, hostId }: { cwd: string | null; hostId: string | null }) {
             )}
             {!narrow && cwd !== null && (
               <>
-                {available.map((editor) => (
+                {offered.map((editor) => (
                   <DropdownMenuItem key={editor.id} onSelect={() => void attempt(() => api.openEditor(cwd, editor.id, hostId), "Could not open the editor").then(() =>
                     client.invalidateQueries({ queryKey: ["editors", hostId] }))}>
                     <ExternalLink aria-hidden />Open in {editor.label}
