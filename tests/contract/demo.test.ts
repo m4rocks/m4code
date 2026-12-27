@@ -223,6 +223,8 @@ describe("the host demo", () => {
     await client.pendingOf(boss.id, "permission");
     await spawnSubagents(host, boss.id, ["child one", "child two", "child three"]);
     await client.until("the children to finish", () => childrenOf(client, boss.id).length === 3 && childrenOf(client, boss.id).every((t) => t.status === "idle"));
+    // Wait for the reports to be steered in while the parent's turn is still open, not whichever timer wins the race.
+    await eventually("the reports steered into the running turn", () => host.steered("reported back") === 3);
     await client.release(boss.id);
     await client.replied(boss.id, "wrote it");
     // A turn of its own would have been queued ahead of this one.

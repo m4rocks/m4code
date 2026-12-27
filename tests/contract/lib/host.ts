@@ -227,9 +227,9 @@ export class Host {
     }
   }
 
-  /** The prompts the fake agent has received, oldest first. */
-  prompts(): { session: string; process: number; prompt: string }[] {
-    const path = join(this.folders.fake, "prompts.jsonl");
+  /** One of the fake agent's JSON-lines logs, oldest first. */
+  private log(name: string): { session: string; process: number; prompt: string }[] {
+    const path = join(this.folders.fake, name);
     if (!existsSync(path)) return [];
     const lines = readFileSync(path, "utf8").split("\n");
     if (lines.at(-1) === "") lines.pop();
@@ -249,8 +249,22 @@ export class Host {
     return entries;
   }
 
+  /** The prompts the fake agent has received, oldest first. */
+  prompts(): { session: string; process: number; prompt: string }[] {
+    return this.log("prompts.jsonl");
+  }
+
   sent(text: string): number {
     return this.prompts().filter((entry) => entry.prompt.includes(text)).length;
+  }
+
+  /** The messages the fake agent has accepted as steers, oldest first. */
+  steers(): { session: string; process: number; prompt: string }[] {
+    return this.log("steers.jsonl");
+  }
+
+  steered(text: string): number {
+    return this.steers().filter((entry) => entry.prompt.includes(text)).length;
   }
 
   /** `m4code --mcp-title` as the agent of session `record` would run it, to call its tools. */

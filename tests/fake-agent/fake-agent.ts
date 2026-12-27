@@ -273,6 +273,14 @@ function logPrompt(id: string, text: string): void {
   }
 }
 
+function logSteer(id: string, text: string): void {
+  try {
+    appendFileSync(join(stateDir, "steers.jsonl"), `${encode({ session: id, process: process.pid, prompt: text })}\n`);
+  } catch {
+    // Ignored, as the reference does.
+  }
+}
+
 function sessionMeta(id: string): { modes: Json; configOptions: Json } {
   const state = sessions.get(id);
   return { modes: modes(state?.mode ?? "default"), configOptions: configOptions(state?.configs ?? defaultConfigs()) };
@@ -323,9 +331,14 @@ async function handleRequest(id: Json, method: string, params: Json): Promise<vo
       return sessionSetConfigOption(id, params);
     case "session/prompt":
       return sessionPrompt(id, params);
-    case "_session/steering":
+    case "_session/steering": {
+      const sessionId = strField(params, "sessionId");
+      const text = promptText(get(params, "prompt"));
       result(id, { outcome: "injected" });
-      return sendChunk(strField(params, "sessionId"), "user", promptText(get(params, "prompt")));
+      logSteer(sessionId, text);
+      sendChunk(sessionId, "user", text);
+      return;
+    }
     default:
       return result(id, {});
   }
