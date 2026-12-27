@@ -42,7 +42,7 @@ UNIT
     systemctl --user daemon-reload
     systemctl --user enable m4code-server
     systemctl --user restart m4code-server
-    echo "m4code-server is running. To keep it running while you are signed out: sudo loginctl enable-linger $(id -un)"
+    echo "m4code-server is running. To keep it running while you are signed out: loginctl enable-linger"
     ;;
   --version|--selfcheck) run "$@" ;;
   *) run --host "$@" --port 8734 ;;
