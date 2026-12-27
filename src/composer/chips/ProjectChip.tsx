@@ -50,10 +50,12 @@ export function ProjectChip({
       value={value}
       addHostId={hostId}
       side="top"
-      disabled={busy}
+      disabledReason={busy ? "Session is working" : undefined}
       offerNone={offerNone}
       onPick={onPick}
-      onAdded={(project) => onPick(project.id)}
+      onAdded={(project) => {
+        if (!busy) onPick(project.id);
+      }}
     >
       <ComposerChip tone="strip" aria-label={`Project: ${name ?? "none"}`}>
         <Icon aria-hidden className="size-[13px] shrink-0" />

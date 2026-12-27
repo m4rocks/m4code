@@ -21,7 +21,7 @@ import { PickerAction, PickerContent, PickerFooter, PickerGroup, PickerRow, Pick
 export function ProjectMenu({
   projects,
   value,
-  disabled,
+  disabledReason,
   addHostId,
   side = "bottom",
   offerNone = false,
@@ -31,7 +31,8 @@ export function ProjectMenu({
 }: {
   projects: Project[];
   value: string | null;
-  disabled?: boolean;
+  /** When set, project rows are disabled with this reason as their detail; the trigger stays clickable. */
+  disabledReason?: string;
   /** Host to add a new project on; defaults to the primary/local host when omitted. */
   addHostId?: string | null;
   side?: "top" | "bottom";
@@ -72,7 +73,7 @@ export function ProjectMenu({
   return (
     <>
       <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger asChild disabled={disabled}>
+        <PopoverTrigger asChild>
           {children}
         </PopoverTrigger>
         <PickerContent side={side}>
@@ -89,7 +90,8 @@ export function ProjectMenu({
                     keywords={["No project", "chat"]}
                     icon={<MessageCircle aria-hidden />}
                     title="No project"
-                    detail="Just talk, and move to a project later"
+                    detail={disabledReason ?? "Just talk, and move to a project later"}
+                    disabled={disabledReason !== undefined}
                     selected={value === null}
                     onSelect={() => {
                       onPick(null);
@@ -104,7 +106,8 @@ export function ProjectMenu({
                     keywords={[project.name, project.path]}
                     icon={<Folder aria-hidden />}
                     title={project.name}
-                    detail={project.path}
+                    detail={disabledReason ?? project.path}
+                    disabled={disabledReason !== undefined}
                     selected={project.id === value}
                     onSelect={() => {
                       onPick(project.id);

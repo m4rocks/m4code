@@ -650,9 +650,15 @@ describe("Composer", () => {
     expect(setThreadProject).toHaveBeenCalledWith("t1", "p1");
   });
 
-  it("offers no move for a subagent, nor while a turn runs", () => {
+  it("offers no move for a subagent, and disables project rows while a turn runs", () => {
     openConnected({ status: "working" });
-    expect((screen.getByLabelText("Project: One") as HTMLButtonElement).disabled).toBe(true);
+    // The chip stays clickable; the menu opens with every project row disabled.
+    const chip = screen.getByLabelText("Project: One") as HTMLButtonElement;
+    expect(chip.disabled).toBe(false);
+    fireEvent.click(chip);
+    const option = screen.getByRole("option", { name: /One/ });
+    expect(option.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getAllByText("Session is working").length).toBeGreaterThan(0);
     cleanup();
     openConnected({ parentId: "p" });
     expect(screen.getByLabelText("Project: One").tagName).toBe("SPAN");
