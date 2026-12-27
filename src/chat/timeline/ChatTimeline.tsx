@@ -358,7 +358,8 @@ export function ChatTimeline({
   useEffect(() => {
     const place = statusPlace.current;
     if (place === null || typeof IntersectionObserver === "undefined") return;
-    const seen = new IntersectionObserver(([entry]) => setStatusAway(!entry!.isIntersecting), { root: scrollRef.current, threshold: [0] });
+    // The last entry is where it is now: a busy page can hear that it left and came back in one call.
+    const seen = new IntersectionObserver((changes) => setStatusAway(!changes.at(-1)!.isIntersecting), { root: scrollRef.current, threshold: [0] });
     seen.observe(place);
     return () => seen.disconnect();
   }, [hasStatus]);

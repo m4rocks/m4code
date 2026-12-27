@@ -181,6 +181,46 @@ for (const [name, width] of [["desktop", 900], ["phone", 390]] as const) {
       }
     });
 
+    it("drops the pinned line when a busy page hears in one call that the status left and came back", async () => {
+      const Native = window.IntersectionObserver;
+      let release = () => {};
+      // The browser's own observations, handed over together as they are after a long task.
+      window.IntersectionObserver = class extends Native {
+        constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+          let held: IntersectionObserverEntry[] | null = null;
+          super((changes, observer) => {
+            if (held === null) callback(changes, observer);
+            else held.push(...changes);
+          }, options);
+          const flush = release;
+          release = () => {
+            flush();
+            const changes = held;
+            held = changes === null ? [] : null;
+            if (changes !== null && changes.length > 0) callback(changes, this);
+          };
+        }
+      };
+      try {
+        hold(start, true);
+        const view = open(width);
+        hold([...start, { Agent: paragraphs("Case", 24) }, tool("three")], true);
+        await expect.poll(() => view.seen(view.header())).toBe(true);
+        await frames();
+        release();
+        view.scroller.scrollTop = 100;
+        await frames();
+        view.scroller.scrollTop = view.scroller.scrollHeight;
+        await frames();
+        release();
+        await frames();
+        expect(view.seen(view.header())).toBe(true);
+        expect(view.pinned()).toBeNull();
+      } finally {
+        window.IntersectionObserver = Native;
+      }
+    });
+
     it("the pinned line and the in-timeline status use the same font size, weight, and color", async () => {
       hold(start, true);
       const view = open(width);
