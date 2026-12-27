@@ -1,0 +1,80 @@
+/**
+ * `--pair`: asks the host running on this data folder for a pairing code and prints it, for a server with no window to
+ * show one. It connects as the owner, with the token in `host.json`, which only the host's own user can read.
+ */
+import { WebSocket } from "ws";
+
+import type { Pairing } from "@/protocol/Pairing";
+import type { SystemChecks } from "@/protocol/SystemChecks";
+
+import { messageOf } from "./base/errors.ts";
+import { PROTOCOL_VERSION } from "./base/protocol.ts";
+import { readAdvert } from "./core/advert.ts";
+import { readOptions } from "./core/options.ts";
+
+const PATIENCE_MS = 30_000;
+
+/** Makes the calls in turn over one socket. */
+async function connect(url: string): Promise<{ call: <T>(method: string) => Promise<T>; close: () => void }> {
+  const socket = new WebSocket(url);
+  await new Promise<void>((resolve, reject) => {
+    socket.once("open", () => resolve());
+    socket.once("error", reject);
+  });
+  let last = 0;
+  const call = <T>(method: string): Promise<T> =>
+    new Promise((resolve, reject) => {
+      const id = ++last;
+      const late = setTimeout(() => reject(new Error(`The host did not answer ${method}.`)), PATIENCE_MS);
+      socket.on("message", (data) => {
+        const answer = JSON.parse((data as Buffer).toString("utf8")) as { id?: unknown; result?: T; error?: { message: string } };
+        if (answer.id !== id) return;
+        clearTimeout(late);
+        if (answer.error !== undefined) reject(new Error(answer.error.message));
+        else resolve(answer.result as T);
+      });
+      socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params: {} }));
+    });
+  return { call, close: () => socket.close() };
+}
+
+/** Answers the exit code. */
+export async function runPair(argv: readonly string[]): Promise<number> {
+  const options = readOptions(argv);
+  if ("message" in options) {
+    process.stderr.write(`m4code: ${options.message}\n`);
+    return 2;
+  }
+  const advert = readAdvert(options.data);
+  const host = advert === null ? null : await connect(`${advert.url}?protocol=${PROTOCOL_VERSION}&token=${advert.token}`).catch(() => null);
+  if (host === null) {
+    process.stderr.write(`m4code: no host is running on ${options.data}. Start it first.\n`);
+    return 1;
+  }
+  try {
+    const { code, url } = await host.call<Pairing>("devices.pair");
+    const lines = [`Pairing code: ${code} (valid for 5 minutes)`];
+    const https = url.startsWith("https://");
+    // Without an address other machines can reach, `url` is this machine's own or a `m4code://` link.
+    const reachable = https || (url.startsWith("http://") && !url.startsWith("http://127."));
+    if (reachable) {
+      const address = new URL(url).host;
+      lines.push(`Host: ${address}`, "On a desktop: Settings > Devices > Link a desktop, then enter the host and the code.");
+      if (https) lines.push("On a phone or in a browser: open https://code.m4.rocks and enter the same two.");
+    } else {
+      lines.push("This host is not on your tailnet, so other devices cannot reach it. Connect Tailscale on this machine.");
+    }
+    if (!https) {
+      const { tailscale } = await host.call<SystemChecks>("platform.checks");
+      if (tailscale.httpsError !== null) lines.push(`Tailscale HTTPS failed: ${tailscale.httpsError}`);
+      lines.push("Phones and browsers need Tailscale HTTPS: run `sudo tailscale set --operator=$USER`, then restart m4code.");
+    }
+    process.stdout.write(`${lines.join("\n")}\n`);
+    return 0;
+  } catch (error) {
+    process.stderr.write(`m4code: ${messageOf(error)}\n`);
+    return 1;
+  } finally {
+    host.close();
+  }
+}

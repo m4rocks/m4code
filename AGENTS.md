@@ -9,7 +9,7 @@ as a child process. `node host/main.ts --host` runs the host alone, for a browse
 ## Where things live
 
 **`host/`** is the TypeScript host, run by Node (`.ts` imports throughout, Effect where it helps). `main.ts` is the entry
-point: `--host` serves; `--parent` is how a desktop app drives it over stdin/stdout; `--selfcheck`, `--version`,
+point: `--host` serves; `--pair` prints a pairing code for a running host; `--parent` is how a desktop app drives it over stdin/stdout; `--selfcheck`, `--version`,
 `--acp --read-only-hook` and `--mcp-title` are the small modes other programs call.
 
 - `CONTRACT.md`: every JSON-RPC method, parameter and wire format between host and client.
@@ -81,7 +81,8 @@ installs updates. `electron-builder.yml` packages it (build resources, including
   - `interop/`: this host linked with the last Rust one (beta.4), and opening its data folder. Skipped unless
     `M4CODE_INTEROP_RUST_HOST` and `M4CODE_INTEROP_RUST_FAKE_AGENT` name its binaries.
   - `fake-agent/`: the scripted ACP agent those tests (and local host demos) run against.
-- `build/`: packaging scripts (`dev.mjs`, `package.mjs`, `release.mjs`, `takeover.mjs`, `test-feed.mjs`) and
+- `build/`: packaging scripts (`dev.mjs`, `package.mjs`, `server.mjs` for the Linux server package, `release.mjs`,
+  `takeover.mjs`, `test-feed.mjs`) and
   electron-builder build resources: `icons/` (the app icons) and `installer.nsh`.
 
 ## Commands

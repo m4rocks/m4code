@@ -25,9 +25,25 @@ Version 1.0 is in beta. On upgrade from the earlier Tauri desktop app, the deskt
 
 ## Install
 
-Each release has an installer for Windows and the app for macOS, on Apple Silicon only, as a `.app.tar.gz`: unpack it and move m4code to Applications. Linux is not supported, except as a browser client. The apps have no developer certificate, so your system warns on first launch. Once installed, m4code checks for new releases in the background and asks before restarting to install one.
+Each release has an installer for Windows and the app for macOS, on Apple Silicon only, as a `.app.tar.gz`: unpack it and move m4code to Applications. There is no desktop app for Linux, where m4code runs as a [server](#linux-server) or as a browser client. The apps have no developer certificate, so your system warns on first launch. Once installed, m4code checks for new releases in the background and asks before restarting to install one.
 
 Sign in through the CLI of each agent you plan to use. m4code uses your existing local credentials and never asks for API keys or account logins of its own.
+
+### Linux server
+
+A release also has `m4code-server` for x64 and arm64 Linux (Ubuntu 22.04, Debian 12 or newer): the host without a window, with its own Node.js, to run on a VM or a home server and use from the desktop app, a phone or a browser. Install [Tailscale](https://tailscale.com/download/linux), Git and the agent CLIs you want on that machine and sign in to each there. Codex and OpenCode installed through npm need a Node.js of their own.
+
+```sh
+sudo tailscale up
+sudo tailscale set --operator=$USER   # lets m4code set up Tailscale HTTPS, which phones and browsers need
+curl -LO https://github.com/m4rocks/m4code/releases/download/vX.Y.Z/m4code-server_X.Y.Z_linux-x64.tar.gz
+tar -xzf m4code-server_X.Y.Z_linux-x64.tar.gz -C ~
+loginctl enable-linger                      # keeps your services running while you are signed out
+~/m4code-server/bin/m4code-server service   # runs it as a systemd user service
+~/m4code-server/bin/m4code-server pair      # prints a pairing code
+```
+
+Without the service, `m4code-server` runs in the foreground. It listens on loopback and your tailnet only, so open no port in the firewall. Its data is in `~/.local/share/m4code`, and it logs there too. To update, delete `~/m4code-server`, unpack the new release and run `systemctl --user restart m4code-server`; the data stays. The server does not update itself.
 
 ## Supported agents
 
@@ -143,8 +159,8 @@ just check    # everything CI checks
 | `electron/` | The Electron desktop shell |
 | `src/` | The React interface (the web client) |
 | `tests/` | Black-box contract tests and the fake ACP agent they drive |
-| `build/` | Packaging scripts and build resources (app icons and installer hook) |
+| `build/` | Packaging scripts (desktop and Linux server) and build resources (app icons and installer hook) |
 
 See [AGENTS.md](AGENTS.md) for the code layout and conventions, and `host/CONTRACT.md` for the host's API. `just dev` runs as "m4code Dev", with its own identifier, data folder and `m4code-dev://` link scheme, so it runs alongside an installed m4code without taking over its window, sessions or links. App and standalone-host startup ignore an inherited `M4CODE_DATA_DIR`, so launching development from an agent in the installed app cannot attach to its host. Use `--data <folder>` to explicitly choose another app or host data folder; child helpers still inherit their owning host. That lets you work on m4code from an installed copy of it.
 
-To release, bump `version` in `package.json` and push a matching `vX.Y.Z` tag. CI publishes the Windows installer and macOS apps with the signed update feed that installed copies poll, and deploys the web client to Vercel production. Pushes to `main` do not deploy production on their own. The workflow needs the secrets `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, `VERCEL_TOKEN`, `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID`.
+To release, bump `version` in `package.json` and push a matching `vX.Y.Z` tag. CI publishes the Linux server packages, the Windows installer and macOS apps with the signed update feed that installed copies poll, and deploys the web client to Vercel production. Pushes to `main` do not deploy production on their own. The workflow needs the secrets `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, `VERCEL_TOKEN`, `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID`.

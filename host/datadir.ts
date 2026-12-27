@@ -36,6 +36,7 @@ export function appDataDir(): string {
 /**
  * - Windows: `%LOCALAPPDATA%\m4rocks\<m4code|m4code Dev>\data\v1`
  * - macOS: `~/Library/Application Support/<m4code|m4code-Dev>/v1`
+ * - Linux: `$XDG_DATA_HOME/<m4code|m4code-Dev>/v1`, which is under `~/.local/share` unless set
  *
  * Changing this path without migrating orphans every existing user's `state.sqlite`.
  */
@@ -47,7 +48,12 @@ export function defaultDataDirFor(dev: boolean): string {
   if (process.platform === "win32") {
     return join(process.env["LOCALAPPDATA"] || join(home, "AppData", "Local"), "m4rocks", app, "data", "v1");
   }
-  return join(home, "Library", "Application Support", app.replaceAll(" ", "-"), "v1");
+  const support =
+    process.platform === "darwin"
+      ? join(home, "Library", "Application Support")
+      : // The XDG specification has a relative path ignored.
+        [process.env["XDG_DATA_HOME"]].find((path) => path?.startsWith("/")) ?? join(home, ".local", "share");
+  return join(support, app.replaceAll(" ", "-"), "v1");
 }
 
 export const safeFileStem = (id: string): string => Array.from(id).map((c) => (/^[A-Za-z0-9_-]$/.test(c) ? c : "_")).join("");

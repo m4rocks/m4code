@@ -3,6 +3,7 @@ name: release
 # Push a tag like v1.0.0-alpha.2 to release m4code:
 # - the Windows installer and the Mac app (Apple Silicon) go out as a published GitHub release, signed for the
 #   updater, with the `latest.json` feed that installed copies poll (the Tauri app's among them);
+# - the server packages (Linux x64 and arm64) go on the same release, with their SHA-256 sums;
 # - the web client is deployed to Vercel production.
 # The tag must match `version` in package.json, which is the app's version. No job runs on a Mac: the Mac app is built
 # and signed ad hoc on Linux, so a release never waits for a Mac runner.
@@ -81,10 +82,35 @@ jobs:
           path: release/*.app.tar.gz
           if-no-files-found: error
 
+  # The oldest Ubuntu runners, so the terminal module loads on older systems too.
+  server:
+    needs: version
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          version: 1.10.0
+          node-version-file: .node-version
+          run-install: false
+          cache: true
+      - run: vp install --frozen-lockfile
+      - run: node build/package.mjs --server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-server-${{ matrix.os }}
+          path: release/m4code-server_*
+          if-no-files-found: error
+
   # Signs, writes the feed and publishes, only once every package is there. A draft until all files are on it: the
   # updater reads `releases/latest`, which must never be half a release.
   publish:
-    needs: [windows, mac]
+    needs: [windows, mac, server]
     runs-on: ubuntu-latest
     permissions:
       contents: write

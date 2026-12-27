@@ -77,10 +77,31 @@ jobs:
           M4CODE_HOST: node
           M4CODE_FAKE_AGENT: ts
 
+  # Builds the Linux server package and tries what it built, on each processor a release has it for.
+  server:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - *checkout
+      - *vp
+      - *install
+      - name: Server package
+        run: node build/package.mjs --server
+      # To try a change on a real server before it is released.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m4code-server-${{ matrix.os }}
+          path: release/m4code-server_*
+          if-no-files-found: error
+          retention-days: 7
+
   # The one name for branch protection to require. It also runs after a failure: a skipped check counts as passed.
   check:
-    needs: [test, contract]
+    needs: [test, contract, server]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - run: test "${{ needs.test.result }} ${{ needs.contract.result }}" = "success success"
+      - run: test "${{ needs.test.result }} ${{ needs.contract.result }} ${{ needs.server.result }}" = "success success success"

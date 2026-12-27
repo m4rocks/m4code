@@ -211,7 +211,10 @@ describe("files", () => {
       expect(release).toBe(join(local, "m4rocks", "m4code", "data", "v1"));
       expect(dev).toBe(join(local, "m4rocks", "m4code Dev", "data", "v1"));
     } else {
-      const support = join(homedir(), "Library", "Application Support");
+      const support =
+        process.platform === "darwin"
+          ? join(homedir(), "Library", "Application Support")
+          : process.env["XDG_DATA_HOME"] || join(homedir(), ".local", "share");
       expect([release, dev]).toEqual([join(support, "m4code", "v1"), join(support, "m4code-Dev", "v1")]);
     }
   });

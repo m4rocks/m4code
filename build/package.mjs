@@ -3,8 +3,10 @@
  * `.app.tar.gz`, which both the Tauri and the Electron updater take). Signing for the updater is the release's job.
  *
  *   node build/package.mjs [--spike] [--dir] [--mac] [--version 0.0.1]
+ *   node build/package.mjs --server [--version 0.0.1]
  *
- * A Mac build is for Apple Silicon only. Linux is not supported.
+ * A Mac build is for Apple Silicon only. There is no desktop app for Linux: `--server`, on Linux alone, packs the host
+ * without a window (`build/server.mjs`).
  *
  * `--spike` builds "m4code Spike" (rocks.m4.code.spike, m4code-spike://) for trials beside an installed m4code. It
  * takes a test update feed from `M4CODE_UPDATE_ENDPOINT` and `M4CODE_UPDATE_KEY`, which a release ignores.
@@ -17,10 +19,12 @@ import { parseArgs } from "node:util";
 
 import { Arch, build, Platform } from "electron-builder";
 
+import { packServer } from "./server.mjs";
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const flag = /** @type {const} */ ({ type: "boolean" });
 const text = /** @type {const} */ ({ type: "string" });
-const { values } = parseArgs({ options: { spike: flag, dir: flag, mac: flag, version: text } });
+const { values } = parseArgs({ options: { spike: flag, dir: flag, mac: flag, server: flag, version: text } });
 const version = values.version ?? JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
 const mac = values.mac === true || process.platform === "darwin";
 const productName = values.spike ? "m4code Spike" : "m4code";
@@ -42,6 +46,13 @@ env.NODE_OPTIONS = "--max-old-space-size=8192";
 function run(command, cwd = root) {
   const done = spawnSync(command, { cwd, env, shell: true, stdio: "inherit" });
   if (done.status !== 0) throw new Error(`\`${command}\` failed.`);
+}
+
+if (values.server) {
+  // The web client is not in it: a server is used from the desktop app or the hosted client.
+  run("vp pack");
+  await packServer({ root, version });
+  process.exit(0);
 }
 
 run("vp build");
