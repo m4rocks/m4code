@@ -206,11 +206,12 @@ describe("Codex's logs", () => {
 
   it("look only at the last three days and the three newest logs", async () => {
     const home = folder();
-    writeLog(home, "2026/11/15", "old.jsonl", [READING]);
-    for (const day of ["16", "17", "18"]) writeLog(home, `2026/11/${day}`, "a.jsonl", ["{}"]);
+    // Distinct write times: a fast file system can give files written in a row the same timestamp.
+    writeLog(home, "2026/11/15", "old.jsonl", [READING], 600);
+    for (const [day, age] of [["16", 500], ["17", 450], ["18", 400]] as const) writeLog(home, `2026/11/${day}`, "a.jsonl", ["{}"], age);
     expect(await readLoggedUsage(home)).toBeNull();
-    writeLog(home, "2026/11/16", "fourth.jsonl", [READING], 500);
-    for (const name of ["b", "c", "d"]) writeLog(home, "2026/11/18", `${name}.jsonl`, ["{}"]);
+    writeLog(home, "2026/11/16", "fourth.jsonl", [READING], 550);
+    for (const [name, age] of [["b", 340], ["c", 320], ["d", 300]] as const) writeLog(home, "2026/11/18", `${name}.jsonl`, ["{}"], age);
     expect(await readLoggedUsage(home)).toBeNull();
     writeLog(home, "2026/11/17", "new.jsonl", [READING.replace("24.0", "124.0")]);
     expect((await readLoggedUsage(home))?.five_hour?.utilization).toBe(1);
