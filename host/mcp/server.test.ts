@@ -104,10 +104,18 @@ test("skills are asked for in main and subagent sessions only", () => {
   expect(promptGuidance([], "readonly_worker", false)).not.toContain("check your available skills");
 });
 
+test("the first prompt and MCP instructions show how to embed screenshots", () => {
+  for (const text of [promptGuidance([], "main", false), instructions([], true)]) {
+    expect(text).toContain("![Settings on mobile](/Users/me/shots/settings.png)");
+    expect(text).toContain("under the user's home folder");
+    expect(text).toContain("/tmp");
+  }
+});
+
 test("instructions ask for file links and generative UI", () => {
   for (const off of [[], ["prefer_own_tools"]]) {
     const text = instructions(off, true);
-    for (const words of [" Links:", "![what it shows](path)", "under the user's home folder", "Generative UI:", "open_file"]) {
+    for (const words of [" Links:", "Generative UI:", "open_file"]) {
       expect(text).toContain(words);
     }
   }
