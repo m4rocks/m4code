@@ -1603,9 +1603,10 @@ describe("Composer", () => {
       expect(createThread).not.toHaveBeenCalled();
       expect(editorOf(box).getText()).toBe("build it");
       expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
-      expect(doctorCall).not.toHaveBeenCalled();
+      // Once for showing a signed-out agent, and again for coming back to the window.
+      expect(doctorCall.mock.calls).toEqual([["harness.doctor", {}, "h"]]);
       fireEvent.focus(window);
-      await waitFor(() => expect(doctorCall).toHaveBeenCalledWith("harness.doctor", {}, "h"));
+      expect(doctorCall).toHaveBeenCalledTimes(2);
     });
 
     it("opens the sign-in terminal from the notice and keeps it mounted once the agent is signed in", () => {

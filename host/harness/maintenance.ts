@@ -115,9 +115,13 @@ export function createMaintenance(needs: MaintenanceNeeds) {
   const lastReads = new Map<Harness, { readonly executable: string | null; readonly reading: AuthReading }>();
   /** Raised by every invalidation, so a probe that was already running does not put back what was thrown away. */
   let generation = 0;
+  const generations = new Map<Harness, number>();
+  /** Changes when this agent's cache is thrown away, alone or with every other's. */
+  const generationOf = (harness: Harness) => generation + (generations.get(harness) ?? 0);
 
   const invalidate = (harness: Harness | null): void => {
-    generation++;
+    if (harness === null) generation++;
+    else generations.set(harness, (generations.get(harness) ?? 0) + 1);
     if (harness === null) readings.clear();
     else readings.delete(harness);
   };
@@ -177,18 +181,20 @@ export function createMaintenance(needs: MaintenanceNeeds) {
             const meanwhile = yield* known;
             if (meanwhile !== null) return meanwhile;
             // A read overtaken by an invalidation may show the old sign-in, and whoever invalidated could not get
-            // the lock to read again, so it is read again here before anything is recorded.
-            let started: number;
-            let reading: AuthReading;
-            do {
-              started = generation;
+            // the lock to read again, so it is read once more here. One overtaken again is not recorded.
+            let started = generationOf(harness);
+            let reading = yield* readStatus(status, executable);
+            if (started !== generationOf(harness)) {
+              started = generationOf(harness);
               reading = yield* readStatus(status, executable);
-            } while (started !== generation);
-            const previous = lastReads.get(harness)?.reading;
-            lastReads.set(harness, { executable, reading });
-            readings.set(harness, { executable, at: yield* Clock.currentTimeMillis, reading });
-            if (previous !== undefined && !sameReading(previous, reading) && needs.onAuthChanged !== undefined) {
-              yield* needs.onAuthChanged(harness);
+            }
+            if (started === generationOf(harness)) {
+              const previous = lastReads.get(harness)?.reading;
+              lastReads.set(harness, { executable, reading });
+              readings.set(harness, { executable, at: yield* Clock.currentTimeMillis, reading });
+              if (previous !== undefined && !sameReading(previous, reading) && needs.onAuthChanged !== undefined) {
+                yield* needs.onAuthChanged(harness);
+              }
             }
             return reading;
           }),

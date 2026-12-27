@@ -729,12 +729,14 @@ export function Composer({
   const recheckAgents = useCallback(() => {
     void refreshHarnesses(targetHostId).catch((error: unknown) => notifyFailure("Could not check the agents again", error));
   }, [targetHostId]);
-  // Signed in from their own terminal, the user comes back to this window.
+  // The user may have signed in from their own terminal: before this composer showed the agent, or on the way back to
+  // this window.
   useEffect(() => {
     if (!signedOut) return;
+    recheckAgents();
     window.addEventListener("focus", recheckAgents);
     return () => window.removeEventListener("focus", recheckAgents);
-  }, [signedOut, recheckAgents]);
+  }, [signedOut, effectiveHarness, recheckAgents]);
 
   // Prevent a file dropped just outside the message box from navigating the browser tab away from the app.
   useEffect(() => {

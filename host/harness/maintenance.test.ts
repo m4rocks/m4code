@@ -92,4 +92,24 @@ describe("the sign-in reading", () => {
     expect(await Effect.runPromise(maintenance.authReading(adapter, null))).toEqual(signedInAs("dev@example.com"));
     expect(maintenance.lastReading("claude")).toEqual(signedInAs("dev@example.com"));
   });
+
+  it("reads at most twice, and not at all again for another agent's invalidation", async () => {
+    const maintenance = createMaintenance({ fakeAgent: false });
+    let asks = 0;
+    let drop: "codex" | "claude" = "codex";
+    const adapter = asking(() =>
+      Effect.sync(() => {
+        asks++;
+        maintenance.invalidate(drop);
+        return SIGNED_OUT;
+      }),
+    );
+    await Effect.runPromise(maintenance.authReading(adapter, null));
+    expect(asks).toBe(1);
+
+    drop = "claude";
+    maintenance.invalidate("claude");
+    await Effect.runPromise(maintenance.authReading(adapter, null));
+    expect(asks).toBe(3);
+  });
 });
