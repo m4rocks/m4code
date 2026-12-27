@@ -86,6 +86,7 @@ export function forgetHost(id: string): void {
 export interface PendingClose extends Partial<CloseChange> {
   id: string;
   closedAt: number | null;
+  snoozedUntil?: number | null;
   lastActivity: number;
 }
 
@@ -100,7 +101,8 @@ function readPendingCloses(key: string): PendingClose[] | null {
     return rows.filter((row) => typeof row === "object" && row !== null && !Array.isArray(row))
       .map((row) => migrateCloseChange(row as CloseChange) as PendingClose)
       .filter((row) => typeof row.id === "string" && Number.isFinite(row.lastActivity) &&
-        (row.closedAt === null || Number.isFinite(row.closedAt)));
+        (row.closedAt === null || Number.isFinite(row.closedAt)) &&
+        (row.snoozedUntil == null || Number.isFinite(row.snoozedUntil)));
   } catch {
     return null;
   }
@@ -142,11 +144,11 @@ function saveCloses(host: string, rows: PendingClose[]): void {
   else localStorage.removeItem(closeKey(host));
 }
 
-export function queueClose(host: string, thread: ThreadSummary, closedAt: number | null): void {
+export function queueClose(host: string, thread: ThreadSummary, closedAt: number | null, snoozedUntil: number | null = null): void {
   const previous = pendingCloses(host).find((row) => row.id === thread.id);
   const replica = replicaFor(host, thread.id);
   const guard = replica?.guard;
-  const change = { id: thread.id, closedAt, lastActivity: thread.lastActivity };
+  const change = { id: thread.id, closedAt, snoozedUntil, lastActivity: thread.lastActivity };
   if (guard === undefined) {
     saveCloses(host, [...pendingCloses(host).filter((row) => row.id !== thread.id), change]);
     return;
@@ -212,20 +214,26 @@ export function closeChanges(host: string): CloseChange[] {
 export async function syncCloses(
   host: string,
   threads: readonly ThreadSummary[],
-  triage: (id: string, action: "close" | "reopen") => Promise<null>,
+  triage: (id: string, action: "close" | "reopen" | "snooze" | "unsnooze", until?: number) => Promise<null>,
 ): Promise<void> {
   const pending = pendingCloses(host).filter((row) => row.guard === undefined);
   if (!pending.length) return;
-  await Promise.all(pending.map(async ({ id, closedAt, lastActivity }) => {
+  await Promise.all(pending.map(async ({ id, closedAt, snoozedUntil = null, lastActivity }) => {
     const thread = threads.find((item) => item.id === id);
     try {
       // Never hide work that arrived while this desktop was away.
-      if (thread && thread.lastActivity <= lastActivity && (thread.closedAt === null) !== (closedAt === null)) {
-        await triage(id, closedAt === null ? "reopen" : "close");
+      if (thread && thread.lastActivity <= lastActivity) {
+        if (closedAt !== null) {
+          if (thread.closedAt === null) await triage(id, "close");
+        } else if (snoozedUntil) {
+          if (thread.snoozedUntil !== snoozedUntil) await triage(id, "snooze", snoozedUntil);
+        } else if (thread.closedAt !== null) await triage(id, "reopen");
+        else if (thread.snoozedUntil !== null) await triage(id, "unsnooze");
       }
       // A newer choice may have been saved while the request was in flight.
       saveCloses(host, pendingCloses(host).filter((row) =>
-        row.id !== id || row.closedAt !== closedAt || row.lastActivity !== lastActivity));
+        row.id !== id || row.closedAt !== closedAt || (row.snoozedUntil ?? null) !== snoozedUntil ||
+        row.lastActivity !== lastActivity));
     } catch {
       // Keep the choice for the next welcome if the connection dropped during the write.
     }

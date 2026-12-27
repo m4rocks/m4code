@@ -379,7 +379,8 @@ export class Connection {
   }
 
   private open(): void {
-    this.setStatus(this.attempt === 0 && this.status !== "open" ? "connecting" : "reconnecting");
+    // Only the first try is "connecting": the session list takes that as live, and would swap in a lost host's old list.
+    if (this.status !== "connecting") this.setStatus("reconnecting");
     let socket: SocketLike;
     try {
       socket = this.createSocket(this.url);

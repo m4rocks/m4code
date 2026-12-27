@@ -18,28 +18,36 @@ export function call(work: Promise<unknown>, failure: string, rollback?: (() => 
 }
 
 /**
- * Closes or reopens a session, wherever it lives. A session whose desktop is away keeps the choice for when it is back
- * (`queueClose`), and the other desktops hear of it at once. What follows from a close (the send-off, the session that
- * takes its place) answers to the list changing, so it is the same whoever closed it.
+ * Closes, reopens, snoozes or wakes a session, wherever it lives. A session whose desktop is away keeps the choice for
+ * when it is back (`queueClose`), and the other desktops hear of it at once. What follows from a close (the send-off, the
+ * session that takes its place) answers to the list changing, so it is the same whoever closed it.
  */
-export function setClosed(id: string, closed: boolean): void {
+function tuck(id: string, action: "close" | "reopen" | "snooze" | "unsnooze", until: number | null = null): void {
   const { threadHosts, environments, threads } = useAppStore.getState();
   const owner = threadHosts[id];
   const thread = threads[id];
-  const closedAt = closed ? Date.now() : null;
+  // A session is closed or snoozed, never both.
+  const state = { closedAt: action === "close" ? Date.now() : null, snoozedUntil: until };
   const offline = owner && (environments[owner]?.status !== "open" || !environments[owner]?.welcome);
   if (owner && thread && offline) {
     try {
-      queueClose(owner, thread, closedAt);
+      queueClose(owner, thread, state.closedAt, action === "unsnooze" ? 0 : state.snoozedUntil);
     } catch (error) {
-      report("Cannot save the offline close choice", error);
+      report(`Cannot save the offline ${action} choice`, error);
       return;
     }
   }
-  const rollback = patchThreadOptimistic(id, {
-    closedAt,
-    ...(closed ? { snoozedUntil: null } : {}),
-  });
+  const rollback = patchThreadOptimistic(id, state);
   if (offline) return;
-  call(api.triageThread(id, closed ? "close" : "reopen"), closed ? "Cannot close the session" : "Cannot reopen the session", rollback);
+  const sent = until === null ? api.triageThread(id, action) : api.triageThread(id, action, until);
+  call(sent, `Cannot ${action} the session`, rollback);
+}
+
+export function setClosed(id: string, closed: boolean): void {
+  tuck(id, closed ? "close" : "reopen");
+}
+
+/** `until` is when it wakes; null wakes it now. */
+export function setSnoozed(id: string, until: number | null): void {
+  tuck(id, until === null ? "unsnooze" : "snooze", until);
 }

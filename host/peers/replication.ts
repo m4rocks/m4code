@@ -69,6 +69,7 @@ const closeChange: d.Decoder<CloseChange> = (raw) => {
     order: d.required(p, "order", d.i64),
     op: d.required(p, "op", d.string),
     closedAt: d.maybe(p, "closedAt", d.i64),
+    snoozedUntil: d.maybe(p, "snoozedUntil", d.i64),
     lastActivity: d.required(p, "lastActivity", d.i64),
   };
 };
@@ -229,7 +230,7 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
       db.prepare("DELETE FROM close_changes WHERE owner=?1 AND id=?2").run(row.hostId, row.id);
     return true;
   };
-  const inventory = (known: Heads, peer: string | null = null): Effect.Effect<Inventory, RpcError> =>
+  const inventory = (known: Heads, peer: string | null = null, snoozes = true): Effect.Effect<Inventory, RpcError> =>
     sql(() => {
       const resultHeads: Record<string, Record<string, readonly [number, number]>> = Object.create(null) as Record<
         string,
@@ -286,7 +287,8 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
         .prepare("SELECT data FROM close_changes")
         .all()
         .map((row) => closeChange(JSON.parse(d.string(row["data"]))))
-        .filter((edit) => peer === null || edit.hostId === peer);
+        // A desktop from before snoozes travelled would read one as a reopen.
+        .filter((edit) => (peer === null || edit.hostId === peer) && (snoozes || edit.snoozedUntil == null));
       return { heads: resultHeads, rows, changes };
     });
   const snapshot = (id: string, version: number): Effect.Effect<ConversationCheckpoint, RpcError> =>
@@ -433,8 +435,8 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
               continue;
             }
             const closed = edit.closedAt !== null;
-            db.prepare("UPDATE threads SET closed_at=?2 WHERE id=?1").run(edit.id, closed ? Date.now() : null);
-            if (closed) db.prepare("UPDATE threads SET snoozed_until=NULL WHERE id=?1").run(edit.id);
+            db.prepare("UPDATE threads SET closed_at=?2,snoozed_until=?3 WHERE id=?1")
+              .run(edit.id, closed ? Date.now() : null, closed ? null : edit.snoozedUntil || null);
             db.prepare("UPDATE session_versions SET decision=?2,guard=?3 WHERE id=?1").run(edit.id, data, guard);
             published.push([edit.id, closed]);
           }
@@ -592,7 +594,13 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
       if (refusal !== null) return yield* refusal;
       switch (at(body, "method")) {
         case "list":
-          return yield* inventory(yield* read(body, (p) => d.required(p, "known", heads)), sender);
+          {
+          const { known, snoozes } = yield* read(body, (p) => ({
+            known: d.required(p, "known", heads),
+            snoozes: d.optional(p, "snoozes", d.boolean, false),
+          }));
+          return yield* inventory(known, sender, snoozes);
+        }
         case "snapshot":
           return yield* snapshot(
             text(at(body, "id")) ?? "",
@@ -635,7 +643,7 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
           known[peer.hostId] ??= {};
           known[peer.hostId]![row.id] = [row.version, row.checkpoint?.version ?? 0];
         }
-      const incoming = yield* fetch({ method: "list", known }).pipe(Effect.flatMap((raw) => sql(() => decodeBatch(raw))));
+      const incoming = yield* fetch({ method: "list", known, snoozes: true }).pipe(Effect.flatMap((raw) => sql(() => decodeBatch(raw))));
       if (db.peer(peer.hostId)?.token !== peer.token) return;
       const rows = (incoming.rows ?? []).filter((row) => row.hostId === peer.hostId);
       const snapshots = rows.filter((row) => row.summary !== null && !isBusy(row.summary.status)).map((row) => ({ ...row }));
