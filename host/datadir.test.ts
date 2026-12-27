@@ -16,21 +16,25 @@ let next = 0;
 const folder = () => mkdtempSync(join(root, `${next++}-`));
 afterAll(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
 
-const take = (dir: string, patience = 0) => Effect.runPromise(lock(dir, patience));
-
-/** Another process that takes the folder and stays. */
-function holder(dir: string) {
-  const script = join(root, "holder.ts");
+/** One file for every holder: rewriting it per holder could truncate it under a holder that already started. */
+const holderScript = join(root, "holder.ts");
+{
   const module = JSON.stringify(new URL("./datadir.ts", import.meta.url).href);
   writeFileSync(
-    script,
+    holderScript,
     `import { Effect } from ${JSON.stringify(import.meta.resolve("effect"))};
 import { lock } from ${module};
 const held = await Effect.runPromise(lock(process.argv[2], 0));
 console.log(held === null ? "taken" : "held");
 setInterval(() => {}, 1000);`,
   );
-  const child = spawn(process.execPath, [script, dir], { stdio: ["ignore", "pipe", "inherit"] });
+}
+
+const take = (dir: string, patience = 0) => Effect.runPromise(lock(dir, patience));
+
+/** Another process that takes the folder and stays. */
+function holder(dir: string) {
+  const child = spawn(process.execPath, [holderScript, dir], { stdio: ["ignore", "pipe", "inherit"] });
   const said = new Promise<string>((resolve, reject) => {
     child.stdout.once("data", (chunk: Buffer) => resolve(chunk.toString().trim()));
     // Not `exit`, which can come before the last of what it said.
