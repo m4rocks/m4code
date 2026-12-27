@@ -79,6 +79,9 @@
 }
 
 @theme inline {
+  --animate-shelf-open: shelf-open 200ms cubic-bezier(0.32, 0.72, 0, 1);
+  --animate-shelf-close: shelf-close 200ms cubic-bezier(0.32, 0.72, 0, 1);
+
   @keyframes accordion-down {
     from {
       height: 0;
@@ -94,6 +97,26 @@
     }
     to {
       height: 0;
+    }
+  }
+
+  /* The shelves virtualize their rows, so their content height settles after mounting; animating the grid track
+     follows the final height instead of animating to a height measured before the rows settle. */
+  @keyframes shelf-open {
+    from {
+      grid-template-rows: 0fr;
+    }
+    to {
+      grid-template-rows: 1fr;
+    }
+  }
+
+  @keyframes shelf-close {
+    from {
+      grid-template-rows: 1fr;
+    }
+    to {
+      grid-template-rows: 0fr;
     }
   }
 

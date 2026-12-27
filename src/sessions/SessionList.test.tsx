@@ -163,6 +163,33 @@ describe("the session list", () => {
     expect(listedIds()).toEqual(["live", "gone"]);
   });
 
+  it("fades the list above the shelves whether they are folded or open, and animates them open", () => {
+    seed([
+      thread({ id: "live", title: "Live" }),
+      thread({ id: "later", title: "Later", snoozedUntil: NOW + HOUR }),
+      thread({ id: "gone", title: "Gone", closedAt: NOW - HOUR }),
+    ]);
+    render(<SessionList />);
+
+    const shelves = document.querySelector<HTMLElement>('[aria-label="Shelves"]')!;
+    const fade = shelves.querySelector<HTMLElement>("[data-shelf-fade]");
+    expect(fade).not.toBeNull();
+    expect(fade!.className).toContain("linear-gradient");
+    expect(fade!.className).toContain("pointer-events-none");
+    // A folded shelf's content stays hidden until it opens.
+    expect(shelves.querySelector<HTMLElement>('[data-slot="collapsible-content"]')!.hidden).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: /Snoozed/ }));
+    const content = [...shelves.querySelectorAll<HTMLElement>('[data-slot="collapsible-content"]')].find(
+      (element) => element.dataset.state === "open",
+    )!;
+    expect(content.hidden).toBe(false);
+    expect(content.className).toContain("data-open:animate-shelf-open");
+    expect(content.querySelector('[data-session-id="later"]')).not.toBeNull();
+    // The fade stays over the shelf after it opens.
+    expect(shelves.querySelector("[data-shelf-fade]")).not.toBeNull();
+  });
+
   it("draws only the rows in view of a long Closed shelf", () => {
     seed(
       Array.from({ length: 300 }, (_, index) =>

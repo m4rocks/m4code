@@ -287,7 +287,7 @@ export function SettingsDialogModal({
         style={narrow ? { top: "var(--vv-top, 0px)" } : undefined}
         className={
           narrow
-            ? "inset-0 top-0 left-0 h-[var(--vvh,100dvh)] w-full min-w-0 max-w-none translate-x-0 translate-y-0 gap-0 overflow-hidden rounded-none border-0 bg-background p-0 sm:max-w-none data-[state=open]:zoom-in-100 data-[state=open]:slide-in-from-bottom-6"
+            ? "inset-0 top-0 left-0 h-[var(--vvh,100dvh)] w-full min-w-0 max-w-none translate-x-0 translate-y-0 gap-0 overflow-hidden rounded-none border-0 bg-background p-0 sm:max-w-none data-[state=open]:animate-[page-push-in_280ms_cubic-bezier(0.32,0.72,0,1)_both]"
             : "min-w-0 max-w-[min(960px,calc(100vw-2rem))] gap-0 overflow-hidden rounded-[12px] border-panel-border bg-background p-0 sm:max-w-[min(960px,calc(100vw-2rem))]"
         }
       >

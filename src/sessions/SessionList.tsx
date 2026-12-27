@@ -10,6 +10,7 @@ import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { cn, without } from "@/lib/utils";
 import { hostOffline, useAppStore, type HostAway } from "@/runtime/store";
 import { useSessionChanges } from "@/runtime/sessionChanges";
+import { Collapsible, CollapsibleContent } from "@/ui/collapsible";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/ui/context-menu";
 import { ScrollArea } from "@/ui/scroll-area";
 
@@ -213,10 +214,11 @@ export function SessionList({
     return {
       visible: nextVisible,
       // A folded shelf still shows its header and count, but not in a search; an open one hides from a search that
-      // nothing in it answers.
+      // nothing in it answers. Every shelf keeps its matching rows, so the one folding shut still has its content
+      // until the height animation ends.
       folded: shelves
-        .map(({ shelf, threads }) => ({ shelf, count: threads.length, held: shelf === openShelf ? threads.filter(keeps) : [] }))
-        .filter(({ held }) => (query === "" && !waitingOnly) || held.length > 0),
+        .map(({ shelf, threads }) => ({ shelf, count: threads.length, held: threads.filter(keeps) }))
+        .filter(({ shelf, held }) => (query === "" && !waitingOnly) || (shelf === openShelf && held.length > 0)),
       sortableKey: nextVisible.map((thread) => thread.id).join("\u0000"),
     };
   }, [live, shelves, openShelf, query, waitingOnly, threadList, threadHosts, projectNames, envMeta, threads]);
@@ -337,19 +339,33 @@ export function SessionList({
           </ScrollArea>
 
           {folded.length === 0 ? null : (
-            <div aria-label="Shelves" className="flex shrink-0 flex-col px-2 py-1">
-              {folded.map(({ shelf, count, held }) => (
-                <div key={shelf} className="flex min-h-0 flex-col">
-                  {/* One shelf open at a time, so the open one can have the room its cap allows. */}
-                  <SessionShelfRow
-                    shelf={shelf}
-                    count={count}
-                    expanded={shelf === openShelf}
-                    onToggle={() => setOpenShelf(shelf === openShelf ? null : shelf)}
-                  />
-                  {held.length > 0 ? <ShelfSessions threads={held} draw={draw} /> : null}
-                </div>
-              ))}
+            <div aria-label="Shelves" className="relative flex shrink-0 flex-col px-2 py-1">
+              {/* Always over the foot of the list, so the shelves stay apart from the sessions above whether they are
+                  folded or open. */}
+              <div
+                aria-hidden
+                data-shelf-fade
+                className="pointer-events-none absolute inset-x-0 -top-5 h-5 bg-[linear-gradient(to_top,var(--sidebar),transparent)]"
+              />
+              {folded.map(({ shelf, count, held }) => {
+                const expanded = shelf === openShelf;
+                return (
+                  <Collapsible key={shelf} open={expanded} className="flex min-h-0 flex-col">
+                    {/* One shelf open at a time, so the open one can have the room its cap allows. */}
+                    <SessionShelfRow
+                      shelf={shelf}
+                      count={count}
+                      expanded={expanded}
+                      onToggle={() => setOpenShelf(expanded ? null : shelf)}
+                    />
+                    <CollapsibleContent className="grid overflow-hidden data-open:animate-shelf-open data-closed:animate-shelf-close">
+                      <div className="min-h-0 overflow-hidden">
+                        {held.length > 0 ? <ShelfSessions threads={held} draw={draw} /> : null}
+                      </div>
+                    </CollapsibleContent>
+                  </Collapsible>
+                );
+              })}
             </div>
           )}
 
