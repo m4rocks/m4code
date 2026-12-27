@@ -90,7 +90,8 @@ export function UpdateIndicator({ narrow }: { narrow: boolean }) {
           )} />
         )
       ) : (
-        <span>{label}</span>
+        // Geist sits high in its line box; trimmed to the capitals, the label centers on the icon.
+        <span className="[text-box:trim-both_cap_alphabetic]">{label}</span>
       )}
     </Button>
   );

@@ -601,7 +601,7 @@ describe("a socket", () => {
     const heard = () => talk.heard.flatMap((message) => (message["method"] === "event" ? [message["params"] as Event] : []));
     events.publishThread(entry("other", 0, "no"), "other");
     events.publishTo({ type: "terminal", id: "1", data: "no" }, "another socket");
-    events.publishNative({ type: "threadRemoved", seq: 1, id: "no" }, true);
+    events.publishNotice({ type: "threadRemoved", seq: 1, id: "no" }, true, false);
     events.publishTo({ type: "terminal", id: "1", data: "mine" }, clients[0]!.connection);
     const call = { id: "1", title: "Look", kind: null, status: "Done", content: [{ Image: { mime: "image/png", data: "AAAA" } }] };
     events.publishThread({ type: "entry", threadId: "t", index: 0, entry: { Tool: call } as unknown as Entry }, "t");

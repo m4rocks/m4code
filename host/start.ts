@@ -730,8 +730,8 @@ export async function runHost(argv: readonly string[]): Promise<never> {
 
   const { host, address, stop } = outcome;
   const base = `http://${showAddress(address)}`;
-  host.events.subscribe(({ event }) => {
-    if (event.type !== "notify") return;
+  host.events.subscribe(({ event, pushed }) => {
+    if (event.type !== "notify" || pushed) return;
     const { threadId, title, body, kind } = event;
     tell({ m4code: "notify", threadId, title, body, kind });
   });

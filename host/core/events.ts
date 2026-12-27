@@ -14,6 +14,8 @@ export interface Published {
   readonly socket: string | null;
   /** Only the desktop window acts on it. */
   readonly nativeOnly: boolean;
+  /** A notice that went out by web push, so the desktop of an absent user does not show it too. */
+  readonly pushed?: boolean;
   /** Called once it is on its way, or was dropped, so that whoever sends a lot can wait for a slow client. */
   readonly sent?: () => void;
 }
@@ -60,8 +62,8 @@ export class EventBus {
     });
   }
 
-  publishNative(event: Event, nativeOnly: boolean): void {
-    this.#send({ event, thread: null, socket: null, nativeOnly });
+  publishNotice(event: Event, nativeOnly: boolean, pushed: boolean): void {
+    this.#send({ event, thread: null, socket: null, nativeOnly, pushed });
   }
 
   #send(published: Published): void {

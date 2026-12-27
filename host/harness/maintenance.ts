@@ -5,7 +5,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 
-import { Clock, Effect, Option } from "effect";
+import { Clock, type Duration, Effect, Option } from "effect";
 
 import type { Harness } from "@/protocol/Harness";
 import type { HarnessSetup } from "@/protocol/HarnessSetup";
@@ -21,6 +21,8 @@ import { probeLock } from "./probe.ts";
 
 /** How long a CLI gets to answer. */
 const PATIENCE = "10 seconds";
+/** A version check gets longer: some CLIs take 25 seconds to start cold on Windows, and nobody waits on a page for it. */
+const VERSION_PATIENCE = "1 minute";
 /** How long a sign-in status is taken as still true. */
 const AUTH_FOR = 60_000;
 const UPDATE_TIMEOUT = 15_000;
@@ -75,7 +77,7 @@ export function installCommand(adapter: Adapter): string {
 }
 
 /** Runs a CLI for its answer: null when it cannot start or does not end in time, and it ends with what it started. */
-const runQuiet = (program: string, args: readonly string[]) =>
+const runQuiet = (program: string, args: readonly string[], patience: Duration.Input = PATIENCE) =>
   Effect.gen(function* () {
     const env = {
       ...(yield* loginPathEnv),
@@ -84,7 +86,7 @@ const runQuiet = (program: string, args: readonly string[]) =>
       OPENCODE_DISABLE_AUTOUPDATE: "true",
     };
     const done = yield* run(program, args, { env }).pipe(
-      Effect.timeoutOption(PATIENCE),
+      Effect.timeoutOption(patience),
       Effect.orElseSucceed(() => Option.none()),
     );
     return Option.match(done, {
@@ -257,7 +259,7 @@ export function createMaintenance(needs: MaintenanceNeeds) {
     Effect.gen(function* () {
       const executable = yield* adapter.signIn.locate(configured);
       if (executable === null) return null;
-      const out = yield* runQuiet(executable, ["--version"]);
+      const out = yield* runQuiet(executable, ["--version"], VERSION_PATIENCE);
       if (out?.ok !== true) return yield* refuse("failed", "Could not read the installed version.");
       const current = out.stdout
         .split(/\s+/)

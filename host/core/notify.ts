@@ -21,8 +21,8 @@ export interface NotifierNeeds {
   readonly events: EventBus;
   readonly presence: Presence;
   readonly settings: () => Settings;
-  /** Send it to the phones and browsers that asked for push notifications. */
-  readonly push: (news: News) => void;
+  /** Send it to the phones and browsers that asked for push notifications; false when none did. */
+  readonly push: (news: News) => boolean;
   /** Run a deferred retry beside the host's runtime. */
   readonly fork: (effect: Effect.Effect<unknown>) => void;
   /** Whether a child of this session still has a report on its way to it. */
@@ -144,9 +144,10 @@ export class Notifier {
   #send(news: News): void {
     const { events, presence, push } = this.#needs;
     // Decided once for both ways out. The desktop window follows its own rules about focus; a desktop whose user is
-    // at the computer shows the notice there, so the phone stays quiet while any window is in front or attended.
+    // at the computer shows the notice there, so the phone stays quiet while any window is in front or attended. A
+    // desktop nobody is at stays quiet instead once the notice has a phone or browser to go to.
     const nativeOnly = news.kind !== "info" && (presence.anyVisible || presence.anyActive);
-    events.publishNative({ type: "notify", ...news }, nativeOnly);
-    if (!nativeOnly && news.kind !== "info") push(news);
+    const pushed = !nativeOnly && news.kind !== "info" && push(news);
+    events.publishNotice({ type: "notify", ...news }, nativeOnly, pushed);
   }
 }

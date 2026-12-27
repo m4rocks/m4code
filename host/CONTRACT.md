@@ -112,7 +112,7 @@ All types are in `src/protocol/*.ts` (hand-edited; shared by the host and the cl
 | `devices.list` | `{}` | `Device[]` |
 | `devices.pair` | `{}` | `Pairing` |
 | `devices.revoke` | `{ id }` | `null` |
-| `push.subscribe` | `{ endpoint, p256dh, auth, vapidPrivate, vapidPublic }`: a paired browser's push subscription and the P-256 VAPID key it made for itself, base64url. The host sends Web Push while no client reports a visible window. It skips `info` and subagent completions | `null` |
+| `push.subscribe` | `{ endpoint, p256dh, auth, vapidPrivate, vapidPublic }`: a paired browser's push subscription and the P-256 VAPID key it made for itself, base64url. The host sends Web Push while no client reports a visible window or an active user, and then keeps the notice off its desktop. It skips `info` and subagent completions | `null` |
 | `push.unsubscribe` | `{ endpoint }` | `null` |
 | `peers.list` | `{}` | `PeerSummary[]`: directly linked peers and peers discovered transitively through them, each with its clients and its 100 most recent top-level sessions as of the last sync, so any paired client sees the sessions of every desktop in the mesh |
 | `peers.link` | `{ address, code }` | `PeerSummary`; links bi-directionally with another host over LAN/Tailscale and syncs shared settings and skills |

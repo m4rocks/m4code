@@ -65,18 +65,22 @@ describe("notifications", () => {
     const heard: Published[] = [];
     const pushed: NotifyKind[] = [];
     const settings = defaultSettings();
+    const phones = { subscribed: true };
     events.subscribe((published) => void heard.push(published));
     const notifier = new Notifier({
       db,
       events,
       presence,
       settings: () => settings,
-      push: ({ kind }) => void pushed.push(kind),
+      push: ({ kind }) => {
+        if (phones.subscribed) pushed.push(kind);
+        return phones.subscribed;
+      },
       fork: run,
       ...(hasPendingReport === undefined ? {} : { hasPendingReport }),
     });
     const notify = (threadId: string | null, kind: NotifyKind) => notifier.notify({ threadId, title: "Session", body: "Notice", kind });
-    return { notify, notifier, presence, heard, pushed, settings };
+    return { notify, notifier, presence, heard, pushed, settings, phones };
   };
 
   it("say nothing of a child session, not even to the desktop", () => {
@@ -277,6 +281,22 @@ describe("notifications", () => {
     expect(heard).toHaveLength(2);
     expect(heard[1]?.nativeOnly).toBe(false);
     expect(pushed).toEqual(["finished"]);
+  });
+
+  it("keep an unattended desktop quiet only when a push takes the notice", () => {
+    const { notify, presence, heard, phones } = setup();
+    const quiet = (kind: NotifyKind) => {
+      notify(null, kind);
+      return heard.at(-1)?.pushed;
+    };
+    expect(quiet("finished")).toBe(true);
+    // Info is never pushed, so the desktop is the only one to show it.
+    expect(quiet("info")).toBe(false);
+    presence.setActive("shell", true);
+    expect(quiet("finished")).toBe(false);
+    presence.setActive("shell", false);
+    phones.subscribed = false;
+    expect(quiet("needsYou")).toBe(false);
   });
 
   it("route to the desktop alone while its user is at the computer", () => {

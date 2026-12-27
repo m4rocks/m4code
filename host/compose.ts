@@ -165,7 +165,11 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
       events,
       presence,
       settings: () => settings.current,
-      push: (news) => fork(push(db, environmentId, news)),
+      push: (news) => {
+        if (db.pushSubscriptions().length === 0) return false;
+        fork(push(db, environmentId, news));
+        return true;
+      },
       fork,
       hasPendingReport: (parentId) => made?.subagents?.hasPendingReport?.(parentId) ?? false,
     });
