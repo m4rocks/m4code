@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
@@ -28,5 +28,20 @@ describe("a bundled script", () => {
     writeFileSync(path, "cut");
     installBundledScript(data, "claude-sdk", "same");
     expect(readFileSync(path, "utf8")).toBe("same");
+  });
+
+  it("removes this prefix's folders unused for a week, and keeps recent ones, other prefixes and other names", () => {
+    const stale = dirname(installBundledScript(data, "claude-sdk", "stale source"));
+    const recent = dirname(installBundledScript(data, "claude-sdk", "recent source"));
+    const other = dirname(installBundledScript(data, "typescript-language-server", "other prefix"));
+    const stranger = join(data, "claude-sdk-not-a-hash");
+    mkdirSync(stranger);
+    const longAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+    for (const folder of [stale, stranger, other]) utimesSync(folder, longAgo, longAgo);
+    installBundledScript(data, "claude-sdk", "new source");
+    expect(existsSync(stale)).toBe(false);
+    expect(existsSync(recent)).toBe(true);
+    expect(existsSync(stranger)).toBe(true);
+    expect(existsSync(other)).toBe(true);
   });
 });

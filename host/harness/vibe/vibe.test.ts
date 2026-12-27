@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { Effect } from "effect";
@@ -287,7 +286,7 @@ const vibeOnPath = (() => {
 })();
 
 it.skipIf(!vibeOnPath)("the installed vibe-acp answers initialize with the capabilities m4code uses", { timeout: 60_000 }, async () => {
-  const home = mkdtempSync(join(tmpdir(), "vibe-acp-"));
+  const home = folder("vibe-acp");
   const reply = (await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
