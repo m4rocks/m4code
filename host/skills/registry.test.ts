@@ -12,6 +12,7 @@ import {
   type CatalogEntry,
   entriesFromTree,
   folderName,
+  headFromRefAdvertisement,
   installFromGithub,
   installRepoFromGithub,
   isSafeRelPath,
@@ -22,6 +23,7 @@ import {
   percentEncode,
   popular,
   type RegistryHttp,
+  resolveHead,
   search,
   writeStaged,
 } from "./registry.ts";
@@ -59,6 +61,22 @@ function streamChunks(chunks: readonly Uint8Array[]): ReadableStream<Uint8Array>
     },
   });
 }
+
+/** One git pkt-line: a 4-digit hex length that counts itself, then the payload. */
+function pkt(payload: string): string {
+  return (payload.length + 4).toString(16).padStart(4, "0") + payload;
+}
+
+/** A commit OID the fake GitHub advertises as HEAD, and the ref advertisement that names it. */
+const REVISION = "0123456789abcdef0123456789abcdef01234567";
+const refAdvertisement = (oid: string): Uint8Array =>
+  enc(
+    pkt("# service=git-upload-pack\n") +
+      "0000" +
+      pkt(`${oid} HEAD\0multi_ack symref=HEAD:refs/heads/main agent=git/github\n`) +
+      pkt(`${oid} refs/heads/main\n`) +
+      "0000",
+  );
 
 describe("registry pure helpers", () => {
   it("locates standard nested and root skills and keeps sibling files", () => {
@@ -123,7 +141,8 @@ describe("registry catalog and GitHub installer", () => {
         status: 200,
         body: json({ skills: [{ source: "o/r", skillId: "pop", name: "pop", installs: 42, isOfficial: true }] }),
       },
-      "https://api.github.com/repos/acme/tools/git/trees/HEAD?recursive=1": {
+      "https://github.com/acme/tools/info/refs?service=git-upload-pack": { status: 200, body: refAdvertisement(REVISION) },
+      [`https://api.github.com/repos/acme/tools/git/trees/${REVISION}?recursive=1`]: {
         status: 200,
         body: json({ tree: [{ path: "skills/fmt/SKILL.md", type: "blob" }, { path: "skills/fmt", type: "tree" }] }),
       },
@@ -152,7 +171,8 @@ describe("registry catalog and GitHub installer", () => {
   it("installs a skill via staging, parses frontmatter, and cleans up staging on failure", async () => {
     const store = join(tempDir(), "skills");
     const http = fakeHttp({
-      "https://api.github.com/repos/o/r/git/trees/HEAD?recursive=1": {
+      "https://github.com/o/r/info/refs?service=git-upload-pack": { status: 200, body: refAdvertisement(REVISION) },
+      [`https://api.github.com/repos/o/r/git/trees/${REVISION}?recursive=1`]: {
         status: 200,
         body: json({
           tree: [
@@ -161,11 +181,11 @@ describe("registry catalog and GitHub installer", () => {
           ],
         }),
       },
-      "https://raw.githubusercontent.com/o/r/HEAD/skills/demo/SKILL.md": {
+      [`https://raw.githubusercontent.com/o/r/${REVISION}/skills/demo/SKILL.md`]: {
         status: 200,
         body: enc("---\nname: demo\ndescription: Runs demo\n---\n# Demo\n"),
       },
-      "https://raw.githubusercontent.com/o/r/HEAD/skills/demo/scripts/run.sh": {
+      [`https://raw.githubusercontent.com/o/r/${REVISION}/skills/demo/scripts/run.sh`]: {
         status: 200,
         body: enc("#!/bin/sh\necho hi\n"),
       },
@@ -190,8 +210,9 @@ describe("registry catalog and GitHub installer", () => {
 
     // Fallback when GitHub tree API is rate-limited (403): probes raw paths and cleans up on total miss.
     const rateLimited = fakeHttp({
-      "https://api.github.com/repos/o/r/git/trees/HEAD?recursive=1": { status: 403, body: enc("rate limited") },
-      "https://raw.githubusercontent.com/o/r/HEAD/.agents/skills/fallback/SKILL.md": {
+      "https://github.com/o/r/info/refs?service=git-upload-pack": { status: 200, body: refAdvertisement(REVISION) },
+      [`https://api.github.com/repos/o/r/git/trees/${REVISION}?recursive=1`]: { status: 403, body: enc("rate limited") },
+      [`https://raw.githubusercontent.com/o/r/${REVISION}/.agents/skills/fallback/SKILL.md`]: {
         status: 200,
         body: enc("---\ndescription: Probed\n---\n"),
       },
@@ -207,6 +228,47 @@ describe("registry catalog and GitHub installer", () => {
     expect(missing.message).toBe("Could not find SKILL.md for “nope” in o/r.");
     // No leftover `.staging-*` directories after failed install.
     expect(readdirSync(store).some((n) => n.startsWith(".staging-"))).toBe(false);
+  });
+
+  it("installs the revision HEAD resolves to, not bytes cached at the moving HEAD URLs", async () => {
+    const store = join(tempDir(), "skills");
+    const current = "2222222222222222222222222222222222222222";
+    // What GitHub's ref discovery advertises right now.
+    const advertisement = refAdvertisement(current);
+    const requested: string[] = [];
+    const base = fakeHttp({
+      "https://github.com/o/r/info/refs?service=git-upload-pack": { status: 200, body: advertisement },
+      // Still cached from before the push: the moving HEAD URLs serve the previous commit.
+      "https://api.github.com/repos/o/r/git/trees/HEAD?recursive=1": {
+        status: 200,
+        body: json({ tree: [{ path: "skills/demo/SKILL.md", type: "blob" }] }),
+      },
+      "https://raw.githubusercontent.com/o/r/HEAD/skills/demo/SKILL.md": {
+        status: 200,
+        body: enc("---\nname: demo\ndescription: Stale\n---\n# Old revision\n"),
+      },
+      // The current revision, pinned by commit.
+      [`https://api.github.com/repos/o/r/git/trees/${current}?recursive=1`]: {
+        status: 200,
+        body: json({ tree: [{ path: "skills/demo/SKILL.md", type: "blob" }] }),
+      },
+      [`https://raw.githubusercontent.com/o/r/${current}/skills/demo/SKILL.md`]: {
+        status: 200,
+        body: enc("---\nname: demo\ndescription: Current\n---\n# New revision\n"),
+      },
+    });
+    const http: RegistryHttp = {
+      get: (url, headers) => {
+        requested.push(url);
+        return base.get(url, headers);
+      },
+    };
+
+    const entry: CatalogEntry = { source: "o/r", skillId: "demo", name: "demo", installs: 0, isOfficial: false };
+    const installed = await Effect.runPromise(installFromGithub(store, entry, http));
+    expect(installed.description).toBe("Current");
+    expect(readFileSync(join(store, "demo", "SKILL.md"), "utf8")).toContain("# New revision");
+    expect(requested.some((url) => url.includes("/HEAD"))).toBe(false);
   });
 
   it("refuses oversized responses, unsafe staged paths, invalid entries, and repo conflicts with exact texts", async () => {
@@ -234,7 +296,8 @@ describe("registry catalog and GitHub installer", () => {
     expect(badName.message).toBe("Invalid skill name “..”.");
 
     const repoHttp = fakeHttp({
-      "https://api.github.com/repos/o/pack/git/trees/HEAD?recursive=1": {
+      "https://github.com/o/pack/info/refs?service=git-upload-pack": { status: 200, body: refAdvertisement(REVISION) },
+      [`https://api.github.com/repos/o/pack/git/trees/${REVISION}?recursive=1`]: {
         status: 200,
         body: json({
           tree: [
@@ -243,8 +306,8 @@ describe("registry catalog and GitHub installer", () => {
           ],
         }),
       },
-      "https://raw.githubusercontent.com/o/pack/HEAD/skills/one/SKILL.md": { status: 200, body: enc("---\ndescription: One\n---\n") },
-      "https://raw.githubusercontent.com/o/pack/HEAD/skills/two/SKILL.md": { status: 200, body: enc("---\ndescription: Two\n---\n") },
+      [`https://raw.githubusercontent.com/o/pack/${REVISION}/skills/one/SKILL.md`]: { status: 200, body: enc("---\ndescription: One\n---\n") },
+      [`https://raw.githubusercontent.com/o/pack/${REVISION}/skills/two/SKILL.md`]: { status: 200, body: enc("---\ndescription: Two\n---\n") },
     });
 
     const alreadyOne: InstalledSkill[] = [{ name: "one", source: "other/repo", skill_id: "one", description: "", installed_at: 0 }];
@@ -259,7 +322,8 @@ describe("registry catalog and GitHub installer", () => {
     expect(allDone.message).toBe("All skills from o/pack are already installed. Use Update repo to refresh them.");
 
     const dupCaseHttp = fakeHttp({
-      "https://api.github.com/repos/o/dup/git/trees/HEAD?recursive=1": {
+      "https://github.com/o/dup/info/refs?service=git-upload-pack": { status: 200, body: refAdvertisement(REVISION) },
+      [`https://api.github.com/repos/o/dup/git/trees/${REVISION}?recursive=1`]: {
         status: 200,
         body: json({ tree: [{ path: "skills/Foo/SKILL.md", type: "blob" }, { path: "other/foo/SKILL.md", type: "blob" }] }),
       },
@@ -268,7 +332,8 @@ describe("registry catalog and GitHub installer", () => {
     expect(dupErr.message).toBe("Several packages in o/dup would install to foo.");
 
     const emptyRepo = fakeHttp({
-      "https://api.github.com/repos/o/empty/git/trees/HEAD?recursive=1": { status: 200, body: json({ tree: [] }) },
+      "https://github.com/o/empty/info/refs?service=git-upload-pack": { status: 200, body: refAdvertisement(REVISION) },
+      [`https://api.github.com/repos/o/empty/git/trees/${REVISION}?recursive=1`]: { status: 200, body: json({ tree: [] }) },
     });
     const emptyErr = await Effect.runPromise(Effect.flip(installRepoFromGithub(store, "o/empty", [], emptyRepo)));
     expect(emptyErr.message).toBe("No SKILL.md packages found in o/empty.");
@@ -290,5 +355,62 @@ describe("registry catalog and GitHub installer", () => {
       }).pipe(Effect.provide(TestClock.layer())),
     );
     expect(err.message).toMatch(/^Network request failed:/);
+  });
+
+  it("fails clearly when ref discovery cannot name the current revision", async () => {
+    const store = join(tempDir(), "skills");
+    const entry: CatalogEntry = { source: "o/r", skillId: "demo", name: "demo", installs: 0, isOfficial: false };
+    const missing = fakeHttp({});
+    const notFound = await Effect.runPromise(Effect.flip(installFromGithub(store, entry, missing)));
+    expect(notFound.message).toBe("GitHub returned HTTP 404 for o/r");
+
+    const malformed = fakeHttp({
+      "https://github.com/o/r/info/refs?service=git-upload-pack": { status: 200, body: enc("not a pkt-line stream") },
+    });
+    const bad = await Effect.runPromise(Effect.flip(resolveHead("o/r", malformed)));
+    expect(bad.message).toMatch(/^Unexpected response from GitHub: /);
+  });
+});
+
+describe("ref advertisement parsing", () => {
+  // Captured from https://github.com/m4rocks/m4skills/info/refs?service=git-upload-pack.
+  const captured = enc(
+    "001e# service=git-upload-pack\n" +
+      "0000" +
+      "0159b64d2de543d86e6b76aa2c251067dafbdbe67934 HEAD\0multi_ack thin-pack side-band side-band-64k ofs-delta shallow deepen-since deepen-not deepen-relative no-progress include-tag multi_ack_detailed allow-tip-sha1-in-want allow-reachable-sha1-in-want no-done symref=HEAD:refs/heads/main filter object-format=sha1 agent=git/github-41e648c30e1d-Linux\n" +
+      "003db64d2de543d86e6b76aa2c251067dafbdbe67934 refs/heads/main\n" +
+      "0000",
+  );
+
+  it("reads the HEAD oid from a captured GitHub advertisement", () => {
+    expect(headFromRefAdvertisement(captured)).toBe("b64d2de543d86e6b76aa2c251067dafbdbe67934");
+    expect(headFromRefAdvertisement(refAdvertisement(REVISION))).toBe(REVISION);
+  });
+
+  it("finds HEAD among several refs and ignores symref capabilities", () => {
+    const body = enc(
+      pkt("# service=git-upload-pack\n") +
+        "0000" +
+        pkt(`${REVISION} refs/heads/main\n`) +
+        pkt(`${REVISION} HEAD\0symref=HEAD:refs/heads/main\n`) +
+        pkt(`${REVISION} refs/tags/v1\n`) +
+        "0000",
+    );
+    expect(headFromRefAdvertisement(body)).toBe(REVISION);
+  });
+
+  it("rejects truncated, malformed, unborn and HEAD-less advertisements", () => {
+    expect(() => headFromRefAdvertisement(enc(""))).toThrow(/pkt-line/);
+    expect(() => headFromRefAdvertisement(enc("001e# service=git-upload-pack\n0000015"))).toThrow(/truncated/);
+    expect(() => headFromRefAdvertisement(enc("zzzz# service=git-upload-pack\n"))).toThrow(/pkt-line length/);
+    expect(() => headFromRefAdvertisement(enc(pkt("# service=git-upload-pack\n") + "0000" + pkt(`${"0".repeat(40)} HEAD\0\n`) + "0000"))).toThrow(
+      /no commits yet/,
+    );
+    expect(() =>
+      headFromRefAdvertisement(enc(pkt("# service=git-upload-pack\n") + "0000" + pkt(`${REVISION} refs/heads/main\n`) + "0000")),
+    ).toThrow(/does not name HEAD/);
+    expect(() =>
+      headFromRefAdvertisement(enc(pkt("# service=git-upload-pack\n") + "0000" + pkt("not-an-oid HEAD\n") + "0000")),
+    ).toThrow(/malformed HEAD oid/);
   });
 });

@@ -224,6 +224,11 @@ test("background sync skips empty work, shares the peer lock and reads the lates
 
 test("catalog, install and update use registry transport and preserve partial update failures", async () => {
   const requests: string[] = [];
+  const pkt = (payload: string): string => (payload.length + 4).toString(16).padStart(4, "0") + payload;
+  const revision = "0123456789abcdef0123456789abcdef01234567";
+  const advertisement = Buffer.from(
+    pkt("# service=git-upload-pack\n") + "0000" + pkt(`${revision} HEAD\0symref=HEAD:refs/heads/main\n`) + "0000",
+  );
   const http: RegistryHttp = {
     get: (url) =>
       Effect.sync(() => {
@@ -237,6 +242,7 @@ test("catalog, install and update use registry transport and preserve partial up
               }),
             ),
           };
+        if (url.includes("info/refs")) return { status: 200, body: advertisement };
         if (url.includes("api.github.com"))
           return {
             status: 200,

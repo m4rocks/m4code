@@ -141,6 +141,50 @@ function decodeGitTreeBlobs(raw: Uint8Array): string[] {
   return blobs;
 }
 
+const OID_PATTERN = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+/**
+ * The OID `HEAD` points at in a git smart-HTTP ref advertisement (protocol v0 pkt-lines), the response
+ * `git ls-remote` parses. GitHub serves this endpoint with `Cache-Control: no-cache`, so unlike the API and
+ * the raw file host it always names the current revision, even right after a push.
+ */
+export function headFromRefAdvertisement(body: Uint8Array): string {
+  const text = Buffer.from(body).toString("latin1");
+  let pos = 0;
+  const pktLine = (): string | null => {
+    const raw = text.slice(pos, pos + 4);
+    if (raw.length < 4 || !/^[0-9a-fA-F]{4}$/.test(raw)) throw new Error("truncated or malformed pkt-line length");
+    const length = parseInt(raw, 16);
+    pos += 4;
+    if (length <= 2) return null; // flush (0000), delimiter (0001), response-end (0002)
+    if (length < 4) throw new Error("malformed pkt-line length");
+    if (pos + length - 4 > text.length) throw new Error("truncated pkt-line payload");
+    const payload = text.slice(pos, pos + length - 4);
+    pos += length - 4;
+    return payload;
+  };
+
+  const banner = pktLine();
+  if (banner === null || !banner.startsWith("# service=")) throw new Error("missing service banner");
+  if (pktLine() !== null) throw new Error("expected a flush packet after the service banner");
+
+  for (;;) {
+    const record = pktLine();
+    if (record === null) break; // the flush that ends the advertisement
+    const space = record.indexOf(" ");
+    if (space < 0) throw new Error("malformed ref record");
+    const oid = record.slice(0, space);
+    const rest = record.slice(space + 1);
+    const end = rest.search(/[\0\n]/);
+    const ref = end < 0 ? rest : rest.slice(0, end);
+    if (ref !== "HEAD") continue;
+    if (!OID_PATTERN.test(oid)) throw new Error(`malformed HEAD oid “${oid}”`);
+    if (/^0+$/.test(oid)) throw new Error("the repository has no commits yet");
+    return oid;
+  }
+  throw new Error("the ref advertisement does not name HEAD");
+}
+
 const fetchSkills = (url: string, what: string, http: RegistryHttp): Effect.Effect<CatalogEntry[], Failure> =>
   Effect.gen(function* () {
     const [status, body] = yield* getBytes(url, http);
@@ -168,9 +212,21 @@ export const search = (query: string, http: RegistryHttp = defaultRegistryHttp):
     return yield* fetchSkills(`${SKILLS_SH_SEARCH}?q=${percentEncode(q)}&limit=30`, "skills.sh search", http);
   });
 
-const fetchRepoBlobs = (source: string, http: RegistryHttp): Effect.Effect<string[], Failure> =>
+/** The commit `HEAD` currently points at, resolved through GitHub's ref discovery so a fresh push is seen at once. */
+export const resolveHead = (source: string, http: RegistryHttp): Effect.Effect<string, Failure> =>
   Effect.gen(function* () {
-    const url = `https://api.github.com/repos/${source}/git/trees/HEAD?recursive=1`;
+    const url = `https://github.com/${source}/info/refs?service=git-upload-pack`;
+    const [status, body] = yield* getBytes(url, http);
+    if (status !== 200) return yield* failure(`GitHub returned HTTP ${status} for ${source}`);
+    return yield* Effect.try({
+      try: () => headFromRefAdvertisement(body),
+      catch: (error) => failure(`Unexpected response from GitHub: ${messageOf(error)}`, error),
+    });
+  });
+
+const fetchRepoBlobs = (source: string, revision: string, http: RegistryHttp): Effect.Effect<string[], Failure> =>
+  Effect.gen(function* () {
+    const url = `https://api.github.com/repos/${source}/git/trees/${revision}?recursive=1`;
     const [status, body] = yield* getBytes(url, http);
     if (status !== 200) return yield* failure(`GitHub returned HTTP ${status} for ${source}`);
     return yield* Effect.try({
@@ -183,7 +239,8 @@ const fetchRepoBlobs = (source: string, http: RegistryHttp): Effect.Effect<strin
 export const listRepoSkills = (source: string, http: RegistryHttp = defaultRegistryHttp): Effect.Effect<CatalogEntry[], Failure> =>
   Effect.gen(function* () {
     if (!validSource(source)) return yield* failure(`Invalid GitHub repository “${source}”.`);
-    const paths = yield* fetchRepoBlobs(source, http);
+    const revision = yield* resolveHead(source, http);
+    const paths = yield* fetchRepoBlobs(source, revision, http);
     return entriesFromTree(source, paths);
   });
 
@@ -337,10 +394,10 @@ const placeStaged = (
     };
   });
 
-const fetchRawFile = (source: string, repoPath: string, http: RegistryHttp): Effect.Effect<Uint8Array, Failure> =>
+const fetchRawFile = (source: string, revision: string, repoPath: string, http: RegistryHttp): Effect.Effect<Uint8Array, Failure> =>
   Effect.gen(function* () {
     const encodedPath = repoPath.split("/").map(percentEncode).join("/");
-    const url = `https://raw.githubusercontent.com/${source}/HEAD/${encodedPath}`;
+    const url = `https://raw.githubusercontent.com/${source}/${revision}/${encodedPath}`;
     const [status, bytes] = yield* getBytes(url, http);
     if (status !== 200) return yield* failure(`Downloading ${repoPath} returned HTTP ${status}`);
     return bytes;
@@ -365,6 +422,7 @@ export const writeStaged = (staging: string, rel: string, bytes: Uint8Array): Ef
 const downloadFiles = (
   staging: string,
   source: string,
+  revision: string,
   prefix: string,
   files: readonly string[],
   http: RegistryHttp,
@@ -372,24 +430,24 @@ const downloadFiles = (
   Effect.gen(function* () {
     for (const rel of files) {
       const repoPath = prefix === "" ? rel : `${prefix}/${rel}`;
-      const bytes = yield* fetchRawFile(source, repoPath, http);
+      const bytes = yield* fetchRawFile(source, revision, repoPath, http);
       yield* writeStaged(staging, rel, bytes);
     }
   });
 
-const downloadInto = (staging: string, source: string, skillId: string, http: RegistryHttp): Effect.Effect<void, Failure> =>
+const downloadInto = (staging: string, source: string, revision: string, skillId: string, http: RegistryHttp): Effect.Effect<void, Failure> =>
   Effect.gen(function* () {
-    const blobs = yield* fetchRepoBlobs(source, http).pipe(Effect.orElseSucceed(() => null));
+    const blobs = yield* fetchRepoBlobs(source, revision, http).pipe(Effect.orElseSucceed(() => null));
     if (blobs !== null) {
       const located = locateSkillFiles(source, blobs, skillId);
       if (located !== null) {
-        return yield* downloadFiles(staging, source, located[0], located[1], http);
+        return yield* downloadFiles(staging, source, revision, located[0], located[1], http);
       }
     }
     // Fallback when GitHub API is rate-limited or doesn't match: probe standard SKILL.md locations via raw.githubusercontent.com.
     const probes = [`skills/${skillId}/SKILL.md`, `.agents/skills/${skillId}/SKILL.md`, `${skillId}/SKILL.md`, "SKILL.md"];
     for (const repoPath of probes) {
-      const bytes = yield* fetchRawFile(source, repoPath, http).pipe(Effect.orElseSucceed(() => null));
+      const bytes = yield* fetchRawFile(source, revision, repoPath, http).pipe(Effect.orElseSucceed(() => null));
       if (bytes !== null) {
         yield* writeStaged(staging, "SKILL.md", bytes);
         return;
@@ -400,7 +458,9 @@ const downloadInto = (staging: string, source: string, skillId: string, http: Re
 
 /**
  * Download `entry` from GitHub into `storeRoot/<name>/` via a staging directory so failed downloads never leave a
- * broken skill behind. Falls back to probing standard raw GitHub paths if the GitHub tree API is rate-limited.
+ * broken skill behind. Every request pins the commit `HEAD` resolves to: the raw file host caches moving refs for
+ * minutes, so downloading by `HEAD` can install the previous revision right after a push. Falls back to probing
+ * standard raw GitHub paths if the GitHub tree API is rate-limited.
  */
 export const installFromGithub = (
   storeRoot: string,
@@ -411,13 +471,14 @@ export const installFromGithub = (
     if (!validSource(entry.source)) return yield* failure(`Invalid skill source “${entry.source}”.`);
     const targetName = folderName(entry);
     if (targetName === null) return yield* failure(`Invalid skill name “${entry.name}”.`);
+    const revision = yield* resolveHead(entry.source, http);
     yield* Effect.tryPromise({
       try: () => mkdir(storeRoot, { recursive: true }),
       catch: (error) => failure(`Couldn't create skills folder: ${messageOf(error)}`, error),
     });
     return yield* withStaging(storeRoot, (stagingDir) =>
       Effect.gen(function* () {
-        yield* downloadInto(stagingDir, entry.source, entry.skillId, http);
+        yield* downloadInto(stagingDir, entry.source, revision, entry.skillId, http);
         const skillMd = yield* Effect.tryPromise({
           try: () => readFile(join(stagingDir, "SKILL.md"), "utf8"),
           catch: (error) => failure(`Downloaded skill is missing a readable SKILL.md: ${messageOf(error)}`, error),
@@ -438,7 +499,8 @@ export const installRepoFromGithub = (
 ): Effect.Effect<InstalledSkill[], Failure> =>
   Effect.gen(function* () {
     if (!validSource(source)) return yield* failure(`Invalid GitHub repository “${source}”.`);
-    const blobs = yield* fetchRepoBlobs(source, http);
+    const revision = yield* resolveHead(source, http);
+    const blobs = yield* fetchRepoBlobs(source, revision, http);
     const discovered = entriesFromTree(source, blobs);
     if (discovered.length === 0) return yield* failure(`No SKILL.md packages found in ${source}.`);
 
@@ -475,7 +537,7 @@ export const installRepoFromGithub = (
       if (located === null) continue;
       const result = yield* withStaging(storeRoot, (stagingDir) =>
         Effect.gen(function* () {
-          yield* downloadFiles(stagingDir, source, located[0], located[1], http);
+          yield* downloadFiles(stagingDir, source, revision, located[0], located[1], http);
           const skillMd = yield* Effect.promise(() => readFile(join(stagingDir, "SKILL.md"), "utf8").catch(() => null));
           if (skillMd === null) return null;
           return yield* placeStaged(stagingDir, storeRoot, targetName, entry, skillMd).pipe(
