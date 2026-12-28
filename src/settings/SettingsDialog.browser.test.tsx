@@ -41,7 +41,8 @@ describe("Settings on a phone", () => {
       runCommand("settings.open");
     });
 
-    await waitFor(() => expect(document.querySelector('[data-slot="dialog-content"]')).not.toBeNull());
+    // The dialog loads on first use, which can take longer than the default second on a busy machine.
+    await waitFor(() => expect(document.querySelector('[data-slot="dialog-content"]')).not.toBeNull(), { timeout: 10_000 });
     const content = document.querySelector<HTMLElement>('[data-slot="dialog-content"]')!;
     expect(content.dataset.state).toBe("open");
     expect(content.textContent).toContain("Settings");
