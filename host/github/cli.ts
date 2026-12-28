@@ -127,7 +127,8 @@ const runGh = (at: Gh, args: readonly string[], reads: boolean, input?: string):
       : ran;
     const stdout = out.stdout.toString("utf8");
     if (out.code === 0) return stdout;
-    const message = graphqlErrors(stdout) || out.stderr.trim() || stdout.trim();
+    // In its own words, or by how it ended when it said nothing, as a gh that crashed does.
+    const message = graphqlErrors(stdout) || out.stderr.trim() || stdout.trim() || `gh said nothing and ended with ${out.code ?? "no exit code"}`;
     return yield* ghError(message, classify(`${out.stderr}\n${message}`));
   });
 

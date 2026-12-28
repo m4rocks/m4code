@@ -56,6 +56,11 @@ describe("gh", () => {
     expect(await refused(cli.repository(cli.gh(join(tempDir(), "absent.exe"), ".")))).toMatchObject({ kind: "noCli" });
   });
 
+  it("says how a gh that fails without a word ended", async () => {
+    const { at } = fakeGh({ "repo view": { code: 1 } });
+    expect(await refused(cli.repository(at))).toMatchObject({ kind: "other", message: "gh said nothing and ended with 1" });
+  });
+
   it("gives up on a read that never answers, and lets a write take its time", async () => {
     const folder = tempDir();
     // Answers nothing for the reads, and the checkout only after longer than a read is given.

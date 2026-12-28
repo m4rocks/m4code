@@ -225,6 +225,8 @@ describe("the host demo", () => {
     await client.until("the children to finish", () => childrenOf(client, boss.id).length === 3 && childrenOf(client, boss.id).every((t) => t.status === "idle"));
     // Wait for the reports to be steered in while the parent's turn is still open, not whichever timer wins the race.
     await eventually("the reports steered into the running turn", () => host.steered("reported back") === 3);
+    // A report the host gave up waiting for is already queued to go as a turn of its own; the wait above must not hide that.
+    expect((client.states[boss.id]?.queued ?? []).map((q: Json) => q.text)).toEqual([]);
     await client.release(boss.id);
     await client.replied(boss.id, "wrote it");
     // A turn of its own would have been queued ahead of this one.

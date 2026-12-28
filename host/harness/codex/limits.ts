@@ -106,8 +106,9 @@ async function readTail(path: string): Promise<string> {
     const length = (await file.stat()).size;
     const whole = length <= WHOLE_BYTES;
     const buffer = Buffer.alloc(whole ? length : TAIL_BYTES);
-    await file.read(buffer, 0, buffer.length, length - buffer.length);
-    const content = buffer.toString("utf8");
+    // A read can come up short; the rest of the buffer would read as NUL bytes and break the line it lands in.
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, length - buffer.length);
+    const content = buffer.subarray(0, bytesRead).toString("utf8");
     // The first line of a tail is cut in half.
     if (whole) return content;
     const newline = content.indexOf("\n");

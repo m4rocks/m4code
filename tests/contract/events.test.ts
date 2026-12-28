@@ -167,10 +167,25 @@ describe("growing messages", () => {
       seen(fresh, piece);
     }
     await c.until("the turn to end", () => c.status(thread.id) === "idle");
-    const appends = c.events.filter((e) => e.type === "append" && e.threadId === thread.id);
-    expect(appends.map((e) => [e.at, e.text])).toEqual([
-      ["thé ".length, "🎉 "], ["thé 🎉 ".length, "end"], [4, "two "], [8, "three"],
-    ]);
+    // How the stream is cut into appends depends on timing — a snapshot or a coalesced outbox can deliver a piece
+    // whole — so what holds is the wire contract: replaying the events rebuilds each message exactly, every append
+    // starts at the UTF-16 length of what came before it, and both growing messages went out as appends at least once.
+    const rebuilt = new Map<number, string>();
+    const appended = new Map<number, number>();
+    for (const event of c.events) {
+      if (event.threadId !== thread.id) continue;
+      if (event.type === "entry") {
+        const text = "Thought" in event.entry ? event.entry.Thought : "Agent" in event.entry ? event.entry.Agent : null;
+        if (text !== null) rebuilt.set(event.index, text);
+      } else if (event.type === "append") {
+        const had = rebuilt.get(event.index) ?? "";
+        expect(event.at).toBe(had.length);
+        rebuilt.set(event.index, had.slice(0, event.at) + event.text);
+        appended.set(event.index, (appended.get(event.index) ?? 0) + 1);
+      }
+    }
+    expect([...rebuilt.values()]).toEqual(expect.arrayContaining(["thé 🎉 end", "one two three"]));
+    expect(appended.size).toBe(2);
     expect(c.entries[thread.id]).toContainEqual({ Thought: "thé 🎉 end" });
     expect(c.entries[thread.id]).toContainEqual({ Agent: "one two three" });
     const detail = await c.call("threads.get", { id: thread.id });

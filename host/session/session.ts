@@ -627,8 +627,10 @@ export class Session {
         case "reportLive": {
           const { message, notice } = command;
           if (!host.subagents.beginLive(message.id)) return;
-          // Accepted is not read: it stays here until the agent's answer shows it was.
-          if (yield* this.#deliverHidden(message.text, notice, true)) {
+          // A report is worth waiting for as long as a steered message: an agent slow to answer still took the steer,
+          // and giving up early queues it to go again as a turn of its own.
+          if (yield* this.#deliverHidden(message.text, notice, true, "90 seconds")) {
+            // Accepted is not read: it stays here until the agent's answer shows it was.
             this.#unread.push({ message, heard: false });
             return;
           }
@@ -1996,15 +1998,19 @@ export class Session {
 
   /**
    * Try to tell the agent something mid-turn that the user sees only as `notice`. False when the agent has no way to take
-   * it without disturbing the turn, and the caller keeps it for the next prompt.
+   * it without disturbing the turn, and the caller keeps it for the next prompt. `patience` is how long the agent gets to
+   * answer before the words are given up on: a report the user will read waits as long as a steered message does, while a
+   * nudge must not hold the session hostage.
    */
-  readonly #deliverHidden = (words: string, notice: string | null, recall = false) =>
+  readonly #deliverHidden = (words: string, notice: string | null, recall = false, patience: "90 seconds" | "5 seconds" = "5 seconds") =>
     Effect.gen({ self: this }, function* () {
       // A turn held open, or compacting, or writing a hand-off has no one who would read it.
       const turn = this.#turn;
       if (!this.#canSteer || this.#agent.liveSteering !== "sessionSteering" || turn === null) return false;
       if (turn.hold !== null || this.#compaction !== null || this.#brief !== null) return false;
-      if (!(yield* this.#agent.inject([{ type: "text", text: words }], "5 seconds", recall))) return false;
+      // As with a steered message, a stop or interrupt arriving while the agent answers takes the words back.
+      const taken = yield* this.#unlessStopped(this.#agent.inject([{ type: "text", text: words }], patience, recall));
+      if (taken !== true) return false;
       this.#host.setUnheard(this.#id, true);
       this.#thread.expectEcho(words);
       if (notice !== null) this.#notice(notice);

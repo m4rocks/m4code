@@ -168,10 +168,17 @@ export class Host {
     proc.stderr!.on("data", read);
     let failed: Error | undefined;
     proc.once("error", (error) => (failed = error));
+    let closed = false;
+    proc.once("close", () => (closed = true));
     // A host is up once it has advertised itself: `host.json` naming this process (an older one is from before).
-    const advert = await eventually("the host's host.json", () => {
+    const advert = await eventually("the host's host.json", async () => {
       if (failed) throw failed;
-      if (proc.exitCode !== null) throw new Error(`the host exited (${proc.exitCode}) before listening: ${this.output}`);
+      if (proc.exitCode !== null) {
+        // `exit` can come before the last of what it printed; wait for the streams to close so the reason is complete
+        // and boot's retry on a taken port sees it.
+        if (!closed) await Promise.race([once(proc, "close"), new Promise((resolve) => setTimeout(resolve, 1000))]);
+        throw new Error(`the host exited (${proc.exitCode}) before listening: ${this.output}`);
+      }
       try {
         const found = this.advert();
         return found.pid === proc.pid ? found : undefined;
