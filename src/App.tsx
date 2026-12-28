@@ -116,12 +116,21 @@ export function App() {
           position={narrow ? "top-center" : "bottom-right"}
           mobileOffset={{ top: "calc(env(safe-area-inset-top) + var(--topbar-h))" }}
         />
-        {/* In the colour under it: the page on a phone, the ground on a tablet. iOS tints the status bar from a fixed opaque element above overlays, and blurs it otherwise; zero tall elsewhere. */}
+        {/* iOS PWA status bar colour source. WebKit samples the top edge at y=4px and reads the declared
+            background-color of the topmost fixed element over 10px tall. In PWA mode with status bar style
+            "default", env(safe-area-inset-top) is 0, so a strip sized only to the inset collapses to zero
+            height and is skipped; Sonner's toaster (z-index 999999999) then wins the sample during toast
+            animations, and the viewport-sized Shell caches the wrong colour. This outer div is always at
+            least 11px tall and sits above Sonner, so it always wins the sample. background-clip: text with
+            no text paints nothing, keeping it invisible; the inner div paints the visible strip at the real
+            inset: the page on a phone, the ground on a tablet. */}
         <div
           aria-hidden
-          className="pointer-events-none fixed inset-x-0 top-0 z-[60] h-[env(safe-area-inset-top)] bg-background md:bg-sidebar"
+          className="pointer-events-none fixed inset-x-0 top-0 z-[1000000000] h-[max(11px,env(safe-area-inset-top))] bg-background [background-clip:text] md:bg-sidebar"
           style={{ transform: "translate3d(0, var(--vv-top, 0px), 0)" }}
-        />
+        >
+          <div className="h-[env(safe-area-inset-top)] bg-background md:bg-sidebar" />
+        </div>
       </PlatformProvider>
     </ErrorBoundary>
   );
