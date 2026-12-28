@@ -52,6 +52,9 @@ if (argv.includes("--selfcheck")) {
 } else if (argv[0] === "--pair") {
   const { runPair } = await import("./pair.ts");
   process.exit(await runPair(argv));
+} else if (argv[0] === "--update") {
+  const { runUpdate } = await import("./update/cli.ts");
+  process.exit(await runUpdate(argv));
 } else if (argv[0] === "--host") {
   const { runHost } = await import("./start.ts");
   await runHost(argv);

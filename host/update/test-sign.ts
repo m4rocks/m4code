@@ -4,7 +4,7 @@
  */
 import { generateKeyPairSync, type KeyObject, randomBytes, sign } from "node:crypto";
 
-import { Blake2b } from "../update/blake2b.ts";
+import { Blake2b } from "./blake2b.ts";
 
 export interface TestKey {
   /** As `tauri.conf.json` holds a public key. */

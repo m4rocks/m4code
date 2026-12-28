@@ -9,7 +9,7 @@ import type { UpdateState } from "@/protocol/UpdateState";
 
 import type { HostState } from "../host-link.ts";
 import { type Identity } from "../identity.ts";
-import { testKey } from "../test/sign.ts";
+import { testKey } from "../../host/update/test-sign.ts";
 import { canUpdateFeed } from "./config.ts";
 import { bundleOf, keepPrevious, privilegedCommand, replaceBundle } from "./install-mac.ts";
 import { ShellUpdater, Updater, type UpdaterNeeds } from "./updater.ts";

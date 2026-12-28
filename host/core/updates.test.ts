@@ -84,11 +84,13 @@ test("report records the shell socket and publishes on change", () => {
   expect(changed()).toBe(1);
 });
 
-test("command refuses when no shell has reported", async () => {
+test("command refuses when neither a shell nor a host updater is attached", async () => {
   const { controller } = setup();
   const result = await outcome(controller.command("check"));
   expect((result as RpcError).code).toBe("unsupported");
-  expect((result as RpcError).message).toBe("Updates require an installed m4code desktop app on this machine.");
+  expect((result as RpcError).message).toBe(
+    "This host cannot update itself: it is neither a packaged desktop app with its shell attached nor a Linux server running under systemd.",
+  );
 });
 
 test("command emits updateCommand to the shell socket and resolves on replyTo", async () => {
@@ -288,4 +290,53 @@ test("a restarted host's initial state is newer than what a peer recorded before
   expect(after.state.updatedAt).toBeGreaterThan(preRestartStamp);
   expect(book.recordUpdate("H", after.state)).toBe(true);
   expect(book.updateOf("H")).toEqual(after.state);
+});
+
+test("attaching a host updater makes the host updatable and answers commands through it", async () => {
+  const { controller, published } = setup();
+  const calls: string[] = [];
+  controller.attachHostUpdater({
+    command: (action, requestId) => {
+      calls.push(action);
+      controller.ownReport({ status: "ready", availableVersion: "1.1.0" }, requestId);
+    },
+    swapOnExit: () => true,
+  });
+  expect(controller.state.canUpdate).toBe(true);
+  expect(published.filter((p) => p.event.type === "update")).toHaveLength(1);
+
+  const state = await outcome(controller.command("check"));
+  expect(calls).toEqual(["check"]);
+  expect(state).toMatchObject({ status: "ready", availableVersion: "1.1.0" });
+  expect(controller.swapOnExit()).toBe(true);
+});
+
+test("a host updater's reply error fails the command", async () => {
+  const { controller } = setup();
+  controller.attachHostUpdater({
+    command: (_action, requestId) => controller.ownReport({}, requestId, "a session is busy"),
+    swapOnExit: () => false,
+  });
+  const result = await outcome(controller.command("install"));
+  expect((result as RpcError).code).toBe("failed");
+  expect((result as RpcError).message).toBe("a session is busy");
+  expect(controller.swapOnExit()).toBe(false);
+});
+
+test("a shell report does not settle a command the host updater owns", async () => {
+  const { controller } = setup();
+  let requestId = "";
+  controller.attachHostUpdater({
+    command: (_action, id) => {
+      requestId = id;
+    },
+    swapOnExit: () => false,
+  });
+  const pending = outcome(controller.command("check"));
+  // A shell report naming the requestId must not settle it: only the host updater's own report may. The states
+  // differ, so the resolved value says which report settled the command.
+  controller.report("socket-1", { ...updatable, status: "ready", availableVersion: "1.1.0" }, requestId);
+  controller.ownReport({ status: "idle", availableVersion: null }, requestId);
+  const state = await pending;
+  expect(state).toMatchObject({ status: "idle", availableVersion: null });
 });

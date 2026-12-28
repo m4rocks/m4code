@@ -24,7 +24,7 @@ import { readTauriStorage, removeStorageCopy } from "./storage-import.ts";
 import { createTray } from "./tray.ts";
 import { canUpdateFeed, updateFeed } from "./update/config.ts";
 import { bundleOf, installMac } from "./update/install-mac.ts";
-import { targetsFor } from "./update/manifest.ts";
+import { targetsFor } from "../host/update/manifest.ts";
 import { cleanOldUpdateFolders, runWindowsInstaller, ShellUpdater, Updater } from "./update/updater.ts";
 import { webFiles } from "./web.ts";
 import { type AppWindow, clientFolder, createWindow, saveWindowState } from "./window.ts";

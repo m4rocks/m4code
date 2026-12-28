@@ -69,6 +69,7 @@ import { executablePath } from "./store/settings.ts";
 import { createTerminals, type Terminals } from "./terminals/terminals.ts";
 import { createWorktrees } from "./threads/worktrees.ts";
 import { newMessage } from "./threads/create.ts";
+import { serverRoot, serverUpdater } from "./update/server.ts";
 
 /** How long a new host waits for the folder: an update or restart starts it while the old one is still closing. */
 const LOCK_PATIENCE_MS = 500;
@@ -343,6 +344,18 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
         stored,
       );
       const { host, usage, advice } = composed;
+      // A packaged Linux server under systemd updates itself; a desktop host waits for its shell to report.
+      const root = serverRoot();
+      if (root !== null) {
+        host.updates.attachHostUpdater(
+          serverUpdater({
+            root,
+            prepareUpdate: host.sessions.prepareUpdate,
+            endRequested: needs.endRequested,
+            report: (fields, replyTo, replyError) => host.updates.ownReport(fields, replyTo, replyError),
+          }),
+        );
+      }
       const peers = links!;
       const harnessUpdater = updater!;
       const execute = executor!;
@@ -675,12 +688,14 @@ export async function runHost(argv: readonly string[]): Promise<never> {
   process.env["NODE_USE_ENV_PROXY"] = "1";
   (http as unknown as { setGlobalProxyFromEnv?: () => void }).setGlobalProxyFromEnv?.();
 
+  // Set once the host has started: a recorded update swap runs on the way out, and the exit code tells systemd to restart.
+  let exitSwap: (() => boolean) | null = null;
   let requestEnd!: () => void;
   const ending = new Promise<void>((resolve) => {
     requestEnd = () => {
       setTimeout(() => {
         logging.log("WARN", "the host did not end in time");
-        if (process.platform !== "win32") return process.exit(1);
+        if (process.platform !== "win32") return process.exit(exitSwap?.() === true ? 75 : 1);
         let killer;
         try {
           killer = startProcess("taskkill", ["/T", "/F", "/PID", String(process.pid)], { detached: true, stdio: "ignore" });
@@ -736,6 +751,7 @@ export async function runHost(argv: readonly string[]): Promise<never> {
   }
 
   const { host, address, stop } = outcome;
+  exitSwap = () => host.updates.swapOnExit();
   const base = `http://${showAddress(address)}`;
   host.events.subscribe(({ event, pushed }) => {
     if (event.type !== "notify" || pushed) return;
@@ -760,5 +776,6 @@ export async function runHost(argv: readonly string[]): Promise<never> {
 
   await ending;
   await logged(stop).catch((error: unknown) => logging.log("ERROR", "the host did not end cleanly", { error: String(error) }));
-  return exit(0);
+  // Run any recorded swap; exiting non-zero is what makes systemd start the new version (Restart=on-failure).
+  return exit(exitSwap?.() === true ? 75 : 0);
 }

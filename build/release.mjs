@@ -12,18 +12,22 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { PUBLIC_KEY } from "../electron/update/config.ts";
-import { Verifier } from "../electron/update/minisign.ts";
+import { PUBLIC_KEY } from "../host/update/config.ts";
+import { serverTarget } from "../host/update/manifest.ts";
+import { Verifier } from "../host/update/minisign.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /**
  * What a release holds, and the names `latest.json` offers each under. Tauri looks for `{os}-{arch}-{installer}` and
- * then `{os}-{arch}`. There is nothing for Linux or an Intel Mac.
+ * then `{os}-{arch}`. Linux has no desktop app; its two server packages carry the server's own targets, which the
+ * headless host looks up (see `serverTarget` in `host/update/manifest.ts`). There is nothing for an Intel Mac.
  */
 export const artifacts = (version) => [
   { file: `m4code_${version}_x64-setup.exe`, targets: ["windows-x86_64", "windows-x86_64-nsis"] },
   { file: `m4code_${version}_aarch64.app.tar.gz`, targets: ["darwin-aarch64", "darwin-aarch64-app"] },
+  { file: `m4code-server_${version}_linux-x64.tar.gz`, targets: [serverTarget("x64")] },
+  { file: `m4code-server_${version}_linux-arm64.tar.gz`, targets: [serverTarget("arm64")] },
 ];
 
 /** The updaters replace one app, by moving what is under the archive's first folder into the bundle that runs. */
@@ -66,7 +70,8 @@ export function writeRelease({ folder, version, tag, repository, publicKey = PUB
   const platforms = {};
   for (const { file, targets } of expected) {
     const path = join(folder, file);
-    if (file.endsWith(".tar.gz")) checkArchive(path);
+    // `checkArchive` verifies the Mac app's bundle; the server tarballs are plain folders and are only signed.
+    if (file.endsWith(".app.tar.gz")) checkArchive(path);
     const signature = tauriSign(path, version, env);
     // A key that is not the one the installed apps carry, or a signature without the version, stops the release here.
     const verifier = new Verifier(publicKey, signature);
