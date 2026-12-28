@@ -367,8 +367,13 @@ describe("the session list", () => {
     act(() => useAppStore.setState({ environments: { "env-1": env("env-1", "workstation-1"), "env-2": env("env-2", "laptop") } }));
     expect(screen.getByText("workstation-1")).toBeTruthy();
 
+    act(() => useAppStore.setState({ environments: { "env-1": { ...env("env-1", "workstation-1"), status: "reconnecting" } } }));
+    expect(screen.getByText("workstation-1")).toBeTruthy();
+    expect(screen.getByText("· reconnecting")).toBeTruthy();
+
     act(() => useAppStore.setState({ environments: { "env-1": { ...env("env-1", "workstation-1"), status: "offline" } } }));
     expect(screen.getByText("workstation-1")).toBeTruthy();
+    expect(screen.getByText("· offline")).toBeTruthy();
   });
 
   it("reorders a session optimistically, pins before moving across groups, and rolls back on failure", async () => {

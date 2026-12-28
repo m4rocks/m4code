@@ -384,7 +384,7 @@ export const SessionRow = memo(function SessionRow({
           <DeviceIcon hostId={hostId} name={hostName} className="size-[11px] shrink-0" />
           <span className={cn("truncate", changing?.includes("device") && "skeleton")}>{hostName}</span>
           {hostAway !== null && (
-            <span className="shrink-0 text-subtle-foreground/70">· {hostAway === "offline" ? "offline" : "not connected"}</span>
+            <span className="shrink-0 text-subtle-foreground/70">· {hostAway === "offline" || hostAway === "reconnecting" ? hostAway : "not connected"}</span>
           )}
         </div>
       )}

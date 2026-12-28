@@ -105,12 +105,17 @@ const LOADING_RESUME_DEADLINE = 20_000;
 const LOADING_SILENCE_LIMIT = 180_000;
 /** How long a socket may stay in CONNECTING before it is dropped and retried. */
 const CONNECT_TIMEOUT = 8_000;
-/** A CONNECTING socket older than this when the page wakes is treated as frozen and replaced at once. */
-const STALE_CONNECT_MS = 1_000;
-/** Maximum remaining handshake budget for a fresh CONNECTING socket when the page wakes. */
-const RESUME_CONNECT_DEADLINE = 3_000;
-/** Failed attempts after which the status reads `offline` instead of `reconnecting`. Still retrying. */
+/**
+ * How long a handshake may take around the page waking, when it may be on a network the phone has left. One that is
+ * older by then is replaced at once. Not much shorter: waking comes as several events seconds apart, and giving up a
+ * handshake that was getting somewhere costs `ABANDONED_HOLD_MS`.
+ */
+const RESUME_CONNECT_DEADLINE = 4_000;
+/** WebKit starts no handshake with a host until 5.3 s after an unfinished one with it was closed. It does not say so. */
+const ABANDONED_HOLD_MS = 5_500;
+/** Failed attempts, and how long without a socket, after which the status reads `offline`. Still retrying. */
 const OFFLINE_AFTER = 3;
+const OFFLINE_AFTER_MS = 6_000;
 
 export interface ConnectionOptions {
   url: string;
@@ -182,7 +187,11 @@ export class Connection {
   private nextId = 1;
   private closed = false;
   private lastMessageAt = 0;
-  private openedAt = 0;
+  /** When the current socket's handshake could begin, which is later than it was made while WebKit holds it back. */
+  private startedAt = 0;
+  private heldUntil = 0;
+  /** Since when there has been no open socket. */
+  private lostAt = 0;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private checkTimer: ReturnType<typeof setTimeout> | null = null;
@@ -235,11 +244,20 @@ export class Connection {
    * nothing but a new one can carry the cookie.
    */
   connect(): void {
+    this.replace(this.connectTimeout);
+  }
+
+  private replace(connectTimeout: number): void {
     this.closed = false;
     this.attempt = 0;
+    this.lostAt = this.now();
     this.clearTimers();
     this.detach();
-    this.open();
+    this.open(connectTimeout);
+  }
+
+  private replaceOnResume(): void {
+    this.replace(Math.min(this.connectTimeout, RESUME_CONNECT_DEADLINE));
   }
 
   /** Sends a request. While the socket is down it is queued and sent once the socket opens. */
@@ -270,27 +288,26 @@ export class Connection {
    * Checks the connection after the page comes back (a phone unlocked, the app switched back to, the network
    * returned). A mobile browser freezes a backgrounded socket and may still call it open (or stuck in CONNECTING),
    * and the silence check alone takes up to `silenceLimit` to notice; so an open socket must answer a ping within
-   * `deadline`, a stale CONNECTING socket is replaced immediately, and one that is down retries now instead of
-   * waiting out its backoff. `onAlive` runs only when an already-open socket answers the ping.
+   * `deadline`, a CONNECTING socket from before the page slept is replaced immediately, and one that is down retries
+   * now instead of waiting out its backoff. `onAlive` runs only when an already-open socket answers the ping.
    */
   check(deadline = this.loadingConversation() ? LOADING_RESUME_DEADLINE : RESUME_DEADLINE, onAlive?: () => void): void {
     if (this.closed) return;
     const socket = this.socket;
     if (socket !== null && socket.readyState === CONNECTING) {
-      const elapsed = this.now() - this.openedAt;
-      if (elapsed >= STALE_CONNECT_MS) {
-        this.connect();
+      if (this.now() - this.startedAt >= RESUME_CONNECT_DEADLINE) {
+        this.replaceOnResume();
         return;
       }
       // Keep a fresh handshake, but cap its remaining wait so a stale-interface retry cannot stall for connectTimeout.
-      const capAt = this.openedAt + Math.min(this.connectTimeout, RESUME_CONNECT_DEADLINE);
+      const capAt = this.startedAt + Math.min(this.connectTimeout, RESUME_CONNECT_DEADLINE);
       if (this.connectDeadlineAt === null || capAt < this.connectDeadlineAt) {
         this.armConnectTimer(socket, Math.max(0, capAt - this.now()));
       }
       return;
     }
     if (socket === null || socket.readyState !== OPEN || this.status !== "open") {
-      this.connect();
+      this.replaceOnResume();
       return;
     }
     if (onAlive !== undefined) this.checkAliveCallbacks.push(onAlive);
@@ -305,7 +322,7 @@ export class Connection {
           this.checkDeadlineAt = null;
           this.checkId = null;
           this.checkAliveCallbacks = [];
-          if (this.socket === socket) this.connect();
+          if (this.socket === socket) this.replaceOnResume();
         }, Math.max(0, targetAt - this.now()));
       }
       return;
@@ -320,7 +337,7 @@ export class Connection {
       this.checkDeadlineAt = null;
       this.checkId = null;
       this.checkAliveCallbacks = [];
-      if (this.socket === socket) this.connect();
+      if (this.socket === socket) this.replaceOnResume();
     }, deadline);
   }
 
@@ -378,7 +395,7 @@ export class Connection {
     return entry;
   }
 
-  private open(): void {
+  private open(connectTimeout = this.connectTimeout): void {
     // Only the first try is "connecting": the session list takes that as live, and would swap in a lost host's old list.
     if (this.status !== "connecting") this.setStatus("reconnecting");
     let socket: SocketLike;
@@ -389,8 +406,8 @@ export class Connection {
       return;
     }
     this.socket = socket;
-    this.openedAt = this.now();
-    this.armConnectTimer(socket, this.connectTimeout);
+    this.startedAt = Math.max(this.now(), this.heldUntil);
+    this.armConnectTimer(socket, this.startedAt + connectTimeout - this.now());
     let opened = false;
     const onOpen = () => {
       if (opened || this.socket !== socket) return;
@@ -462,8 +479,10 @@ export class Connection {
     this.socket = null;
     this.stopPing();
     this.requeueSent();
+    if (this.status === "open") this.lostAt = this.now();
     this.attempt += 1;
-    this.setStatus(this.attempt >= OFFLINE_AFTER ? "offline" : "reconnecting");
+    const gone = this.attempt >= OFFLINE_AFTER && this.now() - this.lostAt >= OFFLINE_AFTER_MS;
+    this.setStatus(gone ? "offline" : "reconnecting");
     this.scheduleRetry();
   }
 
@@ -474,6 +493,7 @@ export class Connection {
     this.socket = null;
     this.stopPing();
     if (!socket) return;
+    if (socket.readyState === CONNECTING) this.heldUntil = this.now() + ABANDONED_HOLD_MS;
     // Detached first so the close does not come back as a drop on top of the retry loop.
     socket.onopen = null;
     socket.onmessage = null;

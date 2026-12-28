@@ -135,7 +135,7 @@ export function SessionList({
   );
   const envSignature = useAppStore((state) => {
     const entries = Object.values(state.environments).map(
-      (e) => `${e.id}\u0000${e.name}\u0000${e.isLocal ? "1" : "0"}\u0000${hostOffline(e.status) ? "offline" : ""}`,
+      (e) => `${e.id}\u0000${e.name}\u0000${e.isLocal ? "1" : "0"}\u0000${hostOffline(e.status) ? e.status : ""}`,
     );
     // Desktops this client is not connected to, whose sessions it lists anyway.
     for (const [id, host] of Object.entries(state.remoteHosts)) {

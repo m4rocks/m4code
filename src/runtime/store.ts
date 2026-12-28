@@ -72,10 +72,11 @@ export interface EnvironmentState {
 }
 
 /**
- * Why a session's desktop cannot be reached from here: it is down; it is up but this page cannot open its address (an
- * HTTPS page and a desktop without Tailscale HTTPS); or it is up and reachable, but this client is not connected to it.
+ * Why a session's desktop cannot be reached from here: its socket was just lost and may be back in a moment; it is
+ * down; it is up but this page cannot open its address (an HTTPS page and a desktop without Tailscale HTTPS); or it is
+ * up and reachable, but this client is not connected to it.
  */
-export type HostAway = "offline" | "needsHttps" | "notConnected";
+export type HostAway = "reconnecting" | "offline" | "needsHttps" | "notConnected";
 
 /** A desktop that owns listed sessions but that this client is not connected to. */
 export interface RemoteHost {

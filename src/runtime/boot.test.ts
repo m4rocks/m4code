@@ -653,13 +653,13 @@ describe("createAwayClock", () => {
       store.applyEnvironmentEvent("env-2", { type: "thread", seq: 0, thread: detail("t2", []).summary });
       useSelection.setState({ threadId: "t2" });
       if (!follows) {
-        await vi.waitFor(() => expect(asked).toHaveBeenCalledWith(expect.stringContaining("buzzard.tail"), expect.anything()), { timeout: 4000 });
+        await vi.waitFor(() => expect(asked).toHaveBeenCalledWith(expect.stringContaining("buzzard.tail"), expect.anything()), { timeout: 12_000 });
         await settle();
         expect(opened).not.toContain("buzzard.tail.ts.net:8734");
         expect(useHosts.getState().hosts[0]!.url).toBe("ws://100.64.0.7:50000/ws");
         return;
       }
-      await vi.waitFor(() => expect(opened).toContain("buzzard.tail.ts.net:8734"), { timeout: 4000 });
+      await vi.waitFor(() => expect(opened).toContain("buzzard.tail.ts.net:8734"), { timeout: 12_000 });
       expect(useSelection.getState().threadId).toBe("t2");
       expect(useHosts.getState().hosts[0]).toMatchObject({ id: "env-2", url: "wss://buzzard.tail.ts.net:8734/ws", token: "t" });
     } finally {
@@ -667,7 +667,7 @@ describe("createAwayClock", () => {
       useHosts.setState({ hosts: [] });
       vi.unstubAllGlobals();
     }
-  });
+  }, 15_000);
 
   it("asks for a reload only when the app comes back after being out of sight long enough", () => {
     let now = 0;

@@ -286,6 +286,19 @@ describe("Connection", () => {
     vi.useRealTimers();
   });
 
+  it("gives up sooner on the first handshake after a resume, which may be on a network that is gone", () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    sockets[0].open();
+    connection.check(1_200);
+    vi.advanceTimersByTime(1_200);
+    expect(sockets).toHaveLength(2);
+    vi.advanceTimersByTime(4_000);
+    expect(sockets[1]?.readyState).toBe(3);
+    connection.close();
+    vi.useRealTimers();
+  });
+
   it("keeps a socket that answers the resume ping", () => {
     vi.useFakeTimers();
     const { connection, sockets } = connect();
@@ -410,7 +423,10 @@ describe("Connection", () => {
     connection.connect();
 
     expect(connection.getStatus()).toBe("reconnecting");
-    vi.advanceTimersByTime(5_000);
+    // Attempts that fail at once, as they do while a phone's network wakes up, are not yet a host that is off.
+    vi.advanceTimersByTime(2_000);
+    expect(connection.getStatus()).toBe("reconnecting");
+    vi.advanceTimersByTime(10_000);
     expect(connection.getStatus()).toBe("offline");
     expect(statuses).toContain("reconnecting");
     expect(statuses).toContain("offline");
@@ -474,11 +490,41 @@ describe("Connection", () => {
     connection.connect();
     expect(sockets).toHaveLength(1);
 
-    // After 1 s stuck in CONNECTING, waking the page replaces the frozen handshake right away.
-    vi.advanceTimersByTime(1_000);
+    // The events of one wake-up (visible, focused, online) come seconds apart and leave a young handshake alone.
+    vi.advanceTimersByTime(1_500);
     connection.check();
+    expect(sockets).toHaveLength(1);
+    connection.close();
+
+    // One that has been at it since before the page slept is replaced right away.
+    connection.connect();
     expect(sockets).toHaveLength(2);
+    vi.setSystemTime(Date.now() + 60_000);
+    connection.check();
+    expect(sockets).toHaveLength(3);
+    expect(sockets[1]?.readyState).toBe(3);
+
+    connection.close();
+    vi.useRealTimers();
+  });
+
+  it("gives a handshake its full time after WebKit held it back for the one before", () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    // Never answered, so it is given up on after 8 s, and Safari starts the next one 5.3 s after that.
+    vi.advanceTimersByTime(8_000);
     expect(sockets[0]?.readyState).toBe(3);
+    vi.advanceTimersByTime(200);
+    expect(sockets).toHaveLength(2);
+
+    // Focusing the page counts from when the handshake could begin, not from when it was asked for.
+    vi.advanceTimersByTime(6_000);
+    connection.check(1_200);
+    expect(sockets).toHaveLength(2);
+    vi.advanceTimersByTime(2_500);
+    expect(sockets[1]?.readyState).toBe(0);
+    sockets[1]?.open();
+    expect(connection.getStatus()).toBe("open");
 
     connection.close();
     vi.useRealTimers();
@@ -501,8 +547,8 @@ describe("Connection", () => {
     connection.check();
     // Still trying the fresh handshake right after wake.
     expect(sockets).toHaveLength(1);
-    // But capped at 3 s from open (2.8 s remaining), not 8 s.
-    vi.advanceTimersByTime(2_799);
+    // But capped at 4 s from open (3.8 s remaining), not 8 s.
+    vi.advanceTimersByTime(3_799);
     expect(sockets[0]?.readyState).toBe(0);
     vi.advanceTimersByTime(1);
     expect(sockets[0]?.readyState).toBe(3);
