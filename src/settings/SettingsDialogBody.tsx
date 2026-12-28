@@ -46,7 +46,7 @@ import { NotificationsSection } from "./NotificationsSection";
 import { LocalScope, ScopeBadge, SettingRow, SettingsSection, type DeviceScope } from "./rows";
 import { SessionsSection } from "./SessionsSection";
 import { applyTheme, themeSetting } from "./settings.logic";
-import type { PageId } from "./SettingsDialog";
+import type { PageId, PageMotion } from "./SettingsDialog";
 import { searchSettings, type SettingMatch } from "./settingsIndex";
 import { SkillsSection } from "./skills/SkillsSection";
 import { UpdatesSection } from "./UpdatesSection";
@@ -258,6 +258,8 @@ export function SettingsDialogModal({
   reviewNumber,
   page,
   browsing,
+  motion,
+  onMotionEnd,
   onOpenChange,
   onSelectPage,
   onBrowse,
@@ -267,6 +269,8 @@ export function SettingsDialogModal({
   reviewNumber: number;
   page: PageId;
   browsing: boolean;
+  motion: PageMotion;
+  onMotionEnd: () => void;
   onOpenChange: (next: boolean) => void;
   onSelectPage: (page: PageId) => void;
   onBrowse: () => void;
@@ -298,6 +302,8 @@ export function SettingsDialogModal({
             key={reviewNumber}
             page={page}
             browsing={browsing}
+            motion={motion}
+            onMotionEnd={onMotionEnd}
             onSelectPage={onSelectPage}
             onBrowse={onBrowse}
             onClose={onClose}
@@ -333,6 +339,8 @@ function UpdatesNavBadge({ counts }: { counts: FleetUpdateCounts }) {
 export function SettingsDialogBody({
   page,
   browsing,
+  motion,
+  onMotionEnd,
   onSelectPage,
   onBrowse,
   onClose,
@@ -340,6 +348,9 @@ export function SettingsDialogBody({
   page: PageId;
   /** On a narrow screen, the list of pages shows instead of one page. */
   browsing: boolean;
+  /** On a narrow screen, the page transition currently playing, if any. */
+  motion: PageMotion;
+  onMotionEnd: () => void;
   onSelectPage: (page: PageId) => void;
   onBrowse: () => void;
   onClose: () => void;
@@ -392,72 +403,97 @@ export function SettingsDialogBody({
   const content = <PageContent page={page} {...devices} />;
 
   if (narrow) {
+    // The phone's page transition, matching `Shell`: a subsection pushes in from the right over the list, which
+    // drifts left beneath it, and the back button reverses both. Both pages stay mounted during the transition; the
+    // list is absolute under the subsection. A back gesture (`popstate`) is not animated: the system animates it.
+    const showList = browsing || motion !== null;
+    const showDetail = !browsing || motion !== null;
     return (
-      <div
-        className="flex min-h-0 min-w-0 flex-col pt-[env(safe-area-inset-top)]"
-        style={{ height: "var(--vvh, 100dvh)" }}
-      >
-        <header className="flex min-h-14 shrink-0 items-center gap-1.5 px-2.5 py-1.5">
-          {browsing ? (
-            <h2 className="px-2 text-[17px] font-semibold tracking-tight text-foreground">Settings</h2>
-          ) : (
-            <>
+      <div className="relative flex min-h-0 min-w-0 flex-col" style={{ height: "var(--vvh, 100dvh)" }}>
+        {showDetail ? (
+          <div
+            inert={browsing}
+            className={cn(
+              "flex min-h-0 min-w-0 flex-1 flex-col bg-background pt-[env(safe-area-inset-top)]",
+              motion !== null && "relative z-20 shadow-[-8px_0_24px_rgb(0_0_0/0.28)]",
+              motion === "push" && "animate-[page-push-in_280ms_cubic-bezier(0.32,0.72,0,1)_both]",
+              motion === "pop" && "animate-[page-pop-out_240ms_cubic-bezier(0.32,0.72,0,1)_both]",
+            )}
+            onAnimationEnd={(event) => {
+              if (event.target === event.currentTarget) onMotionEnd();
+            }}
+          >
+            <header className="flex min-h-14 shrink-0 items-center gap-1.5 px-2.5 py-1.5">
               <Button variant="ghost" size="icon" aria-label="All settings" onClick={onBrowse}>
                 <ChevronLeft aria-hidden className="size-5" />
               </Button>
               <h2 className="min-w-0 truncate text-[17px] font-semibold tracking-tight text-foreground">{current.label}</h2>
-            </>
-          )}
-          <Button variant="ghost" size="icon" aria-label="Close settings" onClick={onClose} className="ms-auto">
-            <X aria-hidden className="size-5" />
-          </Button>
-        </header>
-        {!browsing && offlineHost !== undefined ? <OfflineNotice name={offlineHost.name} page={page} cached={offlineHost.welcome !== null} /> : null}
-        <div
-          className={cn(
-            "scroll-thumb min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [touch-action:pan-y] pb-[calc(env(safe-area-inset-bottom)+1.5rem)]",
-            !browsing && page === "devices" && "flex flex-col",
-          )}
-        >
-          {browsing ? (
-            <nav aria-label="Settings pages" className="p-4">
-              <div className="overflow-hidden rounded-xl bg-card">
-                {PAGES.map((entry) => {
-                  const scopeLabel = pageScopeLabel(scopeOf(entry), multiDevice);
-                  return (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    onClick={() => onSelectPage(entry.id)}
-                    className="flex min-h-[60px] w-full items-center gap-3.5 px-4 py-3.5 text-left transition-colors active:bg-row-active"
-                  >
-                    <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted">
-                      <entry.icon aria-hidden className="size-[18px] text-muted-foreground" />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-[15px] font-medium leading-snug text-foreground">{entry.label}</span>
-                      {scopeLabel !== null && (
-                        <span className="mt-0.5 block text-[13px] leading-snug text-subtle-foreground">{scopeLabel}</span>
-                      )}
-                    </span>
-                    {entry.id === "updates" && <UpdatesNavBadge counts={updateCounts} />}
-                    <ChevronRight aria-hidden className="size-4 shrink-0 text-subtle-foreground" />
-                  </button>
-                  );
-                })}
-              </div>
-              <p className="mt-4 text-center text-[12.5px] text-subtle-foreground">m4code {hostVersion}</p>
-            </nav>
-          ) : (
-            <>
+              <Button variant="ghost" size="icon" aria-label="Close settings" onClick={onClose} className="ms-auto">
+                <X aria-hidden className="size-5" />
+              </Button>
+            </header>
+            {offlineHost !== undefined ? <OfflineNotice name={offlineHost.name} page={page} cached={offlineHost.welcome !== null} /> : null}
+            <div
+              className={cn(
+                "scroll-thumb min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [touch-action:pan-y] pb-[calc(env(safe-area-inset-bottom)+1.5rem)]",
+                page === "devices" && "flex flex-col",
+              )}
+            >
               <div className="flex flex-col gap-3 px-4 pt-4 pb-2">
                 <p className="text-[13px] leading-relaxed text-muted-foreground">{current.blurb}</p>
                 <Scope scope={scopeOf(current)} {...devices} />
               </div>
               {content}
-            </>
-          )}
-        </div>
+            </div>
+          </div>
+        ) : null}
+        {showList ? (
+          <div
+            inert={!browsing}
+            className={cn(
+              "absolute inset-0 z-10 flex min-h-0 flex-col bg-background pt-[env(safe-area-inset-top)]",
+              motion === "push" && "animate-[page-push-under_280ms_cubic-bezier(0.32,0.72,0,1)_both]",
+              motion === "pop" && "animate-[page-pop-under_240ms_cubic-bezier(0.32,0.72,0,1)_both]",
+            )}
+          >
+            <header className="flex min-h-14 shrink-0 items-center gap-1.5 px-2.5 py-1.5">
+              <h2 className="px-2 text-[17px] font-semibold tracking-tight text-foreground">Settings</h2>
+              <Button variant="ghost" size="icon" aria-label="Close settings" onClick={onClose} className="ms-auto">
+                <X aria-hidden className="size-5" />
+              </Button>
+            </header>
+            <div className="scroll-thumb min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [touch-action:pan-y] pb-[calc(env(safe-area-inset-bottom)+1.5rem)]">
+              <nav aria-label="Settings pages" className="p-4">
+                <div className="overflow-hidden rounded-xl bg-card">
+                  {PAGES.map((entry) => {
+                    const scopeLabel = pageScopeLabel(scopeOf(entry), multiDevice);
+                    return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      onClick={() => onSelectPage(entry.id)}
+                      className="flex min-h-[60px] w-full items-center gap-3.5 px-4 py-3.5 text-left transition-colors active:bg-row-active"
+                    >
+                      <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted">
+                        <entry.icon aria-hidden className="size-[18px] text-muted-foreground" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[15px] font-medium leading-snug text-foreground">{entry.label}</span>
+                        {scopeLabel !== null && (
+                          <span className="mt-0.5 block text-[13px] leading-snug text-subtle-foreground">{scopeLabel}</span>
+                        )}
+                      </span>
+                      {entry.id === "updates" && <UpdatesNavBadge counts={updateCounts} />}
+                      <ChevronRight aria-hidden className="size-4 shrink-0 text-subtle-foreground" />
+                    </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-4 text-center text-[12.5px] text-subtle-foreground">m4code {hostVersion}</p>
+              </nav>
+            </div>
+          </div>
+        ) : null}
       </div>
     );
   }

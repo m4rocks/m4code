@@ -12,6 +12,9 @@ const SettingsDialogModal = lazyWarm(() => import("./SettingsDialogBody").then((
 
 export type PageId = "general" | "sessions" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "updates" | "about";
 
+/** The phone's page transition: a subsection pushes in over the list, and the back button pops it off. */
+export type PageMotion = "push" | "pop" | null;
+
 const PAGE_IDS: ReadonlySet<string> = new Set<PageId>([
   "general",
   "sessions",
@@ -57,6 +60,7 @@ export function SettingsDialog() {
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState<PageId>("general");
   const [browsing, setBrowsing] = useState(true);
+  const [motion, setMotion] = useState<PageMotion>(null);
   const ignoringPopsRef = useRef(0);
 
   useEffect(() => {
@@ -68,6 +72,7 @@ export function SettingsDialog() {
     pushSettingsHistory(nextPage, nextBrowsing);
     setPage(nextPage);
     setBrowsing(nextBrowsing);
+    setMotion(null);
     setOpen(true);
   }, []);
 
@@ -80,6 +85,7 @@ export function SettingsDialog() {
 
   const closeSettings = useCallback(() => {
     setOpen(false);
+    setMotion(null);
     const current = readSettingsHistory();
     if (current) {
       try {
@@ -92,17 +98,24 @@ export function SettingsDialog() {
     }
   }, []);
 
-  const selectPage = useCallback((next: PageId) => {
-    const current = readSettingsHistory();
-    if (!current || current.page !== next || current.browsing) {
-      pushSettingsHistory(next, false);
-    }
-    setPage(next);
-    setBrowsing(false);
-  }, []);
+  const selectPage = useCallback(
+    (next: PageId) => {
+      const current = readSettingsHistory();
+      if (!current || current.page !== next || current.browsing) {
+        pushSettingsHistory(next, false);
+      }
+      // Opening a subsection from the list pushes it in over the list, like the phone's own pages.
+      if (browsing) setMotion("push");
+      setPage(next);
+      setBrowsing(false);
+    },
+    [browsing],
+  );
 
   const browsePages = useCallback(() => {
     const current = readSettingsHistory();
+    // The back button pops the subsection off; a back gesture (popstate) is not animated here.
+    setMotion("pop");
     if (current && current.depth > 1) {
       try {
         window.history.back();
@@ -128,6 +141,7 @@ export function SettingsDialog() {
         setOpen(true);
       } else {
         setOpen(false);
+        setMotion(null);
       }
     };
     window.addEventListener("popstate", onPopState);
@@ -175,6 +189,8 @@ export function SettingsDialog() {
         reviewNumber={reviewNumber}
         page={page}
         browsing={browsing}
+        motion={motion}
+        onMotionEnd={() => setMotion(null)}
         onOpenChange={(next) => {
           if (next) openSettings(page, true);
           else closeSettings();
