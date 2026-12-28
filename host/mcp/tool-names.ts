@@ -27,6 +27,7 @@ export const BRIDGE_TOOLS = [
   "close_session",
   "list_worktrees",
   "switch_worktree",
+  "delete_worktree",
 ] as const;
 
 /** Interactive UI tools, for every harness, including ones whose own question tool is not bridged over ACP. */

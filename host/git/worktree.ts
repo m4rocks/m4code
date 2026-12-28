@@ -277,11 +277,28 @@ export const ignoredOnlyHere = (main: string, tree: string): Effect.Effect<reado
   );
 
 /** Does not take `index.lock`, since Claude may be running git in the same folder. */
+/** The commit HEAD resolves to, or null when it is unborn (an orphan worktree), which has no commits to count. */
+const headCommit = (tree: string) => gitMaybe(tree, ["rev-parse", "--verify", "HEAD"]);
+
 export const leftovers = (tree: string): Effect.Effect<Leftovers, Failure> =>
   Effect.gen(function* () {
     const files = lines(yield* status(tree)).filter((line) => line.trim() !== "").length;
-    const count = (yield* git(tree, ["rev-list", "--count", "HEAD", "--not", "--remotes"])).trim();
+    const count =
+      (yield* headCommit(tree)) === null
+        ? "0"
+        : (yield* git(tree, ["rev-list", "--count", "HEAD", "--not", "--remotes"])).trim();
     return { files, unpushed: /^\d+$/.test(count) ? Number(count) : 0 };
+  });
+
+/** Commits the worktree's HEAD has that no branch, tag or remote contains: on a detached HEAD they would be lost
+ * with the worktree, which `git worktree remove` deletes without asking. `--all` would count HEAD itself, so the
+ * refs are named one by one. An unborn HEAD resolves to no commit, so nothing is stranded. */
+export const unreachable = (tree: string): Effect.Effect<number, Failure> =>
+  Effect.gen(function* () {
+    if ((yield* headCommit(tree)) === null) return 0;
+    const out = yield* git(tree, ["rev-list", "--count", "HEAD", "--not", "--branches", "--tags", "--remotes"]);
+    const count = out.trim();
+    return /^\d+$/.test(count) ? Number(count) : 0;
   });
 
 /** Remove a linked worktree, and its branch when m4code created it and the branch is fully merged. `discard` lets git

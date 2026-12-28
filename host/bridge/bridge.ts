@@ -37,7 +37,7 @@ const TICK_MS = 200;
 
 export interface BridgeNeeds {
   readonly subagents: SubagentTools;
-  readonly worktrees: Pick<WorktreeService, "describe" | "switchAfterTurn">;
+  readonly worktrees: Pick<WorktreeService, "describe" | "switchAfterTurn" | "deleteNamed">;
   readonly architecture: Pick<Architecture, "tool">;
   readonly lsp: Pick<LspPool, "tool">;
   readonly usage: Pick<Usage, "overview">;
@@ -125,6 +125,12 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
         if (wanted === null) return Effect.fail(failure("Name the worktree: `main`, one list_worktrees prints, or a new name."));
         const base = text(at(args, "base")) === "current" ? "current" : "main";
         return needs.worktrees.switchAfterTurn(asking, wanted, base).pipe(Effect.mapError((error) => failure(error.message)));
+      }
+      case "delete_worktree": {
+        const wanted = word(args, "worktree");
+        if (wanted === null) return Effect.fail(failure("Name the worktree: one list_worktrees prints."));
+        const discard = at(args, "discard") === true;
+        return needs.worktrees.deleteNamed(asking, wanted, discard).pipe(Effect.mapError((error) => failure(error.message)));
       }
       case "architecture_map":
       case "architecture_lookup":

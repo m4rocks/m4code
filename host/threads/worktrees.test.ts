@@ -1,10 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { Effect } from "effect";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
-import { commitAll, repo, write } from "../git/test-repo.ts";
+import { commitAll, repo, sh, write } from "../git/test-repo.ts";
 import { closeTestHosts, testHost } from "../test-host.ts";
 import { newMessage } from "./create.ts";
 import { createWorktrees } from "./worktrees.ts";
@@ -52,6 +52,112 @@ test("a busy session keeps its folder", async () => {
     _tag: "Failure",
     failure: { code: "conflict", message: "Wait until the session finishes, then switch." },
   });
+});
+
+test("the model's delete_worktree keeps the main checkout, its own folder and anything uncommitted", async () => {
+  const h = await testHost();
+  const cwd = await repo(join(h.folder, "repo"));
+  write(cwd, { "a.txt": "a", ".gitignore": ".env*\n" });
+  await commitAll(cwd, "first");
+  const thread = h.add({ cwd, title: "work" });
+  const trees = createWorktrees(h.host, { store: join(h.folder, "store") });
+  const moved = await Effect.runPromise(trees.switch(thread.id, "fix", "current", false));
+  if (moved.kind !== "switched") throw new Error("did not switch");
+  await Effect.runPromise(trees.switch(thread.id, "main", "main", true));
+  const no = (wanted: string, discard = false, id = thread.id) =>
+    Effect.runPromise(Effect.flip(trees.deleteNamed(id, wanted, discard))).then((error) => error.message);
+  expect(await no("main")).toContain("The main checkout cannot be deleted");
+  expect(await no(cwd)).toContain("The main checkout cannot be deleted");
+  expect(await no("repo")).toContain("The main checkout cannot be deleted");
+  expect(await no("nope")).toContain("No worktree called “nope”");
+  const inside = h.add({ cwd: moved.folder });
+  expect(await no("fix", false, inside.id)).toContain("This session is in that worktree");
+  // Main by its path, asked from another worktree, not just by the name "main" from the main checkout itself.
+  expect(await no(cwd, false, inside.id)).toContain("The main checkout cannot be deleted");
+  write(moved.folder, { "b.txt": "b" });
+  expect(await no("fix")).toContain("1 uncommitted file");
+  rmSync(join(moved.folder, "b.txt"));
+  write(moved.folder, { ".env.local": "SECRET=1" });
+  expect(await no("fix")).toContain("ignored files that exist nowhere else (.env.local)");
+  expect(await Effect.runPromise(trees.deleteNamed(thread.id, "fix", true))).toContain("Removed worktree fix");
+  expect(existsSync(moved.folder)).toBe(false);
+  // The threads that were in it now point at the main checkout.
+  expect(h.host.db.thread(inside.id)?.cwd).toBe(cwd);
+});
+
+test("the model's delete_worktree refuses a name two worktrees share, and takes a full path", async () => {
+  const h = await testHost();
+  const cwd = await repo(join(h.folder, "repo"));
+  write(cwd, { "a.txt": "a" });
+  await commitAll(cwd, "first");
+  const thread = h.add({ cwd });
+  const trees = createWorktrees(h.host, { store: join(h.folder, "store") });
+  const first = join(h.folder, "one", "fix");
+  const second = join(h.folder, "two", "fix");
+  mkdirSync(dirname(first), { recursive: true });
+  mkdirSync(dirname(second), { recursive: true });
+  await sh(cwd, "worktree", "add", "-b", "fix-one", first);
+  await sh(cwd, "worktree", "add", "-b", "fix-two", second);
+  const ambiguous = await Effect.runPromise(Effect.flip(trees.deleteNamed(thread.id, "fix", false))).then((e) => e.message);
+  expect(ambiguous).toContain("More than one worktree is called “fix”");
+  expect(existsSync(first)).toBe(true);
+  expect(existsSync(second)).toBe(true);
+  expect(await Effect.runPromise(trees.deleteNamed(thread.id, first, false))).toContain("Removed worktree fix");
+  expect(existsSync(first)).toBe(false);
+  expect(existsSync(second)).toBe(true);
+});
+
+test("the model's delete_worktree refuses a detached HEAD whose commits are on no branch", async () => {
+  const h = await testHost();
+  const cwd = await repo(join(h.folder, "repo"));
+  write(cwd, { "a.txt": "a" });
+  await commitAll(cwd, "first");
+  const thread = h.add({ cwd });
+  const trees = createWorktrees(h.host, { store: join(h.folder, "store") });
+  const folder = join(h.folder, "detached");
+  await sh(cwd, "worktree", "add", "--detach", folder);
+  write(folder, { "b.txt": "b" });
+  await commitAll(folder, "second");
+  const no = (discard: boolean) =>
+    Effect.runPromise(Effect.flip(trees.deleteNamed(thread.id, "detached", discard))).then((error) => error.message);
+  expect(await no(false)).toContain("1 commit on no branch");
+  // `discard` covers files, not commits.
+  expect(await no(true)).toContain("1 commit on no branch");
+  await sh(folder, "branch", "kept");
+  expect(await Effect.runPromise(trees.deleteNamed(thread.id, "detached", false))).toContain("Removed worktree detached");
+});
+
+test("the model's delete_worktree refuses a worktree holding another one", async () => {
+  const h = await testHost();
+  const cwd = await repo(join(h.folder, "repo"));
+  write(cwd, { "a.txt": "a" });
+  await commitAll(cwd, "first");
+  const thread = h.add({ cwd });
+  const trees = createWorktrees(h.host, { store: join(h.folder, "store") });
+  const outer = join(h.folder, "outer");
+  const inner = join(outer, "inner");
+  await sh(cwd, "worktree", "add", "-b", "outer", outer);
+  await sh(cwd, "worktree", "add", "-b", "inner", inner);
+  const message = await Effect.runPromise(Effect.flip(trees.deleteNamed(thread.id, "outer", false))).then(
+    (error) => error.message,
+  );
+  expect(message).toContain("holds another worktree");
+  expect(existsSync(inner)).toBe(true);
+  expect(await Effect.runPromise(trees.deleteNamed(thread.id, "inner", false))).toContain("Removed worktree inner");
+  expect(await Effect.runPromise(trees.deleteNamed(thread.id, "outer", false))).toContain("Removed worktree outer");
+});
+
+test("the model's delete_worktree deletes an orphan worktree, whose unborn HEAD strands no commits", async () => {
+  const h = await testHost();
+  const cwd = await repo(join(h.folder, "repo"));
+  write(cwd, { "a.txt": "a" });
+  await commitAll(cwd, "first");
+  const thread = h.add({ cwd });
+  const trees = createWorktrees(h.host, { store: join(h.folder, "store") });
+  const folder = join(h.folder, "orphan");
+  await sh(cwd, "worktree", "add", "--orphan", "-b", "orphan", folder);
+  expect(await Effect.runPromise(trees.deleteNamed(thread.id, "orphan", false))).toContain("Removed worktree orphan");
+  expect(existsSync(folder)).toBe(false);
 });
 
 test("closing keeps a merged worktree whose ignored files exist nowhere else", async () => {

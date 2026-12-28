@@ -309,6 +309,15 @@ function bridgeTools(): Tool[] {
       },
       ["worktree"],
     ),
+    tool(
+      "delete_worktree",
+      "Delete a git worktree of this session's project, named as list_worktrees prints it. Only call when the user asks to delete a worktree. Refuses the main checkout, the worktree this session is in, one holding another worktree, one with a busy session, and one whose detached HEAD has commits on no branch. Uncommitted changes and ignored files outside .claude/ that exist nowhere else are kept unless `discard` is true; commits on a branch stay on it.",
+      {
+        worktree: text("The worktree's name from list_worktrees (not `main`)"),
+        discard: flag("Also delete uncommitted changes and ignored files that exist nowhere else (default false). Pass it only when the user agreed to lose them."),
+      },
+      ["worktree"],
+    ),
   ];
 }
 
