@@ -136,11 +136,26 @@ export class Host {
   /** Start (or start again on the same data folder), and wait until it listens. */
   async boot(change: Options = {}): Promise<this> {
     this.options = { ...this.options, ...change };
+    // A port found free can be taken, by any connection going out, before the host listens on it: look for another.
+    for (let tries = 1; ; tries++) {
+      try {
+        return await this.launch();
+      } catch (error) {
+        if (tries === 5 || !this.pickedPort || !this.output.includes("EADDRINUSE")) throw error;
+      }
+    }
+  }
+
+  /** The port was found by `freePort`, not asked for by the test. */
+  private pickedPort = false;
+
+  private async launch(): Promise<this> {
     const [program, ...before] = hostCommand();
     const args = this.options.args ?? [];
     // The Node host is always told a port, a free one, unless the test says where it should listen.
     const placed = args.includes("--port") || args.includes("--bind") || this.options.env?.["M4CODE_HOST_PORT"] !== undefined;
-    const port = HOST === "node" && !placed ? ["--port", String(await freePort())] : [];
+    this.pickedPort = HOST === "node" && !placed;
+    const port = this.pickedPort ? ["--port", String(await freePort())] : [];
     const proc = spawn(program, [...before, "--host", ...port, "--data", this.data, ...args], {
       env: hostEnv(this.folders, this.options.env),
       stdio: ["ignore", "pipe", "pipe"],

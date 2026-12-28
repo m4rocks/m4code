@@ -290,6 +290,8 @@ test("a tool call finds its desktop by name, id or session, and says why it cann
   await link(b, c);
   b.add({ id: "b-1" });
   await pushAll(b);
+  // A and C link by themselves once B has told them of each other.
+  await until(() => a.host.db.peer(c.host.environmentId) !== null);
   const device = (wanted: string | null) => Effect.runPromise(Effect.match(resolveDevice(a.host, wanted), { onFailure: (e) => e.message, onSuccess: (p) => p?.hostName ?? null }));
   expect(await device(null)).toBeNull();
   expect(await device(" This ")).toBeNull();
