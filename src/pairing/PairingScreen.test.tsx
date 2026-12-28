@@ -90,4 +90,11 @@ describe("PairingScreen", () => {
     fireEvent.change(screen.getByLabelText("Pairing code"), { target: { value: "123456" } });
     expect(connectButton().disabled).toBe(false);
   });
+
+  it("points at Add a device rather than the old pairing wording", () => {
+    render(<PairingScreen url={URL} onPaired={() => undefined} />);
+    expect(screen.getByText(/Open Settings → Devices → Add a device and point your camera at the QR code\./)).toBeTruthy();
+    expect(screen.queryByText(/Pair a\s+device/)).toBeNull();
+    expect(screen.queryByText(/Link a\s+desktop/)).toBeNull();
+  });
 });

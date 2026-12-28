@@ -1,21 +1,24 @@
 import { LoadingRows } from "@/ui/loading-rows";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowUpDown,
   Link2,
   List,
+  LogOut,
   Monitor,
   MoreHorizontal,
   Network,
   Plus,
   QrCode as QrCodeIcon,
   RefreshCw,
+  Server,
   ShieldOff,
   Smartphone,
-  TriangleAlert,
+  Trash2,
   Unplug,
   type LucideIcon,
 } from "lucide-react";
-import { useMemo, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { CopyButton } from "@/components/CopyButton";
@@ -24,13 +27,23 @@ import { ClientIcon, DeviceIcon } from "@/components/DeviceIcon";
 import { useNow } from "@/hooks/useNow";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
-import { deviceNameFromUserAgent, isCompleteCode, normalizeCode, pair, pairingLink } from "@/pairing/pairing";
+import { deviceNameFromUserAgent, pairingLink } from "@/pairing/pairing";
 import { usePlatform } from "@/platform/usePlatform";
 import type { ClientKind } from "@/protocol/ClientKind";
+import type { NetworkAccess } from "@/protocol/NetworkMember";
 import type { Pairing } from "@/protocol/Pairing";
 import { api } from "@/runtime/api";
-import { connectDiscoveredPeer, connectSavedHost, disconnectHost, reconnectHost } from "@/runtime/boot";
-import { machineLabel, normalizeHostUrl, readHostedPairingParams, tailnetOf, useHosts } from "@/runtime/hosts";
+import { connectDiscoveredPeer, disconnectHost, reconnectHost } from "@/runtime/boot";
+import { machineLabel, normalizeHostUrl, tailnetOf, useHosts } from "@/runtime/hosts";
+import {
+  fullHost,
+  removeFromNetwork,
+  setAccess,
+  unjoinedHosts,
+  useAccessConflicts,
+  useAccessOf,
+} from "@/runtime/network";
+import { isHeadless } from "@/runtime/networkState";
 import { useAppStore } from "@/runtime/store";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
@@ -42,14 +55,21 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/ui/dropdown-menu";
-import { Input } from "@/ui/input";
-import { Label } from "@/ui/label";
 import { Spinner } from "@/ui/spinner";
 
 import { DeviceScopeSelect, FlagRow, SettingsSection, type DeviceScope } from "../rows";
 import { usePendingActions } from "../fleetUpdates";
 import { formatPairCode, momentLabel, remainingLabel, settingFlag } from "../settings.logic";
+import {
+  AccessRadioGroup,
+  HostAccessBadge,
+  NetworkAccessQuestion,
+  type AccessOption,
+} from "./AccessChoice";
+import { AccessConflictNotice } from "./AccessConflictNotice";
 import { DevicesMap, type SelectedMapTarget } from "./DevicesMap";
+import { JoinCodeDialog } from "./JoinCodeDialog";
+import { JoinNetworkDialog, type NetworkJoinTarget } from "./JoinNetworkDialog";
 import { QrCode } from "./QrCode";
 import {
   saveDeviceMapCache,
@@ -97,7 +117,7 @@ function DetailCard({
   icon: ReactNode;
   dotClass: string;
   name: string;
-  tags: (string | false)[];
+  tags: (ReactNode | false)[];
   status?: string;
   detail: ReactNode;
   actions: ReactNode;
@@ -117,7 +137,17 @@ function DetailCard({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="truncate text-[14px] font-medium text-foreground">{name}</span>
-              {tags.map((tag) => tag && <Badge key={tag} variant="secondary" className="h-4 px-1.5 text-[12px]">{tag}</Badge>)}
+              {tags.map((tag, index) =>
+                tag ? (
+                  <Fragment key={index}>
+                    {typeof tag === "string" ? (
+                      <Badge variant="secondary" className="h-4 px-1.5 text-[12px]">{tag}</Badge>
+                    ) : (
+                      tag
+                    )}
+                  </Fragment>
+                ) : null,
+              )}
               {status !== undefined && <span className="text-[12.5px] text-subtle-foreground">{status}</span>}
             </div>
             <div className="mt-0.5 text-[13px] text-muted-foreground">{detail}</div>
@@ -135,6 +165,7 @@ function DetailCard({
 const CLIENT_LABELS: Record<ClientKind, string> = { browser: "web client", mobile: "mobile", desktop: "client" };
 
 function hostStatusText(host: ScannedHost): string {
+  if (host.discovered && !host.reachable) return "Not reachable";
   if (host.discovered) return host.viaHostName ? `via ${host.viaHostName}` : "not connected";
   if (host.status === "open") return "Connected";
   if (host.status === "reconnecting") return "Reconnecting…";
@@ -142,28 +173,50 @@ function hostStatusText(host: ScannedHost): string {
   return "Offline";
 }
 
-function PairingPanel({ pairing }: { pairing: Pairing }) {
+const ADD_DEVICE_ACCESS_OPTIONS: readonly AccessOption[] = [
+  {
+    value: "full",
+    label: "Phone, browser or your own computer",
+    description: "Full access. It can use and control all your computers.",
+  },
+  {
+    value: "controlled",
+    label: "Server",
+    description: "Controlled only. You can use it, but it cannot reach your other computers.",
+  },
+];
+
+function PairingPanel({ pairing, access }: { pairing: Pairing; access: NetworkAccess }) {
   const phoneLink = pairingLink(pairing.url, pairing.code);
   const machine = /^https?:\/\//.test(pairing.url) ? machineLabel(pairing.url) : null;
+  const full = access === "full";
+  const machineName =
+    machine !== null ? (
+      <code className="rounded bg-muted px-1 font-mono text-foreground">{machine}</code>
+    ) : (
+      "this computer"
+    );
 
   return (
-    <div className="flex flex-col gap-4 sm:flex-row sm:items-stretch">
-      <div className="flex flex-col items-center gap-2 sm:w-44">
-        {phoneLink ? (
-          <>
-            <QrCode value={phoneLink} label="Pairing QR code" className="size-44 rounded-lg" />
-            <span className="flex items-center gap-1 text-[12.5px] text-muted-foreground">
-              <Smartphone aria-hidden className="size-[13px]" />
-              Scan with your phone
-              <CopyButton value={phoneLink} label="Copy pairing link" className={copyClass} />
-            </span>
-          </>
-        ) : (
-          <div className="flex size-44 items-center rounded-lg bg-inset p-3 text-center text-[12.5px] text-muted-foreground">
-            Remote access needs HTTPS to pair a phone by scanning.
-          </div>
-        )}
-      </div>
+    <div className={cn("flex flex-col gap-4", full && "sm:flex-row sm:items-stretch")}>
+      {full && (
+        <div className="flex flex-col items-center gap-2 sm:w-44">
+          {phoneLink ? (
+            <>
+              <QrCode value={phoneLink} label="Pairing QR code" className="size-44 rounded-lg" />
+              <span className="flex items-center gap-1 text-[12.5px] text-muted-foreground">
+                <Smartphone aria-hidden className="size-[13px]" />
+                Scan with your phone
+                <CopyButton value={phoneLink} label="Copy pairing link" className={copyClass} />
+              </span>
+            </>
+          ) : (
+            <div className="flex size-44 items-center rounded-lg bg-inset p-3 text-center text-[12.5px] text-muted-foreground">
+              Remote access needs HTTPS to pair a phone by scanning.
+            </div>
+          )}
+        </div>
+      )}
       <div className="flex min-w-0 flex-1 flex-col justify-center gap-3">
         <div className="flex items-center justify-center gap-2 rounded-lg bg-card py-3">
           <span className="font-mono text-2xl font-semibold tracking-[0.3em] text-foreground">
@@ -171,17 +224,17 @@ function PairingPanel({ pairing }: { pairing: Pairing }) {
           </span>
           <CopyButton value={pairing.code} label="Copy pairing code" className={copyClass} />
         </div>
-        <p className="text-[13px] leading-relaxed text-muted-foreground">
-          <Monitor aria-hidden className="mr-1 inline size-[13px] align-[-2px]" />
-          On another desktop, choose <span className="text-foreground">Link a desktop</span>
-          {machine ? (
-            <>
-              {" "}and enter <code className="rounded bg-muted px-1 font-mono text-foreground">{machine}</code> with this code.
-            </>
-          ) : (
-            " and enter this code."
-          )}
-        </p>
+        {full ? (
+          <p className="text-[13px] leading-relaxed text-muted-foreground">
+            <Monitor aria-hidden className="mr-1 inline size-[13px] align-[-2px]" />
+            Or type it in: on the other device choose Join with a code, then enter {machineName} and this code.
+          </p>
+        ) : (
+          <p className="text-[13px] leading-relaxed text-muted-foreground">
+            <Server aria-hidden className="mr-1 inline size-[13px] align-[-2px]" />
+            On that computer, open Settings → Devices → Join with a code. Enter {machineName} and this code.
+          </p>
+        )}
       </div>
     </div>
   );
@@ -191,20 +244,53 @@ interface Paired {
   hostId: string;
   hostName: string;
   pairing: Pairing;
+  access: NetworkAccess;
 }
 
-/** A pairing code until it runs out, then the way to another. */
-function PairingCode({ hostName, pairing, busy, onRenew }: { hostName: string; pairing: Pairing; busy: boolean; onRenew: () => void }) {
+/** A code until it runs out, then the way to another. */
+function PairingCode({
+  hostId,
+  hostName,
+  pairing,
+  access,
+  busy,
+  onRenew,
+  onAccessChange,
+}: {
+  hostId: string;
+  hostName: string;
+  pairing: Pairing;
+  access: NetworkAccess;
+  busy: boolean;
+  onRenew: () => void;
+  onAccessChange: (access: NetworkAccess) => void;
+}) {
   const now = useNow(1000);
   const expired = pairing.expiresAt <= now;
+  const hostAccess = useAccessOf(hostId);
+  const controlledHost = hostAccess === "controlled";
+  const effectiveAccess: NetworkAccess = controlledHost ? "full" : access;
   return (
     <>
       <DialogHeader>
-        <DialogTitle>Pair a device with {hostName}</DialogTitle>
+        <DialogTitle>Add a device to {hostName}</DialogTitle>
         <DialogDescription>
           {expired ? "This code has expired." : `The code ${remainingLabel(pairing.expiresAt, now)} and works once.`}
         </DialogDescription>
       </DialogHeader>
+      {controlledHost ? (
+        <p className="rounded-lg bg-card px-3 py-2.5 text-[13px] leading-relaxed text-muted-foreground">
+          This computer is Controlled only. The code gives access to this computer alone.
+        </p>
+      ) : (
+        <AccessRadioGroup
+          legend="Who is this code for?"
+          value={access}
+          onChange={onAccessChange}
+          options={ADD_DEVICE_ACCESS_OPTIONS}
+          disabled={busy}
+        />
+      )}
       {expired ? (
         <div className="flex justify-end">
           <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={onRenew} className="gap-1.5">
@@ -213,8 +299,52 @@ function PairingCode({ hostName, pairing, busy, onRenew }: { hostName: string; p
           </Button>
         </div>
       ) : (
-        <PairingPanel pairing={pairing} />
+        <PairingPanel pairing={pairing} access={effectiveAccess} />
       )}
+    </>
+  );
+}
+
+function AccessEditDialog({
+  host,
+  onCancel,
+  onApply,
+}: {
+  host: ScannedHost;
+  onCancel: () => void;
+  onApply: (access: NetworkAccess) => void;
+}) {
+  const current = useAccessOf(host.id);
+  const [value, setValue] = useState<NetworkAccess>(current);
+  const consequence =
+    value === current
+      ? null
+      : value === "full"
+        ? `${host.name} will be able to run agents and open terminals on all your computers.`
+        : `${host.name} loses access to your other computers right away. Computers that are off follow when they return.`;
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Change access for {host.name}</DialogTitle>
+        <DialogDescription>Can it control your other computers?</DialogDescription>
+      </DialogHeader>
+      <NetworkAccessQuestion
+        legend={`What ${host.name} may do`}
+        hideLegend
+        value={value}
+        onChange={setValue}
+      />
+      {consequence !== null && (
+        <p className="text-[13px] leading-relaxed text-muted-foreground">{consequence}</p>
+      )}
+      <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+        <Button type="button" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button type="button" disabled={value === current} onClick={() => onApply(value)}>
+          Change access
+        </Button>
+      </div>
     </>
   );
 }
@@ -227,6 +357,9 @@ export function DevicesSection(scope: DeviceScope) {
   const isDesktop = platformKind === "desktop";
   const queryClient = useQueryClient();
   const primaryHostId = useAppStore((s) => s.primaryHostId);
+  const conflicts = useAccessConflicts();
+  // Until the user says whom to trust, neither side of a dispute has an access level worth showing.
+  const disputed = new Set(conflicts.flatMap((conflict) => [conflict.firstId, conflict.secondId]));
   const { isBusy, run } = usePendingActions();
 
   const localEnv = envs.find((e) => e.isLocal) ?? null;
@@ -249,84 +382,31 @@ export function DevicesSection(scope: DeviceScope) {
   const snapshot = networkQuery.data ?? EMPTY_SNAPSHOT;
   const [selected, setSelected] = useState<SelectedMapTarget | null>(null);
   const [pendingAction, setPendingAction] = useState<
-    { kind: "disconnect"; host: ScannedHost } | { kind: "revoke"; client: ScannedClient } | null
+    | { kind: "disconnect"; host: ScannedHost }
+    | { kind: "revoke"; client: ScannedClient }
+    | { kind: "remove"; host: ScannedHost }
+    | { kind: "leave" }
+    | null
   >(null);
-  const [showConnectForm, setShowConnectForm] = useState(false);
+  const [joinOpen, setJoinOpen] = useState(false);
   const [pairingState, setPairingState] = useState<Paired | null>(null);
-  const [remoteHost, setRemoteHost] = useState("");
-  const [remoteCode, setRemoteCode] = useState("");
-  const [remoteError, setRemoteError] = useState<string | null>(null);
+  const [networkJoinTarget, setNetworkJoinTarget] = useState<NetworkJoinTarget | null>(null);
+  const [accessEditHost, setAccessEditHost] = useState<ScannedHost | null>(null);
+  const pendingJoins = useHosts((state) => state.pendingJoins);
+  const pendingJoinIds = useMemo(() => new Set(pendingJoins.map((join) => join.hostId)), [pendingJoins]);
+  const unjoined = useMemo(
+    () => unjoinedHosts(Object.fromEntries(envs.map((env) => [env.id, env])), undefined, pendingJoins),
+    [envs, pendingJoins],
+  );
 
   const selfLabel = deviceNameFromUserAgent(navigator.userAgent);
 
   const rescanNetwork = () => void queryClient.invalidateQueries({ queryKey: ["network-device-map"] });
-  const closeConnectForm = () => {
-    setRemoteHost("");
-    setRemoteCode("");
-    setShowConnectForm(false);
-  };
-
-  const handleRemoteHostChange = (value: string) => {
-    const parsed = readHostedPairingParams(value);
-    if (parsed) {
-      setRemoteHost(parsed.host);
-      if (parsed.code) setRemoteCode(parsed.code);
-      return;
-    }
-    setRemoteHost(value);
-  };
-
-  const normalizedRemote = normalizeHostUrl(remoteHost, tailnet);
-  const canConnectRemote = !isBusy("connect-remote") && normalizedRemote !== null && isCompleteCode(remoteCode);
-
-  const connectRemote = (event: FormEvent) => {
-    event.preventDefault();
-    if (!canConnectRemote || normalizedRemote === null) return;
-    setRemoteError(null);
-
-    if (localEnv) {
-      const link = api.linkPeer(normalizedRemote.httpBaseUrl, remoteCode, localEnv.id).then(async (summary) => {
-        useHosts.getState().undismissPeer(summary.hostId);
-        closeConnectForm();
-        if (await connectDiscoveredPeer(summary.hostId, localEnv.id, true)) {
-          toast.success(`Linked with ${summary.hostName}`);
-        } else {
-          toast.warning(`Linked with ${summary.hostName}`, {
-            description: "Could not open a direct connection from this window yet.",
-          });
-        }
-        rescanNetwork();
-      });
-      void run("connect-remote", () => link.catch((err: unknown) => setRemoteError(messageOf(err))));
-      return;
-    }
-
-    void run("connect-remote", () => pair(normalizedRemote.wsUrl, remoteCode, selfLabel).then((outcome) => {
-      if (!outcome.ok) return setRemoteError(outcome.message);
-      useHosts.getState().addHost(outcome.host);
-      connectSavedHost(outcome.host);
-      closeConnectForm();
-      toast.success(`Connected to ${outcome.host.name}`);
-      window.setTimeout(rescanNetwork, 600);
-    }));
-  };
 
   const handleDisconnectHost = async (host: ScannedHost) => {
-    let unlinkError: unknown = null;
-    if (localEnv && localEnv.id !== host.id) {
-      await api.unlinkPeer(host.id, localEnv.id).catch((err: unknown) => {
-        unlinkError = err;
-      });
-    }
     await disconnectHost(host.id);
     setSelected(null);
-    if (unlinkError !== null) {
-      toast.warning(`Disconnected from ${host.name}`, {
-        description: `Could not unlink on this desktop: ${messageOf(unlinkError)}`,
-      });
-    } else {
-      toast.success(`Disconnected from ${host.name}`);
-    }
+    toast.success(`Disconnected from ${host.name}`);
     window.setTimeout(rescanNetwork, 300);
   };
 
@@ -341,11 +421,43 @@ export function DevicesSection(scope: DeviceScope) {
     }));
   };
 
-  const startPairing = (hostId: string, hostName: string) =>
+  const startPairing = (hostId: string, hostName: string, access: NetworkAccess = "full") =>
     void run(`pair:${hostId}`, () => api
-      .pairDevice(hostId)
-      .then((pairing) => setPairingState({ hostId, hostName, pairing }))
-      .catch((err: unknown) => toast.error("Cannot start a pairing", { description: messageOf(err) })));
+      .pairDevice(hostId, access)
+      .then((pairing) => setPairingState({ hostId, hostName, pairing, access }))
+      .catch((err: unknown) => toast.error("Cannot add a device", { description: messageOf(err) })));
+
+  const handleSetAccess = (host: ScannedHost, access: NetworkAccess) => {
+    void run(`access:${host.id}`, () => setAccess(host.id, access)
+      .then(() => {
+        toast.success(`${host.name} is now ${access === "full" ? "Full access" : "Controlled only"}`);
+        setSelected(null);
+        rescanNetwork();
+      })
+      .catch((err: unknown) => toast.error(`Cannot change access for ${host.name}`, { description: messageOf(err) })));
+  };
+
+  const handleRemoveHost = (host: ScannedHost) => {
+    void run(`remove:${host.id}`, () => removeFromNetwork(host.id)
+      .then(() => {
+        toast.success(`Removed ${host.name} from the network`);
+        setSelected(null);
+        rescanNetwork();
+      })
+      .catch((err: unknown) => toast.error(`Cannot remove ${host.name}`, { description: messageOf(err) })));
+  };
+
+  const handleLeaveNetwork = () => {
+    if (!localEnv) return;
+    const localId = localEnv.id;
+    void run(`leave:${localId}`, () => api.unlinkPeer(localId, localId)
+      .then(() => {
+        toast.success("Left the network");
+        setSelected(null);
+        rescanNetwork();
+      })
+      .catch((err: unknown) => toast.error("Cannot leave the network", { description: messageOf(err) })));
+  };
 
   const handleRevokeClient = (client: ScannedClient) => {
     // On every host this window reaches; the others keep theirs until it reaches them too.
@@ -404,9 +516,24 @@ export function DevicesSection(scope: DeviceScope) {
 
     const hostEnv = envs.find((e) => e.id === host.id);
     const canPair = isOpen && settingFlag(hostEnv?.settings ?? null, "tailscale_serve", true);
-    const showDisconnect = host.connected && !host.isLocal;
-    const hasOverflow = canPair || showDisconnect;
+    const anchorId = host.isLocal ? null : fullHost(host.id);
+    const anchorEnv = anchorId === null ? undefined : envs.find((env) => env.id === anchorId);
+    const canManage =
+      anchorId !== null &&
+      anchorEnv !== undefined &&
+      anchorEnv.peers.some((peer) => peer.hostId === host.id);
+    // A phone or browser can also just sign itself out of one computer, which stays in the network.
+    const showDisconnect = host.connected && !host.isLocal && (!canManage || !envs.some((env) => env.isLocal));
+    // A Controlled only computer sees no peers, and still is in a network.
+    const canLeave = host.isLocal && ((hostEnv?.peers.length ?? 0) > 0 || hostEnv?.access === "controlled");
+    const hasOverflow = canPair || canManage || showDisconnect || canLeave;
 
+    const disconnectItem = (
+      <DropdownMenuItem onClick={() => setPendingAction({ kind: "disconnect", host })}>
+        <Unplug className="size-[14px]" />
+        Disconnect
+      </DropdownMenuItem>
+    );
     const overflowMenu = hasOverflow ? (
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
@@ -424,18 +551,46 @@ export function DevicesSection(scope: DeviceScope) {
               }}
             >
               <QrCodeIcon className="size-[14px]" />
-              Pair a device
+              Add a device
             </DropdownMenuItem>
           )}
-          {showDisconnect && (
+          {canManage && (
+            <>
+              {canPair && <DropdownMenuSeparator />}
+              <DropdownMenuItem
+                onClick={() => {
+                  setSelected(null);
+                  setAccessEditHost(host);
+                }}
+              >
+                <ArrowUpDown className="size-[14px]" />
+                Change access…
+              </DropdownMenuItem>
+              {showDisconnect && disconnectItem}
+              <DropdownMenuItem
+                variant="destructive"
+                onClick={() => setPendingAction({ kind: "remove", host })}
+              >
+                <Trash2 className="size-[14px]" />
+                Remove from network
+              </DropdownMenuItem>
+            </>
+          )}
+          {showDisconnect && !canManage && (
+            <>
+              {canPair && <DropdownMenuSeparator />}
+              {disconnectItem}
+            </>
+          )}
+          {canLeave && (
             <>
               {canPair && <DropdownMenuSeparator />}
               <DropdownMenuItem
                 variant="destructive"
-                onClick={() => setPendingAction({ kind: "disconnect", host })}
+                onClick={() => setPendingAction({ kind: "leave" })}
               >
-                <Unplug className="size-[14px]" />
-                Disconnect
+                <LogOut className="size-[14px]" />
+                Leave network
               </DropdownMenuItem>
             </>
           )}
@@ -451,7 +606,7 @@ export function DevicesSection(scope: DeviceScope) {
           host.status === "open" ? "bg-state-open" : connecting || host.status === "reconnecting" ? "bg-warning" : "bg-muted-foreground/50"
         }
         name={host.name}
-        tags={[host.isLocal && "this computer"]}
+        tags={[!disputed.has(host.id) && <HostAccessBadge key="access" hostId={host.id} />, host.isLocal && "this computer"]}
         status={hostStatusText(host)}
         detail={
           <span className="flex flex-wrap items-center gap-1.5">
@@ -514,9 +669,9 @@ export function DevicesSection(scope: DeviceScope) {
         <ActionButton icon={Link2} className="gap-1"
           onClick={() => {
             setSelected(null);
-            setShowConnectForm(true);
+            setJoinOpen(true);
           }}>
-          Link a desktop
+          Join with a code
         </ActionButton>
       )}
     />
@@ -530,8 +685,29 @@ export function DevicesSection(scope: DeviceScope) {
     return host ? hostCard(host, false) : client ? clientCard(client, false) : null;
   };
 
+  const hostName = (id: string) =>
+    snapshot.hosts.find((host) => host.id === id)?.name ??
+    envs.find((env) => env.id === id)?.name ??
+    useHosts.getState().hosts.find((host) => host.id === id)?.name ??
+    id;
+  const bannerItems: { hostId: string; name: string; anchorId?: string; pending: boolean }[] = [];
+  for (const entry of unjoined) {
+    bannerItems.push({
+      hostId: entry.hostId,
+      name: hostName(entry.hostId),
+      anchorId: entry.anchorId,
+      pending: pendingJoinIds.has(entry.hostId),
+    });
+  }
+  for (const pending of pendingJoins) {
+    if (!bannerItems.some((item) => item.hostId === pending.hostId)) {
+      bannerItems.push({ hostId: pending.hostId, name: hostName(pending.hostId), pending: true });
+    }
+  }
+
   return (
     <div className="mx-4 mt-1 flex min-h-0 md:mx-6 flex-1 flex-col gap-2.5">
+      <AccessConflictNotice conflict={conflicts[0] ?? null} onRemoved={rescanNetwork} />
       <FlagRow
         settings={settings}
         path="tailscale_serve"
@@ -562,86 +738,99 @@ export function DevicesSection(scope: DeviceScope) {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            {defaultPairHost && (
-              <DropdownMenuItem
-                disabled={isBusy(`pair:${defaultPairHost.id}`)}
-                onClick={() => startPairing(defaultPairHost.id, defaultPairHost.name)}
-              >
-                <QrCodeIcon className="size-[14px]" />
-                Pair a device ({defaultPairHost.name})
-              </DropdownMenuItem>
-            )}
-            <DropdownMenuItem onClick={() => setShowConnectForm(true)}>
+            <DropdownMenuItem
+              disabled={defaultPairHost === undefined || isBusy(`pair:${defaultPairHost?.id ?? ""}`)}
+              onClick={() => {
+                if (defaultPairHost) startPairing(defaultPairHost.id, defaultPairHost.name);
+              }}
+            >
+              <QrCodeIcon className="size-[14px]" />
+              Add a device
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setJoinOpen(true)}>
               <Link2 className="size-[14px]" />
-              Link a desktop
+              Join with a code
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
 
-      <Dialog
-        open={showConnectForm}
-        onOpenChange={(open) => {
-          setShowConnectForm(open);
-          if (!open) setRemoteError(null);
-        }}
-      >
+      {bannerItems.length > 0 && (
+        <div className="flex flex-col gap-2">
+          {bannerItems.map((item) => (
+            <div
+              key={item.hostId}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--panel-radius)] bg-card px-4 py-3"
+            >
+              <p className="min-w-0 text-[13px] leading-snug text-foreground">
+                {item.name} is not in your network yet.
+              </p>
+              {item.pending ? (
+                <span className="text-[12.5px] text-subtle-foreground">Joins when both computers are online</span>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  className="h-7 gap-1.5 px-2.5 text-xs"
+                  onClick={() => {
+                    const hostEnv = envs.find((env) => env.id === item.hostId);
+                    const address =
+                      normalizeHostUrl(hostEnv?.welcome?.host.address ?? hostEnv?.address ?? hostEnv?.url ?? "")
+                        ?.httpBaseUrl ?? null;
+                    setNetworkJoinTarget({
+                      hostId: item.hostId,
+                      anchorId: item.anchorId,
+                      name: item.name,
+                      address,
+                      initialHeadless: isHeadless(hostEnv?.welcome?.host),
+                    });
+                  }}
+                >
+                  <Plus className="size-[15px]" />
+                  Add to network
+                </Button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {joinOpen && (
+        <Dialog open onOpenChange={(open) => !open && setJoinOpen(false)}>
+          <DialogContent className="sm:max-w-sm">
+            <JoinCodeDialog
+              localEnv={localEnv}
+              tailnet={tailnet}
+              onClose={() => setJoinOpen(false)}
+              onChanged={rescanNetwork}
+            />
+          </DialogContent>
+        </Dialog>
+      )}
+
+      <Dialog open={accessEditHost !== null} onOpenChange={(open) => !open && setAccessEditHost(null)}>
         <DialogContent className="sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle>Link a desktop</DialogTitle>
-            <DialogDescription>
-              On the other desktop, open Settings → Devices → Pair a device. Enter its name and the code it shows.
-            </DialogDescription>
-          </DialogHeader>
-          <form onSubmit={connectRemote} className="flex flex-col gap-3">
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="link-host">Machine name</Label>
-              <Input
-                id="link-host"
-                value={remoteHost}
-                onChange={(e) => handleRemoteHostChange(e.target.value)}
-                placeholder={tailnet ? "buzzard" : "buzzard.your-tailnet.ts.net"}
-                autoCapitalize="none"
-                autoCorrect="off"
-                autoFocus
-                spellCheck={false}
-              />
-              <p className="min-h-4 truncate text-[12.5px] text-subtle-foreground">
-                {normalizedRemote ? (
-                  <>Connects to <span className="font-mono">{machineLabel(normalizedRemote.displayHost)}</span></>
-                ) : remoteHost.trim() ? (
-                  tailnet ? "Use the computer’s name." : "Use its full .ts.net name or its 100.x address."
-                ) : (
-                  "Enter the computer’s name."
-                )}
-              </p>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="link-code">Pairing code</Label>
-              <Input
-                id="link-code"
-                value={remoteCode}
-                onChange={(e) => setRemoteCode(normalizeCode(e.target.value))}
-                placeholder="000000"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                maxLength={6}
-                className="h-10 text-center font-mono text-lg tracking-[0.35em]"
-              />
-            </div>
-            <Button type="submit" disabled={!canConnectRemote} className="gap-1.5">
-              {isBusy("connect-remote") ? <Spinner className="size-[15px]" /> : <Link2 className="size-[15px]" />}
-              Link
-            </Button>
-            {remoteError && (
-              <p role="alert" className="flex items-start gap-1.5 text-xs text-destructive">
-                <TriangleAlert aria-hidden className="mt-0.5 size-[15px] shrink-0" />
-                <span>{remoteError}</span>
-              </p>
-            )}
-          </form>
+          {accessEditHost && (
+            <AccessEditDialog
+              key={accessEditHost.id}
+              host={accessEditHost}
+              onCancel={() => setAccessEditHost(null)}
+              onApply={(access) => {
+                const host = accessEditHost;
+                setAccessEditHost(null);
+                handleSetAccess(host, access);
+              }}
+            />
+          )}
         </DialogContent>
       </Dialog>
+
+      <JoinNetworkDialog
+        target={networkJoinTarget}
+        onClose={() => setNetworkJoinTarget(null)}
+        onDone={rescanNetwork}
+      />
 
       {pendingAction?.kind === "disconnect" && (
         <ConfirmDialog
@@ -656,7 +845,7 @@ export function DevicesSection(scope: DeviceScope) {
           }}
           onCancel={() => setPendingAction(null)}
         >
-          This unlinks {pendingAction.host.name} from this device. You can pair it again later with a new code.
+          This device stops using {pendingAction.host.name}. The network does not change.
         </ConfirmDialog>
       )}
       {pendingAction?.kind === "revoke" && (
@@ -672,7 +861,39 @@ export function DevicesSection(scope: DeviceScope) {
           }}
           onCancel={() => setPendingAction(null)}
         >
-          This revokes access for {pendingAction.client.name} on reachable hosts and signs it out.
+          This signs {pendingAction.client.name} out of every computer. Computers that are off follow when they
+          return.
+        </ConfirmDialog>
+      )}
+      {pendingAction?.kind === "remove" && (
+        <ConfirmDialog
+          size="sm"
+          title={`Remove ${pendingAction.host.name} from the network?`}
+          action="Remove from network"
+          variant="destructive"
+          onConfirm={() => {
+            const target = pendingAction.host;
+            setPendingAction(null);
+            handleRemoveHost(target);
+          }}
+          onCancel={() => setPendingAction(null)}
+        >
+          Every computer revokes its access. It needs a new code to come back.
+        </ConfirmDialog>
+      )}
+      {pendingAction?.kind === "leave" && (
+        <ConfirmDialog
+          size="sm"
+          title="Leave the network?"
+          action="Leave network"
+          variant="destructive"
+          onConfirm={() => {
+            setPendingAction(null);
+            handleLeaveNetwork();
+          }}
+          onCancel={() => setPendingAction(null)}
+        >
+          This computer leaves the network, and every device paired with it is signed out.
         </ConfirmDialog>
       )}
       <Dialog open={pairingState !== null} onOpenChange={(open) => !open && setPairingState(null)}>
@@ -680,10 +901,16 @@ export function DevicesSection(scope: DeviceScope) {
           {pairingState && (
             <PairingCode
               key={pairingState.pairing.code}
+              hostId={pairingState.hostId}
               hostName={pairingState.hostName}
               pairing={pairingState.pairing}
+              access={pairingState.access}
               busy={isBusy(`pair:${pairingState.hostId}`)}
-              onRenew={() => startPairing(pairingState.hostId, pairingState.hostName)}
+              onRenew={() => startPairing(pairingState.hostId, pairingState.hostName, pairingState.access)}
+              onAccessChange={(access) => {
+                if (access === pairingState.access) return;
+                startPairing(pairingState.hostId, pairingState.hostName, access);
+              }}
             />
           )}
         </DialogContent>
@@ -704,21 +931,19 @@ export function DevicesSection(scope: DeviceScope) {
             details={selectedCard()}
           />
           <p className="text-[13px] text-subtle-foreground">
-            Click a device to see its details, pair, connect or revoke access.
+            Click a device to see its details and what you can do with it.
           </p>
         </>
       ) : (
         <div className="-mx-4 md:-mx-6">
           <SettingsSection
-            title="Computers"
-            footnote="Each one runs its own agents and sessions."
+            title="Your devices"
+            footnote="Computers run their own agents and sessions. Phones and browsers use them, and revoking one signs it out at once."
           >
-            {snapshot.hosts.map((host) => <div key={host.id} className="px-4 py-3">{hostCard(host, true)}</div>)}
-          </SettingsSection>
-          <SettingsSection title="Phones and browsers" footnote="Paired with a code. Revoking one signs it out at once.">
             {showSelf && <div className="px-4 py-3">{selfCard(true)}</div>}
+            {snapshot.hosts.map((host) => <div key={host.id} className="px-4 py-3">{hostCard(host, true)}</div>)}
             {snapshot.clients.map((client) => <div key={client.key} className="px-4 py-3">{clientCard(client, true)}</div>)}
-            {!showSelf && snapshot.clients.length === 0 && <p className="px-4 py-3 text-[13px] text-muted-foreground">None yet. Pair a phone to follow your sessions away from the desk.</p>}
+            {!showSelf && snapshot.clients.length === 0 && <p className="px-4 py-3 text-[13px] text-muted-foreground">No phone or browser yet. Add one to follow your sessions away from the desk.</p>}
           </SettingsSection>
         </div>
       )}

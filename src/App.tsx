@@ -73,6 +73,7 @@ export function App() {
 
   const onPaired = (host: SavedHost) => {
     useHosts.getState().addHost(host);
+    useHosts.getState().pairedByHand(host.id);
     connectSavedHost(host);
     setPairingLink(false);
   };

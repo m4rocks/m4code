@@ -10,6 +10,7 @@ import type { FileDiff } from "@/protocol/FileDiff";
 import type { GitStatus } from "@/protocol/GitStatus";
 import type { Harness } from "@/protocol/Harness";
 import type { Pairing } from "@/protocol/Pairing";
+import type { NetworkAccess } from "@/protocol/NetworkMember";
 import type { PeerInvite } from "@/protocol/PeerInvite";
 import type { PeerSummary } from "@/protocol/PeerSummary";
 import type { Permission } from "@/protocol/Permission";
@@ -466,12 +467,17 @@ export const api = {
     call<null>("settings.set", { updates }, hostId),
 
   devices: (hostId?: string | null) => call<Device[]>("devices.list", {}, hostId),
-  pairDevice: (hostId?: string | null) => call<Pairing>("devices.pair", {}, hostId),
+  /** `access` is what a computer that uses the code gets; a phone or browser needs a `full` one. */
+  pairDevice: (hostId?: string | null, access: NetworkAccess = "full") => call<Pairing>("devices.pair", { access }, hostId),
   revokeDevice: (id: string, hostId?: string | null) => call<null>("devices.revoke", { id }, hostId),
 
   peers: (hostId?: string | null) => call<PeerSummary[]>("peers.list", {}, hostId),
-  linkPeer: (address: string, code: string, hostId?: string | null) =>
-    call<PeerSummary>("peers.link", { address, code }, hostId),
+  /** `access` is what the computer at `address` gets in the network of `hostId`. */
+  linkPeer: (address: string, code: string, access: NetworkAccess, hostId?: string | null) =>
+    call<PeerSummary>("peers.link", { address, code, access }, hostId),
+  setPeerAccess: (peerHostId: string, access: NetworkAccess, hostId?: string | null) =>
+    call<null>("peers.setAccess", { hostId: peerHostId, access }, hostId),
+  /** Removes a computer from the whole network. */
   unlinkPeer: (peerHostId: string, hostId?: string | null) =>
     call<null>("peers.unlink", { hostId: peerHostId }, hostId),
   syncPeers: (hostId?: string | null) => call<PeerSummary[]>("peers.sync", {}, hostId),

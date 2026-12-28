@@ -1,11 +1,15 @@
 import {
   Background,
   BackgroundVariant,
+  BaseEdge,
   Handle,
   Position,
   ReactFlow,
   ReactFlowProvider,
   type Edge,
+  type EdgeProps,
+  type EdgeTypes,
+  type FitViewOptions,
   type Node,
   type NodeProps,
   type NodeTypes,
@@ -15,6 +19,7 @@ import { useMemo, useRef, useState, type ReactNode } from "react";
 
 import { ClientIcon, DeviceIcon } from "@/components/DeviceIcon";
 import { FitViewOnChange } from "@/components/FitViewOnChange";
+import { useNarrow } from "@/hooks/useMediaQuery";
 import { cn } from "@/lib/utils";
 import type { ClientKind } from "@/protocol/ClientKind";
 import { Popover, PopoverAnchor, PopoverContent } from "@/ui/popover";
@@ -37,8 +42,14 @@ interface BadgeNodeData extends Record<string, unknown> {
   dotTone: "online" | "warn" | "offline" | "discovered";
   iconKind: "host" | ClientKind;
   selected: boolean;
-  badge?: string;
 }
+
+/** Sizes of the map, in its own units: the smaller set keeps the text readable on a phone. */
+const SIZES = {
+  wide: { badge: 184, gap: 146, arc: 76 },
+  narrow: { badge: 150, gap: 74, arc: 34 },
+} as const;
+const ROW_GAP = 76;
 
 type DeviceBadgeFlowNode = Node<BadgeNodeData, "deviceBadge">;
 
@@ -55,11 +66,12 @@ const DOTS: Record<BadgeNodeData["dotTone"], string> = {
   offline: "bg-muted-foreground/40",
 };
 
+/** Links leave and enter on either side: across to the other column, or around the outside within one. */
 const HANDLES = [
-  { type: "target", position: Position.Left },
-  { type: "source", position: Position.Right },
-  { id: "top", type: "target", position: Position.Top },
-  { id: "bottom", type: "source", position: Position.Bottom },
+  { id: "left-in", type: "target", position: Position.Left },
+  { id: "left-out", type: "source", position: Position.Left },
+  { id: "right-in", type: "target", position: Position.Right },
+  { id: "right-out", type: "source", position: Position.Right },
 ] as const;
 
 function DeviceBadgeNode({ data }: NodeProps<DeviceBadgeFlowNode>) {
@@ -77,13 +89,13 @@ function DeviceBadgeNode({ data }: NodeProps<DeviceBadgeFlowNode>) {
       className={cn(
         // Avoid `backdrop-filter` on transformed ReactFlow nodes: iOS Safari drops child text compositing until a click
         // forces a repaint.
-        "group relative flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 shadow-sm transition-colors select-none",
+        "group relative flex w-full cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 shadow-sm transition-colors select-none",
         data.dotTone === "discovered" ? "bg-card/85 text-muted-foreground hover:text-foreground" : "bg-card text-foreground",
         data.selected && "border-primary ring-2 ring-primary/25",
       )}
     >
       {HANDLES.map((handle) => (
-        <Handle key={handle.position} {...handle} className="!size-1.5 !border-0 !bg-transparent" />
+        <Handle key={handle.id} {...handle} className="!size-1.5 !border-0 !bg-transparent" />
       ))}
 
       <span className="relative inline-flex shrink-0 text-muted-foreground group-hover:text-foreground">
@@ -94,16 +106,9 @@ function DeviceBadgeNode({ data }: NodeProps<DeviceBadgeFlowNode>) {
         />
       </span>
 
-      <div className="flex flex-col leading-tight">
-        <div className="flex items-center gap-1.5">
-          <span className="block max-w-[130px] truncate text-[13px] font-medium">{data.label}</span>
-          {data.badge ? (
-            <span className="shrink-0 rounded-full bg-muted px-1.5 py-px text-[11.5px] font-medium text-muted-foreground">
-              {data.badge}
-            </span>
-          ) : null}
-        </div>
-        <span className="block max-w-[150px] truncate text-[12px] text-subtle-foreground">{data.subtitle}</span>
+      <div className="min-w-0 leading-tight">
+        <span className="block truncate text-[13px] font-medium">{data.label}</span>
+        <span className="block truncate text-[12px] text-subtle-foreground">{data.subtitle}</span>
       </div>
     </div>
   );
@@ -112,6 +117,23 @@ function DeviceBadgeNode({ data }: NodeProps<DeviceBadgeFlowNode>) {
 const NODE_TYPES: NodeTypes = {
   deviceBadge: DeviceBadgeNode,
 };
+
+/** A link between two devices of one column: around its outside, further out the more devices it passes. */
+function ArcEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, style, data }: EdgeProps) {
+  const reach = Math.min(Number(data?.["most"]), 16 + Math.abs(targetY - sourceY) * 0.3) * (sourcePosition === Position.Left ? -1 : 1);
+  return (
+    <BaseEdge
+      id={id}
+      path={`M ${sourceX},${sourceY} C ${sourceX + reach},${sourceY} ${targetX + reach},${targetY} ${targetX},${targetY}`}
+      style={style}
+    />
+  );
+}
+
+const EDGE_TYPES: EdgeTypes = {
+  arc: ArcEdge,
+};
+
 
 /**
  * The link to a device that is offline or out of reach: still drawn, dashed and gray, so the map keeps its shape.
@@ -127,11 +149,13 @@ function hostDotTone(host: ScannedHost): BadgeNodeData["dotTone"] {
 }
 
 function hostSubtitle(host: ScannedHost): string {
+  if (host.discovered && !host.reachable) return "not reachable";
   if (host.discovered) return host.viaHostName ? `via ${host.viaHostName}` : "discovered";
   if (host.status === "reconnecting") return "reconnecting…";
   if (host.status === "connecting") return "connecting…";
   if (host.status === "offline") return "offline";
-  return host.isLocal ? "this computer" : host.transport;
+  if (host.isLocal) return "this computer";
+  return host.access === "controlled" ? "Controlled only" : host.transport;
 }
 
 function clientSubtitle(client: ScannedClient): string {
@@ -139,174 +163,124 @@ function clientSubtitle(client: ScannedClient): string {
   return client.online ? `${role} · online` : `${role} · paired`;
 }
 
+/**
+ * Two columns: the device in front of the user with the phones and browsers, and the other computers. Links between the
+ * columns run straight across; those within one go around its outside, so no link runs behind a device.
+ */
 function buildGraph(
   snapshot: NetworkScanSnapshot,
   platformKind: ClientKind,
   selfLabel: string,
   selected: SelectedMapTarget | null,
-): { nodes: DeviceBadgeFlowNode[]; edges: Edge[] } {
+  size: (typeof SIZES)[keyof typeof SIZES],
+): { nodes: DeviceBadgeFlowNode[]; edges: Edge[]; padding: FitViewOptions["padding"] } {
   const isDesktop = platformKind === "desktop";
-  const nodes: DeviceBadgeFlowNode[] = [];
-  const edges: Edge[] = [];
+  const localHost = isDesktop ? (snapshot.hosts.find((host) => host.isLocal) ?? null) : null;
+  const others = snapshot.hosts.filter((host) => host !== localHost);
+  const clients = snapshot.clients
+    // This browser is drawn as itself.
+    .filter((client) => isDesktop || !client.current)
+    .sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
 
-  const localHost = isDesktop ? snapshot.hosts.find((host) => host.isLocal) ?? null : null;
-  const middleHosts = localHost ? snapshot.hosts.filter((host) => host.id !== localHost.id) : snapshot.hosts;
-  // On hosted web, "this browser" is already shown as the anchor node on the left, so exclude `client.current`.
-  const visibleClients = snapshot.clients.filter((client) => isDesktop || !client.current);
-
-  // Give each host enough room for its clients. The outer badges follow a shallow arc
-  // so even one pair has a bend, and a busy host doesn't push its neighbours' clients apart.
-  const ownerOf = (client: ScannedClient) =>
-    middleHosts.find((host) => client.pairings.some((p) => p.hostId === host.id))?.id ?? client.hostId;
-  const groups = new Map<string, ScannedClient[]>();
-  for (const client of visibleClients) {
-    const owner = ownerOf(client);
-    const group = groups.get(owner) ?? [];
-    group.push(client);
-    groups.set(owner, group);
-  }
-  const span = (host: ScannedHost) => Math.max(1, groups.get(host.id)?.length ?? 0) * 92 + 34;
-  const height = middleHosts.reduce((sum, host) => sum + span(host), 0);
-  const anchor = { x: 0, y: middleHosts.length === 1 ? 64 : 0 };
-  const positions = new Map<string, { x: number; y: number }>();
-  if (localHost) positions.set(localHost.id, anchor);
-  let y = -height / 2;
-  for (const host of middleHosts) {
-    const center = y + span(host) / 2;
-    const arc = Math.cos(Math.PI * center / height);
-    positions.set(host.id, { x: 226 + 72 * arc, y: center });
-    y += span(host);
-  }
-
-  const hostNode = (host: ScannedHost, badge?: string): DeviceBadgeFlowNode => ({
-    id: `host:${host.id}`,
-    type: "deviceBadge",
-    position: positions.get(host.id)!,
-    data: {
-      target: { kind: "host", hostId: host.id },
-      label: host.name,
-      subtitle: hostSubtitle(host),
-      dotTone: hostDotTone(host),
-      iconKind: "host",
-      badge,
-      selected: selected?.kind === "host" && selected.hostId === host.id,
-    },
+  const hostData = (host: ScannedHost): BadgeNodeData => ({
+    target: { kind: "host", hostId: host.id },
+    label: host.name,
+    subtitle: hostSubtitle(host),
+    dotTone: hostDotTone(host),
+    iconKind: "host",
+    selected: selected?.kind === "host" && selected.hostId === host.id,
   });
+  const linked = snapshot.hosts.filter((host) => host.connected);
+  const self: [id: string, data: BadgeNodeData][] = localHost
+    ? [[`host:${localHost.id}`, hostData(localHost)]]
+    : isDesktop
+      ? []
+      : [["self", {
+          target: { kind: "self" },
+          label: selfLabel,
+          subtitle: "this client",
+          dotTone: linked.some((host) => host.status === "open") ? "online" : "offline",
+          iconKind: platformKind,
+          selected: selected?.kind === "self",
+        }]];
+  const left = clients.map((client): [string, BadgeNodeData] => [`client:${client.key}`, {
+    target: { kind: "client", clientKey: client.key },
+    label: client.name,
+    subtitle: clientSubtitle(client),
+    dotTone: client.online ? "online" : "offline",
+    iconKind: client.kind,
+    selected: selected?.kind === "client" && selected.clientKey === client.key,
+  }]);
+  // In the middle of its column, so its links fan out evenly.
+  left.splice(Math.floor(left.length / 2), 0, ...self);
+  const right = others.map((host): [string, BadgeNodeData] => [`host:${host.id}`, hostData(host)]);
 
-  let anchorNodeId: string | null = null;
-  if (!isDesktop) {
-    anchorNodeId = "self";
-    const linked = snapshot.hosts.filter((h) => h.connected);
-    nodes.push({
-      id: "self",
+  const column = (entries: [string, BadgeNodeData][], x: number): DeviceBadgeFlowNode[] =>
+    entries.map(([id, data], row) => ({
+      id,
       type: "deviceBadge",
-      position: anchor,
-      data: {
-        target: { kind: "self" },
-        label: selfLabel,
-        subtitle: linked.length > 0 ? `this client · ${linked.length} linked` : "this client",
-        dotTone: linked.some((host) => host.status === "open") ? "online" : "offline",
-        iconKind: platformKind,
-        selected: selected?.kind === "self",
-      },
+      width: size.badge,
+      position: { x, y: (row - (entries.length - 1) / 2) * ROW_GAP },
+      data,
+    }));
+  const nodes = [...column(left, 0), ...column(right, size.badge + size.gap)];
+
+  const columnOf = new Map(nodes.map((node) => [node.id, node.position.x]));
+  const edges: Edge[] = [];
+  const connect = (id: string, a: string, b: string, style: Edge["style"], animated = false): void => {
+    const [from, to] = [columnOf.get(a), columnOf.get(b)];
+    if (from === undefined || to === undefined) return;
+    const [source, target] = from <= to ? [a, b] : [b, a];
+    const side = from === 0 ? "left" : "right";
+    edges.push({
+      id,
+      source,
+      target,
+      ...(from === to
+        ? { type: "arc", data: { most: size.arc }, sourceHandle: `${side}-out`, targetHandle: `${side}-in` }
+        : { type: "default", sourceHandle: "right-out", targetHandle: "left-in" }),
+      animated,
+      style,
     });
-  } else if (localHost) {
-    anchorNodeId = `host:${localHost.id}`;
-    nodes.push(hostNode(localHost));
-  }
+  };
 
-  middleHosts.forEach((host) => {
-    const nodeId = `host:${host.id}`;
-    const clientCount = visibleClients.filter((c) => c.pairings.some((p) => p.hostId === host.id)).length;
-    nodes.push(hostNode(host, clientCount > 0 ? `${clientCount}` : undefined));
-
-    if (anchorNodeId) {
+  const anchorId = self[0]?.[0];
+  if (anchorId !== undefined) {
+    for (const host of others) {
       const active = host.connected && host.status === "open";
       const reconnecting = host.connected && (host.status === "connecting" || host.status === "reconnecting");
-      edges.push({
-        id: `anchor:${anchorNodeId}->${nodeId}`,
-        source: anchorNodeId,
-        target: nodeId,
-        type: "default",
-        animated: reconnecting,
-        style: {
-          stroke: active ? "var(--state-open)" : reconnecting ? "var(--warning)" : OFFLINE_STROKE,
-          strokeWidth: active ? 1.75 : 1.25,
-          strokeDasharray: host.discovered || !active ? "4 4" : undefined,
-          opacity: active || reconnecting ? 1 : 0.7,
-        },
+      connect(`anchor:${host.id}`, anchorId, `host:${host.id}`, {
+        stroke: active ? "var(--state-open)" : reconnecting ? "var(--warning)" : OFFLINE_STROKE,
+        strokeWidth: active ? 1.75 : 1.25,
+        strokeDasharray: active ? undefined : "4 4",
+        opacity: active || reconnecting ? 1 : 0.7,
+      }, reconnecting);
+    }
+  }
+  for (const link of snapshot.peerLinks) {
+    // Those of this computer are drawn above.
+    if (localHost && (link.source === localHost.id || link.target === localHost.id)) continue;
+    connect(`peer:${link.id}`, `host:${link.source}`, `host:${link.target}`, {
+      stroke: link.linked && link.reachable ? "var(--muted-foreground)" : OFFLINE_STROKE,
+      strokeWidth: 1.25,
+      strokeDasharray: "4 3",
+      opacity: 0.75,
+    });
+  }
+  for (const client of clients) {
+    for (const { hostId } of client.pairings) {
+      connect(`client:${client.key}->${hostId}`, `client:${client.key}`, `host:${hostId}`, {
+        stroke: client.online ? "var(--state-open)" : OFFLINE_STROKE,
+        strokeWidth: client.online ? 1.5 : 1.15,
+        strokeDasharray: client.online ? undefined : "3 3",
+        opacity: client.online ? 0.85 : 0.7,
       });
     }
-  });
-
-  // Peer-to-peer links between desktops.
-  const middleHostIndex = new Map(middleHosts.map((h, i) => [h.id, i]));
-  for (const link of snapshot.peerLinks) {
-    // Skip edges involving localHost since anchor->middle already draws them.
-    if (localHost && (link.source === localHost.id || link.target === localHost.id)) continue;
-    const iA = middleHostIndex.get(link.source);
-    const iB = middleHostIndex.get(link.target);
-    if (iA === undefined || iB === undefined) continue;
-    const [topId, bottomId] = iA < iB ? [link.source, link.target] : [link.target, link.source];
-    edges.push({
-      id: `peer:${link.id}`,
-      source: `host:${topId}`,
-      sourceHandle: "bottom",
-      target: `host:${bottomId}`,
-      targetHandle: "top",
-      type: "default",
-      style: {
-        stroke: link.linked && link.reachable ? "var(--muted-foreground)" : OFFLINE_STROKE,
-        strokeWidth: 1.25,
-        strokeDasharray: "4 3",
-        opacity: 0.75,
-      },
-    });
   }
-
-  for (const [owner, clients] of groups) {
-    const origin = positions.get(owner) ?? anchor;
-    const left = owner === localHost?.id && middleHosts.length > 0;
-    clients.sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
-    clients.forEach((client, idx) => {
-      const t = (idx + 0.5) / clients.length;
-      const offset = clients.length === 1 ? (middleHosts.length > 1 ? 42 : 88) : (t - 0.5) * clients.length * 92;
-      const radius = 222 + 64 * Math.sin(Math.PI * t);
-      const nodeId = `client:${client.key}`;
-      nodes.push({
-        id: nodeId,
-        type: "deviceBadge",
-        position: { x: origin.x + (left ? -radius : radius), y: origin.y + offset },
-        data: {
-          target: { kind: "client", clientKey: client.key },
-          label: client.name,
-          subtitle: clientSubtitle(client),
-          dotTone: client.online ? "online" : "offline",
-          iconKind: client.kind,
-          selected: selected?.kind === "client" && selected.clientKey === client.key,
-        },
-      });
-
-      for (const { hostId } of client.pairings) {
-        const ownerNodeId = `host:${hostId}`;
-        if (!nodes.some((n) => n.id === ownerNodeId)) continue;
-        edges.push({
-          id: `client:${ownerNodeId}->${nodeId}`,
-          source: left ? nodeId : ownerNodeId,
-          target: left ? ownerNodeId : nodeId,
-          type: "default",
-          style: {
-            stroke: client.online ? "var(--state-open)" : OFFLINE_STROKE,
-            strokeWidth: client.online ? 1.5 : 1.15,
-            strokeDasharray: client.online ? undefined : "3 3",
-            opacity: client.online ? 0.85 : 0.7,
-          },
-        });
-      }
-    });
-  }
-
-  return { nodes, edges };
+  // The fit counts the badges only, so each side with links around it keeps room for them.
+  const room = (side: "left" | "right"): `${number}px` =>
+    `${edges.some((edge) => edge.type === "arc" && edge.sourceHandle === `${side}-out`) ? size.arc * 0.8 : 14}px`;
+  return { nodes, edges, padding: { left: room("left"), right: room("right"), y: "18px" } };
 }
 
 export function DevicesMap({ snapshot, platformKind, selfLabel, selected, onSelect, details }: {
@@ -321,9 +295,10 @@ export function DevicesMap({ snapshot, platformKind, selfLabel, selected, onSele
   const frame = useRef<HTMLDivElement>(null);
   /** Where the clicked badge sits inside the map, for the details popover to hang from. */
   const [anchor, setAnchor] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
-  const { nodes, edges } = useMemo(
-    () => buildGraph(snapshot, platformKind, selfLabel, selected),
-    [snapshot, platformKind, selfLabel, selected],
+  const size = useNarrow() ? SIZES.narrow : SIZES.wide;
+  const { nodes, edges, padding } = useMemo(
+    () => buildGraph(snapshot, platformKind, selfLabel, selected, size),
+    [snapshot, platformKind, selfLabel, selected, size],
   );
   const layoutSignature = JSON.stringify(nodes.map(({ id, position }) => [id, position.x, position.y]));
 
@@ -337,8 +312,9 @@ export function DevicesMap({ snapshot, platformKind, selfLabel, selected, onSele
           nodes={nodes}
           edges={edges}
           nodeTypes={NODE_TYPES}
+          edgeTypes={EDGE_TYPES}
           fitView
-          fitViewOptions={{ padding: 0.28, maxZoom: 1.05 }}
+          fitViewOptions={{ padding, maxZoom: 1.05 }}
           minZoom={0.35}
           maxZoom={1.5}
           nodesConnectable={false}
@@ -358,7 +334,7 @@ export function DevicesMap({ snapshot, platformKind, selfLabel, selected, onSele
           className="[&_.react-flow__edge-path]:transition-colors"
         >
           <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="var(--border)" />
-          <FitViewOnChange signature={layoutSignature} padding={0.28} maxZoom={1.05} />
+          <FitViewOnChange signature={layoutSignature} padding={padding} maxZoom={1.05} />
         </ReactFlow>
       </ReactFlowProvider>
       <Popover open={selected !== null && anchor !== null} onOpenChange={(open) => (open ? undefined : onSelect(null))}>

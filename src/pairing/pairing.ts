@@ -1,5 +1,6 @@
 import type { HostDescriptor } from "@/protocol/HostDescriptor";
 import { machineLabel, savedHostToken, type SavedHost } from "@/runtime/hosts";
+import { isHeadless } from "@/runtime/networkState";
 import { httpBase } from "@/runtime/upload";
 
 /**
@@ -60,17 +61,41 @@ export async function isUnpaired(wsUrl: string, token: string | null = null): Pr
 }
 
 /**
+ * The public descriptor of the host at `httpBaseUrl`, asked without credentials so a saved token is never sent to an
+ * address that now belongs to another machine.
+ */
+export async function hostDescriptor(httpBaseUrl: string): Promise<HostDescriptor | null> {
+  try {
+    const response = await fetch(`${httpBaseUrl}/.well-known/m4code/host`, {
+      credentials: "omit",
+      signal: AbortSignal.timeout(PAIR_TIMEOUT_MS),
+    });
+    if (!response.ok) return null;
+    return (await response.json()) as HostDescriptor;
+  } catch {
+    // Nothing there, or something that is not an m4code host: either way no descriptor.
+    return null;
+  }
+}
+
+/**
+ * Whether the host at `httpBaseUrl` describes itself as a headless server. Null when it cannot be asked, so callers
+ * can keep their default instead of guessing.
+ */
+export async function hostIsHeadless(httpBaseUrl: string): Promise<boolean | null> {
+  const descriptor = await hostDescriptor(httpBaseUrl);
+  if (descriptor === null || !Array.isArray(descriptor.capabilities)) return null;
+  return isHeadless(descriptor);
+}
+
+/**
  * Whether the host at `wsUrl` says it is `environmentId`. Asked without credentials, so a saved token is never sent to
  * an address that now belongs to another machine.
  */
 export async function answersAs(wsUrl: string, environmentId: string): Promise<boolean> {
   try {
-    const response = await fetch(`${httpBase(wsUrl)}/.well-known/m4code/host`, {
-      credentials: "omit",
-      signal: AbortSignal.timeout(PAIR_TIMEOUT_MS),
-    });
-    const body = (await response.json()) as Partial<HostDescriptor> | null;
-    return response.ok && body?.environmentId === environmentId;
+    const descriptor = await hostDescriptor(httpBase(wsUrl));
+    return descriptor?.environmentId === environmentId;
   } catch {
     // Nothing there, or something that is not an m4code host: either way not the one asked for.
     return false;

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 import { readStoredJson, writeStored } from "@/lib/storage";
+import type { NetworkAccess } from "@/protocol/NetworkMember";
 
 import { httpBase } from "./upload";
 
@@ -24,9 +25,30 @@ export interface SavedHost {
 
 const STORAGE_KEY = "m4code.hosts";
 
+/** A computer waiting to be introduced to the network once both ends are connected. */
+export interface PendingJoin {
+  hostId: string;
+  access: NetworkAccess;
+  /** The computer whose network it was to join, when one was connected. Never another network's. */
+  anchorId?: string;
+}
+
 interface StoredHosts {
   hosts: SavedHost[];
   dismissedPeerIds: string[];
+  /** Those of `dismissedPeerIds` that signed this client out, rather than being disconnected here by the user. */
+  revokedPeerIds: string[];
+  /** Saved before this client was last paired by hand: one that signs it out may only mean the pairing before that. */
+  renewableIds: string[];
+  pendingJoins: PendingJoin[];
+  /** Owners' own last peer lists: owner id -> hosts it named linked and not controlled. */
+  vouched: Record<string, string[]>;
+  /** Hosts this client is sure are controlled. */
+  controlled: string[];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 const LOOPBACK_HOST = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|::1)$/i;
@@ -215,19 +237,72 @@ function load(): StoredHosts {
     dismissedPeerIds: Array.isArray(parsed?.dismissedPeerIds)
       ? parsed.dismissedPeerIds.filter((id) => typeof id === "string" && id.length > 0)
       : [],
+    revokedPeerIds: Array.isArray(parsed?.revokedPeerIds)
+      ? parsed.revokedPeerIds.filter((id) => typeof id === "string" && id.length > 0)
+      : [],
+    renewableIds: Array.isArray(parsed?.renewableIds)
+      ? parsed.renewableIds.filter((id) => typeof id === "string" && id.length > 0)
+      : [],
+    pendingJoins: Array.isArray(parsed?.pendingJoins)
+      ? parsed.pendingJoins.filter(
+          (entry): entry is PendingJoin =>
+            typeof entry?.hostId === "string" &&
+            entry.hostId.length > 0 &&
+            (entry.access === "full" || entry.access === "controlled") &&
+            (entry.anchorId === undefined || typeof entry.anchorId === "string"),
+        )
+      : [],
+    vouched: isRecord(parsed?.vouched)
+      ? Object.fromEntries(
+          Object.entries(parsed.vouched)
+            .filter(([owner, list]) => owner.length > 0 && Array.isArray(list))
+            .map(([owner, list]) => [
+              owner,
+              [...new Set((list as unknown[]).filter((id): id is string => typeof id === "string" && id.length > 0))],
+            ]),
+        )
+      : {},
+    controlled: Array.isArray(parsed?.controlled)
+      ? [...new Set(parsed.controlled.filter((id): id is string => typeof id === "string" && id.length > 0))]
+      : [],
   };
 }
 
 export interface HostsState extends StoredHosts {
   addHost: (host: SavedHost) => void;
-  removeHost: (id: string, dismiss?: boolean) => void;
+  /** `revoked` is for a computer that signed this client out: pairing with the network again brings it back. */
+  removeHost: (id: string, dismiss?: boolean | "revoked") => void;
+  /** This client was paired with `id` by hand: computers that signed it out earlier may be connected to again. */
+  pairedByHand: (id: string) => void;
   undismissPeer: (id: string) => void;
+  addPendingJoin: (join: PendingJoin) => void;
+  removePendingJoin: (hostId: string) => void;
+  setVouched: (ownerId: string, hostIds: readonly string[]) => void;
+  clearVouched: (ownerId: string) => void;
+  markControlled: (id: string) => void;
+  uncontrol: (id: string) => void;
+  /** A user decision: this computer is controlled. */
+  settleControlled: (hostId: string) => void;
+  /** A user decision: this computer is full. */
+  settleFull: (hostId: string) => void;
+  /** The user answered a question: the trusted host stays full and the other becomes controlled. */
+  settleAccess: (trustedId: string, otherId: string) => void;
 }
 
 export const useHosts = create<HostsState>()((set, get) => {
-  const update = (next: StoredHosts) => {
+  const update = (change: Partial<StoredHosts>) => {
+    const { hosts, dismissedPeerIds, revokedPeerIds, renewableIds, pendingJoins, vouched, controlled } = get();
+    const next: StoredHosts = { hosts, dismissedPeerIds, revokedPeerIds, renewableIds, pendingJoins, vouched, controlled, ...change };
     set(next);
     writeStored(STORAGE_KEY, JSON.stringify(next));
+  };
+
+  const addControlled = (id: string) => {
+    if (get().controlled.includes(id) && !(id in get().vouched)) return;
+    const controlled = get().controlled.includes(id) ? get().controlled : [...get().controlled, id];
+    const vouched = { ...get().vouched };
+    delete vouched[id];
+    update({ controlled, vouched });
   };
 
   return {
@@ -237,19 +312,86 @@ export const useHosts = create<HostsState>()((set, get) => {
       const rest = get().hosts.filter((entry) => entry.id !== host.id && entry.url !== host.url);
       const hosts = [...rest, host];
       const dismissedPeerIds = get().dismissedPeerIds.filter((id) => id !== host.id);
-      update({ hosts, dismissedPeerIds });
+      update({ hosts, dismissedPeerIds, revokedPeerIds: get().revokedPeerIds.filter((id) => id !== host.id), renewableIds: get().renewableIds.filter((id) => id !== host.id) });
     },
 
     removeHost: (id, dismiss = false) => {
       const hosts = get().hosts.filter((entry) => entry.id !== id);
       const current = get().dismissedPeerIds;
-      const dismissedPeerIds = dismiss && !current.includes(id) ? [...current, id] : current;
-      update({ hosts, dismissedPeerIds });
+      const revoked = dismiss === "revoked" && !get().renewableIds.includes(id);
+      const dismissedPeerIds = (dismiss === true || revoked) && !current.includes(id) ? [...current, id] : current;
+      const signedOut = get().revokedPeerIds.filter((hostId) => hostId !== id);
+      const revokedPeerIds = revoked ? [...signedOut, id] : signedOut;
+      const renewableIds = get().renewableIds.filter((hostId) => hostId !== id);
+      const pendingJoins = get().pendingJoins.filter((entry) => entry.hostId !== id && entry.anchorId !== id);
+      const vouched: Record<string, string[]> = {};
+      for (const [owner, list] of Object.entries(get().vouched)) {
+        if (owner !== id) vouched[owner] = list.filter((hostId) => hostId !== id);
+      }
+      const controlled = get().controlled.filter((hostId) => hostId !== id);
+      update({ hosts, dismissedPeerIds, revokedPeerIds, renewableIds, pendingJoins, vouched, controlled });
+    },
+
+    pairedByHand: (paired) => {
+      const revoked = get().revokedPeerIds;
+      update({
+        dismissedPeerIds: get().dismissedPeerIds.filter((id) => !revoked.includes(id)),
+        revokedPeerIds: [],
+        renewableIds: get().hosts.map((host) => host.id).filter((id) => id !== paired),
+      });
     },
 
     undismissPeer: (id) => {
       const dismissedPeerIds = get().dismissedPeerIds.filter((entry) => entry !== id);
-      update({ hosts: get().hosts, dismissedPeerIds });
+      update({ dismissedPeerIds });
+    },
+
+    addPendingJoin: (join) => {
+      const rest = get().pendingJoins.filter((entry) => entry.hostId !== join.hostId);
+      update({ pendingJoins: [...rest, join] });
+    },
+
+    removePendingJoin: (hostId) => {
+      const pendingJoins = get().pendingJoins.filter((entry) => entry.hostId !== hostId);
+      if (pendingJoins.length === get().pendingJoins.length) return;
+      update({ pendingJoins });
+    },
+
+    setVouched: (ownerId, hostIds) => {
+      const next = [...new Set(hostIds)];
+      const before = get().vouched[ownerId];
+      // Every heartbeat comes through here: only a change is worth a write.
+      if (before !== undefined && before.length === next.length && before.every((id, i) => id === next[i])) return;
+      update({ vouched: { ...get().vouched, [ownerId]: next } });
+    },
+
+    clearVouched: (ownerId) => {
+      if (!(ownerId in get().vouched)) return;
+      const vouched = { ...get().vouched };
+      delete vouched[ownerId];
+      update({ vouched });
+    },
+
+    markControlled: addControlled,
+
+    uncontrol: (id) => {
+      if (!get().controlled.includes(id)) return;
+      update({ controlled: get().controlled.filter((hostId) => hostId !== id) });
+    },
+
+    settleAccess: (trustedId, otherId) => {
+      const controlled = get().controlled.filter((id) => id !== trustedId);
+      if (!controlled.includes(otherId)) controlled.push(otherId);
+      const vouched = { ...get().vouched };
+      delete vouched[otherId];
+      update({ controlled, vouched });
+    },
+
+    settleControlled: addControlled,
+
+    settleFull: (hostId) => {
+      if (!get().controlled.includes(hostId)) return;
+      update({ controlled: get().controlled.filter((id) => id !== hostId) });
     },
   };
 });

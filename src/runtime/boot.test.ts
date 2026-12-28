@@ -18,9 +18,11 @@ const mocks = vi.hoisted(() => ({
   unsubscribeThread: vi.fn(),
   triageThread: vi.fn(),
   setVisibility: vi.fn(),
+  invitePeer: vi.fn(),
   getPlatform: vi.fn(),
   notify: vi.fn(),
   nudgeRelay: vi.fn(),
+  info: vi.fn(),
 }));
 
 vi.mock("@/runtime/api", () => ({
@@ -31,6 +33,7 @@ vi.mock("@/runtime/api", () => ({
     unsubscribeThread: (id: string) => mocks.unsubscribeThread(id),
     triageThread: (id: string, action: string) => mocks.triageThread(id, action),
     setVisibility: (visible: boolean, hostId?: string | null) => mocks.setVisibility(visible, hostId),
+    invitePeer: (peerId: string, via: string) => mocks.invitePeer(peerId, via),
   },
   registerConnection: () => undefined,
   rekeyConnection: () => undefined,
@@ -38,6 +41,13 @@ vi.mock("@/runtime/api", () => ({
 }));
 
 vi.mock("@/platform", () => ({ getPlatform: () => mocks.getPlatform() }));
+vi.mock("./lazyToast", () => ({
+  lazyToast: {
+    info: (title: string, options?: unknown) => mocks.info(title, options),
+    error: () => undefined,
+    message: () => undefined,
+  },
+}));
 vi.mock("./relay", () => ({
   startRelay: () => () => {},
   clearRemoteCheckpoints: () => {},
@@ -205,9 +215,12 @@ beforeEach(() => {
   mocks.unsubscribeThread.mockReset().mockResolvedValue(null);
   mocks.triageThread.mockReset().mockResolvedValue(null);
   mocks.setVisibility.mockReset().mockResolvedValue(null);
+  mocks.invitePeer.mockReset();
   mocks.notify.mockReset();
   mocks.nudgeRelay.mockReset();
+  mocks.info.mockReset();
   useSelection.setState({ threadId: null });
+  useHosts.setState({ hosts: [], dismissedPeerIds: [], pendingJoins: [], vouched: {}, controlled: [] });
   useAppStore.setState({
     status: "connecting",
     welcome: null,
@@ -356,6 +369,89 @@ describe("runtime wiring", () => {
       useHosts.setState({ hosts: [] });
       vi.unstubAllGlobals();
     }
+  });
+
+  it("never auto-connects a peer named by a controlled host", async () => {
+    mocks.hello.mockResolvedValue({
+      ...welcome(),
+      access: "controlled",
+      peers: [
+        {
+          hostId: "peer-9",
+          hostName: "Peer",
+          address: "https://peer.tail.ts.net:8734",
+          linked: false,
+          reachable: true,
+          lastReachedAt: null,
+          lastError: null,
+          viaHostId: null,
+          machine: null,
+          clients: [],
+          threads: [],
+        },
+      ],
+    });
+    const { socket, stop } = await attach("browser");
+    socket.open();
+    await settle();
+    expect(mocks.invitePeer).not.toHaveBeenCalled();
+
+    socket.receive({
+      jsonrpc: "2.0",
+      method: "event",
+      params: {
+        type: "peers",
+        access: "controlled",
+        peers: [
+          {
+            hostId: "peer-10",
+            hostName: "Peer Two",
+            address: "https://peer2.tail.ts.net:8734",
+            linked: false,
+            reachable: true,
+            lastReachedAt: null,
+            lastError: null,
+            viaHostId: null,
+            machine: null,
+            clients: [],
+            threads: [],
+          },
+        ],
+      },
+    });
+    await settle();
+    expect(mocks.invitePeer).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("announces a member joining once per member and join time", async () => {
+    const { socket, stop } = await attach("browser");
+    socket.open();
+    await settle();
+    const member = {
+      kind: "host",
+      id: "member-1",
+      name: "Laptop",
+      access: "full",
+      removed: false,
+      joinedAt: 123,
+      addedBy: "Studio",
+      revokedAt: null,
+      updatedAt: 1,
+      origin: "studio",
+    };
+    socket.receive({ jsonrpc: "2.0", method: "event", params: { type: "memberJoined", member } });
+    socket.receive({ jsonrpc: "2.0", method: "event", params: { type: "memberJoined", member } });
+    await settle();
+    expect(mocks.info).toHaveBeenCalledTimes(1);
+    expect(mocks.info).toHaveBeenCalledWith(
+      "Laptop joined your network",
+      expect.objectContaining({
+        description: "Added from Studio.",
+        action: expect.objectContaining({ label: "Review" }),
+      }),
+    );
+    stop();
   });
 
   it("names a phone the way a manual pairing does, so it is recognisable on hosts it pairs with by itself", async () => {

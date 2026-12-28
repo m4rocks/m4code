@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { Replica } from "@/protocol/Replica";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
+import { useHosts } from "./hosts";
 import { useSelection } from "./selection";
-import { acceptChange, forgetHost, pendingCloses, replicaKey, replicas } from "./sessionCache";
+import { acceptChange, closeChanges, forgetHost, pendingCloses, replicaFor, replicaKey, replicas } from "./sessionCache";
 import { useSessionChanges } from "./sessionChanges";
 import { useAppStore } from "./store";
 
@@ -162,6 +163,206 @@ describe("relayed snoozes", () => {
   });
 });
 
+describe("controlled desktops", () => {
+  const summary = {
+    id: "t-other",
+    title: "Other",
+    projectId: null,
+    parentId: null,
+    status: "idle",
+    lastActivity: 1,
+    closedAt: null,
+    snoozedUntil: null,
+  } as unknown as ThreadSummary;
+  const foreign: Replica = {
+    hostId: "env-other",
+    hostName: "Other",
+    id: "t-other",
+    version: 3,
+    guard: 1,
+    contentVersion: 2,
+    floor: 1,
+    summary,
+    projectName: null,
+    checkpoint: { version: 2, savedAt: 1, branch: null, head: null, dirty: null, blocks: ["h"], chunks: ["[]"] },
+  };
+
+  afterEach(() => {
+    replicas.clear();
+    localStorage.clear();
+    useHosts.setState({ hosts: [], dismissedPeerIds: [], pendingJoins: [], vouched: {}, controlled: [] });
+  });
+
+  it("never sends or accepts another owner's sessions, checkpoints or changes", async () => {
+    mocks.readReplicas.mockResolvedValue([]);
+    mocks.replicasList.mockResolvedValue({
+      heads: { "env-other": { "t-other": [9, 5] } },
+      rows: [{ ...foreign, id: "t-incoming", hostId: "env-other" }],
+      changes: [{ hostId: "env-other", id: "t-other", guard: 1, order: 1, op: "from-ctrl", closedAt: 5, snoozedUntil: null, lastActivity: 1 }],
+    });
+    mocks.writeReplicas.mockResolvedValue(undefined);
+    const applied: { rows: unknown; changes: unknown; host: string }[] = [];
+    mocks.replicasApply.mockImplementation(async (rows: unknown, changes: unknown, host: string) => {
+      applied.push({ rows, changes, host });
+      return { stale: [], unlinked: [] };
+    });
+    openDesktop(["session-replication-v2"]);
+    const base = useAppStore.getState().environments["env-1"]!;
+    useAppStore.setState({
+      environments: {
+        "env-1": {
+          ...base,
+          access: "controlled",
+          peers: [{ hostId: "env-other", linked: true, threads: [] } as unknown as (typeof base)["peers"][number]],
+        },
+      },
+    });
+    replicas.set(replicaKey("env-other", "t-other"), foreign);
+    acceptChange({ hostId: "env-other", id: "t-other", guard: 1, order: 1, op: "local", lastActivity: 1, closedAt: 5, snoozedUntil: null });
+    const foreignBefore = closeChanges("env-other").map((change) => change.op);
+    acceptChange({ hostId: "env-1", id: "t-own", guard: 1, order: 2, op: "own", lastActivity: 1, closedAt: 5, snoozedUntil: null });
+
+    const { startRelay } = await import("./relay");
+    const stop = startRelay();
+    try {
+      await vi.waitFor(() => expect(applied.some((call) => call.host === "env-1")).toBe(true));
+      expect(mocks.replicasList).toHaveBeenCalledWith({}, "env-1");
+      for (const call of applied.filter((one) => one.host === "env-1")) {
+        for (const row of call.rows as Replica[]) expect(row.hostId).toBe("env-1");
+        for (const change of call.changes as { hostId: string }[]) expect(change.hostId).toBe("env-1");
+      }
+      expect(replicaFor("env-other", "t-incoming")).toBeUndefined();
+      expect(closeChanges("env-other").map((change) => change.op)).toEqual(foreignBefore);
+    } finally {
+      stop();
+      forgetHost("env-1");
+    }
+  });
+
+  it("lying X with A linked in its list gets nothing of A in the first second", async () => {
+    mocks.readReplicas.mockResolvedValue([]);
+    mocks.replicasList.mockResolvedValue({
+      heads: { a: { "t-a": [9, 5] } },
+      rows: [{ ...foreign, hostId: "a", hostName: "A", id: "t-from-x-inventory" }],
+      changes: [{ hostId: "a", id: "t-a", guard: 1, order: 1, op: "from-x", closedAt: 5, snoozedUntil: null, lastActivity: 1 }],
+    });
+    mocks.writeReplicas.mockResolvedValue(undefined);
+    const applied: { rows: unknown; changes: unknown; host: string }[] = [];
+    mocks.replicasApply.mockImplementation(async (rows: unknown, changes: unknown, host: string) => {
+      applied.push({ rows, changes, host });
+      return { stale: [], unlinked: [] };
+    });
+    useHosts.setState({ hosts: [], dismissedPeerIds: [], pendingJoins: [], vouched: {}, controlled: [] });
+    openDesktop(["session-replication-v2"]);
+    const base = useAppStore.getState().environments["env-1"]!;
+    useAppStore.setState({
+      environments: {
+        x: {
+          ...base,
+          id: "x",
+          name: "X",
+          claims: { a: { access: "controlled", since: Date.now() } },
+          peers: [{ hostId: "a", linked: true, threads: [] } as unknown as (typeof base)["peers"][number]],
+        },
+      },
+      primaryHostId: "x",
+    });
+    const rowA: Replica = { ...foreign, hostId: "a", hostName: "A", id: "t-a", summary: { ...summary, id: "t-a" } };
+    replicas.set(replicaKey("a", "t-a"), rowA);
+    acceptChange({ hostId: "a", id: "t-a", guard: 1, order: 2, op: "own-a", lastActivity: 1, closedAt: 5, snoozedUntil: null });
+
+    const { startRelay } = await import("./relay");
+    const stop = startRelay();
+    try {
+      await vi.waitFor(() => expect(mocks.replicasList).toHaveBeenCalledWith({}, "x"));
+      await new Promise((done) => setTimeout(done, 20));
+      for (const call of applied) {
+        for (const row of call.rows as Replica[]) expect(row.hostId).toBe("x");
+        for (const change of call.changes as { hostId: string }[]) expect(change.hostId).toBe("x");
+      }
+      expect(replicaFor("a", "t-from-x-inventory")).toBeUndefined();
+    } finally {
+      stop();
+      forgetHost("x");
+    }
+  });
+
+  it("O offline after a reload still vouches for its real peer, so a phone carries sessions between two linked computers", async () => {
+    mocks.readReplicas.mockResolvedValue([]);
+    mocks.replicasList.mockResolvedValue({ heads: {}, rows: [], changes: [] });
+    mocks.writeReplicas.mockResolvedValue(undefined);
+    const applied: { rows: unknown; changes: unknown; host: string }[] = [];
+    mocks.replicasApply.mockImplementation(async (rows: unknown, changes: unknown, host: string) => {
+      applied.push({ rows, changes, host });
+      return { stale: [], unlinked: [] };
+    });
+    useHosts.setState({ hosts: [], dismissedPeerIds: [], pendingJoins: [], vouched: { owner: ["carrier"] }, controlled: [] });
+    openDesktop(["session-replication-v2"]);
+    const base = useAppStore.getState().environments["env-1"]!;
+    useAppStore.setState({
+      environments: { carrier: { ...base, id: "carrier", name: "Carrier" } },
+      primaryHostId: "carrier",
+    });
+    const rowOwner: Replica = { ...foreign, hostId: "owner", hostName: "Owner", id: "t-owner", summary: { ...summary, id: "t-owner" } };
+    replicas.set(replicaKey("owner", "t-owner"), rowOwner);
+    acceptChange({ hostId: "owner", id: "t-owner", guard: 1, order: 2, op: "own-owner", lastActivity: 1, closedAt: 5, snoozedUntil: null });
+
+    const { startRelay } = await import("./relay");
+    const stop = startRelay();
+    try {
+      await vi.waitFor(() => expect(applied.some((call) => call.host === "carrier")).toBe(true));
+      const sent = applied.find((call) => call.host === "carrier")!;
+      expect((sent.rows as Replica[]).some((row) => row.hostId === "owner")).toBe(true);
+      expect((sent.changes as { hostId: string }[]).some((change) => change.hostId === "owner")).toBe(true);
+    } finally {
+      stop();
+      forgetHost("owner");
+    }
+  });
+});
+
+describe("a dispute the user has not settled", () => {
+  it("carries nothing through either side, whoever vouched for it before", async () => {
+    mocks.readReplicas.mockResolvedValue([]);
+    mocks.replicasList.mockResolvedValue({ heads: {}, rows: [], changes: [] });
+    mocks.writeReplicas.mockResolvedValue(undefined);
+    const applied: { rows: Replica[]; host: string }[] = [];
+    mocks.replicasApply.mockImplementation(async (rows: Replica[], _changes: unknown, host: string) => {
+      applied.push({ rows, host });
+      return { stale: [], unlinked: [] };
+    });
+    // B vouched for X before it heard that X was lowered; X vouches for whomever it likes.
+    useHosts.setState({ hosts: [], dismissedPeerIds: [], pendingJoins: [], vouched: { b: ["x"], x: ["a", "b"] }, controlled: [] });
+    openDesktop(["session-replication-v2"]);
+    const base = useAppStore.getState().environments["env-1"]!;
+    useAppStore.setState({
+      environments: {
+        a: { ...base, id: "a", name: "A", claims: { x: { access: "controlled", since: Date.now() } } },
+        x: { ...base, id: "x", name: "X", claims: {} },
+        b: { ...base, id: "b", name: "B", claims: {} },
+      },
+      primaryHostId: "a",
+    });
+    for (const [hostId, id] of [["b", "t-b"], ["x", "t-x"]] as const)
+      replicas.set(replicaKey(hostId, id), {
+        hostId, hostName: hostId, id, version: 1, guard: 1, contentVersion: 1, floor: 1, projectName: null,
+        summary: { id, title: id, parentId: null, status: "idle", lastActivity: 1, closedAt: null } as unknown as ThreadSummary,
+        continuedFrom: { hostId: "a", id: "victim", version: 1 },
+      });
+    const { startRelay } = await import("./relay");
+    const stop = startRelay();
+    try {
+      await vi.waitFor(() => expect(mocks.replicasList).toHaveBeenCalledWith(expect.anything(), "x"));
+      await vi.waitFor(() => expect(mocks.replicasList).toHaveBeenCalledWith(expect.anything(), "b"));
+      await new Promise((done) => setTimeout(done, 20));
+      expect(applied.flatMap(({ rows, host }) => rows.filter((row) => row.hostId !== host).map((row) => [row.hostId, host]))).toEqual([]);
+    } finally {
+      stop();
+      for (const id of ["a", "b", "x"]) forgetHost(id);
+    }
+  });
+});
+
 describe("continuing on another device", () => {
   const OLD = { id: "old", title: "Session", projectId: null, parentId: null, status: "idle", lastActivity: 1, closedAt: null, snoozedUntil: null } as unknown as ThreadSummary;
   const NEW = { ...OLD, id: "new" };
@@ -171,7 +372,7 @@ describe("continuing on another device", () => {
   };
   const news = { ...source, hostId: "env-1", id: "new", summary: NEW, continuedFrom: { hostId: "source", id: "old", version: 2 } };
 
-  async function move(status: "open" | "offline", moved?: string[]) {
+  async function move(status: "open" | "offline", moved?: string[], row: Replica = news) {
     openDesktop(["session-replication-v2"]);
     const target = useAppStore.getState().environments["env-1"]!;
     const peer = (hostId: string) => [{ hostId, linked: true, threads: [] }] as unknown as typeof target.peers;
@@ -184,7 +385,7 @@ describe("continuing on another device", () => {
       threadHosts: { old: "source" },
     });
     replicas.set(replicaKey("source", "old"), source);
-    mocks.replicasList.mockImplementation(async (_known: unknown, via: string) => ({ heads: {}, rows: via === "env-1" ? [news] : [], changes: [] }));
+    mocks.replicasList.mockImplementation(async (_known: unknown, via: string) => ({ heads: {}, rows: via === "env-1" ? [row] : [], changes: [] }));
     mocks.replicasApply.mockImplementation(async (_rows: unknown, _changes: unknown, to: string) => ({ stale: [], unlinked: [], ...(to === "source" && moved ? { moved } : {}) }));
     mocks.replicasContinue.mockResolvedValue({ thread: NEW });
     mocks.triageThread.mockResolvedValue(null);
@@ -207,6 +408,12 @@ describe("continuing on another device", () => {
     await move("open", ["old"]);
     expect(mocks.replicasApply).toHaveBeenLastCalledWith([{ ...news, checkpoint: undefined }], [], "source");
     expect(mocks.triageThread).not.toHaveBeenCalledWith("old", expect.anything());
+  });
+
+  it("never passes on a row that names another session than the one moved", async () => {
+    await move("open", ["old"], { ...news, continuedFrom: { hostId: "source", id: "another", version: 2 } });
+    expect(mocks.replicasApply.mock.calls.filter(([, , to]) => to === "source").flatMap(([rows]) => rows as Replica[]).filter((row) => row.id === "new")).toEqual([]);
+    expect(mocks.triageThread).toHaveBeenCalledWith("old", "close");
   });
 
   it("closes a copy that desktop kept, or one it is too old to delete", async () => {

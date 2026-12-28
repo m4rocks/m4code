@@ -151,8 +151,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
           <div className="min-w-0 text-[13px] leading-relaxed text-muted-foreground">
             <p className="font-medium text-foreground">Scan from your desktop</p>
             <p className="mt-0.5">
-              Open <span className="text-foreground">Settings → Devices → Pair a device</span> and point your camera
-              at the QR code.
+              Open Settings → Devices → Add a device and point your camera at the QR code.
             </p>
           </div>
         </div>

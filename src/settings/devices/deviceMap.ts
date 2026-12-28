@@ -1,9 +1,11 @@
 import type { ClientKind } from "@/protocol/ClientKind";
 import type { Device } from "@/protocol/Device";
+import type { NetworkAccess } from "@/protocol/NetworkMember";
 import type { PeerSummary } from "@/protocol/PeerSummary";
 import { api } from "@/runtime/api";
 import { clientId, displayHostAddress } from "@/runtime/hosts";
 import { isLoopbackHost, isTailscaleHost } from "@/runtime/hosts";
+import { accessIn, peerListIgnoredIn } from "@/runtime/networkState";
 import type { EnvironmentState } from "@/runtime/store";
 
 export interface ScannedHost {
@@ -19,6 +21,7 @@ export interface ScannedHost {
   reachable: boolean;
   viaHostId: string | null;
   viaHostName: string | null;
+  access: NetworkAccess;
 }
 
 /** One host a client is paired with, as the device that host lists it under. */
@@ -166,6 +169,7 @@ export function buildNetworkSnapshot(
       reachable: env.status === "open",
       viaHostId: null,
       viaHostName: null,
+      access: env.access ?? env.welcome?.access ?? "full",
     });
     hostNamesLower.add(env.name.trim().toLowerCase());
   }
@@ -199,7 +203,13 @@ export function buildNetworkSnapshot(
           reachable: peer.reachable,
           viaHostId: peer.viaHostId ?? env.id,
           viaHostName: env.name,
+          access: peer.access ?? "full",
         });
+      }
+
+      if (peer.hostId !== env.id && peer.access === "controlled") {
+        const host = hostMap.get(peer.hostId);
+        if (host !== undefined) host.access = "controlled";
       }
 
       if (peer.hostId !== env.id) {
@@ -220,13 +230,13 @@ export function buildNetworkSnapshot(
   const clients: ScannedClient[] = [];
   const byKey = new Map<string, ScannedClient>();
 
-  const pushClient = (hostId: string, hostName: string, device: Device, canRevoke: boolean) => {
+  const pushClient = (hostId: string, hostName: string, device: Device, canRevoke: boolean): string | null => {
     // Linking two desktops leaves each host holding the other's callback token (`peerLink`) and the other's window,
     // which are the host-to-host link the map already draws. Only the window is told by its name, so an ordinary
     // client cannot hide itself by naming itself `Peer · <host>`.
-    if (device.peerLink) return;
+    if (device.peerLink) return null;
     const linked = /^m4code Desktop \((.+)\)$/.exec(device.name.trim())?.[1]?.trim();
-    if (linked !== undefined && hostNamesLower.has(linked.toLowerCase())) return;
+    if (linked !== undefined && hostNamesLower.has(linked.toLowerCase())) return null;
     // A client that pairs with several hosts gives each the same id, so it is one client with several pairings.
     const key = device.clientId ?? `${hostId}:${device.id}`;
     const { lastSeenAt, pairedAt } = device;
@@ -234,13 +244,13 @@ export function buildNetworkSnapshot(
     const pairing: ClientPairing = { hostId, hostName, deviceId: device.id, canRevoke };
     const known = byKey.get(key);
     if (known !== undefined) {
-      if (known.pairings.some((p) => p.hostId === hostId)) return;
+      if (known.pairings.some((p) => p.hostId === hostId)) return key;
       known.pairings.push(pairing);
       known.online ||= online;
       known.current ||= device.current;
       known.pairedAt = Math.min(known.pairedAt, pairedAt);
       if (lastSeenAt !== null && (known.lastSeenAt === null || lastSeenAt > known.lastSeenAt)) known.lastSeenAt = lastSeenAt;
-      return;
+      return key;
     }
     const client: ScannedClient = {
       key,
@@ -256,31 +266,63 @@ export function buildNetworkSnapshot(
     };
     byKey.set(key, client);
     clients.push(client);
+    return key;
   };
 
   // Merge in strict freshness order: live host listings first, then peer-reported lists, then cached fallback only for
   // offline hosts with no fresher report (carrying only that host's pairing, with `canRevoke: false`).
   const liveHosts = new Set<string>();
+  const liveKeys = new Map<string, Set<string>>();
   for (const { env, devices } of inputs) {
     if (devices !== null) {
       liveHosts.add(env.id);
-      for (const device of devices) pushClient(env.id, env.name, device, env.status === "open");
+      const keys = new Set<string>();
+      for (const device of devices) {
+        const key = pushClient(env.id, env.name, device, env.status === "open");
+        if (key !== null) keys.add(key);
+      }
+      liveKeys.set(env.id, keys);
     }
   }
 
   const reportedHosts = new Set<string>();
+  const reportedKeys = new Map<string, Set<string>>();
   for (const [peerHostId, { clients: reported }] of peerReportedClients.entries()) {
     if (liveHosts.has(peerHostId)) continue;
     const host = hostMap.get(peerHostId);
     if (!host) continue;
     reportedHosts.add(peerHostId);
-    for (const device of reported) pushClient(peerHostId, host.name, device, false);
+    const keys = new Set<string>();
+    for (const device of reported) {
+      const key = pushClient(peerHostId, host.name, device, false);
+      if (key !== null) keys.add(key);
+    }
+    reportedKeys.set(peerHostId, keys);
+  }
+
+  // Removal is network-wide: a host that no longer lists a cached client means it was revoked everywhere, even while
+  // another computer that still cached it is offline.
+  const revokedEverywhere = new Set<string>();
+  for (const cached of cachedFallback?.clients ?? []) {
+    for (const pairing of cached.pairings ?? []) {
+      const live = liveKeys.get(pairing.hostId);
+      if (live !== undefined && !live.has(cached.key)) {
+        revokedEverywhere.add(cached.key);
+        break;
+      }
+      const reported = reportedKeys.get(pairing.hostId);
+      if (reported !== undefined && !reported.has(cached.key)) {
+        revokedEverywhere.add(cached.key);
+        break;
+      }
+    }
   }
 
   if (cachedFallback) {
     for (const { env, devices } of inputs) {
       if (devices !== null || reportedHosts.has(env.id)) continue;
       for (const cached of cachedFallback.clients) {
+        if (revokedEverywhere.has(cached.key)) continue;
         const hostPairing = cached.pairings?.find((p) => p.hostId === env.id);
         if (!hostPairing) continue;
         const offlinePairing: ClientPairing = { ...hostPairing, hostName: env.name, canRevoke: false };
@@ -335,14 +377,17 @@ export async function scanNetwork(environments: Record<string, EnvironmentState>
   if (envs.length === 0) return { scannedAt: Date.now(), hosts: [], clients: [], peerLinks: [] };
 
   const inputs: HostScanInput[] = await Promise.all(
-    envs.map(async (env) => {
+    envs.map(async (host) => {
+      const env = { ...host, access: accessIn(environments, host.id) };
+      // One that is controlled, or in a dispute, is asked about nobody but itself.
+      const ignored = peerListIgnoredIn(environments, host.id);
       if (env.status !== "open") {
         return { env, devices: null, peers: env.peers };
       }
       await api.syncPeers(env.id).catch(() => undefined);
       const [devices, peers] = await Promise.all([
         api.devices(env.id).catch(() => null),
-        api.peers(env.id).catch(() => env.peers),
+        ignored ? [] : api.peers(env.id).catch(() => env.peers),
       ]);
       return { env, devices, peers };
     }),

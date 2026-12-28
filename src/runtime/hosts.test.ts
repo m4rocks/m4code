@@ -4,7 +4,7 @@ import { machineLabel, normalizeHostUrl, readHostedPairingParams, tailnetOf, use
 
 afterEach(() => {
   localStorage.clear();
-  useHosts.setState({ hosts: [], dismissedPeerIds: [] });
+  useHosts.setState({ hosts: [], dismissedPeerIds: [], revokedPeerIds: [], renewableIds: [] });
 });
 
 describe("hosts", () => {
@@ -100,5 +100,24 @@ describe("hosts", () => {
 
     useHosts.getState().undismissPeer("pc");
     expect(useHosts.getState().dismissedPeerIds).not.toContain("pc");
+  });
+
+  it("pairing by hand brings back computers that signed this client out, never one the user disconnected", () => {
+    useHosts.getState().removeHost("left", true);
+    useHosts.getState().removeHost("b", "revoked");
+    useHosts.getState().removeHost("c", "revoked");
+    // The user disconnects it after all.
+    useHosts.getState().removeHost("c", true);
+    expect(useHosts.getState().dismissedPeerIds).toEqual(["left", "b", "c"]);
+    useHosts.getState().addHost({ id: "a", name: "A", url: "ws://100.64.0.3:8734/ws", token: "t" });
+    expect(useHosts.getState().dismissedPeerIds).toContain("b");
+    useHosts.getState().addHost({ id: "off", name: "Off", url: "ws://100.64.0.4:8734/ws", token: "old" });
+    useHosts.getState().pairedByHand("a");
+    expect(useHosts.getState().dismissedPeerIds).toEqual(["left", "c"]);
+    // One that was off all along refuses the token from before: that is no reason to stay away from it, once.
+    useHosts.getState().removeHost("off", "revoked");
+    expect(useHosts.getState().dismissedPeerIds).toEqual(["left", "c"]);
+    useHosts.getState().removeHost("a", "revoked");
+    expect(useHosts.getState().dismissedPeerIds).toEqual(["left", "c", "a"]);
   });
 });

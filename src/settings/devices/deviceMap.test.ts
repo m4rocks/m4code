@@ -136,4 +136,62 @@ describe("buildNetworkSnapshot", () => {
     expect(allOffline.scannedAt).toBe(1000);
     expect(allOffline.clients[0]?.pairings).toEqual([{ hostId: "a", hostName: "Alpha", deviceId: "a-1", canRevoke: false }]);
   });
+
+  it("marks a controlled computer from its own report or from a linked peer", () => {
+    const peerControlled: PeerSummary = {
+      hostId: "c",
+      hostName: "Charlie",
+      address: "",
+      linked: false,
+      reachable: false,
+      lastReachedAt: null,
+      lastError: null,
+      viaHostId: null,
+      machine: null,
+      threads: [],
+      clients: [],
+      access: "controlled",
+    };
+    const snapshot = buildNetworkSnapshot([
+      { env: { ...env("a", "Alpha"), access: "controlled" }, devices: [], peers: [] },
+      { env: env("b", "Bravo"), devices: [], peers: [peerControlled] },
+    ]);
+    expect(snapshot.hosts.find((host) => host.id === "a")?.access).toBe("controlled");
+    expect(snapshot.hosts.find((host) => host.id === "b")?.access).toBe("full");
+    expect(snapshot.hosts.find((host) => host.id === "c")?.access).toBe("controlled");
+  });
+
+  it("drops a client revoked everywhere even when another host with its stale pairing is offline", () => {
+    const cache: NetworkScanSnapshot = {
+      scannedAt: 1000,
+      hosts: [],
+      peerLinks: [],
+      clients: [
+        {
+          key: "phone",
+          hostId: "a",
+          hostName: "Alpha",
+          name: "Safari on iPhone",
+          kind: "mobile",
+          online: true,
+          current: false,
+          pairedAt: 1,
+          lastSeenAt: null,
+          pairings: [
+            { hostId: "a", hostName: "Alpha", deviceId: "a-1", canRevoke: true },
+            { hostId: "b", hostName: "Bravo", deviceId: "b-1", canRevoke: true },
+          ],
+        },
+      ],
+    };
+    const snapshot = buildNetworkSnapshot(
+      [
+        { env: env("a", "Alpha", "reconnecting"), devices: null, peers: [] },
+        { env: env("b", "Bravo", "open"), devices: [], peers: [] },
+      ],
+      cache,
+      5000,
+    );
+    expect(snapshot.clients).toEqual([]);
+  });
 });

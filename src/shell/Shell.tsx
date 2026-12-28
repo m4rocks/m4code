@@ -27,6 +27,7 @@ import "@/sessions/sessionCommands";
 import { SessionRail } from "@/sessions/SessionRail";
 import { SessionsPanel } from "@/sessions/SessionsPanel";
 import { SettingsDialog } from "@/settings/SettingsDialog";
+import { AccessConflictToasts } from "@/settings/devices/AccessConflictNotice";
 import { chooseTheme } from "@/settings/writer";
 import { allTabs, hideTerminals, toggleTerminal, useTerminalOpen, useTerminals } from "@/terminal/tabs.logic";
 import { Drawer, DrawerContent } from "@/ui/drawer";
@@ -437,6 +438,7 @@ export function Shell() {
         </LazyBoundary>
       ) : null}
       <SettingsDialog />
+      <AccessConflictToasts />
     </div>
       </TooltipProvider>
     </QueryClientProvider>

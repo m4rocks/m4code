@@ -24,13 +24,15 @@ import {
   useHosts,
   type SavedHost,
 } from "./hosts";
+import { handleMemberJoined, startNetwork } from "./network";
+import { peerListIgnoredIn } from "./networkState";
 import { pushEnabled, registerPush } from "./push";
 import { clearRemoteCheckpoints, nudgeRelay, receiveClose, startRelay } from "./relay";
 import { deleteReplicas } from "./replicaDb";
 import { Connection, PROTOCOL_VERSION, ProtocolMismatchError } from "./rpc";
 import { tryRestoreSelection, useSelection } from "./selection";
 import { forgetHost, rememberedHosts, rememberHost, replicas, syncCloses } from "./sessionCache";
-import { useAppStore } from "./store";
+import { machineOf, useAppStore } from "./store";
 
 /**
  * Multi-host runtime pool. Every paired desktop host (plus the local in-process host on desktop) maintains its own
@@ -87,15 +89,17 @@ const hostEvents = createEventBatcher(
   (hostId, event) => {
     routeEvent(event, hostId);
     if (event.type === "notify") notify(event.title, event.body, event.kind, event.threadId);
-    if (event.type === "closeChange") receiveClose(event.change);
+    if (event.type === "closeChange") receiveClose(event.change, hostId);
+    if (event.type === "memberJoined") handleMemberJoined(event.member, hostId);
     if (event.type === "replicasChanged") nudgeRelay(true);
   },
   (batch) => {
     routeEvents(batch);
     let replicasChanged = false;
-    for (const { event } of batch) {
+    for (const { hostId, event } of batch) {
       if (event.type === "notify") notify(event.title, event.body, event.kind, event.threadId);
-      if (event.type === "closeChange") receiveClose(event.change);
+      if (event.type === "closeChange") receiveClose(event.change, hostId);
+      if (event.type === "memberJoined") handleMemberJoined(event.member, hostId);
       if (event.type === "replicasChanged") replicasChanged = true;
     }
     if (replicasChanged) nudgeRelay(true);
@@ -305,6 +309,8 @@ function resyncHost(entry: MountedHost, full = false): Promise<void> {
  * pairs with Desktop A and A is linked to B and C, or when Desktop A links with Desktop B and B links back).
  */
 async function autoConnectPeers(viaHostId: string, peers: readonly PeerSummary[]): Promise<void> {
+  // A controlled computer holds no links of its own and may invent any peer list it likes.
+  if (peerListIgnoredIn(useAppStore.getState().environments, viaHostId)) return;
   const localId = localEnvironmentId();
   // The window's own host has not said its id yet, so a peer list naming it could not be told apart from another host:
   // pairing with it would save this desktop as a remote host of its own.
@@ -341,7 +347,7 @@ async function autoConnectPeers(viaHostId: string, peers: readonly PeerSummary[]
       !addrIsLoopback &&
       (entry === undefined || entry.connection.getStatus() === "offline")
     ) {
-      void followMove(saved, address);
+      void followMove(saved, address, viaHostId);
       continue;
     }
     if (entry !== undefined) continue;
@@ -358,7 +364,8 @@ async function autoConnectPeers(viaHostId: string, peers: readonly PeerSummary[]
  * peer can be out of date, and the address may be another machine's by now or lead nowhere. What is on screen stays:
  * it is the same desktop, and its welcome loads the open conversation again.
  */
-async function followMove(saved: SavedHost, address: string): Promise<void> {
+async function followMove(saved: SavedHost, address: string, viaHostId?: string): Promise<void> {
+  if (viaHostId !== undefined && peerListIgnoredIn(useAppStore.getState().environments, viaHostId)) return;
   connectingPeers.add(saved.id);
   try {
     if (!(await answersAs(address, saved.id))) return;
@@ -384,6 +391,7 @@ export async function connectDiscoveredPeer(
   viaHostId: string,
   silent = false,
 ): Promise<boolean> {
+  if (peerListIgnoredIn(useAppStore.getState().environments, viaHostId)) return false;
   if (findMounted(peerHostId)) return true;
   if (connectingPeers.has(peerHostId)) {
     if (!silent) lazyToast.message("Already connecting to that desktop…");
@@ -484,11 +492,20 @@ function mountHost(
       void isUnpaired(entry.url, entry.token)
         .then((refused) => {
           if (!refused || findMounted(entry.realId) !== entry) return;
-          lazyToast.error(`Disconnected from ${entry.name}`, {
-            description: "Pairing was revoked on that machine.",
-          });
+          // It may have been off while this client was removed and paired again: then its network lets it back in here.
+          const renew = useHosts.getState().renewableIds.includes(entry.realId);
+          if (!renew) {
+            lazyToast.error(`Disconnected from ${entry.name}`, {
+              description: "Pairing was revoked on that machine.",
+            });
+          }
           // Dismissed as well: re-pairing through a linked peer on the next peers event would undo the revoke.
-          void disconnectHost(entry.realId);
+          void disconnectHost(entry.realId, "revoked").then(() => {
+            if (!renew) return;
+            for (const env of Object.values(useAppStore.getState().environments)) {
+              if (env.status === "open") void autoConnectPeers(env.id, env.peers);
+            }
+          });
         })
         .catch(() => {})
         .finally(() => {
@@ -512,7 +529,9 @@ function mountHost(
     if ("seq" in event) entry.early?.push(event);
     hostEvents.push(entry.realId, event);
     if (event.type === "peers") {
-      void autoConnectPeers(entry.realId, event.peers);
+      // Apply the claims first so a dispute they start keeps both sides' peer lists out of auto-connect.
+      hostEvents.flush();
+      if (event.access !== "controlled") void autoConnectPeers(entry.realId, event.peers);
     }
   });
 
@@ -570,7 +589,7 @@ export function reconnectHost(hostId: string): boolean {
  * so a linked peer does not pair it again. While the socket is still open this client first revokes its own device
  * there, so the host does not keep listing a client that no longer holds the token.
  */
-export async function disconnectHost(hostId: string): Promise<void> {
+export async function disconnectHost(hostId: string, dismiss: true | "revoked" = true): Promise<void> {
   const entry = findMounted(hostId);
   if (entry && !entry.isLocal && entry.connection.getStatus() === "open") {
     const self = await api.devices(entry.realId).then((devices) => devices.find((device) => device.current), () => undefined);
@@ -579,7 +598,7 @@ export async function disconnectHost(hostId: string): Promise<void> {
   // Forgotten and dismissed before it goes, so the list it leaves behind is drawn without its sessions, which a linked
   // desktop or this client's memory would otherwise list again.
   const id = entry?.realId ?? hostId;
-  useHosts.getState().removeHost(id, true);
+  useHosts.getState().removeHost(id, dismiss);
   forgetHost(id);
   clearRemoteCheckpoints(id);
   await deleteReplicas(id).catch(() => undefined);
@@ -594,9 +613,10 @@ function rememberSessions(): () => void {
   let timer: number | undefined;
   const save = () => {
     timer = undefined;
-    const environments = Object.values(useAppStore.getState().environments);
+    const state = useAppStore.getState();
+    const environments = Object.values(state.environments);
     for (const env of environments) {
-      if (!env.isLocal && env.welcome !== null) rememberHost(env.id, env.name, Object.values(env.threads), env.welcome.host.machine);
+      if (!env.isLocal && env.welcome !== null) rememberHost(env.id, env.name, Object.values(env.threads), machineOf(state, env.id));
     }
     // A desktop nothing names any more (removed, or back under a new id) would stay listed as offline for good.
     // Wait until every mounted host has reported its peers before pruning, so an offline or slow startup cannot
@@ -604,7 +624,12 @@ function rememberSessions(): () => void {
     if (environments.length === 0 || environments.some((env) => env.welcome === null)) return;
     const known = new Set([
       ...useHosts.getState().hosts.map((host) => host.id),
-      ...environments.flatMap((env) => [env.id, ...env.peers.map((peer) => peer.hostId)]),
+      ...environments.flatMap((env) => [
+        env.id,
+        ...(peerListIgnoredIn(useAppStore.getState().environments, env.id)
+          ? []
+          : env.peers.map((peer) => peer.hostId)),
+      ]),
     ]);
     const cachedHosts = new Set([...Object.keys(rememberedHosts()), ...Array.from(replicas.values(), (row) => row.hostId)]);
     for (const id of cachedHosts) if (!known.has(id)) {
@@ -733,6 +758,7 @@ async function start(): Promise<Runtime> {
   const detachBadge = platform.kind === "desktop" ? () => {} : installAppBadge();
   const detachMemory = rememberSessions();
   const detachRelay = startRelay();
+  const detachNetwork = startNetwork();
   const detachFollow = followClosed();
 
   const runtime: Runtime = {
@@ -750,6 +776,7 @@ async function start(): Promise<Runtime> {
       window.removeEventListener("blur", reportAttention);
       detachBadge();
       detachRelay();
+      detachNetwork();
       detachFollow();
       detachMemory();
       for (const entry of mounted.values()) {

@@ -10,6 +10,7 @@ import { api } from "./api";
 import { evictCachedThread, showCheckpoint } from "./details";
 import { useHosts } from "./hosts";
 import { lazyToast } from "./lazyToast";
+import { peerListIgnoredIn } from "./networkState";
 import { mergeReplica, pruneCheckpoints, readReplicas, writeReplicas } from "./replicaDb";
 import { tryRestoreSelection, useSelection } from "./selection";
 import {
@@ -31,11 +32,26 @@ const key = (row: Replica) => replicaKey(row.hostId, row.id);
 const active = (row: Replica) => row.summary !== null && STALE_BUSY.has(row.summary.status);
 export const SESSION_REPLICATION_CAPABILITY = "session-replication-v2";
 const supported = (env: EnvironmentState) => env.status === "open" && env.welcome?.host.capabilities.includes(SESSION_REPLICATION_CAPABILITY);
-const linked = (env: EnvironmentState, owner: string) => env.id === owner || env.peers.some((p) => p.hostId === owner && p.linked);
+/**
+ * Whom owner O lets carry its sessions. A host known to be controlled carries nobody's, even if O has not heard yet, and
+ * neither does one side of a dispute until the user has settled it.
+ */
+const vouchedBy = (owner: string) => {
+  const { environments } = useAppStore.getState();
+  if (peerListIgnoredIn(environments, owner)) return [];
+  return (useHosts.getState().vouched[owner] ?? []).filter((host) => !peerListIgnoredIn(environments, host));
+};
+/** Owner O's own last peer list is the only evidence that O's sessions may pass through host H. */
+const linked = (env: EnvironmentState, owner: string) => env.id === owner || vouchedBy(owner).includes(env.id);
 const dismissed = (owner: string) => useHosts.getState().dismissedPeerIds.includes(owner);
-/** The desktops whose sessions `env` may carry news of: itself and the ones linked to it. */
+/** The desktops whose sessions `env` may carry news of: itself and every owner that vouched for it. */
 const ownersThrough = (env: EnvironmentState) =>
-  dismissed(env.id) ? [] : [env.id, ...env.peers.filter((peer) => peer.linked).map((peer) => peer.hostId)].filter((owner) => !dismissed(owner));
+  dismissed(env.id)
+    ? []
+    : [
+        env.id,
+        ...Object.keys(useHosts.getState().vouched).filter((owner) => owner !== env.id && vouchedBy(owner).includes(env.id)),
+      ].filter((owner) => !dismissed(owner));
 
 /** Checkpoints advertised by each connected host (`viaHostId -> Map<replicaKey(owner, threadId), cpVersion>`). */
 const remoteCheckpoints = new Map<string, Map<string, number>>();
@@ -141,6 +157,9 @@ async function persist(rows: Replica[]): Promise<void> {
 }
 
 async function download(via: string, row: Replica, cp: ConversationCheckpoint): Promise<Replica> {
+  if (via !== row.hostId && !vouchedBy(row.hostId).includes(via)) {
+    throw new Error("That computer is not linked by the session’s owner.");
+  }
   const previous = replicaFor(row.hostId, row.id)?.checkpoint;
   const chunks: string[] = [];
   for (const hash of cp.blocks) {
@@ -162,9 +181,13 @@ async function download(via: string, row: Replica, cp: ConversationCheckpoint): 
 const pendingSnooze = (until: number | null | undefined) => (until != null && until > Date.now() ? until : null);
 
 // Upload only missing blocks. None of them can be opened as a session until apply commits.
-async function send(host: string, rows: Replica[], changes: CloseChange[]) {
+async function send(host: string, rows: Replica[], changes: CloseChange[], options: { allowForeign?: boolean } = {}) {
+  const maySend = (owner: string) => options.allowForeign === true || host === owner || vouchedBy(owner).includes(host);
+  const outgoingRows = rows.filter((row) => maySend(row.hostId));
+  const outgoingChanges = changes.filter((change) => maySend(change.hostId));
+  if (outgoingRows.length === 0 && outgoingChanges.length === 0) return [];
   const manifests: Replica[] = [];
-  for (const row of rows) {
+  for (const row of outgoingRows) {
     const cp = row.checkpoint;
     if (!cp?.chunks) { manifests.push(row); continue; }
     const missing = await api.replicasMissing(cp.blocks, host);
@@ -175,7 +198,7 @@ async function send(host: string, rows: Replica[], changes: CloseChange[]) {
   }
   // A desktop from before snoozes travelled would read one as a reopen: it waits for that desktop's update.
   const snoozes = useAppStore.getState().environments[host]?.welcome?.host.capabilities.includes("offline-snooze");
-  const readable = snoozes ? changes : changes.filter((edit) => edit.snoozedUntil == null);
+  const readable = snoozes ? outgoingChanges : outgoingChanges.filter((edit) => edit.snoozedUntil == null);
   const { stale, unlinked } = await api.replicasApply(manifests, readable, host);
   for (const edit of readable) {
     // Keep an accepted edit until the matching decision arrives. A quick undo still needs its order.
@@ -201,7 +224,8 @@ function pushCloses(): void {
 }
 
 /** A close or reopen of a session whose desktop is away, made on another client of a desktop this one is connected to. */
-export function receiveClose(edit: CloseChange): void {
+export function receiveClose(edit: CloseChange, fromHostId?: string): void {
+  if (fromHostId !== undefined && fromHostId !== edit.hostId && !vouchedBy(edit.hostId).includes(fromHostId)) return;
   if (!dismissed(edit.hostId) && acceptChange(edit)) refreshReplicas();
 }
 
@@ -216,6 +240,7 @@ async function sync(id: string, requested?: string) {
   const inventory = await api.replicasList(known, id);
   const advertised = new Map<string, number>();
   for (const [owner, rows] of Object.entries(inventory.heads)) {
+    if (!allowed(owner)) continue;
     for (const [threadId, [, cpVersion]] of Object.entries(rows)) {
       if (cpVersion > 0) advertised.set(replicaKey(owner, threadId), cpVersion);
     }
@@ -440,7 +465,8 @@ async function releaseSource(owner: string, id: string, hostId: string, continue
     if (!target) return false;
     const { rows } = await api.replicasList(headsFor(target), hostId);
     const row = rows.find((one) => one.hostId === hostId && one.id === continuedAs) ?? replicaFor(hostId, continuedAs);
-    if (!row) return false;
+    // The source deletes whatever session the row names, so it has to be the one that was moved.
+    if (row?.continuedFrom?.hostId !== owner || row.continuedFrom.id !== id) return false;
     const { moved } = await api.replicasApply([{ ...row, checkpoint: undefined }], [], owner);
     return moved?.includes(id) ?? false;
   } catch (error) {
@@ -474,7 +500,9 @@ async function moveToDevice(id: string, hostId: string): Promise<void> {
   const { environments, threadHosts, threads } = useAppStore.getState();
   const owner = threadHosts[id];
   const target = environments[hostId];
-  if (!target || !owner || !supported(target) || !linked(target, owner)) throw new Error("Link both desktops and update m4code first.");
+  if (!target || !owner || !supported(target)) {
+    throw new Error("Link both desktops and update m4code first.");
+  }
   const source = environments[owner];
   if (source?.status === "open" && !supported(source)) throw new Error("Update m4code on the source desktop first.");
   if (source && supported(source)) await exchange(source, id);
@@ -497,7 +525,7 @@ async function moveToDevice(id: string, hostId: string): Promise<void> {
   if (working > 0 && !await choose(`Continue on ${target.name}?`,
     `${plural(working, "subagent is", "subagents are")} still working on ${row.hostName}. Continuing stops ${working === 1 ? "it" : "them"}, and unfinished work does not come along.`,
     [{ id: "yes", name: "Continue" }])) return;
-  if ((await send(hostId, [row], [])).length) throw new Error("Link these desktops before continuing.");
+  if ((await send(hostId, [row], [], { allowForeign: true })).length) throw new Error("Link these desktops before continuing.");
   const params = { hostId: owner, id, version: row.checkpoint.version, projectId };
   let result = await api.replicasContinue(params, hostId);
   if ("warning" in result) {

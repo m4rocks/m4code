@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { Entry } from "@/protocol/Entry";
 import type { Project } from "@/protocol/Project";
@@ -750,5 +750,115 @@ describe("workspace store", () => {
     expect(store.getState().threads).toEqual(incrementalThreads);
     expect(store.getState().threadHosts).toEqual(incrementalHosts);
     forgetHost("env-r");
+  });
+});
+
+describe("network access in the store", () => {
+  beforeEach(() => {
+    useHosts.setState({ hosts: [], dismissedPeerIds: [], pendingJoins: [], vouched: {}, controlled: [] });
+  });
+
+  const peer = (
+    hostId: string,
+    overrides: Partial<Welcome["peers"][number]> = {},
+  ): Welcome["peers"][number] => ({
+    hostId,
+    hostName: hostId,
+    address: "",
+    linked: false,
+    reachable: true,
+    lastReachedAt: null,
+    lastError: null,
+    viaHostId: null,
+    machine: null,
+    clients: [],
+    threads: [],
+    ...overrides,
+  });
+
+  it("believes this window's own computer when it has Full access again", () => {
+    useHosts.setState({ controlled: ["env-1"] });
+    const store = createAppStore();
+    const raised = welcome();
+    raised.access = "full";
+    raised.peers = [peer("env-2", { linked: true, access: "full" })];
+    store.getState().applyEnvironmentWelcome("env-1", raised, { isLocal: true });
+    expect(useHosts.getState().controlled).toEqual([]);
+    expect(store.getState().environments["env-1"]?.peers).toHaveLength(1);
+    // Another computer's word about itself is no reason.
+    useHosts.setState({ controlled: ["env-3"] });
+    store.getState().applyEnvironmentWelcome("env-3", { ...raised, host: { ...raised.host, environmentId: "env-3" } }, { isLocal: false });
+    expect(useHosts.getState().controlled).toEqual(["env-3"]);
+  });
+
+  it("fills claims from Welcome and peers events, ignoring a controlled host's peer list", () => {
+    const store = createAppStore();
+    const first = welcome();
+    first.access = "controlled";
+    first.threads = [];
+    first.peers = [
+      peer("env-2", { access: "controlled", linked: true, threads: [thread({ id: "t-from-controlled-peer" })] }),
+      peer("env-4"),
+    ];
+    store.getState().applyEnvironmentWelcome("env-1", first);
+    expect(store.getState().environments["env-1"]?.access).toBe("controlled");
+    expect(store.getState().environments["env-1"]?.peers).toEqual([]);
+    expect(store.getState().environments["env-1"]?.claims).toEqual({
+      "env-2": { access: "controlled", since: expect.any(Number) },
+    });
+    expect(store.getState().threads["t-from-controlled-peer"]).toBeUndefined();
+    expect(useHosts.getState().controlled).toContain("env-1");
+
+    store.getState().applyEnvironmentEvent("env-1", {
+      type: "peers",
+      access: "controlled",
+      peers: [peer("env-3", { access: "full", linked: true, threads: [thread({ id: "t-from-event" })] })],
+    });
+    expect(store.getState().environments["env-1"]?.access).toBe("controlled");
+    expect(store.getState().environments["env-1"]?.peers).toEqual([]);
+    expect(store.getState().environments["env-1"]?.claims).toEqual({
+      "env-3": { access: "full", since: expect.any(Number) },
+    });
+    expect(store.getState().threads["t-from-event"]).toBeUndefined();
+    store.getState().setEnvironmentStatus("env-1", "offline");
+    expect(store.getState().environments["env-1"]?.claims).toEqual({
+      "env-3": { access: "full", since: expect.any(Number) },
+    });
+  });
+
+  it("owner vouching from an old host without access", () => {
+    const store = createAppStore();
+    const old = welcome();
+    old.threads = [];
+    old.peers = [peer("env-2", { linked: true, threads: [thread({ id: "t-old-peer" })] })];
+    store.getState().applyEnvironmentWelcome("env-1", old);
+    expect(store.getState().environments["env-1"]?.access).toBe("full");
+    expect(store.getState().environments["env-1"]?.claims).toEqual({});
+    expect(store.getState().environments["env-1"]?.peers).toHaveLength(1);
+    expect(store.getState().threads["t-old-peer"]).toBeDefined();
+    expect(useHosts.getState().vouched["env-1"]).toEqual(["env-2"]);
+  });
+
+  it("does not merge or auto-connect peer lists on either side of a dispute", () => {
+    const store = createAppStore();
+    store.getState().upsertEnvironment({ id: "env-a", name: "A", status: "open" });
+    const a = welcome();
+    a.host.environmentId = "env-a";
+    a.host.hostName = "A";
+    a.threads = [];
+    a.peers = [peer("env-c", { linked: true, threads: [thread({ id: "t-through-a" })] })];
+    store.getState().applyEnvironmentWelcome("env-a", a);
+    expect(store.getState().threads["t-through-a"]).toBeDefined();
+
+    store.getState().upsertEnvironment({ id: "env-b", name: "B", status: "open" });
+    const b = welcome();
+    b.host.environmentId = "env-b";
+    b.host.hostName = "B";
+    b.threads = [];
+    b.peers = [peer("env-a", { access: "controlled" })];
+    store.getState().applyEnvironmentWelcome("env-b", b);
+    expect(store.getState().environments["env-a"]?.peers).toEqual([]);
+    expect(store.getState().environments["env-b"]?.peers).toEqual([]);
+    expect(store.getState().threads["t-through-a"]).toBeUndefined();
   });
 });

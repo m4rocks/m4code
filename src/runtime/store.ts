@@ -5,6 +5,7 @@ import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import type { Event } from "@/protocol/Event";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { MachineKind } from "@/protocol/MachineKind";
+import type { NetworkAccess } from "@/protocol/NetworkMember";
 import type { PeerSummary } from "@/protocol/PeerSummary";
 import type { Project } from "@/protocol/Project";
 import type { JsonValue } from "@/protocol/serde_json/JsonValue";
@@ -19,6 +20,7 @@ import { without } from "@/lib/utils";
 import { appendTo } from "./eventBatch";
 import type { ConnectionStatus } from "./rpc";
 import { reachableSocketUrl, useHosts } from "./hosts";
+import { inDisputeIn, isHeadless, peerListIgnoredIn, type PeerClaim } from "./networkState";
 import { pendingCloseApplies, pendingCloses, rememberedHosts, replicas, replicaFor, type RememberedHost } from "./sessionCache";
 
 /**
@@ -52,7 +54,16 @@ export interface EnvironmentState {
   harnesses: HarnessInfo[];
   usage: UsageWindow[];
   settings: JsonValue | null;
+  /** The peers this client goes by: `reported`, or none while this host is controlled or in a dispute. */
   peers: PeerSummary[];
+  /** This host's own last peer list, as it came. */
+  reported?: PeerSummary[];
+  /** What this host itself may do in the network, as Welcome and `peers` events report it. */
+  access?: NetworkAccess;
+  /** Raw claims from this host's own peer list, with the time each access level was first seen. */
+  claims?: Record<string, PeerClaim>;
+  /** When this host's socket became open, or null while it is not open. */
+  openSince?: number | null;
   /** App update state reported by this host's desktop shell (or null when unknown). */
   update?: UpdateState | null;
   /** Per-process host boot token and latest workspace sequence number for conditional `host.hello`. */
@@ -132,9 +143,11 @@ export function hostOffline(status: ConnectionStatus): boolean {
 
 /** What a desktop runs on: as it says itself, else as a linked one passed on, else as last known. */
 export function machineOf(state: Pick<AppState, "environments">, hostId: string): MachineKind | null {
-  const own = state.environments[hostId]?.welcome?.host.machine;
-  if (own) return own;
+  const own = state.environments[hostId]?.welcome?.host;
+  if (isHeadless(own)) return "server";
+  if (own?.machine) return own.machine;
   for (const env of Object.values(state.environments)) {
+    if (peerListIgnoredIn(state.environments, env.id)) continue;
     const passed = env.peers.find((peer) => peer.hostId === hostId)?.machine;
     if (passed) return passed;
   }
@@ -186,8 +199,104 @@ function emptyEnvironment(id: string): EnvironmentState {
     usage: [],
     settings: null,
     peers: [],
+    access: "full",
+    claims: {},
+    openSince: null,
     update: null,
   };
+}
+
+/** Only peers that carried an access level become claims; `since` stays while that access is unchanged. */
+function claimsFromPeers(
+  peers: readonly PeerSummary[],
+  previous: Record<string, PeerClaim> | undefined,
+  now: number,
+): Record<string, PeerClaim> {
+  const claims: Record<string, PeerClaim> = {};
+  for (const peer of peers) {
+    if (peer.access !== "full" && peer.access !== "controlled") continue;
+    const old = previous?.[peer.hostId];
+    claims[peer.hostId] = { access: peer.access, since: old?.access === peer.access ? old.since : now };
+  }
+  if (previous !== undefined) {
+    const before = Object.entries(previous);
+    if (
+      before.length === Object.keys(claims).length &&
+      before.every(([id, claim]) => claims[id]?.access === claim.access && claims[id]?.since === claim.since)
+    ) {
+      return previous;
+    }
+  }
+  return claims;
+}
+
+/** Derives every host's `peers` from what it reported and whom this client believes now. */
+function visiblePeers(environments: Record<string, EnvironmentState>): {
+  environments: Record<string, EnvironmentState>;
+  changed: boolean;
+} {
+  let next = environments;
+  let changed = false;
+  for (const env of Object.values(environments)) {
+    const reported = env.reported ?? env.peers;
+    const peers = peerListIgnoredIn(environments, env.id) ? [] : reported;
+    if (env.peers === peers || (env.peers.length === 0 && peers.length === 0)) continue;
+    if (!changed) {
+      next = { ...environments };
+      changed = true;
+    }
+    next[env.id] = { ...env, reported, peers };
+  }
+  return { environments: next, changed };
+}
+
+/** Applies one host's own peer list: claims, belief, vouched links and the peer list consumers may merge. */
+function applyPeerList(
+  environments: Record<string, EnvironmentState>,
+  hostId: string,
+  access: NetworkAccess,
+  rawPeers: readonly PeerSummary[],
+  isLocal: boolean,
+  previousClaims?: Record<string, PeerClaim>,
+): { environments: Record<string, EnvironmentState>; updated: EnvironmentState; clearedOther: boolean } {
+  const existing = environments[hostId] ?? emptyEnvironment(hostId);
+  const claims = claimsFromPeers(rawPeers, previousClaims ?? existing.claims, Date.now());
+  const candidate: EnvironmentState = { ...existing, id: hostId, access, claims, peers: [] };
+  let next = { ...environments, [hostId]: candidate };
+  const hosts = useHosts.getState();
+  if (access === "controlled") hosts.markControlled(hostId);
+  // This window's own computer is believed about itself, so one that was raised again is not kept as controlled.
+  else if (isLocal) hosts.uncontrol(hostId);
+  if (isLocal) {
+    for (const peer of rawPeers) {
+      if (peer.hostId === hostId) continue;
+      if (peer.access === "controlled") hosts.markControlled(peer.hostId);
+      else if (peer.access === "full") hosts.uncontrol(peer.hostId);
+    }
+  }
+  const current = useHosts.getState();
+  if (current.controlled.includes(hostId) || access === "controlled") {
+    hosts.clearVouched(hostId);
+  } else {
+    const linked = rawPeers
+      .filter((peer) => peer.hostId !== hostId && peer.linked && peer.access !== "controlled")
+      .map((peer) => peer.hostId);
+    hosts.setVouched(hostId, linked);
+    if (!isLocal && !inDisputeIn(next, hostId)) {
+      for (const peer of rawPeers) {
+        if (peer.access === "full" && peer.hostId !== hostId) hosts.uncontrol(peer.hostId);
+      }
+    }
+  }
+  const reported = [...rawPeers];
+  next = { ...environments, [hostId]: { ...candidate, reported, peers: peerListIgnoredIn(next, hostId) ? [] : reported } };
+  const cleared = visiblePeers(next);
+  return { environments: cleared.environments, updated: cleared.environments[hostId]!, clearedOther: cleared.changed };
+}
+
+/** The peers a host may sway us with: a controlled host or dispute side holds no usable list. */
+function trustedPeers(environments: Record<string, EnvironmentState>, env: EnvironmentState): readonly PeerSummary[] {
+  return peerListIgnoredIn(environments, env.id) ? [] : env.peers;
 }
 
 /**
@@ -252,7 +361,7 @@ function mergeThreads(
   for (const [id, host] of cached) fill(id, host.name, host.threads);
   for (const env of ordered) {
     if (hostOffline(env.status)) fill(env.id, env.name, Object.values(env.threads));
-    for (const peer of env.peers) fill(peer.hostId, peer.hostName, peer.threads ?? []);
+    for (const peer of trustedPeers(environments, env)) fill(peer.hostId, peer.hostName, peer.threads ?? []);
   }
   for (const [id, host] of Object.entries(rememberedHosts())) fill(id, host.name, host.threads);
 }
@@ -300,7 +409,7 @@ function projectEnvironments(
       remoteHosts = {};
       mergeThreads(environments, { threads, threadHosts }, { remoteHosts });
       for (const env of ordered) {
-        for (const peer of env.peers) {
+        for (const peer of trustedPeers(environments, env)) {
           const remote = remoteHosts[peer.hostId];
           if (remote === undefined || !peer.reachable) continue;
           if (reachableSocketUrl(peer.address) !== null) remote.away = "notConnected";
@@ -374,7 +483,16 @@ export function createAppStore() {
     upsertEnvironment: (env) =>
       set((state) => {
         const existing = state.environments[env.id] ?? emptyEnvironment(env.id);
-        const next: EnvironmentState = { ...existing, ...env };
+        const status = env.status ?? existing.status;
+        const openSince =
+          env.openSince !== undefined
+            ? env.openSince
+            : status === "open"
+              ? existing.status === "open"
+                ? (existing.openSince ?? Date.now())
+                : Date.now()
+              : null;
+        const next: EnvironmentState = { ...existing, ...env, openSince };
         return projectEnvironments(
           state,
           { ...state.environments, [env.id]: next },
@@ -395,7 +513,7 @@ export function createAppStore() {
           activeSessionHostId: state.activeSessionHostId === id ? null : state.activeSessionHostId,
           ...projectEnvironments(
             state,
-            without(state.environments, id),
+            visiblePeers(without(state.environments, id)).environments,
             {},
             state.primaryHostId === id ? null : state.primaryHostId,
           ),
@@ -406,12 +524,16 @@ export function createAppStore() {
       set((state) => {
         const added = state.environments[hostId] === undefined;
         const current = state.environments[hostId] ?? emptyEnvironment(hostId);
-        if (current.status === status && !added) return {};
+        if (current.status === status && !added && (status !== "open" || current.openSince != null)) return {};
+        const openSince =
+          status === "open" ? (current.status === "open" ? (current.openSince ?? Date.now()) : Date.now()) : null;
+        // A dispute lasts only while both of its hosts are connected.
+        const seen = visiblePeers({ ...state.environments, [hostId]: { ...current, status, openSince } });
         return projectEnvironments(
           state,
-          { ...state.environments, [hostId]: { ...current, status } },
+          seen.environments,
           // A host now among the environments is no longer a remote one.
-          { threads: added || hostOffline(current.status) !== hostOffline(status), projects: false },
+          { threads: added || seen.changed || hostOffline(current.status) !== hostOffline(status), projects: false },
         );
       }),
 
@@ -421,8 +543,9 @@ export function createAppStore() {
         const existing = state.environments[realId] ?? state.environments[hostId] ?? emptyEnvironment(realId);
         const isLocal = meta?.isLocal ?? existing.isLocal;
         const keepWorkspace = welcome.threadsUnchanged === true && existing.welcome !== null;
-        const nextPeers = welcome.peers ?? [];
-        const updated: EnvironmentState = {
+        const access = welcome.access ?? "full";
+        const openSince = existing.status === "open" ? (existing.openSince ?? Date.now()) : null;
+        const updatedBase: EnvironmentState = {
           ...existing,
           id: realId,
           name: welcome.host.hostName || existing.name,
@@ -435,12 +558,18 @@ export function createAppStore() {
           harnesses: welcome.harnesses,
           usage: welcome.usage,
           settings: welcome.settings,
-          peers: nextPeers,
+          access,
+          openSince,
           update: welcome.update ?? null,
           bootId: welcome.bootId ?? null,
           lastSeq: welcome.seq,
         };
-        const environments = { ...(hostId === realId ? state.environments : without(state.environments, hostId)), [realId]: updated };
+        const baseEnvironments = {
+          ...(hostId === realId ? state.environments : without(state.environments, hostId)),
+          [realId]: updatedBase,
+        };
+        const applied = applyPeerList(baseEnvironments, realId, access, welcome.peers ?? [], isLocal, existing.claims);
+        const updated = applied.updated;
         const nextPrimary = isLocal
           ? realId
           : state.primaryHostId === hostId
@@ -449,9 +578,12 @@ export function createAppStore() {
         const nextActive = state.activeSessionHostId === hostId ? realId : state.activeSessionHostId;
         const rebuild =
           keepWorkspace && hostId === realId
-            ? { threads: peersAffectThreads(existing.peers, nextPeers), projects: false }
+            ? { threads: applied.clearedOther || peersAffectThreads(existing.peers, updated.peers), projects: false }
             : {};
-        return { activeSessionHostId: nextActive, ...projectEnvironments(state, environments, rebuild, nextPrimary) };
+        return {
+          activeSessionHostId: nextActive,
+          ...projectEnvironments(state, applied.environments, rebuild, nextPrimary),
+        };
       }),
 
     applyEnvironmentEvent: (hostId, event) => set((state) => reduceEvent(state, hostId, event)),
@@ -570,7 +702,15 @@ function peersAffectThreads(prev: readonly PeerSummary[], next: readonly PeerSum
   for (let i = 0; i < prev.length; i++) {
     const a = prev[i]!;
     const b = next[i]!;
-    if (a.hostId !== b.hostId || a.hostName !== b.hostName || a.reachable !== b.reachable || a.address !== b.address) return true;
+    if (
+      a.hostId !== b.hostId ||
+      a.hostName !== b.hostName ||
+      a.reachable !== b.reachable ||
+      a.address !== b.address ||
+      a.access !== b.access
+    ) {
+      return true;
+    }
     const at = a.threads ?? [];
     const bt = b.threads ?? [];
     if (at.length !== bt.length) return true;
@@ -668,9 +808,16 @@ function reduceEvent(state: AppState, hostId: string, event: Event): Partial<App
       return update({ usage: event.windows });
     case "settings":
       return update({ settings: event.settings });
-    case "peers":
+    case "peers": {
+      const access = event.access ?? env.access ?? "full";
+      const applied = applyPeerList(state.environments, hostId, access, event.peers, env.isLocal, env.claims);
+      const nextEnv = applied.updated;
       // A peer list carries the sessions of the hosts it names; skip full rebuild on heartbeat-only updates.
-      return update({ peers: event.peers }, { threads: env.peers.length === 0 || peersAffectThreads(env.peers, event.peers) });
+      return projectEnvironments(state, applied.environments, {
+        threads: applied.clearedOther || env.peers.length === 0 || peersAffectThreads(env.peers, nextEnv.peers),
+        projects: false,
+      });
+    }
     case "update":
       return update({ update: event.update });
     default:
@@ -746,6 +893,14 @@ export function patchThreadStateOptimistic(
 }
 
 export const useAppStore = createAppStore();
+
+/** Goes by what each computer reported, or no more, after the user settled a dispute or a computer's access changed. */
+export function refreshVisiblePeers(): void {
+  useAppStore.setState((state) => {
+    const seen = visiblePeers(state.environments);
+    return seen.changed ? projectEnvironments(state, seen.environments, { projects: false }) : state;
+  });
+}
 
 /** Lists the sessions again after what this device keeps of them changed. */
 export function refreshReplicas(): void {
