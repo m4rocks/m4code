@@ -168,12 +168,25 @@ export function newSessionPicker({
 }): PickerModel {
   const info = harnessInfo(harnesses, value.harness);
   const permission = value.permission ?? defaultPermission(info, defaults.permission);
+  // A draft that names no model runs the agent's own default; say so rather than naming the harness. An agent
+  // that never listed its models keeps its name, as before.
+  const modelName =
+    value.model !== null
+      ? (info?.models.find((model) => model.id === value.model)?.name ?? info?.name ?? "No harness")
+      : info !== null && info.models.length > 0
+        ? "Agent default"
+        : (info?.name ?? "No harness");
 
   return {
     models: modelCatalog(harnesses),
     selected: { harness: value.harness, model: value.model },
-    modelName: info?.models.find((model) => model.id === value.model)?.name ?? info?.name ?? "No harness",
+    modelName,
     effortName: value.effort ? effortLabel(value.effort) : null,
+    defaultOption: {
+      label: "Agent default",
+      selected: value.model === null,
+      onPick: () => onChange({ model: null, effort: null }),
+    },
     onPickModel: (choice) => {
       const next = harnessInfo(harnesses, choice.harness);
       if (!next) return;
@@ -190,8 +203,10 @@ export function newSessionPicker({
         permission: next.permissions.includes(permission) ? permission : defaultPermission(next, defaults.permission),
       });
     },
-    thinking: info
-      ? thinkingRow(value.effort ?? "", effortChoices(modelEfforts(info, value.model)), (effort) => onChange({ effort: effort as Effort }))
-      : null,
+    // No model named means the host picks the effort with the model, so the slider has no levels to offer.
+    thinking:
+      info && value.model !== null
+        ? thinkingRow(value.effort ?? "", effortChoices(modelEfforts(info, value.model)), (effort) => onChange({ effort: effort as Effort }))
+        : null,
   };
 }

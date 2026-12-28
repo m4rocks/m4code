@@ -63,7 +63,15 @@ describe("model effort availability", () => {
 
 describe("initialNewSession", () => {
   const projects: Project[] = [{ id: "p1", name: "One", path: "/work/one", branch: null, remote: null, trusted: true, addedAt: 1 }];
-  const make = (harnesses: HarnessInfo[]) => initialNewSession({ projects, threads: [], harnesses, permission: null });
+  const make = (harnesses: HarnessInfo[], defaults: { harness?: unknown; model?: unknown } = {}) =>
+    initialNewSession({
+      projects,
+      threads: [],
+      harnesses,
+      harness: defaults.harness ?? null,
+      model: defaults.model ?? null,
+      permission: null,
+    });
 
   it("prefers a signed-in agent as the new session's default", () => {
     const signedOutCodex: HarnessInfo = { ...info, harness: "codex", name: "Codex", signedOut: true };
@@ -75,5 +83,31 @@ describe("initialNewSession", () => {
     expect(make([{ ...info, signedOut: true }]).harness).toBe("claude");
     // Signed out since before its models could be listed.
     expect(make([{ ...info, signedOut: true, models: [] }]).harness).toBe("claude");
+  });
+
+  it("starts on the Settings default agent when it can run and is signed in", () => {
+    const vibe: HarnessInfo = { ...info, harness: "vibe", name: "Vibe" };
+    expect(make([info, vibe], { harness: "vibe" }).harness).toBe("vibe");
+    expect(make([vibe, info], { harness: "vibe" }).harness).toBe("vibe");
+  });
+
+  it("ignores a Settings default agent that is signed out", () => {
+    const signedOutVibe: HarnessInfo = { ...info, harness: "vibe", name: "Vibe", signedOut: true };
+    expect(make([info, signedOutVibe], { harness: "vibe" }).harness).toBe("claude");
+  });
+
+  it("starts on the Settings default model when the agent offers it", () => {
+    expect(make([info], { model: "small" }).model).toBe("small");
+  });
+
+  it("names no model when the Settings default is Agent default", () => {
+    expect(make([info], { model: null }).model).toBeNull();
+  });
+
+  it("falls back to the agent's first model when the Settings default model is not offered", () => {
+    expect(make([info], { model: "gone" }).model).toBe("large");
+    // A model another agent offers does not count.
+    const vibe: HarnessInfo = { ...info, harness: "vibe", name: "Vibe", models: [{ id: "flash", name: "Flash", efforts: [] }] };
+    expect(make([info, vibe], { harness: "vibe", model: "small" }).model).toBe("flash");
   });
 });
