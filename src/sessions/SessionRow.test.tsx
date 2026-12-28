@@ -79,3 +79,14 @@ it("shows the last-opened session unread on a phone, where the list covers it", 
   unmount();
   expect(render(<SessionRow {...shared} />).container.innerHTML).not.toMatch(/unread/i);
 });
+
+it("shimmers the provisional title only while the model's title is pending", () => {
+  const props = { renaming: false, projectName: "app", hostName: null, hostId: null, hostAway: null, onEndRename: vi.fn() };
+  const { container, unmount } = render(<SessionRow {...props} thread={{ ...thread, titlePending: true }} />);
+  const title = container.querySelector(".shimmer");
+  expect(title?.textContent).toBe("Session one");
+  // Muted, so the shimmer's dark-mode highlight (--foreground) still contrasts with the base colour.
+  expect(title?.className).toContain("text-muted-foreground");
+  unmount();
+  expect(render(<SessionRow {...props} thread={thread} />).container.querySelector(".shimmer")).toBeNull();
+});

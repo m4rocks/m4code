@@ -166,6 +166,7 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
       settings: () => settings.current,
       fork,
       publishRow: (id) => live.publishRow(id),
+      titlePending: (id, pending) => live.setTitlePending(id, pending),
       rename: (id, title, fromPrompt) => sessions.tellRunning(id, { type: "rename", title, fromPrompt }),
       complete: (model, system, prompt) => outside.complete(model, system, prompt, 45_000),
     });

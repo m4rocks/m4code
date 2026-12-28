@@ -366,6 +366,9 @@ export const SessionRow = memo(function SessionRow({
               "min-w-0 truncate leading-5 text-foreground",
               // As wide as the title it stands for, not as the line.
               changing?.includes("title") ? "skeleton" : "flex-1",
+              // The provisional title shimmers while the model's is still being written. Muted, like the "Working"
+              // phrase: in dark mode the shimmer's highlight is --foreground, invisible on foreground-coloured text.
+              thread.titlePending === true && "shimmer text-muted-foreground",
               phone ? "text-[15px]" : "text-[14px]",
               unread || status === "needsYou" ? "font-semibold" : showSelected && "font-medium",
             )}

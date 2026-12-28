@@ -124,7 +124,7 @@ export function createSharedSync(host: Host, needs: SyncNeeds) {
     const threads = host.db
       .recentThreads(SHARED_THREADS)
       .map((stored) => host.live.decorate(stored))
-      .map(({ currentStep: _step, limitResetsAt: _reset, ...t }) => ({
+      .map(({ currentStep: _step, limitResetsAt: _reset, titlePending: _pending, ...t }) => ({
         ...t,
         resumes: false,
         context: null,

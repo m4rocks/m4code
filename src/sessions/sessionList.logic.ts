@@ -30,6 +30,7 @@ export type SessionThread = Pick<
   | "worktree"
   | "position"
   | "currentStep"
+  | "titlePending"
   | "limitResetsAt"
   | "resumes"
 > &

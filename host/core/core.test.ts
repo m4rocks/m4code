@@ -10,7 +10,7 @@ import type { Device } from "@/protocol/Device";
 import type { Event } from "@/protocol/Event";
 import type { NotifyKind } from "@/protocol/NotifyKind";
 
-import { failure } from "../base/errors.ts";
+import { failure, type Failure } from "../base/errors.ts";
 import { AUTH_UNKNOWN } from "../harness/adapter.ts";
 import { appDataDir, dataDir } from "../datadir.ts";
 import { testAdapter } from "../session/bench.ts";
@@ -523,22 +523,24 @@ describe("titles", () => {
     expect(titleExcerpt([{ User: "x".repeat(3000) }, { Agent: "y" }])).toHaveLength(2000);
   });
 
-  const setup = (complete: (prompt: string) => Effect.Effect<string>) => {
+  const setup = (complete: (prompt: string) => Effect.Effect<string, Failure>) => {
     const settings = { ...defaultSettings(), text_generation_model: { harness: "claude" as const, id: "small" } };
     const renamed: string[] = [];
     const early: string[] = [];
+    const pending: boolean[] = [];
     const titles = new Titles({
       db,
       settings: () => settings,
       fork: run,
       publishRow: () => undefined,
+      titlePending: (_id, on) => void pending.push(on),
       rename: (_id, title, fromPrompt) => {
         if (fromPrompt) early.push(title);
         else renamed.push(title);
       },
       complete: (_model, _system, prompt) => complete(prompt),
     });
-    return { titles, settings, renamed, early };
+    return { titles, settings, renamed, early, pending };
   };
 
   it("cuts the first line short at once, and a rename made meanwhile wins over the model's", () => {
@@ -568,6 +570,25 @@ describe("titles", () => {
     reply.send("Better name");
     await expect.poll(() => db.thread(thread.id)?.title).toBe("Better name");
     expect(early).toEqual(["please fix it", "Better name"]);
+  });
+
+  it("marks the title pending while the model writes it, and clears the mark when it answers", async () => {
+    const reply = new OneShot<string>();
+    const { titles, pending } = setup(() => Effect.map(reply.wait, (title) => title ?? ""));
+    const thread = row();
+    titles.fromPrompt(thread.id, "please fix it");
+    expect(pending).toEqual([true]);
+    reply.send("Better name");
+    await expect.poll(() => pending).toEqual([true, false]);
+    expect(db.thread(thread.id)?.title).toBe("Better name");
+  });
+
+  it("clears the pending mark when the model fails, leaving the provisional title", async () => {
+    const { titles, pending } = setup(() => Effect.fail(failure("no model today")));
+    const thread = row();
+    titles.fromPrompt(thread.id, "please fix it");
+    await expect.poll(() => pending).toEqual([true, false]);
+    expect(db.thread(thread.id)?.title).toBe("please fix it");
   });
 
   it("writing a new one is refused for a missing or empty session, or with no model", async () => {
@@ -619,6 +640,16 @@ describe("live state", () => {
     live.setStep(id, null);
     live.setStep(id, null);
     expect(heard.map((event) => (event.type === "thread" ? [event.seq, event.thread.currentStep] : null))).toEqual([[1, "Thinking…"], [2, undefined]]);
+  });
+
+  it("sends a row when a title starts or stops pending, and only then", () => {
+    const { live, heard } = setup();
+    const { id } = row();
+    live.setTitlePending(id, true);
+    live.setTitlePending(id, true);
+    live.setTitlePending(id, false);
+    live.setTitlePending(id, false);
+    expect(heard.map((event) => (event.type === "thread" ? [event.seq, event.thread.titlePending] : null))).toEqual([[1, true], [2, undefined]]);
   });
 
   it("says when a limited session carries on, and nothing of it for others", () => {

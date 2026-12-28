@@ -28,6 +28,11 @@ position: number | null,
  */
 currentStep?: string, 
 /**
+ * While the host is asking a model for this session's title: the row still shows the provisional title cut from the
+ * first prompt, and the client says so.
+ */
+titlePending?: boolean, 
+/**
  * While `limited`: when the spent usage window resets, once that is known.
  */
 limitResetsAt?: number, 

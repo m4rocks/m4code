@@ -97,6 +97,8 @@ export const threadMethods =
         case "threads.rename": {
           const { id, title } = yield* read(params, (p) => ({ id: d.required(p, "id", d.string), title: d.required(p, "title", d.string).trim() }));
           if (!db.setTitle(id, title)) return yield* notFound("thread");
+          // A hand-typed title settles the name: a model title still in flight loses to it anyway.
+          live.setTitlePending(id, false);
           live.publishRow(id);
           sessions.tellRunning(id, { type: "rename", title, fromPrompt: false });
           return null;

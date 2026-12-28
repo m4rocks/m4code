@@ -159,7 +159,17 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
         data-drag-region
         onClick={narrow && mobilePane === null ? () => runCommand("conversation.top") : undefined}
       >
-        <span className="min-w-0 shrink truncate text-[15px] leading-5 font-semibold text-foreground">{title}</span>
+        <span
+          className={cn(
+            "min-w-0 shrink truncate text-[15px] leading-5 font-semibold text-foreground",
+            // The provisional title shimmers while the model's is still being written, muted like the "Working"
+            // phrase: in dark mode the shimmer's highlight is --foreground, invisible on foreground-coloured text.
+            // Not on the terminal pane's own label.
+            mobilePane !== "terminal" && thread?.titlePending === true && "shimmer text-muted-foreground",
+          )}
+        >
+          {title}
+        </span>
         {narrow ? (
           place && <span className="min-w-0 truncate text-[12.5px] leading-4 text-subtle-foreground">{place}</span>
         ) : cwd === null ? null : (

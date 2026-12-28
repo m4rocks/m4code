@@ -22,6 +22,8 @@ export class LiveSessions {
   readonly #cacheDeadlines = new Map<string, number>();
   /** What each running session is doing: a tool's title or "Thinking…". */
   readonly #steps = new Map<string, string>();
+  /** Sessions whose model-written title has not arrived yet: the row shows the provisional one meanwhile. */
+  readonly #titlePending = new Set<string>();
   /** Sessions with a message steered into their turn that their agent has taken no step since. */
   readonly #unheard = new Set<string>();
 
@@ -34,7 +36,8 @@ export class LiveSessions {
   /** A row from the store with what only the running host knows. */
   decorate(thread: ThreadSummary): ThreadSummary {
     const step = this.#steps.get(thread.id);
-    const row: ThreadSummary = step === undefined ? thread : { ...thread, currentStep: step };
+    let row: ThreadSummary = step === undefined ? thread : { ...thread, currentStep: step };
+    if (this.#titlePending.has(thread.id)) row = { ...row, titlePending: true };
     if (thread.status !== "limited") return row;
     const resets = this.#db.limitReset(thread.id);
     return { ...row, ...(resets === null ? {} : { limitResetsAt: resets }), resumes: this.#resumes(thread) };
@@ -58,6 +61,14 @@ export class LiveSessions {
   setStep(id: string, step: string | null): void {
     if (step === null ? !this.#steps.delete(id) : this.#steps.get(id) === step) return;
     if (step !== null) this.#steps.set(id, step);
+    this.publishRow(id);
+  }
+
+  /** The row goes out only when the pending state changes. */
+  setTitlePending(id: string, pending: boolean): void {
+    if (pending === this.#titlePending.has(id)) return;
+    if (pending) this.#titlePending.add(id);
+    else this.#titlePending.delete(id);
     this.publishRow(id);
   }
 
@@ -158,6 +169,7 @@ export class LiveSessions {
   forget(id: string): void {
     this.#states.delete(id);
     this.#cacheDeadlines.delete(id);
+    this.#titlePending.delete(id);
     this.setStep(id, null);
   }
 }

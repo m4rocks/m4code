@@ -594,6 +594,7 @@ describe("session params and early titles", () => {
       settings: () => b.settings,
       fork: () => undefined,
       publishRow: () => undefined,
+      titlePending: () => undefined,
       rename: (id, title, fromPrompt) => b.session(id).send({ type: "rename", title, fromPrompt }),
       complete: () => Effect.succeed("unused"),
     });

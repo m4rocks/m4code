@@ -46,6 +46,8 @@ export interface TitlesNeeds {
   readonly settings: () => Settings;
   readonly fork: (effect: Effect.Effect<unknown>) => void;
   readonly publishRow: (threadId: string) => void;
+  /** Mark the row as waiting on a model's title, so the client can say so while the provisional one shows. */
+  readonly titlePending: (threadId: string, pending: boolean) => void;
   /** Tell the session's agent its new name, if it runs. `fromPrompt` marks a title settled from the first prompt,
    * which only an agent that opted in is told. */
   readonly rename: (threadId: string, title: string, fromPrompt: boolean) => void;
@@ -65,7 +67,7 @@ export class Titles {
 
   /** Name a session from its first prompt: its first line cut short at once, then a model's title when one answers. */
   fromPrompt(threadId: string, prompt: string): void {
-    const { db, settings, fork, publishRow, rename, complete } = this.#needs;
+    const { db, settings, fork, publishRow, titlePending, rename, complete } = this.#needs;
     if (this.#named.has(threadId)) return;
     this.#named.add(threadId);
     if (db.thread(threadId)?.title !== UNNAMED) return;
@@ -79,6 +81,7 @@ export class Titles {
     rename(threadId, short, true);
     const model = settings().text_generation_model;
     if (model === null) return;
+    titlePending(threadId, true);
     fork(
       complete(model, SYSTEM, firstChars(prompt, EXCERPT)).pipe(
         Effect.tap((raw) =>
@@ -91,6 +94,8 @@ export class Titles {
           }),
         ),
         Effect.ignore,
+        // Whatever the model answered, the wait is over: a failure leaves the provisional title in place.
+        Effect.ensuring(Effect.sync(() => titlePending(threadId, false))),
       ),
     );
   }
