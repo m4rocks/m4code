@@ -1,15 +1,15 @@
 # AGENTS.md
 
-m4code is a desktop app for running coding agents (Claude Code, Codex, OpenCode and Antigravity) through the user's own
+m4code is a desktop app for running coding agents (Claude Code, Codex, OpenCode, Antigravity and Mistral Vibe) through the user's own
 CLIs. A TypeScript **host** (`host/`, run by Node) owns the sessions and talks to each agent over ACP. A React **client**
 (`src/`) talks to the host over a single WebSocket, using JSON-RPC 2.0. The Electron window (`electron/`) starts the host
 as a child process. `node host/main.ts --host` runs the host alone, for a browser or a paired device. The repository is
-`m4rocks/m4code`, and `README.md` describes what users see.
+`m4rocks/m4code`, and `README.md` is a short overview for new users.
 
 ## Where things live
 
 **`host/`** is the TypeScript host, run by Node (`.ts` imports throughout, Effect where it helps). `main.ts` is the entry
-point: `--host` serves; `--pair` prints a pairing code for a running host; `--parent` is how a desktop app drives it over stdin/stdout; `--selfcheck`, `--version`,
+point: `--host` serves; `--pair` prints a pairing code and `--update` updates a running host; `--parent` is how a desktop app drives it over stdin/stdout; `--selfcheck`, `--version`,
 `--acp --read-only-hook` and `--mcp-title` are the small modes other programs call.
 
 - `CONTRACT.md`: every JSON-RPC method, parameter and wire format between host and client.
@@ -25,9 +25,9 @@ point: `--host` serves; `--pair` prints a pairing code for a running host; `--pa
   `settings.ts` is the `Settings` shape the host stores and sends.
 - `mcp/`: the MCP server that m4code gives its agents; `texts.ts` holds the instruction texts, `tool-names.ts` the tool groups.
 - `peers/`: links between desktops, and what syncs across them (`SHARED_SETTINGS`, `SHARED_THREADS` in `sync.ts`).
-- `files/`, `git/`, `github/`, `lsp/`, `terminals/`, `skills/`, `checks/`, `insight/`, `usage/`, `architecture/`: the other
+- `files/`, `git/`, `github/`, `lsp/`, `terminals/`, `skills/`, `checks/`, `insight/`, `usage/`, `update/`, `architecture/`: the other
   method areas the RPC routes to (files and search, git and worktrees, the GitHub pane, language servers, PTYs, skills,
-  check-output distilling, advisor/insight, usage limits, the architecture map).
+  check-output distilling, usage/cache suggestions, usage limits, app/server updates, the architecture map).
 - `platform/`: the OS glue the host itself needs (shells, finding executables, commands).
 - `base/`: small shared pieces (JSON, text, uuid, errors, version).
 
@@ -60,7 +60,7 @@ installs updates. `electron-builder.yml` packages it (build resources, including
   - `settings/`: the dialog, the one-file sections at its root, and `harness/`, `skills/` and `devices/`.
   - `github/`: the GitHub pane (`GithubView.tsx`) and its list. `detail/` holds an open item: its conversation, tabs,
     properties, and the dock with what can be done to it.
-  - `home/`, `terminal/`, `pairing/`.
+  - `architecture/`, `home/`, `intelligence/`, `pairing/`, `setup/`, `subagent/`, `terminal/`.
 - `ui/`: shadcn/ui components on `radix-ui` and the AI Elements chat pieces (`message`, `bubble`, `trace`). It also
   holds `theme.css`, with every color token, and `backdrop.tsx`, the one backdrop every overlay uses.
 - `components/`: components that several features share. `hooks/`: hooks that several features share. `lib/`: plain
@@ -97,7 +97,6 @@ installs updates. `electron-builder.yml` packages it (build resources, including
   - Lint: `vp lint .` (Oxlint, which checks the types too).
   - Tests: `vp test run` (the unit, host and browser projects in `vite.config.ts`) and the contract suite (`just contract`).
   - `node scripts/host-edges.ts`: the host import rules.
-- There is no protocol generator, no `just protocol` and no drift check: `src/protocol/*.ts` is edited by hand (see above).
 - The web client's tooling runs through the Vite+ CLI, which drives pnpm. `vp dev`, `vp test` and `vp build` are Vite+'s
   own commands, so the package scripts run as `vp run dev`, `vp run test` and `vp run build`. The scripts in `scripts/`
   run on plain `node`.
@@ -127,7 +126,6 @@ installs updates. `electron-builder.yml` packages it (build resources, including
 
 ### Host
 
-- `src/protocol/*.ts` is edited by hand, shared by the host and the client. There is no generator: change the type and both sides together, or the wire shapes drift.
 - Never edit an existing migration in `host/store/migrations.ts`; append a new one. They run once, in order, inside the transaction that records them.
 - String counts that must match the wire use code points (`[...text]`) and UTF-8 bytes (`Buffer.byteLength`), not UTF-16 length, where it matters.
 
@@ -149,4 +147,4 @@ installs updates. `electron-builder.yml` packages it (build resources, including
 ### Commits
 
 - Commit messages are imperative sentences with a plain-prose body.
-- Update `README.md` when behavior a user can see changes.
+- Leave `README.md` alone for routine features, bug fixes, UI tweaks, settings, and edge cases. Only update it when install steps, supported agents, top-level capabilities, or dev commands change, and trim or replace existing text instead of appending.
