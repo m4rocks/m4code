@@ -9,15 +9,17 @@ import { SessionList } from "@/sessions/SessionList";
 import { startNewSession } from "@/sessions/newSession";
 import { APP_SHORTCUTS, formatShortcut } from "@/shell/commands/keybindings";
 import { runCommand } from "@/shell/commands/registry";
+import { UpdateIndicator } from "@/shell/UpdateIndicator";
 import { Button, IconButton } from "@/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/ui/input-group";
 
 import { UsageButton, UsageFooter } from "./UsageFooter";
 
 /**
- * The sessions panel: search beside Settings, "New session", the unified session list across every connected device
- * and project, and usage limits at the foot. As a phone's page (`onOpenSession`) it keeps the list to itself: usage
- * and Settings are buttons beside the title, and search and "New session" sit at the foot, under the thumb.
+ * The sessions panel: search beside Settings and the update indicator, "New session", the unified session list
+ * across every connected device and project, and usage limits at the foot. As a phone's page (`onOpenSession`) it
+ * keeps the list to itself: usage, updates and Settings are buttons beside the title, and search and "New session"
+ * sit at the foot, under the thumb.
  */
 export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } = {}) {
   const home = useSelection((state) => state.threadId === null);
@@ -86,6 +88,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
         <header className="flex shrink-0 items-center pt-2 pr-2 pb-1 pl-4">
           <h1 className="min-w-0 flex-1 truncate text-[22px] font-semibold tracking-tight text-foreground">Sessions</h1>
           <UsageButton />
+          <UpdateIndicator narrow={true} />
           {settings}
         </header>
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -110,6 +113,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
         className={cn("flex shrink-0 items-center gap-2 px-2 py-2", mac && "mt-7")}
       >
         {search}
+        <UpdateIndicator narrow={false} />
         {settings}
       </div>
 

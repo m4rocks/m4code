@@ -23,8 +23,10 @@ import { Spinner } from "@/ui/spinner";
 import { runCommand } from "./commands/registry";
 
 /**
- * The TopBar's compact update indicator: appears only when some device has an active app or coding-agent update,
- * and opens a focused popover listing only active updates with one-click actions and a link to Settings → Updates.
+ * The sessions panel's compact update indicator: appears only when some device has an active app or coding-agent
+ * update, and opens a focused popover listing only active updates with one-click actions and a link to
+ * Settings → Updates. On a phone the popover becomes a bottom drawer. Sits beside Settings in the sidebar on
+ * desktop, beside the usage button in the phone's sessions header.
  * Priority: ready updates first, then installing, then waiting, then errors.
  */
 export function UpdateIndicator({ narrow }: { narrow: boolean }) {
