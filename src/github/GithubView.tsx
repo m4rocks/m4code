@@ -251,12 +251,15 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
     // The session starts on this pane's host, so the harnesses, projects and defaults are that desktop's, not
     // the primary one's.
     const env = hostId !== null ? store.environments[hostId] : undefined;
+    const targetSettings = env ? env.settings : store.settings;
     const target = initialNewSession({
       projects: env?.projects ?? projects,
       threads: env ? Object.values(env.threads) : Object.values(store.threads),
       harnesses: env?.harnesses ?? harnesses,
       preferredProjectId: project?.id ?? null,
-      permission: readSetting(env ? env.settings : store.settings, "new_session.permission_mode"),
+      harness: readSetting(targetSettings, "harness"),
+      model: readSetting(targetSettings, "new_session.model"),
+      permission: readSetting(targetSettings, "new_session.permission_mode"),
     });
     if (target.harness === null) {
       return void toast.error("No agent can run", { description: "Enable one in Settings, or sign it in." });

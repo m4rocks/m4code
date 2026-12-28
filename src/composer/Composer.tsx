@@ -254,6 +254,8 @@ export function Composer({
           threads: targetEnv ? Object.values(targetEnv.threads) : Object.values(allThreads ?? {}),
           harnesses,
           preferredProjectId: targetProjectId,
+          harness: readSetting(settings, "harness"),
+          model: readSetting(settings, "new_session.model"),
           permission: readSetting(settings, "new_session.permission_mode"),
         })
       : EMPTY_NEW_SESSION;
@@ -274,7 +276,12 @@ export function Composer({
   const effectiveHarnessInfo = harnesses.find((info) => info.harness === pickedHarness);
   const modelGone =
     harnessDataFresh && picked.model != null && !effectiveHarnessInfo?.models.some((m) => m.id === picked.model);
-  const effectiveModel = (modelGone ? effectiveHarnessInfo?.models[0]?.id : picked.model) ?? fallback.model;
+  // An explicit pick wins, including "Agent default" (null); only an unpicked draft takes the derived default.
+  const effectiveModel = modelGone
+    ? (effectiveHarnessInfo?.models[0]?.id ?? fallback.model)
+    : picked.model !== undefined
+      ? picked.model
+      : fallback.model;
   const newSession: NewSessionDraft = {
     projectId: knownTarget ?? fallback.projectId,
     harness: pickedHarness,

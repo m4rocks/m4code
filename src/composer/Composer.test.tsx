@@ -929,7 +929,8 @@ describe("Composer", () => {
     }));
     render(<Composer threadId={null} />);
     fireEvent.click(screen.getByRole("button", { name: /^Model:/ }));
-    expect(screen.getByRole("slider").closest("[data-slot=slider]")?.hasAttribute("data-disabled")).toBe(true);
+    // Agent default names no model, so no thinking levels are offered until one is picked.
+    expect(screen.queryByRole("slider")).toBeNull();
     fireEvent.click(await screen.findByRole("option", { name: "DeepSeek V4.1 Flash 1214 Free" }));
     expect(screen.getByPlaceholderText("Search models")).toBeTruthy();
     for (const name of ["Low", "High", "Max"]) expect(screen.getByRole("button", { name })).toBeTruthy();
@@ -1411,6 +1412,36 @@ describe("Composer", () => {
 
     await waitFor(() => expect(createThread).toHaveBeenCalledTimes(1));
     expect(useNewSessionTarget.getState().picked).toEqual({});
+  });
+
+  it("sends the Settings default agent and model when a new session is created", async () => {
+    seed();
+    useAppStore.setState({ settings: { harness: "claude", new_session: { model: "opus", effort: null, permission_mode: null } } });
+    createThread.mockResolvedValue({ id: "t2" });
+    render(<Composer threadId={null} />);
+    const box = screen.getByLabelText("First message");
+    type(box, "build it");
+
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    await waitFor(() => expect(createThread).toHaveBeenCalledTimes(1));
+    expect(createThread.mock.calls[0][0]).toMatchObject({ harness: "claude", model: "opus" });
+    useAppStore.setState({ settings: null });
+  });
+
+  it("sends no model when the Settings default is Agent default", async () => {
+    seed();
+    useAppStore.setState({ settings: { harness: "claude", new_session: { model: null, effort: null, permission_mode: null } } });
+    createThread.mockResolvedValue({ id: "t2" });
+    render(<Composer threadId={null} />);
+    const box = screen.getByLabelText("First message");
+    type(box, "build it");
+
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    await waitFor(() => expect(createThread).toHaveBeenCalledTimes(1));
+    expect(createThread.mock.calls[0][0]).toMatchObject({ harness: "claude", model: null });
+    useAppStore.setState({ settings: null });
   });
 
   it("falls back to an available model when the picked model leaves the catalog", () => {

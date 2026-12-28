@@ -86,26 +86,42 @@ export function initialNewSession(input: {
   threads: ThreadSummary[];
   harnesses: HarnessInfo[];
   preferredProjectId?: string | null;
+  /** The Settings defaults: the default agent (`harness`) and model (`new_session.model`). */
+  harness: unknown;
+  model: unknown;
   /** The Settings default (`new_session.permission_mode`). */
   permission: unknown;
 }): NewSessionDraft {
-  // A signed-out agent takes no message, so a signed-in one is the default. With none, a signed-out one is, even one
-  // that could never list its models, so that the composer can offer its sign-in.
+  // A signed-out agent takes no message, so a signed-in one is the default. The Settings default agent wins when
+  // it can run and is signed in; with no signed-in agent, a signed-out one is, even one that could never list its
+  // models, so that the composer can offer its sign-in.
   const candidates = availableHarnesses(input.harnesses);
-  const harness = candidates.find((info) => info.signedOut !== true)
-    ?? input.harnesses.find((info) => info.enabled && info.signedOut === true)
-    ?? null;
+  const agent =
+    candidates.find((info) => info.harness === input.harness && info.signedOut !== true) ??
+    candidates.find((info) => info.signedOut !== true) ??
+    input.harnesses.find((info) => info.enabled && info.signedOut === true) ??
+    null;
   const preferred = input.preferredProjectId ?? null;
   const projectId =
     preferred !== null && input.projects.some((project) => project.id === preferred)
       ? preferred
       : recentProjectId(input.projects, input.threads);
+  // The Settings default model wins when the agent offers it. Null keeps "Agent default": the draft names no
+  // model, so the host applies its own default and, when that is null too, the agent its own. A default the
+  // agent no longer offers falls back to its first model, named explicitly so the host cannot reapply it.
+  const configured = typeof input.model === "string" && input.model !== "" ? input.model : null;
+  const model =
+    configured === null
+      ? null
+      : agent?.models.some((candidate) => candidate.id === configured)
+        ? configured
+        : (agent?.models[0]?.id ?? null);
   return {
     projectId,
-    harness: harness?.harness ?? null,
-    model: harness?.models[0]?.id ?? null,
+    harness: agent?.harness ?? null,
+    model,
     effort: null,
-    permission: defaultPermission(harness, input.permission),
+    permission: defaultPermission(agent, input.permission),
     worktree: false,
     worktreeName: null,
     worktreeBase: "main",
