@@ -68,6 +68,7 @@ const ORCHESTRATES: ReadonlySet<string> = new Set([
   "devices.pair",
   "devices.revoke",
   "peers.link",
+  "peers.setAccess",
   "peers.unlink",
   "peers.sync",
   "peers.invite",

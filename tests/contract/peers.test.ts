@@ -73,6 +73,7 @@ describe("linked hosts", () => {
 
   test("each lists the other, and each gave the other a device", async () => {
     const [fromB, fromA] = [await onB.call("peers.list"), await onA.call("peers.list")];
+    expect([fromB[0].machine, fromA[0].machine]).toEqual(["server", "server"]);
     expect(fromB.map((p: Json) => [p.hostId, p.hostName, p.linked])).toEqual([[aId, "alpha", true]]);
     expect(fromA.map((p: Json) => [p.hostId, p.hostName, p.linked])).toEqual([[bId, "beta", true]]);
     for (const client of [onA, onB]) {
@@ -131,6 +132,9 @@ describe("linked hosts", () => {
     }
     expect((await post(a, "/sync/v2", { protocolVersion: 2 }, "nope")).status).toBe(401);
     const reply = await (await post(a, "/sync/v2", { protocolVersion: 2, fromEnvironmentId: "ignored", fromHostName: "x" }, token)).json() as Json;
+    // Hosts up to beta.13 refuse a payload whose kind is any other word.
+    expect(reply).toMatchObject({ fromMachine: expect.stringMatching(/^(desktop|laptop)$/), fromServer: true });
+    for (const peer of reply.peers) expect(peer).toMatchObject({ machine: expect.stringMatching(/^(desktop|laptop)$/), server: true });
     expect(reply).toMatchObject({ protocolVersion: 2, fromEnvironmentId: aId, fromHostName: "alpha" });
   });
 
@@ -229,6 +233,8 @@ describe("linked hosts", () => {
     const warned = await onB.call("replicas.continue", request);
     expect(warned.warning).toContain(`Continue in ${b.work}?`);
     await refuses(onB.call("replicas.continue", { ...request, projectId: null }), "conflict", "Choose a trusted project on the destination.");
+    // Before the continuation: once A hears of it, A deletes its copy and the answer is that instead.
+    await refuses(onB.call("replicas.continue", { ...request, version: 999 }), "conflict", "The checkpoint changed. Try again.");
     const made = await onB.call("replicas.continue", { ...request, confirmed: true });
     expect(made.thread).toMatchObject({ cwd: b.work, projectId: project.id });
     expect(await onB.call("replicas.continue", { ...request, confirmed: true })).toMatchObject({ thread: { id: made.thread.id } });
@@ -237,7 +243,6 @@ describe("linked hosts", () => {
     expect(detail.entries.at(-1).Notice.text).toBe(`Continued from alpha in work.`);
     await refuses(onB.call("replicas.continue", { ...request, projectId: "nope" }), "conflict", "Choose a trusted project on the destination.");
     await refuses(onB.call("replicas.continue", { ...request, id: "nope" }), "conflict", "Sync this session first.");
-    await refuses(onB.call("replicas.continue", { ...request, version: 999 }), "conflict", "The checkpoint changed. Try again.");
   });
 
   test("replicas.continue keeps a session with no project as one, once", async () => {
@@ -273,7 +278,8 @@ describe("unlinking", () => {
     expect(await onB.call("peers.unlink", { hostId: aId })).toBeNull();
     expect(await onB.call("peers.list")).toEqual([]);
     await eventually("A to forget B", async () => (await onA.call("peers.list")).length === 0);
-    expect((await post(a, "/peer-code", {}, token)).status).toBe(401);
+    // A was removed, so it left: it says so to the tokens it had given out.
+    expect((await post(a, "/peer-code", {}, token)).status).toBe(410);
     expect(await onB.call("peers.unlink", { hostId: "nobody" })).toBeNull();
   });
 
@@ -283,7 +289,7 @@ describe("unlinking", () => {
     await onA.call("peers.unlink", { hostId: bId });
     await eventually("B to forget A", async () => (await onB.call("peers.list")).length === 0);
     expect((await post(a, "/peer-code", {}, fromB)).status).toBe(401);
-    expect((await post(b, "/peer-code", {}, fromA)).status).toBe(401);
+    expect((await post(b, "/peer-code", {}, fromA)).status).toBe(410);
   });
 
   test("peers.list is empty and peers.sync does nothing without a peer", async () => {

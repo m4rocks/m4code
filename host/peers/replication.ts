@@ -31,11 +31,23 @@ import { THREAD_COLUMNS, threadRow } from "../store/threads.ts";
 import { entry, entryOrigin } from "../store/wire.ts";
 import { startingOptions } from "../threads/create.ts";
 import { deleteMoved, publishClose, waitUntil } from "../threads/end.ts";
+import { createNetwork } from "./network.ts";
 import type { PeerTransport } from "./peers.ts";
 import { threadSummary } from "./wire.ts";
 
 const BLOCK = 256 * 1024;
 const MAX_BLOCKS = 256;
+/**
+ * What is kept here of a controlled computer's sessions. Its word is not trusted, and without an end to it one could
+ * fill this computer's disk with sessions it makes up. Past it, its sessions are listed but no longer copied.
+ */
+const CONTROLLED_LIMITS = {
+  /** Blocks held at once, and fetched in an hour: 2 GB at most. */
+  blocks: 8192,
+  /** Every row about its sessions together, without their blocks. */
+  rowsBytes: 8 * 1024 * 1024,
+  rowBytes: 16 * 1024,
+};
 const conflict = (message: string) => refuse("conflict", message);
 const digest = (data: string) => createHash("sha256").update(data).digest("hex");
 const sql = <A>(work: () => A): Effect.Effect<A, RpcError> =>
@@ -82,7 +94,10 @@ const checkpoint: d.Decoder<ConversationCheckpoint> = (raw) => {
     branch: d.maybe(p, "branch", d.string),
     head: d.maybe(p, "head", d.string),
     dirty: d.maybe(p, "dirty", d.boolean),
-    blocks: d.required(p, "blocks", d.array(d.string)),
+    blocks: d.required(p, "blocks", (list) => {
+      if (Array.isArray(list) && list.length > MAX_BLOCKS) throw new d.Invalid("too many conversation blocks");
+      return d.array(d.string)(list);
+    }),
     ...(p["chunks"] == null ? {} : { chunks: d.array(d.string)(p["chunks"]) }),
   };
 };
@@ -101,7 +116,7 @@ const replica: d.Decoder<Replica> = (raw) => {
   const parent = d.maybe(p, "continuedFrom", source);
   return {
     hostId: d.required(p, "hostId", d.string),
-    hostName: d.required(p, "hostName", d.string),
+    hostName: d.required(p, "hostName", d.label),
     id: d.required(p, "id", d.string),
     version: d.required(p, "version", d.i64),
     guard: d.required(p, "guard", d.i64),
@@ -162,9 +177,11 @@ export function seedImportedHistory(
 
 export interface ReplicationNeeds {
   readonly transport?: PeerTransport;
+  readonly limits?: typeof CONTROLLED_LIMITS;
 }
 export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
   const db = host.db;
+  const network = createNetwork({ db, environmentId: host.environmentId });
   const linked = (owner: string): boolean => db.prepare("SELECT 1 FROM peers WHERE host_id=?1").get(owner) !== undefined;
   const cached = (owner: string, id: string): Replica | null => {
     const row = db.prepare("SELECT data FROM session_replicas WHERE owner=?1 AND id=?2").get(owner, id);
@@ -650,6 +667,23 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
     });
   const inFlight = new Set<string>();
   const failedPulls = new Map<string, number>();
+  const limits = needs.limits ?? CONTROLLED_LIMITS;
+  /** Blocks fetched from each controlled computer since `since`, whether or not their session was stored in the end. */
+  const fetched = new Map<string, { since: number; blocks: number }>();
+  /** The rows of a controlled computer that fit beside those `held`, in place of the ones they update. */
+  const fitting = (rows: readonly Replica[], held: readonly Replica[]): Replica[] => {
+    const size = ({ checkpoint: _cp, ...row }: Replica) => Buffer.byteLength(JSON.stringify(row));
+    const sizes = new Map(held.map((row) => [row.id, size(row)]));
+    let total = [...sizes.values()].reduce((sum, bytes) => sum + bytes, 0);
+    return rows.filter((row) => {
+      const bytes = size(row);
+      const grows = bytes - (sizes.get(row.id) ?? 0);
+      if (bytes > limits.rowBytes || (grows > 0 && total + grows > limits.rowsBytes)) return false;
+      sizes.set(row.id, bytes);
+      total += grows;
+      return true;
+    });
+  };
   const pull = (peer: StoredPeer): Effect.Effect<void, RpcError> =>
     Effect.gen(function* () {
       const transport = needs.transport;
@@ -673,11 +707,26 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
         }
       const incoming = yield* fetch({ method: "list", known, snoozes: true }).pipe(Effect.flatMap((raw) => sql(() => decodeBatch(raw))));
       if (db.peer(peer.hostId)?.token !== peer.token) return;
-      const rows = (incoming.rows ?? []).filter((row) => row.hostId === peer.hostId);
+      // A controlled peer may show its own sessions, but its close changes, and its claim to continue a session of this
+      // host's (which deletes it here), are its word against this host's own.
+      const controlledPeer = network.accessOf(peer.hostId) === "controlled";
+      const own = (incoming.rows ?? [])
+        .filter((row) => row.hostId === peer.hostId)
+        .map(({ continuedFrom, ...row }) => (controlledPeer || continuedFrom === undefined ? row : { ...row, continuedFrom }));
+      const rows = controlledPeer ? fitting(own, held) : own;
+      const kept = new Set(controlledPeer ? held.flatMap((row) => row.checkpoint?.blocks ?? []) : []);
+      const mayFetch = (): boolean => {
+        if (!controlledPeer) return true;
+        const last = fetched.get(peer.hostId);
+        const hour = last !== undefined && Date.now() - last.since < 3_600_000 ? last : { since: Date.now(), blocks: 0 };
+        if (kept.size >= limits.blocks || hour.blocks >= limits.blocks) return false;
+        fetched.set(peer.hostId, { ...hour, blocks: hour.blocks + 1 });
+        return true;
+      };
       const snapshots = rows.filter((row) => row.summary !== null && !isBusy(row.summary.status)).map((row) => ({ ...row }));
       yield* apply({
         rows: rows.map(({ checkpoint: _cp, ...row }) => row),
-        changes: (incoming.changes ?? []).filter((edit) => edit.hostId === host.environmentId),
+        changes: controlledPeer ? [] : (incoming.changes ?? []).filter((edit) => edit.hostId === host.environmentId),
       });
       let attempts = 0;
       for (const row of snapshots.sort((a, b) => (b.summary?.lastActivity ?? 0) - (a.summary?.lastActivity ?? 0))) {
@@ -693,8 +742,10 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
                 );
           for (const hash of cp.blocks) {
             if (db.prepare("SELECT 1 FROM session_blocks WHERE hash=?1").get(hash) !== undefined) continue;
+            if (!mayFetch()) return yield* refuse("failed", "That computer has sent as much as is kept of it.");
             const data = yield* fetch({ method: "block", hash });
             yield* upload(hash, text(data) ?? "", false);
+            kept.add(hash);
           }
           yield* apply({ rows: [{ ...row, checkpoint: cp }] });
           failedPulls.delete(key);
@@ -727,8 +778,13 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
     Effect.gen(function* () {
       const refusal = versionRefusal(body);
       if (refusal !== null) return { status: 400, body: { error: refusal.message } };
-      const sender = caller.device === null ? null : (db.peers().find((p) => p.returnDeviceId === caller.device)?.hostId ?? null);
+      // A controller's token carries the controlled host's own calls without a peer row (rule 10).
+      const sender =
+        caller.device === null
+          ? null
+          : (db.peers().find((p) => p.returnDeviceId === caller.device)?.hostId ?? db.hostOfDevice(caller.device));
       if (!caller.scopes.includes("orchestrate") || sender === null) return { status: 403, body: null };
+      if (!network.trusts(sender)) return { status: 403, body: null };
       const reply = yield* peerRead(sender, body);
       return { status: 200, body: reply };
     }).pipe(Effect.catch((e) => Effect.succeed({ status: 400, body: { error: e.message } })));

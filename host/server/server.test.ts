@@ -22,7 +22,7 @@ import { Attachments } from "../core/attachments.ts";
 import { EventBus } from "../core/events.ts";
 import { Db } from "../store/db.ts";
 import { devicesEpoch } from "../store/devices.ts";
-import { ALL_SCOPES, Auth, hashToken, MAX_OPEN_CODES, type NewDevice } from "./auth.ts";
+import { ALL_SCOPES, Auth, CONTROLLED_NEEDS_PEER, hashToken, MAX_OPEN_CODES, type NewDevice } from "./auth.ts";
 import type { Client, Dispatch } from "./client.ts";
 import { identify, isSafeBind, type Paired, serve, type ServerNeeds, WINDOW_ORIGIN, windowOrigins } from "./http.ts";
 import { Outbox, OUTBOX_LIMIT, SentText } from "./outbox.ts";
@@ -48,8 +48,8 @@ const entry = (threadId: string, index: number, words: string): Event => ({ type
 
 describe("pairing", () => {
   const paired = (result: ReturnType<Auth["redeem"]>): NewDevice => {
-    if (!("token" in result)) throw new Error(result.message);
-    return result;
+    if (!("token" in result) || result.token === "" || result.deviceId === null) throw new Error("not paired");
+    return { deviceId: result.deviceId, token: result.token };
   };
   const other = (...codes: string[]) => {
     for (let n = 0; ; n++) if (!codes.includes(String(n).padStart(6, "0"))) return String(n).padStart(6, "0");
@@ -119,6 +119,49 @@ describe("pairing", () => {
     expect(crowded.openInvite(null)).toBeNull();
     expect(crowded.redeem(codes[0]!, "phone", null)).toHaveProperty("message");
     paired(crowded.redeem(codes.at(-1)!, "phone", null));
+  });
+
+  it("answers the access and whether a code was manual, and remembers a manual device once", () => {
+    const auth = new Auth(db);
+    const manual = paired(auth.redeem(auth.openPairing().code, "phone", null));
+    expect(auth.redeem(auth.openPairing("controlled").code, "laptop", null)).toEqual({
+      deviceId: null,
+      token: "",
+      access: "controlled",
+      manual: true,
+    });
+    const invited = paired(auth.redeem(auth.openInvite(null)!.code, "desk", null));
+    expect(auth.takeManual(manual.deviceId)).toBe(true);
+    expect(auth.takeManual(manual.deviceId)).toBe(false);
+    expect(auth.takeManual(invited.deviceId)).toBe(false);
+    expect(db.devices()).toHaveLength(2);
+  });
+
+  it("closeCodes drops every open code", () => {
+    const auth = new Auth(db);
+    const codes = [auth.openPairing().code, auth.openPairing("controlled").code, auth.openInvite(null)!.code];
+    auth.closeCodes();
+    expect(auth.pairingOpen).toBe(false);
+    for (const code of codes)
+      expect(auth.redeem(code, "phone", null)).toMatchObject({ message: expect.stringContaining("Pairing is not open") });
+    paired(auth.redeem(auth.openPairing().code, "phone", null));
+  });
+
+  it("a controlled code without a peer stays open and creates no device", () => {
+    const auth = new Auth(db);
+    const old = paired(auth.redeem(auth.openPairing().code, "phone", null));
+    const { code } = auth.openPairing("controlled");
+    expect(auth.redeem(code, "laptop", old.token, { peer: false })).toMatchObject({ message: CONTROLLED_NEEDS_PEER });
+    expect(auth.pairingOpen).toBe(true);
+    expect(auth.check(old.token)).not.toBeNull();
+    expect(auth.redeem(code, "laptop", old.token, { peer: true })).toMatchObject({ deviceId: null, token: "", access: "controlled" });
+    expect(auth.pairingOpen).toBe(false);
+    expect(auth.check(old.token)).not.toBeNull();
+    expect(db.devices()).toHaveLength(1);
+    // A full code is still one-use.
+    const full = auth.openPairing().code;
+    paired(auth.redeem(full, "laptop", null));
+    expect(auth.redeem(full, "laptop", null)).toHaveProperty("message");
   });
 });
 
@@ -292,8 +335,13 @@ async function host(dispatch: Dispatch = () => Effect.succeed("ok"), rest: Parti
     descriptor: () => descriptor,
     connected: (_connection, deviceId) => void calls.push(`connected ${deviceId}`),
     disconnected: (connection) => Effect.sync(() => void closed.push(connection)),
+    stampOf: () => null,
     revocations: devicesEpoch,
-    paired: (pairing) => Effect.sync(() => void paired.push(pairing)),
+    paired: (pairing) =>
+      Effect.sync(() => {
+        paired.push(pairing);
+        return null;
+      }),
     peer: (path, caller, body) => Effect.succeed({ status: 200, body: { path, device: caller.device, body } }),
     image: (path) => (path.includes("secret") ? Effect.fail(refuse("forbidden", "That path is outside what this host can open.")) : Effect.succeed(path)),
     endForUpdate: null,
@@ -405,14 +453,70 @@ describe("pairing over HTTP", () => {
   it("gives a token and a cookie, and replaces the device the cookie named", async () => {
     const { http, auth, paired } = await host();
     const first = await pair(http, { code: auth.openPairing().code, name: "phone" });
-    const { token, hostName } = (await first.json()) as { token: string; hostName: string };
+    const { token, hostName, access } = (await first.json()) as { token: string; hostName: string; access: string };
     expect(hostName).toBe("desk");
+    expect(access).toBe("full");
     expect(first.headers.get("set-cookie")).toBe(`m4code_token=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`);
     const old = auth.check(token)?.device;
     await pair(http, { code: auth.openPairing().code, name: "phone" }, { Cookie: `m4code_token=${token}` });
-    expect(paired).toMatchObject([{ replaced: null, peer: null }, { replaced: old }]);
+    expect(paired).toMatchObject([{ replaced: null, peer: null, host: null, access: "full", manual: true }, { replaced: old }]);
     expect(auth.check(token)).toBeNull();
     expect(db.devices()).toHaveLength(1);
+  });
+
+  it("a controlled code used by a plain client gives no token and stays open", async () => {
+    const { http, auth, paired } = await host();
+    const { code } = auth.openPairing("controlled");
+    const answer = await pair(http, { code, name: "phone" });
+    expect([answer.status, await answer.json(), answer.headers.get("set-cookie")]).toEqual([403, { error: CONTROLLED_NEEDS_PEER }, null]);
+    expect(db.devices()).toEqual([]);
+    expect(paired).toEqual([]);
+    expect(auth.pairingOpen).toBe(true);
+    const computer = { environmentId: "laptop-env", hostName: "Laptop" };
+    const second = await pair(http, { code, name: "laptop", host: computer, peer: { address: "http://100.64.0.2:8734", token: "back" } });
+    expect(second.status).toBe(200);
+    expect(second.headers.get("set-cookie")).toBeNull();
+    expect(await second.json()).toMatchObject({ token: "", access: "controlled", hostName: "desk", environmentId: "env" });
+    expect(paired).toMatchObject([
+      { deviceId: null, replaced: null, host: computer, peer: { address: "http://100.64.0.2:8734", token: "back" }, access: "controlled", manual: true },
+    ]);
+    expect(db.devices()).toEqual([]);
+  });
+
+  it("a refused pairing revokes the device it made, keeps the old one and sets no cookie", async () => {
+    const { http, auth } = await host(undefined, { paired: () => Effect.succeed("Not this one.") });
+    const old = auth.redeem(auth.openPairing().code, "phone", null);
+    if (!("token" in old) || old.deviceId === null) throw new Error("not paired");
+    const answer = await pair(http, { code: auth.openPairing().code, name: "phone", replaces: old.token });
+    expect([answer.status, await answer.json(), answer.headers.get("set-cookie")]).toEqual([403, { error: "Not this one." }, null]);
+    expect(db.devices().map((device) => device.id)).toEqual([old.deviceId]);
+    expect(auth.check(old.token)).not.toBeNull();
+  });
+
+  it("a controlled pairing that is refused keeps the caller's old device, and one that stands replaces it", async () => {
+    const refused = await host(undefined, { paired: () => Effect.succeed("The backlink did not answer.") });
+    const old = refused.auth.redeem(refused.auth.openPairing().code, "phone", null);
+    if (!("token" in old) || old.deviceId === null) throw new Error("not paired");
+    const failed = await pair(
+      refused.http,
+      { code: refused.auth.openPairing("controlled").code, name: "laptop", replaces: old.token, peer: { environmentId: "x" } },
+    );
+    expect([failed.status, await failed.json()]).toEqual([403, { error: "The backlink did not answer." }]);
+    expect(refused.auth.check(old.token)).not.toBeNull();
+    expect(db.devices().map((device) => device.id)).toEqual([old.deviceId]);
+  });
+
+  it("a controlled pairing that stands revokes the caller's old device", async () => {
+    const { http, auth } = await host();
+    const old = auth.redeem(auth.openPairing().code, "phone", null);
+    if (!("token" in old) || old.deviceId === null) throw new Error("not paired");
+    const answer = await pair(
+      http,
+      { code: auth.openPairing("controlled").code, name: "laptop", replaces: old.token, peer: { environmentId: "x" } },
+    );
+    expect(answer.status).toBe(200);
+    expect(auth.check(old.token)).toBeNull();
+    expect(db.devices()).toEqual([]);
   });
 
   it("says why a code is refused in `error`", async () => {
@@ -513,6 +617,19 @@ describe("linked hosts over HTTP", () => {
     expect((await post(`${http}/peer-code`, token, {})).status).toBe(200);
     const refused = await post(`${http}/peer-code`, "wrong", {});
     expect([refused.status, await refused.json()]).toEqual([401, { error: "This device is not paired, or its pairing was revoked." }]);
+  });
+
+  it("give a caller revoked while they run no answer, except those that may end its own access", async () => {
+    const { http, pairDevice } = await host(undefined, {
+      peer: (_path, caller) =>
+        Effect.sync(() => {
+          db.revokeDevice(caller.device!);
+          return { status: 200, body: { said: "session text" } };
+        }),
+    });
+    const status = async (path: string) => (await post(`${http}${path}`, pairDevice().token, { protocolVersion: 2 })).status;
+    for (const path of ["/peer-bridge", "/session-sync/v2", "/peer-code", "/peer-invite", "/peer-update/v2"]) expect([path, await status(path)]).toEqual([path, 401]);
+    for (const path of ["/sync/v2", "/peer-unlink"]) expect([path, await status(path)]).toEqual([path, 200]);
   });
 });
 
@@ -696,30 +813,50 @@ describe("a socket with no room", () => {
     }
   }
 
-  const held = (results: string[]) => {
+  const held = (results: string[], revokedDuring?: string) => {
     const fake = new FakeSocket();
     const bus = new EventBus();
     const closed: string[] = [];
     const calls: string[] = [];
+    let revoked = 0;
     const resultsLeft = [...results];
     const needs: SocketNeeds = {
       events: bus,
       dispatch: (client, method) =>
         Effect.sync(() => {
           calls.push(method);
+          if (method === revokedDuring) revoked++;
           if (method === "threads.get") client.subscriptions.add("t");
           return resultsLeft.shift() ?? "x";
         }),
       codeNumber: () => -32000,
       fork: (effect) => void Effect.runFork(effect),
-      stillPaired: () => true,
-      revocations: () => 0,
+      stillPaired: () => revoked === 0,
+      revocations: () => revoked,
       closed: (connection) => Effect.sync(() => void closed.push(connection)),
     };
     new ClientSocket(fake as unknown as WebSocket, { device: null, scopes: [] }, needs);
     const heard = () => fake.taken.map((words) => JSON.parse(words) as Record<string, unknown>);
-    return { fake, bus, closed, calls, heard };
+    return { fake, bus, closed, calls, heard, revoke: () => { revoked++; } };
   };
+
+  it("a revoked device hears no further event, even if it says nothing itself", () => {
+    const { fake, bus, revoke } = held([]);
+    bus.publish({ type: "harnesses", harnesses: [] });
+    expect(fake.taken).toHaveLength(1);
+    fake.release();
+    revoke();
+    bus.publish({ type: "harnesses", harnesses: [] });
+    expect(fake.taken).toHaveLength(1);
+  });
+
+  it("a call still running when its device is revoked hands nothing over", async () => {
+    const { fake, calls, heard } = held(["424242"], "peers.invite");
+    fake.say(1, "peers.invite", {});
+    await expect.poll(() => heard()).toHaveLength(1);
+    expect(calls).toEqual(["peers.invite"]);
+    expect(heard()[0]).toEqual({ jsonrpc: "2.0", id: 1, result: null });
+  });
 
   it("an owed resync goes out once the client makes room, covering what came meanwhile", async () => {
     const { fake, bus, calls, heard } = held(["1", "2"]);

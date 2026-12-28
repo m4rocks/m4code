@@ -34,7 +34,7 @@ describe("who may call what", () => {
     for (const method of ["harness.config", "harness.models", "platform.editors", "github.items", "git.status", "skills.list", "threads.get"]) expect([method, scopeOf(method)]).toEqual([method, "read"]);
     for (const method of ["github.change", "github.createIssue", "git.pull", "git.commit", "git.putFile", "skills.toggle", "message.send", "nonsense"]) expect([method, scopeOf(method)]).toEqual([method, "write"]);
     // A device with only `write` may write files; it must not be able to make the host run one of them.
-    for (const method of ["harness.set", "harness.setModels", "platform.openEditor", "platform.reveal", "settings.set", "devices.pair", "replicas.anything"]) expect([method, scopeOf(method)]).toEqual([method, "orchestrate"]);
+    for (const method of ["harness.set", "harness.setModels", "platform.openEditor", "platform.reveal", "settings.set", "devices.pair", "peers.link", "peers.setAccess", "devices.revoke", "replicas.anything"]) expect([method, scopeOf(method)]).toEqual([method, "orchestrate"]);
     expect(scopeOf("terminal.spawn")).toBe("terminal");
   });
 

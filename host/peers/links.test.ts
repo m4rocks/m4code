@@ -66,6 +66,7 @@ async function served(name: string): Promise<Served> {
           descriptor: () => descriptorOf(host),
           connected: () => undefined,
           disconnected: () => Effect.void,
+          stampOf: peers.stampOf,
           revocations: devicesEpoch,
           paired: peers.paired,
           peer: (path, caller, body) =>
@@ -97,7 +98,8 @@ async function served(name: string): Promise<Served> {
   return result;
 }
 
-const link = (from: Served, to: Served) => Effect.runPromise(from.peers.link(to.url, to.host.auth.openPairing().code));
+const link = (from: Served, to: Served) =>
+  Effect.runPromise(from.peers.link(to.url, to.host.auth.openPairing().code, "full"));
 const pushAll = (from: Served) => Effect.runPromise(from.peers.sync);
 const until = async (what: () => boolean) => {
   await expect.poll(what, { timeout: 5_000, interval: 20 }).toBe(true);
@@ -128,7 +130,8 @@ test("three desktops: links go both ways, settings and sessions travel on, and o
   expect(c.host.settings.current.shell ?? null).toBeNull();
 
   await pushAll(b);
-  expect(a.peers.list().find((p) => p.hostId === c.host.environmentId)).toMatchObject({ linked: false, viaHostId: b.host.environmentId });
+  // Mesh links full desktops automatically once one is discovered through a linked peer.
+  await until(() => a.peers.list().find((p) => p.hostId === c.host.environmentId)?.linked === true);
   const invite = await Effect.runPromise(a.peers.invite(c.host.environmentId, true));
   expect(invite).toMatchObject({ hostId: c.host.environmentId, address: c.url });
   const redeemed = c.host.auth.redeem(invite.code, "Web Client", null);
@@ -166,6 +169,19 @@ test("linking again replaces both tokens, and unlinking from the other side revo
   expect(holds(b, nowA)).toBe(false);
   await until(() => !holds(a, nowB));
   expect(a.host.db.peers()).toEqual([]);
+}, 30_000);
+
+test("two desktops linking to each other at once end with a working link both ways", async () => {
+  const [a, b] = [await served("A"), await served("B")];
+  await Promise.all([link(a, b), link(b, a)]);
+  const atA = a.host.db.peer(b.host.environmentId);
+  const atB = b.host.db.peer(a.host.environmentId);
+  expect(atA).not.toBeNull();
+  expect(atB).not.toBeNull();
+  expect(a.host.auth.check(atB!.token)?.device).toBe(atA!.returnDeviceId);
+  expect(b.host.auth.check(atA!.token)?.device).toBe(atB!.returnDeviceId);
+  expect(atA!.returnDeviceId).not.toBeNull();
+  expect(atB!.returnDeviceId).not.toBeNull();
 }, 30_000);
 
 test("linking again without an address to give replaces the old token and still unlinks", async () => {
@@ -280,8 +296,16 @@ test("a tool call finds its desktop by name, id or session, and says why it cann
   expect(await device("a")).toBeNull();
   expect(await device("b")).toBe("B");
   expect(await device(b.host.environmentId)).toBe("B");
-  expect(await device("C")).toContain("visible through another peer");
-  expect(await device("Z")).toBe("No device “Z”. Available devices: A, B.");
+  expect(await device("C")).toBe("C");
+  a.host.peerBook.recordDiscovered({
+    hostId: "D",
+    hostName: "D",
+    address: "http://127.0.0.1:9",
+    viaHostId: b.host.environmentId,
+    reachable: false,
+  });
+  expect(await device("D")).toContain("visible through another peer");
+  expect(await device("Z")).toBe("No device “Z”. Available devices: A, B, C.");
   expect(peerForThread(a.host, "b-1")?.hostName).toBe("B");
   expect(peerForThread(a.host, "nowhere")).toBeNull();
 

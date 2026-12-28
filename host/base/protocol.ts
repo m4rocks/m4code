@@ -28,6 +28,9 @@ const CODE_NUMBERS: Readonly<Record<ErrorCode, number>> = {
 /** JSON-RPC's number for a refusal. */
 export const codeNumber = (code: ErrorCode): number => CODE_NUMBERS[code];
 
+/** Two computers linked to each other at the same moment, and the other one's link goes on. Answered as a 409. */
+export const LINKING_AT_ONCE = "Both computers are linking at once. Try again.";
+
 /** Refuse what a host with another protocol sent. One from before versions were sent speaks version 1. */
 export function versionRefusal(body: unknown): RpcError | null {
   return (at(body, "protocolVersion") ?? 1) === PROTOCOL_VERSION ? null : refuse("unsupported", "Update m4code");

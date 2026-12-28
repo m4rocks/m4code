@@ -44,6 +44,33 @@ export const withDevices = <T extends Base>(Parent: T) =>
       );
     }
 
+    /** Says which computer's own calls a device carries. */
+    setDeviceHost(id: string, host: string): void {
+      this.write("UPDATE devices SET host_id = ?2 WHERE id = ?1", id, host);
+    }
+
+    /** The computer whose own calls a device carries, or null for a phone, a browser or a window. */
+    hostOfDevice(id: string): string | null {
+      return textOrNull(this.row("SELECT host_id FROM devices WHERE id = ?1", id)?.["host_id"] ?? null);
+    }
+
+    /** The hashes of the tokens that carry computers' own calls. */
+    hostTokenHashes(): string[] {
+      return this.rows("SELECT token_hash FROM devices WHERE host_id IS NOT NULL").map((row) => text(row["token_hash"]));
+    }
+
+    /** Revokes what a computer was given up to `until`: the token of its own calls and those of its windows. */
+    revokeHostDevices(host: string, until: number): void {
+      for (const row of this.rows("SELECT id FROM devices WHERE (host_id = ?1 OR peer_id = ?1) AND paired_at <= ?2", host, until))
+        this.revokeDevice(text(row["id"]));
+    }
+
+    /** Revokes every pairing a client made up to `until`. */
+    revokeClientDevices(client: string, until: number): void {
+      for (const row of this.rows("SELECT id FROM devices WHERE client_id = ?1 AND paired_at <= ?2", client, until))
+        this.revokeDevice(text(row["id"]));
+    }
+
     /** The device and its scopes for a token hash, marking the device seen. */
     deviceFor(tokenHash: string): [id: string, scopes: string[]] | null {
       const row = this.row("SELECT id, scopes FROM devices WHERE token_hash = ?1", tokenHash);

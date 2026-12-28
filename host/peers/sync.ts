@@ -14,7 +14,8 @@ import * as skills from "../skills/skills.ts";
 import * as registry from "../skills/registry.ts";
 import * as d from "../store/decode.ts";
 import { defaultSettings, type InstalledSkill } from "../store/settings.ts";
-import { clampTimestamp, newer, settingEntry, skillEntry, type SettingEntry, type SkillEntry, type SyncPayload } from "./wire.ts";
+import { createNetwork, type Network } from "./network.ts";
+import { clampTimestamp, hardware, newer, settingEntry, skillEntry, type SettingEntry, type SkillEntry, type SyncPayload } from "./wire.ts";
 
 export const SHARED_SETTINGS = [
   "client.theme",
@@ -54,9 +55,12 @@ export interface SyncNeeds {
   readonly observations?: Pick<Observations, "changed" | "addFromPeer">;
   readonly now?: () => number;
   readonly http?: registry.RegistryHttp;
+  /** The shared member list; made here when a caller only needs the sync half. */
+  readonly network?: Network;
 }
 export function createSharedSync(host: Host, needs: SyncNeeds) {
   const now = needs.now ?? Date.now;
+  const network = needs.network ?? createNetwork({ db: host.db, environmentId: host.environmentId, now });
   const root = join(host.data, "skills");
   const row = <A>(scope: string, key: string, decoder: d.Decoder<A>) => d.attempt(decoder, host.db.setting(scope, key));
   const after = (before: number | undefined) => Math.max(now(), Math.min(Number.MAX_SAFE_INTEGER, (before ?? 0) + 1));
@@ -101,7 +105,8 @@ export function createSharedSync(host: Host, needs: SyncNeeds) {
       skillMd: null,
     } satisfies SkillEntry);
   };
-  const build = (): SyncPayload => {
+  /** `trimmed` is for a controlled peer: only what it may have, never sessions, peers, devices or observations. */
+  const build = (trimmed = false): SyncPayload => {
     const settings = new Map<string, SettingEntry>();
     for (const [path, raw] of host.db.settingsInScope("sync")) {
       const value = d.attempt(settingEntry, raw);
@@ -131,29 +136,34 @@ export function createSharedSync(host: Host, needs: SyncNeeds) {
         tokens: 0,
         costUsd: null,
       }));
-    const devices = devicesOf(host, null);
+    const devices = trimmed ? [] : devicesOf(host, null);
     return {
       protocolVersion: 2,
-      observations: needs.observations?.changed(2000) ?? [],
+      observations: trimmed ? [] : (needs.observations?.changed(2000) ?? []),
       fromEnvironmentId: host.environmentId,
       fromHostName: host.hostName,
       fromAddress: host.network.address(),
-      fromMachine: host.machine,
+      fromMachine: hardware(host.machine),
+      ...(host.machine === "server" ? { fromServer: true } : {}),
       fromUpdate: host.updates.state,
       settings: Object.fromEntries([...settings].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
       skills: syncedSkills,
-      peers: host.db.peers().map((p) => ({
-        hostId: p.hostId,
-        hostName: p.hostName,
-        address: p.address,
-        reachable: p.lastReachedAt !== null && p.lastError === null,
-        machine: host.peerBook.machineOf(p.hostId),
-        clients: host.peerBook.clientsOf(p.hostId),
-        threads: host.peerBook.threadsOf(p.hostId),
-        update: host.peerBook.updateOf(p.hostId),
-      })),
+      network: network.members(),
+      peers: trimmed
+        ? []
+        : host.db.peers().map((p) => ({
+            hostId: p.hostId,
+            hostName: p.hostName,
+            address: p.address,
+            reachable: p.lastReachedAt !== null && p.lastError === null,
+            machine: hardware(host.peerBook.machineOf(p.hostId)),
+            ...(host.peerBook.machineOf(p.hostId) === "server" ? { server: true } : {}),
+            clients: host.peerBook.clientsOf(p.hostId),
+            threads: host.peerBook.threadsOf(p.hostId),
+            update: host.peerBook.updateOf(p.hostId),
+          })),
       devices,
-      threads,
+      threads: trimmed ? [] : threads,
     };
   };
   const applySkill = (entry: SkillEntry): Effect.Effect<boolean> =>

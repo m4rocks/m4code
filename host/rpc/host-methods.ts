@@ -4,11 +4,13 @@ import { Effect } from "effect";
 
 import type { HostDescriptor } from "@/protocol/HostDescriptor";
 import type { Harness } from "@/protocol/Harness";
+import type { NetworkAccess } from "@/protocol/NetworkMember";
 import type { PeerInvite } from "@/protocol/PeerInvite";
 import type { PeerSummary } from "@/protocol/PeerSummary";
 import type { UpdateCommand, UpdateState, UpdateTarget } from "@/protocol/UpdateState";
 import type { Welcome } from "@/protocol/Welcome";
 
+import { firstBytes } from "../base/text.ts";
 import { type Failure, refuse, type RpcError } from "../base/errors.ts";
 import { CAPABILITIES, PROTOCOL_VERSION, versionRefusal } from "../base/protocol.ts";
 import { VERSION } from "../base/version.ts";
@@ -17,38 +19,53 @@ import type { SettingUpdate } from "../core/settings.ts";
 import { isChatFolder } from "../threads/chats.ts";
 import type { Host } from "../host.ts";
 import { homeDir } from "../platform/paths.ts";
+import { access as readAccess } from "../peers/network.ts";
 import { parseSubscription } from "../push.ts";
 import { allowsScope } from "../server/auth.ts";
 import type { Client } from "../server/client.ts";
 import * as d from "../store/decode.ts";
+import { hardware } from "../peers/wire.ts";
 import { clientKind } from "../store/wire.ts";
 import { projectsOf, publishProjects } from "../threads/create.ts";
 import type { Area } from "./dispatch.ts";
 import { notFound, read, readId } from "./params.ts";
 
 /** What this host says of itself to anyone who asks. */
-export const descriptorOf = (host: Host): HostDescriptor => ({
+export const descriptorOf = (host: Host, headless = false): HostDescriptor => ({
   environmentId: host.environmentId,
   hostName: host.hostName,
   address: host.network.address(),
   protocolVersion: PROTOCOL_VERSION,
   version: VERSION,
-  capabilities: [...CAPABILITIES],
+  capabilities: headless ? [...CAPABILITIES, "headless"] : [...CAPABILITIES],
   pairingOpen: host.auth.pairingOpen,
-  machine: host.machine,
+  machine: hardware(host.machine),
 });
 
 export interface HostMethodsNeeds {
   readonly peers: PeerCalls;
   /** Register or remove the entry that starts m4code at sign-in. */
   readonly autostart: (on: boolean) => Effect.Effect<void, Failure>;
+  /** This host runs without a desktop window. */
+  readonly headless?: boolean;
 }
 
 /** What `peers.*` asks of the links to other desktops. */
 export interface PeerCalls {
   readonly list: () => readonly PeerSummary[];
-  readonly link: (address: string, code: string) => Effect.Effect<PeerSummary, RpcError>;
+  /** What this computer itself may do in the network. */
+  readonly access: () => NetworkAccess;
+  /** `access` is what the other computer gets; this one always gets full access to it. */
+  readonly link: (address: string, code: string, access: NetworkAccess) => Effect.Effect<PeerSummary, RpcError>;
+  /** Removes a computer from the whole network, or makes this one leave when it names itself. */
   readonly unlink: (hostId: string) => Effect.Effect<void, RpcError>;
+  readonly setAccess: (hostId: string, access: NetworkAccess) => Effect.Effect<void, RpcError>;
+  /** A phone, browser or window paired here with a code the user read, and has said who it is. */
+  readonly clientJoined: (clientId: string, name: string) => void;
+  /** Whether a phone or browser was removed from the network, and not paired by hand since. */
+  readonly clientRemoved: (clientId: string) => boolean;
+  /** The user removed a client: every computer voids its pairings. */
+  readonly removeClient: (clientId: string, name: string) => void;
   readonly sync: Effect.Effect<void>;
   /** `local`: this machine's own window asks. */
   readonly invite: (hostId: string, local: boolean) => Effect.Effect<PeerInvite, RpcError>;
@@ -92,6 +109,17 @@ const hello = (host: Host, needs: HostMethodsNeeds, client: Client, params: unkn
       // Bounded, since it is stored and passed on to every linked desktop.
       const clientId = typeof id === "string" && id !== "" && Buffer.byteLength(id) <= 64 ? id : null;
       db.setDeviceClient(client.identity.device, d.attempt(clientKind, said["clientKind"]), clientId);
+      if (clientId !== null && host.auth.takeManual(client.identity.device)) {
+        const sent = said["deviceName"];
+        const deviceName =
+          typeof sent === "string" && sent.trim() !== ""
+            ? firstBytes(sent.trim(), 200)
+            : (db.devices().find((device) => device.id === client.identity.device)?.name ?? "");
+        needs.peers.clientJoined(clientId, deviceName);
+      } else if (clientId !== null && needs.peers.clientRemoved(clientId)) {
+        db.revokeDevice(client.identity.device);
+        return yield* refuse("unauthorized", "This device was removed from the network. Pair it again.");
+      }
     }
     client.appends = said["appends"] === true;
     client.lazyImages = said["lazyImages"] === true;
@@ -101,7 +129,7 @@ const hello = (host: Host, needs: HostMethodsNeeds, client: Client, params: unkn
     const ifSeq = typeof said["ifSeq"] === "number" ? said["ifSeq"] : null;
     const unchanged = ifBootId !== null && ifBootId === bootId && ifSeq !== null && ifSeq === seq;
     return {
-      host: descriptorOf(host),
+      host: descriptorOf(host, needs.headless === true),
       home: homeDir() ?? "",
       projects: unchanged ? [] : projectsOf(host),
       threads: unchanged ? [] : db.threads().map((thread) => live.decorate(thread)),
@@ -109,6 +137,7 @@ const hello = (host: Host, needs: HostMethodsNeeds, client: Client, params: unkn
       usage: [...host.usageWindows()],
       settings: settings.value,
       peers: [...needs.peers.list()],
+      access: needs.peers.access(),
       update: host.updates.state,
       seq,
       bootId,
@@ -189,7 +218,7 @@ export const settingMethods =
 
 /** `devices.*` and `push.*`: who is paired, and where a device's notices go. */
 export const deviceMethods =
-  (host: Host): Area =>
+  (host: Host, needs: HostMethodsNeeds): Area =>
   (client, method, params) =>
     Effect.gen(function* () {
       const { auth, db, events, settings } = host;
@@ -198,13 +227,26 @@ export const deviceMethods =
         case "devices.list":
           return devicesOf(host, device);
         case "devices.pair": {
-          const { code, expiresAt } = auth.openPairing();
+          const { access } = yield* read(d.isObject(params) ? params : {}, (p) => ({
+            access: d.optional(p, "access", readAccess, "full"),
+          }));
+          if (access === "controlled" && needs.peers.access() === "controlled") {
+            return yield* refuse("forbidden", "This computer is Controlled only.");
+          }
+          const { code, expiresAt } = auth.openPairing(access);
           return { code, expiresAt, url: host.network.address() ?? `m4code://pair?host=${host.environmentId}&code=${code}` };
         }
-        case "devices.revoke":
-          db.revokeDevice(yield* readId(params));
+        case "devices.revoke": {
+          const id = yield* readId(params);
+          const self = device === id;
+          // Read before the row is gone: hostOfDevice needs it.
+          const found = self ? null : (db.devices().find((listed) => listed.id === id) ?? null);
+          const hostId = found === null ? null : db.hostOfDevice(id);
+          db.revokeDevice(id);
+          if (found !== null && found.clientId !== null && hostId === null) needs.peers.removeClient(found.clientId, found.name);
           events.publish({ type: "settings", settings: settings.value });
           return null;
+        }
         case "push.subscribe":
         case "push.unsubscribe": {
           // The desktop's own window has none: it shows notices itself.
@@ -240,11 +282,23 @@ export const peerMethods =
         case "peers.list":
           return peers.list();
         case "peers.link": {
-          const { address, code } = yield* read(params, (p) => ({ address: d.required(p, "address", d.string), code: d.required(p, "code", d.string) }));
-          return yield* peers.link(address, code);
+          const { address, code, access } = yield* read(params, (p) => ({
+            address: d.required(p, "address", d.string),
+            code: d.required(p, "code", d.string),
+            access: d.optional(p, "access", readAccess, "full"),
+          }));
+          return yield* peers.link(address, code, access);
         }
         case "peers.unlink":
           return yield* peers.unlink(yield* read(params, (p) => d.required(p, "hostId", d.string)));
+        case "peers.setAccess": {
+          const { hostId, access } = yield* read(params, (p) => ({
+            hostId: d.required(p, "hostId", d.string),
+            access: d.required(p, "access", readAccess),
+          }));
+          yield* peers.setAccess(hostId, access);
+          return null;
+        }
         case "peers.sync":
           yield* peers.sync;
           return peers.list();

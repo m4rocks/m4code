@@ -17,7 +17,7 @@ const READ = `host.hello host.visibility devices.list peers.list settings.get fi
   harness.checkUpdate harness.models harness.doctor platform.checks platform.editors skills.list skills.repo skills.catalog
   threads.get threads.entryAttachments threads.toolImage threads.unsubscribe usage.windows
   intelligence.nudge push.subscribe push.unsubscribe update.status`.split(/\s+/);
-const ORCHESTRATE = `devices.pair devices.revoke peers.link peers.unlink peers.sync peers.invite settings.set projects.update
+const ORCHESTRATE = `devices.pair devices.revoke peers.link peers.setAccess peers.unlink peers.sync peers.invite settings.set projects.update
   harness.set harness.setModels harness.install harness.signIn harness.signOut platform.enableTailscaleHttps
   platform.openEditor platform.reveal update.report update.check update.install update.cancel update.checkAll update.installAll`.split(/\s+/);
 
@@ -54,8 +54,8 @@ async function forbidden(client: Client, method: string): Promise<string | undef
   return undefined;
 }
 
-test("CONTRACT.md lists 131 methods, none twice", () => {
-  expect(METHODS).toHaveLength(131);
+test("CONTRACT.md lists 132 methods, none twice", () => {
+  expect(METHODS).toHaveLength(132);
   expect(new Set(METHODS).size).toBe(METHODS.length);
 });
 

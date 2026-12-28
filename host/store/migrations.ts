@@ -400,4 +400,9 @@ export const MIGRATIONS: ReadonlyArray<readonly [name: string, sql: string]> = [
     `],
   // The linked desktop a device's pairing code was made for.
   ["0021_device_peer", `ALTER TABLE devices ADD COLUMN peer_id TEXT;`],
+  // The computer whose own calls a device carries, as opposed to its window or a phone.
+  ["0022_device_host", `
+        ALTER TABLE devices ADD COLUMN host_id TEXT;
+        UPDATE devices SET host_id = (SELECT host_id FROM peers WHERE json_extract(peers.descriptor, '$.returnDeviceId') = devices.id);
+    `],
 ];

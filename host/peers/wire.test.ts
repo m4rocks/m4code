@@ -1,6 +1,6 @@
 import { expect, test } from "vite-plus/test";
 
-import { decodeSync, newer, clampTimestamp, harnessUpdateState, updateState } from "./wire.ts";
+import { decodeSync, describedMachine, newer, clampTimestamp, harnessUpdateState, updateState } from "./wire.ts";
 
 test("sync requires this protocol version and validates nested settings", () => {
   expect(() => decodeSync({ protocolVersion: 1, fromEnvironmentId: "a", fromHostName: "A" })).toThrow("Update m4code");
@@ -71,6 +71,32 @@ test("sync payload decodes fromUpdate and per-peer update, absent in older hosts
   expect(without.peers[0]!.update).toBeNull();
 });
 
+test("sync payload decodes network members and skips invalid ones", () => {
+  const member = {
+    kind: "host",
+    id: "b",
+    name: "B",
+    access: "controlled",
+    removed: false,
+    joinedAt: 10,
+    addedBy: null,
+    revokedAt: null,
+    updatedAt: 20,
+    origin: "a",
+  };
+  const decoded = decodeSync({
+    protocolVersion: 2,
+    fromEnvironmentId: "a",
+    fromHostName: "A",
+    network: [member, { kind: "host", id: "broken" }, { ...member, id: "c", access: "nope" }, { ...member, id: "d" }],
+  });
+  expect(decoded.network).toEqual([member, { ...member, id: "d" }]);
+  expect(decodeSync({ protocolVersion: 2, fromEnvironmentId: "a", fromHostName: "A" }).network).toEqual([]);
+  expect(() =>
+    decodeSync({ protocolVersion: 2, fromEnvironmentId: "a", fromHostName: "A", network: "not a list" }),
+  ).toThrow();
+});
+
 test("harnessUpdateState decodes every field and rejects bad ones", () => {
   const entry = {
     harness: "claude",
@@ -132,4 +158,23 @@ test("updateState rejects duplicate harness entries and bounds their number", ()
   // More than sixteen entries are refused, and the bound is checked before duplicates.
   const many = Array.from({ length: 17 }, () => entry("claude"));
   expect(() => updateState({ ...app, harnesses: many })).toThrow("too many harness update entries");
+});
+
+test("a server is told by a field of its own, beside a kind that hosts up to beta.13 can read", () => {
+  const peer = { hostId: "b", hostName: "B", address: "http://b", machine: "desktop" };
+  const from = { protocolVersion: 2, fromEnvironmentId: "a", fromHostName: "A", fromMachine: "laptop" };
+  expect(decodeSync({ ...from, fromServer: true, peers: [{ ...peer, server: true }] })).toMatchObject({
+    fromMachine: "server",
+    peers: [{ machine: "server" }],
+  });
+  expect(decodeSync({ ...from, peers: [{ ...peer, server: false }] })).toMatchObject({ fromMachine: "laptop", peers: [{ machine: "desktop" }] });
+  expect(describedMachine({ machine: "desktop", capabilities: ["peers", "headless"] })).toBe("server");
+  expect(describedMachine({ machine: "laptop", capabilities: ["peers"] })).toBe("laptop");
+  expect(describedMachine({ machine: "laptop" })).toBe("laptop");
+});
+
+test("an id longer than any real one is refused", () => {
+  const sync = (id: string) => decodeSync({ protocolVersion: 2, fromEnvironmentId: id, fromHostName: "A" });
+  expect(sync("a".repeat(128)).fromEnvironmentId).toHaveLength(128);
+  expect(() => sync("a".repeat(129))).toThrow("too long");
 });

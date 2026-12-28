@@ -145,7 +145,8 @@ describe("host.hello", () => {
     const { host: described, home, projects, threads, usage, peers, seq, settings, harnesses } = client.welcome;
     expect(described).toMatchObject({ hostName: "contract-host", protocolVersion: 2, address: host.http, pairingOpen: false });
     expect(described.environmentId).toMatch(/^[0-9a-f-]{36}$/);
-    expect(described.machine).toMatch(/^(desktop|laptop|server)$/);
+    expect(described.machine).toMatch(/^(desktop|laptop)$/);
+    expect(described.capabilities).toContain("headless");
     expect(described.capabilities).toContain("session-replication-v2");
     expect(typeof home).toBe("string");
     expect({ projects, threads, usage, peers }).toEqual({ projects: [], threads: [], usage: [], peers: [] });

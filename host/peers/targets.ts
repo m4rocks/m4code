@@ -4,6 +4,7 @@ import { failure, type Failure } from "../base/errors.ts";
 import { at, text } from "../base/json.ts";
 import type { Host } from "../host.ts";
 import type { StoredPeer } from "../store/peers.ts";
+import { createNetwork } from "./network.ts";
 import { PeerRefusal, type PeerTransport } from "./peers.ts";
 
 /** Upper and lower case count as the same, for ASCII letters only: a device's name is matched, not interpreted. */
@@ -32,9 +33,13 @@ export const resolveDevice = (host: Host, wanted: string | null): Effect.Effect<
     return Effect.fail(failure(`No device “${name}”. Available devices: ${names.join(", ")}.`));
   });
 
-/** The linked desktop that owns a session, by the lists they last sent. */
-export const peerForThread = (host: Host, threadId: string): StoredPeer | null =>
-  host.db.peers().find((peer) => host.peerBook.threadsOf(peer.hostId).some((thread) => thread.id === threadId)) ?? null;
+/** The linked desktop that owns a session, by the lists they last sent. A controlled peer only speaks for a session no full peer claims. */
+export const peerForThread = (host: Host, threadId: string): StoredPeer | null => {
+  const candidates = host.db.peers().filter((peer) => host.peerBook.threadsOf(peer.hostId).some((thread) => thread.id === threadId));
+  if (candidates.length === 0) return null;
+  const network = createNetwork({ db: host.db, environmentId: host.environmentId });
+  return candidates.find((peer) => network.accessOf(peer.hostId) === "full") ?? candidates[0] ?? null;
+};
 
 /** Ask a linked desktop to carry out a tool call there. Fails with its words when it refuses. */
 export const callPeerBridge = (

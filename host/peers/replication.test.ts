@@ -10,6 +10,7 @@ import type { Replica } from "@/protocol/Replica";
 
 import { commitAll, repo, write } from "../git/test-repo.ts";
 import { closeTestHosts, testHost } from "../test-host.ts";
+import { createNetwork } from "./network.ts";
 import { createReplication, checkout } from "./replication.ts";
 import { failure } from "../base/errors.ts";
 
@@ -123,6 +124,42 @@ test("direct pull fetches only the linked sender and publishes complete history"
   expect(seen).toHaveLength(3);
   expect(seen.every((url) => url.endsWith("/session-sync/v2"))).toBe(true);
   expect(b.agents).toEqual([]);
+});
+
+test("a controlled peer cannot have a session here deleted by claiming to continue it", async () => {
+  const { a, b, t, ra } = await setup();
+  const { hostId, ...link } = b.host.db.peer(a.host.environmentId)!;
+  a.host.db.upsertPeer({ ...link, hostId: b.host.environmentId, hostName: "B" });
+  const [own] = (await Effect.runPromise(ra.inventory({}))).rows;
+  const claim = (id: string): Replica => ({
+    ...own!,
+    hostId: b.host.environmentId,
+    hostName: "B",
+    id,
+    summary: { ...own!.summary!, id },
+    continuedFrom: { hostId, id: t.id, version: own!.contentVersion },
+  });
+  const pullClaiming = (id: string) =>
+    Effect.runPromise(
+      createReplication(a.host, {
+        transport: {
+          request: (_method, _url, _token, body) =>
+            (body as { method: string }).method === "list"
+              ? Effect.succeed({ heads: {}, rows: [claim(id)], changes: [] })
+              : Effect.fail(failure("no")),
+        },
+      }).pull(a.host.db.peer(b.host.environmentId)!),
+    );
+  const network = createNetwork({ db: a.host.db, environmentId: a.host.environmentId });
+
+  network.setAccess(b.host.environmentId, "B", "controlled");
+  await pullClaiming("forged");
+  expect(a.host.db.thread(t.id)).not.toBe(null);
+
+  // The same claim from a full computer is how a move is heard of.
+  network.setAccess(b.host.environmentId, "B", "full");
+  await pullClaiming("moved");
+  expect(a.host.db.thread(t.id)).toBe(null);
 });
 
 test("missing blocks roll back; a continuation is idempotent even after a newer checkpoint", async () => {
@@ -362,4 +399,66 @@ test("a session that went on elsewhere is deleted here, unless it holds somethin
   // A continuation deleted before this desktop heard of it leaves the only copy alone.
   expect((await Effect.runPromise(ra.apply({ rows: about(seen!).map((row) => ({ ...row, summary: null })) }))).moved).toEqual([]);
   expect(a.host.db.thread(seen!)).not.toBe(null);
+});
+
+test.each(["controlled", "full"] as const)("how much a peer with %s access can have kept here", async (access) => {
+  const { a, b, ra } = await setup();
+  const { hostId } = b.host.db.peer(a.host.environmentId)!;
+  createNetwork({ db: b.host.db, environmentId: b.host.environmentId }).setAccess(hostId, "A", access);
+  const [real] = (await Effect.runPromise(ra.inventory({}))).rows;
+  let made = 0;
+  const texts = new Map<string, string>();
+  /** Two new sessions at every ask, of three blocks each, and one whose title alone is larger than any real row. */
+  const session = (title = "s"): Replica => {
+    const id = `made-${++made}`;
+    const blocks = [0, 1, 2].map((n) => {
+      const data = `${id} ${n}`;
+      const hash = createHash("sha256").update(data).digest("hex");
+      texts.set(hash, data);
+      return hash;
+    });
+    return { ...real!, id, version: 1, contentVersion: 1, floor: 1, summary: { ...real!.summary!, id, title }, checkpoint: { version: 1, savedAt: 1, branch: null, head: null, dirty: null, blocks } };
+  };
+  const rb = createReplication(b.host, {
+    limits: { blocks: 12, rowsBytes: 20_000, rowBytes: 8_000 },
+    transport: {
+      request: (_method, _url, _token, body) => {
+        const asked = body as { method: string; hash: string };
+        return asked.method === "list"
+          ? Effect.succeed({ heads: {}, rows: [session(), session(), session("x".repeat(9_000))], changes: [] })
+          : Effect.succeed(texts.get(asked.hash));
+      },
+    },
+  });
+  for (let pull = 0; pull < 20; pull++) await Effect.runPromise(rb.pull(b.host.db.peer(hostId)!));
+  const count = (sql: string) => Number(b.host.db.prepare(sql).get()!["n"]);
+  const blocks = count("SELECT COUNT(*) AS n FROM session_blocks WHERE data LIKE 'made-%'");
+  const bytes = count("SELECT SUM(LENGTH(data)) AS n FROM session_replicas");
+  if (access === "full") {
+    expect(blocks).toBe(180);
+    return;
+  }
+  // The first sessions are here in full; then it stops.
+  expect(blocks).toBe(12);
+  expect(bytes).toBeGreaterThan(5_000);
+  expect(bytes).toBeLessThan(25_000);
+  expect(count("SELECT COUNT(*) AS n FROM session_replicas WHERE LENGTH(data) > 8000")).toBe(0);
+});
+
+test("a checkpoint of more blocks than any session has is refused before a block is asked for", async () => {
+  const { a, b, ra } = await setup();
+  const [real] = (await Effect.runPromise(ra.inventory({}))).rows;
+  const asked: string[] = [];
+  const rb = createReplication(b.host, {
+    transport: {
+      request: (_method, _url, _token, body) => {
+        const { method } = body as { method: string };
+        asked.push(method);
+        if (method === "list") return Effect.succeed({ heads: {}, rows: [{ ...real!, checkpoint: undefined }], changes: [] });
+        return Effect.succeed({ version: real!.contentVersion, savedAt: 1, branch: null, head: null, dirty: null, blocks: Array.from({ length: 257 }, (_, n) => String(n)) });
+      },
+    },
+  });
+  await Effect.runPromise(rb.pull(b.host.db.peer(a.host.environmentId)!));
+  expect(asked).toEqual(["list", "snapshot"]);
 });

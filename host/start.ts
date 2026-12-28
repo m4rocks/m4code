@@ -123,6 +123,7 @@ const closing = (scope: Scope.Closeable): Effect.Effect<void> => Scope.close(sco
 export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failure> =>
   Effect.gen(function* () {
     const { data, bind, allowAnyBind } = needs.options;
+    const headless = !needs.parent;
     yield* Effect.try({
       try: () => mkdirSync(data, { recursive: true }),
       catch: (error) => failure(`Could not create ${data}: ${messageOf(error)}`, error),
@@ -197,7 +198,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       const outside: Outside = {
         data,
         hostName: name,
-        machine: () => machine,
+        machine: () => (headless ? "server" : machine),
         fork,
         adapters: ADAPTERS,
         maintenance: createMaintenance({
@@ -414,9 +415,10 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       const hostNeeds = {
         autostart,
         peers: { ...peers, shares: isSharedSetting },
+        headless,
       };
       const talk = talkMethods(host);
-      const devices = deviceMethods(host);
+      const devices = deviceMethods(host, hostNeeds);
       const files = fileMethods(host.folders, { home: () => homeDir() ?? "", attach: maps.attach });
       const areas = new Map<string, Area>([
         ["host", hostMethods(host, hostNeeds)],
@@ -463,7 +465,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
         attachments: host.attachments,
         dispatch: makeDispatch(host.db, areas),
         fork,
-        descriptor: () => descriptorOf(host),
+        descriptor: () => descriptorOf(host, headless),
         connected: (connection, device) => host.presence.connect(connection, device),
         disconnected: (connection) =>
           Effect.suspend(() => {
@@ -477,7 +479,10 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
           }),
         revocations: devicesEpoch,
         paired: peers.paired,
+        stampOf: peers.stampOf,
         peer: (path, caller, body) => {
+          const refused = peers.refusal(path, caller);
+          if (refused !== null) return Effect.succeed(refused);
           if (path === "/session-sync" || path === "/session-sync/v2") return copies.peerHttp(caller, body);
           if (path === "/peer-bridge") return tools.peerHttp(caller, body);
           return peers.peer(path, caller, body);

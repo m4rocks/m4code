@@ -1,7 +1,8 @@
 /**
  * Reading stored JSON the way serde read it: unknown fields are dropped, absent ones get their default, and anything
  * else is refused in serde's words, which reach the user when a setting is not valid.
- */
+ */import { firstBytes } from "../base/text.ts";
+
 export class Invalid extends Error {}
 
 export type Decoder<T> = (value: unknown) => T;
@@ -32,6 +33,19 @@ export const isObject = (value: unknown): value is Fields =>
 export const string: Decoder<string> = (value) => {
   if (typeof value !== "string") throw wrongType(value, "a string");
   return value;
+};
+
+/**
+ * What another computer or device calls itself, cut to what a list shows. Names are kept and passed on with every sync,
+ * so one without a limit would make each sync too large to be taken, and a removal could no longer get through.
+ */
+export const label: Decoder<string> = (value) => firstBytes(string(value), 200);
+
+/** An id another computer gave, which is kept and passed on as a name is. */
+export const id: Decoder<string> = (value) => {
+  const read = string(value);
+  if (Buffer.byteLength(read) > 128) throw new Invalid("an id is too long");
+  return read;
 };
 
 export const boolean: Decoder<boolean> = (value) => {

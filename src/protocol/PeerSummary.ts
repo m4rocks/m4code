@@ -1,6 +1,7 @@
 // The protocol types: edited by hand, shared by the host and the client.
 import type { Device } from "./Device";
 import type { MachineKind } from "./MachineKind";
+import type { NetworkAccess } from "./NetworkMember";
 import type { ThreadSummary } from "./ThreadSummary";
 import type { UpdateState } from "./UpdateState";
 
@@ -15,4 +16,8 @@ threads: Array<ThreadSummary>,
 /**
  * Its last reported app update state, if known.
  */
-update?: UpdateState | null, };
+update?: UpdateState | null,
+/**
+ * What it may do in the network. A host from before access levels says nothing, which means `full`.
+ */
+access?: NetworkAccess, };

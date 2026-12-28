@@ -1,11 +1,13 @@
 import type { Device } from "@/protocol/Device";
 import type { MachineKind } from "@/protocol/MachineKind";
+import type { NetworkMember } from "@/protocol/NetworkMember";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { HarnessUpdateState, UpdateState, UpdateStatus, UpdateTarget } from "@/protocol/UpdateState";
 
 import { versionRefusal } from "../base/protocol.ts";
 import * as d from "../store/decode.ts";
 import { clientKind, harness, permission, threadStatus } from "../store/wire.ts";
+import { networkMember } from "./network.ts";
 
 // These host-to-host envelopes are not protocol types; their contained public types come from the shared protocol.
 export interface SettingEntry {
@@ -29,6 +31,8 @@ export interface AdvertisedPeer {
   readonly hostName: string;
   readonly address: string;
   readonly machine: MachineKind | null;
+  /** On the wire only: `machine` is a server. Decoding turns it into `machine: "server"`. */
+  readonly server?: boolean;
   readonly reachable: boolean;
   readonly clients: readonly Device[];
   readonly threads: readonly ThreadSummary[];
@@ -41,14 +45,26 @@ export interface SyncPayload {
   readonly fromHostName: string;
   readonly fromAddress: string | null;
   readonly fromMachine: MachineKind | null;
+  /** On the wire only, as `AdvertisedPeer.server`. */
+  readonly fromServer?: boolean;
   readonly fromUpdate?: UpdateState | null;
   readonly settings: Readonly<Record<string, SettingEntry>>;
   readonly skills: Readonly<Record<string, SkillEntry>>;
+  readonly network: readonly NetworkMember[];
   readonly peers: readonly AdvertisedPeer[];
   readonly devices: readonly Device[];
   readonly threads: readonly ThreadSummary[];
 }
-export const machine = d.variant<MachineKind>(["desktop", "laptop"]);
+const machine = d.variant<MachineKind>(["desktop", "laptop"]);
+/** The kind as every host can read it: those up to beta.13 refuse a whole payload that says `server`. */
+export const hardware = (kind: MachineKind | null): MachineKind | null => (kind === "server" ? "desktop" : kind);
+const machineIn = (fields: d.Fields, name: string, server: string): MachineKind | null => {
+  const kind = d.maybe(fields, name, machine);
+  return d.optional(fields, server, d.boolean, false) ? "server" : kind;
+};
+/** What a host's descriptor says it runs on. */
+export const describedMachine = (fields: d.Fields): MachineKind | null =>
+  d.optional(fields, "capabilities", d.array(d.string), []).includes("headless") ? "server" : d.maybe(fields, "machine", machine);
 export const updateStatus = d.variant<UpdateStatus>(["idle", "checking", "ready", "waitingForIdle", "installing", "error"]);
 export const updateTarget = d.variant<UpdateTarget>(["app", "harnesses", "all"]);
 export const harnessUpdateState: d.Decoder<HarnessUpdateState> = (raw) => {
@@ -162,7 +178,7 @@ export const device: d.Decoder<Device> = (raw) => {
   const p = d.object(raw);
   return {
     id: d.required(p, "id", d.string),
-    name: d.required(p, "name", d.string),
+    name: d.required(p, "name", d.label),
     scopes: d.required(p, "scopes", d.array(d.string)),
     pairedAt: d.required(p, "pairedAt", d.u64),
     lastSeenAt: d.maybe(p, "lastSeenAt", d.u64),
@@ -173,6 +189,26 @@ export const device: d.Decoder<Device> = (raw) => {
     peerLink: d.optional(p, "peerLink", d.boolean, false),
   };
 };
+/** As much of a list as fits in `max` bytes of JSON, without the entries that do not. */
+const within = <T>(list: readonly T[], max: number): T[] => {
+  let left = max;
+  return list.filter((item) => {
+    const size = Buffer.byteLength(JSON.stringify(item));
+    if (size > left) return false;
+    left -= size;
+    return true;
+  });
+};
+/**
+ * What is kept of one computer's own report. It is passed on to the others in every sync, so without a limit one that
+ * only gets controlled could make those syncs too large to be taken, and with them the news of a removal.
+ */
+export const reported = <T extends { readonly threads: readonly ThreadSummary[]; readonly devices: readonly Device[]; readonly update: UpdateState | null }>(own: T): T => ({
+  ...own,
+  threads: within(own.threads, 256 * 1024),
+  devices: within(own.devices, 64 * 1024),
+  update: own.update === null ? null : (within([own.update], 64 * 1024)[0] ?? null),
+});
 export function decodeSync(raw: unknown): SyncPayload {
   const refused = versionRefusal(raw);
   if (refused !== null) throw refused;
@@ -180,10 +216,10 @@ export function decodeSync(raw: unknown): SyncPayload {
   const advertised: d.Decoder<AdvertisedPeer> = (raw) => {
     const a = d.object(raw);
     return {
-      hostId: d.required(a, "hostId", d.string),
-      hostName: d.required(a, "hostName", d.string),
+      hostId: d.required(a, "hostId", d.id),
+      hostName: d.required(a, "hostName", d.label),
       address: d.required(a, "address", d.string),
-      machine: d.maybe(a, "machine", machine),
+      machine: machineIn(a, "machine", "server"),
       reachable: d.optional(a, "reachable", d.boolean, true),
       clients: d.optional(a, "clients", d.array(device), []),
       threads: d.optional(a, "threads", d.array(threadSummary), []),
@@ -192,10 +228,10 @@ export function decodeSync(raw: unknown): SyncPayload {
   };
   return {
     protocolVersion: 2,
-    fromEnvironmentId: d.required(p, "fromEnvironmentId", d.string),
-    fromHostName: d.required(p, "fromHostName", d.string),
+    fromEnvironmentId: d.required(p, "fromEnvironmentId", d.id),
+    fromHostName: d.required(p, "fromHostName", d.label),
     fromAddress: d.maybe(p, "fromAddress", d.string),
-    fromMachine: d.maybe(p, "fromMachine", machine),
+    fromMachine: machineIn(p, "fromMachine", "fromServer"),
     fromUpdate: d.maybe(p, "fromUpdate", updateState),
     observations: d.optional(
       p,
@@ -205,6 +241,19 @@ export function decodeSync(raw: unknown): SyncPayload {
     ),
     settings: d.optional(p, "settings", d.sortedMap(settingEntry), {}),
     skills: d.optional(p, "skills", d.sortedMap(skillEntry), {}),
+    // One bad member entry is skipped rather than refusing the whole sync from a newer or older host.
+    network: d.optional(
+      p,
+      "network",
+      (raw) => {
+        if (!Array.isArray(raw)) throw d.wrongType(raw, "a sequence");
+        return raw.flatMap((item) => {
+          const member = d.attempt(networkMember, item);
+          return member === null ? [] : [member];
+        });
+      },
+      [],
+    ),
     peers: d.optional(p, "peers", d.array(advertised), []),
     devices: d.optional(p, "devices", d.array(device), []),
     threads: d.optional(p, "threads", d.array(threadSummary), []),

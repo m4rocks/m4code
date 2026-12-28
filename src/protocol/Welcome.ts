@@ -1,6 +1,7 @@
 // The protocol types: edited by hand, shared by the host and the client.
 import type { HarnessInfo } from "./HarnessInfo";
 import type { HostDescriptor } from "./HostDescriptor";
+import type { NetworkAccess } from "./NetworkMember";
 import type { PeerSummary } from "./PeerSummary";
 import type { Project } from "./Project";
 import type { ThreadSummary } from "./ThreadSummary";
@@ -16,6 +17,10 @@ export type Welcome = { host: HostDescriptor, home: string, projects: Array<Proj
  * Linked and discovered peer hosts known to this machine.
  */
 peers: Array<PeerSummary>, 
+/**
+ * What this host itself may do in the network. Absent from a host before access levels, which means `full`.
+ */
+access?: NetworkAccess,
 /**
  * App update state reported by this host's desktop shell (or non-updatable host fallback).
  */

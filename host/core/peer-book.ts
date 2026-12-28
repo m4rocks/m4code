@@ -54,16 +54,37 @@ export class PeerBook {
   }
 
   /** Forget an unlinked host: itself, its clients, and every host heard of only through it. */
-  forget(hostId: string): void {
-    this.pruneVia(hostId, new Set());
-    this.#drop(hostId);
+  forget(hostId: string): boolean {
+    const via = this.pruneVia(hostId, new Set());
+    const own = this.#drop(hostId);
+    return via || own;
   }
 
-  #drop(hostId: string): void {
-    this.#discovered.delete(hostId);
-    this.#clients.delete(hostId);
-    this.#threads.delete(hostId);
-    this.#updates.delete(hostId);
+  /** Forget everything, as when this host leaves the network or becomes controlled. */
+  clear(): boolean {
+    const had =
+      this.#discovered.size > 0 ||
+      this.#clients.size > 0 ||
+      this.#threads.size > 0 ||
+      this.#updates.size > 0 ||
+      this.#machines.size > 0;
+    this.#discovered.clear();
+    this.#clients.clear();
+    this.#threads.clear();
+    this.#machines.clear();
+    this.#updates.clear();
+    return had;
+  }
+
+  #drop(hostId: string): boolean {
+    const results = [
+      this.#discovered.delete(hostId),
+      this.#clients.delete(hostId),
+      this.#threads.delete(hostId),
+      this.#machines.delete(hostId),
+      this.#updates.delete(hostId),
+    ];
+    return results.some(Boolean);
   }
 
   recordClients(hostId: string, clients: readonly Device[]): boolean {

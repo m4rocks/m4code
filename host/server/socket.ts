@@ -120,17 +120,19 @@ export class ClientSocket {
 
   // ---- calls ---------------------------------------------------------------------------------------------------------
 
+  /** Whether this device's pairing stands. One that was revoked makes no more calls, hears no more events, and gets
+   * nothing from a call that was still running. */
+  #admitted(): boolean {
+    const revocations = this.#needs.revocations();
+    if (this.#checkedAt === revocations) return true;
+    if (!this.#needs.stillPaired()) return false;
+    this.#checkedAt = revocations;
+    return true;
+  }
+
   #onMessage(raw: string): void {
     if (this.#closed) return;
-    // A device whose pairing was revoked loses its socket before its next call is answered.
-    const revocations = this.#needs.revocations();
-    if (this.#checkedAt !== revocations) {
-      if (!this.#needs.stillPaired()) {
-        this.#close();
-        return;
-      }
-      this.#checkedAt = revocations;
-    }
+    if (!this.#admitted()) return this.#close();
     let request: unknown;
     try {
       request = JSON.parse(raw);
@@ -185,6 +187,11 @@ export class ClientSocket {
         onFailure: ({ code, message }: RpcError): object => ({ jsonrpc: "2.0", id, error: { code: this.#needs.codeNumber(code), message, data: { code } } }),
       }),
       Effect.map((reply) => {
+        if (!this.#admitted()) {
+          // Also how one that signs itself out hears that it did.
+          this.#send({ jsonrpc: "2.0", id, result: null });
+          return this.#close();
+        }
         if (method === "threads.unsubscribe") this.#left(text(at(params, "id")) ?? "");
         if (holds) this.#answerWithSnapshot(reply);
         else this.#send(reply);
@@ -221,6 +228,7 @@ export class ClientSocket {
 
   #onEvent(published: Published): void {
     if (published.nativeOnly || (published.socket !== null && published.socket !== this.connection)) return;
+    if (this.#closed || !this.#admitted()) return;
     if (this.#held !== null) {
       if (this.#held.length < MAX_HELD) this.#held.push(published);
       else {

@@ -12,11 +12,12 @@ import { promisify } from "node:util";
 import { Effect, type Scope } from "effect";
 import { WebSocketServer } from "ws";
 
+import type { NetworkAccess } from "@/protocol/NetworkMember";
 import type { HostDescriptor } from "@/protocol/HostDescriptor";
 
 import { type Failure, failure, messageOf } from "../base/errors.ts";
 import { at, isObject, text } from "../base/json.ts";
-import { codeNumber, PROTOCOL_VERSION, versionRefusal } from "../base/protocol.ts";
+import { codeNumber, LINKING_AT_ONCE, PROTOCOL_VERSION, versionRefusal } from "../base/protocol.ts";
 import { v7 } from "../base/uuid.ts";
 import type { Attachments } from "../core/attachments.ts";
 import type { EventBus } from "../core/events.ts";
@@ -64,11 +65,18 @@ export interface PeerAnswer {
 }
 
 export interface Paired {
-  readonly deviceId: string;
+  /** The device the caller got, or null for a computer that joined as controlled only: it gets no token. */
+  readonly deviceId: string | null;
   /** The device the caller was here before. */
   readonly replaced: string | null;
   /** The caller is a desktop that wants this one to link back. */
   readonly peer: unknown;
+  /** The caller is a computer, and says which (`{ environmentId, hostName }`), whether or not it wants a link back. */
+  readonly host: unknown;
+  /** What the code gives a computer. */
+  readonly access: NetworkAccess;
+  /** The user opened the code, rather than a linked computer. */
+  readonly manual: boolean;
 }
 
 export interface ServerNeeds {
@@ -82,7 +90,10 @@ export interface ServerNeeds {
   readonly connected: (connection: string, deviceId: string) => void;
   readonly disconnected: (connection: string) => Effect.Effect<void>;
   readonly revocations: () => number;
-  readonly paired: (pairing: Paired) => Effect.Effect<void>;
+  /** Answers why the pairing cannot stand, or null. */
+  readonly paired: (pairing: Paired) => Effect.Effect<string | null>;
+  /** The stamp of a computer's entry in the member list, which it is told when it pairs. */
+  readonly stampOf: (hostId: string) => number | null;
   /** Answers a linked host. The caller may orchestrate; what else it may do is up to the answer. */
   readonly peer: (path: PeerPath, caller: Identity, body: unknown) => Effect.Effect<PeerAnswer>;
   /** The image file at a client's path, resolved and allowed. */
@@ -95,6 +106,8 @@ export interface ServerNeeds {
 const PEER_PATHS: ReadonlySet<string> = new Set<PeerPath>([
   "/sync", "/sync/v2", "/session-sync", "/session-sync/v2", "/peer-code", "/peer-invite", "/peer-unlink", "/peer-bridge", "/peer-update", "/peer-update/v2",
 ]);
+/** The paths a caller may lose its access by calling, and must still hear the answer of. They withhold the rest themselves. */
+const MAY_END_ACCESS: ReadonlySet<string> = new Set<PeerPath>(["/sync", "/sync/v2", "/peer-unlink"]);
 const VERSIONED: ReadonlySet<string> = new Set(["/sync", "/sync/v2", "/session-sync", "/session-sync/v2"]);
 
 const IMAGE_TYPES: Readonly<Record<string, string>> = {
@@ -294,11 +307,16 @@ class HostServer {
       }
       return this.#download(response, id);
     }
+    const shown = request.headers.authorization?.startsWith("Bearer ") ? request.headers.authorization.slice("Bearer ".length) : null;
+    if (shown !== null && this.#needs.auth.leftWith(shown)) throw new Refused(410, "This computer left the network.");
     const caller = this.#allow(request, null, "orchestrate", "This device lacks orchestrate permission.");
     const body = await readJson(request, MAX_PEER_JSON);
+    // The body and the answer can each take minutes: a caller revoked meanwhile gets nothing.
+    this.#allow(request, null, "orchestrate");
     const outdated = VERSIONED.has(path) ? versionRefusal(body) : null;
     if (outdated !== null) throw new Refused(400, outdated.message);
     const answer = await Effect.runPromise(this.#needs.peer(path as PeerPath, caller, body));
+    if (!MAY_END_ACCESS.has(path)) this.#allow(request, null, "orchestrate");
     if (answer.body === null) response.writeHead(answer.status).end();
     else await json(request, response, answer.status, answer.body);
   }
@@ -397,15 +415,35 @@ class HostServer {
     const body = await readJson(request);
     const [code, name] = [text(at(body, "code")), text(at(body, "name"))];
     if (code === null || name === null) throw new Refused(422, "Pairing needs a `code` and a `name`.");
-    const { auth } = this.#needs;
+    const { auth, db } = this.#needs;
+    const peer = at(body, "peer") ?? null;
     const replaces = text(at(body, "replaces")) ?? cookieIn(request.headers.cookie, COOKIE);
     const replaced = replaces === null ? null : (auth.check(replaces)?.device ?? null);
-    const device = auth.redeem(code, name, replaces);
+    const device = auth.redeem(code, name, replaces, { peer: isObject(peer), revokeReplaced: false });
     if (!("token" in device)) throw new Refused(403, device.message);
-    await Effect.runPromise(this.#needs.paired({ deviceId: device.deviceId, replaced, peer: at(body, "peer") ?? null }));
+    const refusal = await Effect.runPromise(
+      this.#needs.paired({
+        deviceId: device.deviceId,
+        replaced,
+        peer,
+        host: at(body, "host") ?? null,
+        access: device.access,
+        manual: device.manual,
+      }),
+    );
+    if (refusal !== null) {
+      if (device.deviceId !== null) db.revokeDevice(device.deviceId);
+      throw new Refused(refusal === LINKING_AT_ONCE ? 409 : 403, refusal);
+    }
+    // The old device goes only once the pairing stood.
+    if (replaced !== null) db.revokeDevice(replaced);
     const { hostName, environmentId, address } = this.#needs.descriptor();
-    response.setHeader("Set-Cookie", `${COOKIE}=${device.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`);
-    await json(request, response, 200, { token: device.token, hostName, environmentId, address });
+    if (device.token !== "") {
+      response.setHeader("Set-Cookie", `${COOKIE}=${device.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`);
+    }
+    const caller = text(at(body, "host", "environmentId"));
+    const stamp = caller === null ? null : this.#needs.stampOf(caller);
+    await json(request, response, 200, { token: device.token, hostName, environmentId, address, access: device.access, ...(stamp === null ? {} : { stamp }) });
   }
 
   close(): void {

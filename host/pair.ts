@@ -59,7 +59,7 @@ export async function runPair(argv: readonly string[]): Promise<number> {
     const reachable = https || (url.startsWith("http://") && !url.startsWith("http://127."));
     if (reachable) {
       const address = new URL(url).host;
-      lines.push(`Host: ${address}`, "On a desktop: Settings > Devices > Link a desktop, then enter the host and the code.");
+      lines.push(`Host: ${address}`, "On a computer: Settings > Devices > Add > Join with a code, then enter the host and the code.");
       if (https) lines.push("On a phone or in a browser: open https://code.m4.rocks and enter the same two.");
     } else {
       lines.push("This host is not on your tailnet, so other devices cannot reach it. Connect Tailscale on this machine.");
@@ -69,6 +69,7 @@ export async function runPair(argv: readonly string[]): Promise<number> {
       if (tailscale.httpsError !== null) lines.push(`Tailscale HTTPS failed: ${tailscale.httpsError}`);
       lines.push("Phones and browsers need Tailscale HTTPS: run `sudo tailscale set --operator=$USER`, then restart m4code.");
     }
+    lines.push("Where you enter it you choose what this computer may do: Full access or Controlled only.");
     process.stdout.write(`${lines.join("\n")}\n`);
     return 0;
   } catch (error) {

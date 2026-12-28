@@ -38,7 +38,7 @@ describe("pairing", () => {
     const response = await pairRequest({ code: ` ${one} `, name: "  My phone  " });
     expect(response.status).toBe(200);
     const body = await response.json() as Json;
-    expect(body).toEqual({ token: expect.stringMatching(/^[0-9a-f]{64}$/), hostName: "contract-host", environmentId: expect.any(String), address: host.http });
+    expect(body).toEqual({ token: expect.stringMatching(/^[0-9a-f]{64}$/), hostName: "contract-host", environmentId: expect.any(String), address: host.http, access: "full" });
     expect(response.headers.get("set-cookie")).toBe(`m4code_token=${body.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`);
     const again = await pairRequest({ code: one, name: "second" });
     expect(again.status).toBe(403);
