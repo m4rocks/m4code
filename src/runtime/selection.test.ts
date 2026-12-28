@@ -144,6 +144,35 @@ describe("selection", () => {
     expect(mocks.unsubscribeThread).not.toHaveBeenCalled();
   });
 
+  it("says when a session was opened on a reply nobody had read, and when the reader comes back to it", async () => {
+    const thread = (over: object) => ({ ...detail("t1", []).summary, lastActivity: 5, lastVisitedAt: 5, ...over });
+    const seed = (over: object) => useAppStore.setState({ threads: { t1: thread(over) } });
+    const opened = (over: object, returning = false) => {
+      seed(over);
+      useSelection.getState().select("t1", returning);
+      return useSelection.getState().unreadReply;
+    };
+    expect(opened({ lastVisitedAt: 1 })).not.toBeNull();
+    useSelection.getState().select(null);
+    expect(useSelection.getState().unreadReply).toBeNull();
+    expect(opened({})).toBeNull();
+    useSelection.getState().select(null);
+    // One at work or waiting is read from where it is now.
+    for (const status of ["working", "needsYou", "failed"]) {
+      expect(opened({ status, lastVisitedAt: 1 })).toBeNull();
+      useSelection.getState().select(null);
+    }
+
+    // Already on screen: its row changes nothing, coming back to it does, each time.
+    opened({});
+    expect(opened({ lastVisitedAt: 1 })).toBeNull();
+    const first = opened({ lastVisitedAt: 1 }, true);
+    expect(first).not.toBeNull();
+    expect(opened({ lastVisitedAt: 1 })).toBe(first);
+    expect(opened({ lastVisitedAt: 1 }, true)).not.toBe(first);
+    await settle();
+  });
+
   it("remembers the last opened session and restores it once loaded", async () => {
     useSelection.getState().select("t1");
     await settle();

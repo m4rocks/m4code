@@ -11,6 +11,7 @@ import { app, BrowserWindow, dialog, Menu, net, Notification, powerMonitor, prot
 import { readAdvert } from "../host/core/advert.ts";
 import { acquireLock, appDataDir, type FolderLock } from "../host/datadir.ts";
 import { init as initLog, log } from "../host/logging.ts";
+import { OPEN_THREAD } from "../src/platform/electron/bridge.ts";
 import { Attention, IDLE_SECONDS, REFRESH_MS } from "./attention.ts";
 import { followHost, type HostState } from "./host-link.ts";
 import { type Connection, type HostNotice, HostSupervisor } from "./host-process.ts";
@@ -144,6 +145,7 @@ async function desktop(): Promise<void> {
     shown.on("click", () => {
       notices.delete(shown);
       show();
+      if (notice.threadId !== null) window?.window.webContents.send(OPEN_THREAD, notice.threadId);
     });
     shown.on("close", () => notices.delete(shown));
     shown.show();

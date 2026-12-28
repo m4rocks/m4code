@@ -126,7 +126,7 @@ export function Shell() {
   useEffect(
     () =>
       listenForOpenedNotices((id) => {
-        useSelection.getState().select(id);
+        useSelection.getState().select(id, true);
         if (narrowRef.current) setMobilePage("thread");
       }),
     [],

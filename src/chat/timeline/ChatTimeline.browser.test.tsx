@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import type { Entry } from "@/protocol/Entry";
+import { useSelection } from "@/runtime/selection";
 import { useAppStore, type ThreadDetails } from "@/runtime/store";
 import { TooltipProvider } from "@/ui/tooltip";
 
@@ -14,6 +15,7 @@ let unmount = () => {};
 afterEach(() => {
   unmount();
   useAppStore.setState({ details: {} });
+  useSelection.setState({ threadId: null, unreadReply: null });
 });
 
 const paragraphs = (name: string, count: number) =>
@@ -23,15 +25,18 @@ const tool = (id: string): Entry => ({
   Tool: { id, title: `Run ${id}`, kind: "execute", status: "Done", content: [], locations: [], subagent: null },
 });
 
-/** What the host would hold: `running` leaves the run open, otherwise it ended after three seconds. */
-function hold(entries: Entry[], running: boolean) {
+/**
+ * What the host would hold: `running` leaves the run open, otherwise it ended after three seconds. `seeded` is a copy
+ * kept from the last visit, shown until the host answers.
+ */
+function hold(entries: Entry[], running: boolean, seeded = false) {
   const state = {
     plan: [], commands: [], config: [], modes: [], mode: null, pending: [], queued: [], checkpoints: [],
     turnStartedAt: running ? 1_000 : null,
     turns: [{ entryIndex: 0, startedAt: 1_000, endedAt: running ? null : 4_000 }],
     configErrors: [], attachedGithub: [], linkedSessions: [],
   } as unknown as ThreadDetails["state"];
-  flushSync(() => useAppStore.setState({ details: { t: { entries, state } } }));
+  flushSync(() => useAppStore.setState({ details: { t: { entries, state, ...(seeded && { seeded }) } } }));
 }
 
 function open(width: number) {
@@ -129,6 +134,88 @@ for (const [name, width] of [["desktop", 900], ["phone", 390]] as const) {
       // The scrollbar hides itself again once scrolling stops.
       await expect.poll(() => isHidden(view.thumbColor()), { timeout: 2500 }).toBe(true);
       expect(view.scroller.offsetWidth - view.scroller.clientWidth).toBe(gutter);
+    });
+
+    const top = (view: ReturnType<typeof open>, element: Element | null) =>
+      element!.getBoundingClientRect().top - view.scroller.getBoundingClientRect().top;
+    const earlier: Entry[] = [{ User: "Before" }, { Agent: paragraphs("Old", 30) }];
+    const reply = (view: ReturnType<typeof open>) => view.line("Case 1.") ?? null;
+    const unread = () => flushSync(() => useSelection.setState({ threadId: "t", unreadReply: {} }));
+
+    it("opens an unread long reply at its start, under its question, and one already read at the end", async () => {
+      const long: Entry[] = [...earlier, { User: "Explain it" }, { Agent: paragraphs("Case", 30) }];
+      hold(long, false);
+      const read = open(width);
+      await frames();
+      expect(read.fromEnd()).toBeLessThanOrEqual(1);
+      unmount();
+
+      unread();
+      const view = open(width);
+      await frames();
+      expect(view.seen(reply(view))).toBe(true);
+      expect(top(view, reply(view))).toBeLessThan(240);
+      expect(view.host.textContent).toContain("Explain it");
+      expect(view.host.textContent).toContain("Jump to latest");
+      const at = view.scroller.scrollTop;
+      await frames(20);
+      expect(Math.abs(view.scroller.scrollTop - at)).toBeLessThanOrEqual(1);
+    });
+
+    it("opens an unread reply to a very long message at the reply", async () => {
+      hold([...earlier, { User: paragraphs("Ask", 12) }, { Agent: paragraphs("Case", 30) }], false);
+      unread();
+      const view = open(width);
+      await expect.poll(() => view.seen(reply(view))).toBe(true);
+      expect(top(view, reply(view))).toBeLessThan(60);
+    });
+
+    it("opens an unread short reply where it always did", async () => {
+      hold([...earlier, { User: "Explain it" }, { Agent: "Done." }], false);
+      const read = open(width);
+      await frames();
+      const at = read.scroller.scrollTop;
+      unmount();
+      unread();
+      const view = open(width);
+      await frames();
+      expect(Math.abs(view.scroller.scrollTop - at)).toBeLessThanOrEqual(1);
+      expect(view.seen(view.line("Done.") ?? null)).toBe(true);
+    });
+
+    it("finds an unread reply the kept copy did not have yet, and lets go once the reader scrolls", async () => {
+      hold(earlier, false, true);
+      unread();
+      const view = open(width);
+      await frames();
+      const whole: Entry[] = [...earlier, { User: "Explain it" }, { Agent: paragraphs("Case", 30) }];
+      hold(whole, false);
+      await frames(40);
+      expect(view.seen(reply(view))).toBe(true);
+
+      view.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 100, bubbles: true }));
+      view.scroller.scrollTop += 700;
+      await frames();
+      const at = view.scroller.scrollTop;
+      hold([...whole, tool("one"), { Agent: paragraphs("Next", 8) }], false);
+      await frames();
+      expect(Math.abs(view.scroller.scrollTop - at)).toBeLessThanOrEqual(1);
+    });
+
+    it("keeps the reader at the reply when another turn starts, and goes back to it from a notice", async () => {
+      const whole: Entry[] = [...earlier, { User: "Explain it" }, { Agent: paragraphs("Case", 30) }];
+      hold(whole, false);
+      const view = open(width);
+      await frames();
+      expect(view.fromEnd()).toBeLessThanOrEqual(1);
+      unread();
+      await expect.poll(() => view.seen(reply(view))).toBe(true);
+      const at = view.scroller.scrollTop;
+      hold(whole, true);
+      await frames();
+      hold([...whole, tool("one"), { Agent: paragraphs("Next", 8) }], true);
+      await frames();
+      expect(Math.abs(view.scroller.scrollTop - at)).toBeLessThanOrEqual(1);
     });
 
     it("follows the end while the reply streams", async () => {

@@ -5,6 +5,7 @@ import { useNarrow } from "@/hooks/useMediaQuery";
 import { lazyWarm } from "@/lib/warm";
 import { pushHistoryEntry } from "@/lib/backEntries";
 import { registerCommands } from "@/shell/commands/registry";
+import { listenForOpenedNotices } from "@/shell/launchIntent";
 import { ignoreNextNavPop, setSettingsHistoryActive } from "@/shell/useMobileNavigation";
 
 import { useUpdateChecks } from "./updates";
@@ -78,12 +79,7 @@ export function SettingsDialog() {
     setOpen(true);
   }, []);
 
-  const [reviewNumber, setReviewNumber] = useState(0);
-  const reviewUpdates = useCallback((page: PageId) => {
-    setReviewNumber((n) => n + 1);
-    openSettings(page, false);
-  }, [openSettings]);
-  useUpdateChecks(reviewUpdates);
+  useUpdateChecks();
 
   const closeSettings = useCallback(() => {
     setOpen(false);
@@ -99,6 +95,9 @@ export function SettingsDialog() {
       }
     }
   }, []);
+
+  // The session a notice opens would come up behind the dialog. A phone's own page history cannot take both moves at once.
+  useEffect(() => (narrow ? undefined : listenForOpenedNotices(closeSettings)), [narrow, closeSettings]);
 
   const selectPage = useCallback(
     (next: PageId) => {
@@ -189,7 +188,6 @@ export function SettingsDialog() {
     <LazyBoundary fallback={null}>
       <SettingsDialogModal
         open={open}
-        reviewNumber={reviewNumber}
         page={page}
         browsing={browsing}
         motion={motion}

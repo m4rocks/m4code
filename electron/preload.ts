@@ -1,7 +1,7 @@
 /** The whole of what the page can ask of the app: the calls of {@link DesktopBridge}, each answered by the main process. */
 import { contextBridge, ipcRenderer } from "electron";
 
-import { BRIDGE_CALLS, BRIDGE_NAME, type BridgeAnswer } from "../src/platform/electron/bridge.ts";
+import { BRIDGE_CALLS, BRIDGE_NAME, type BridgeAnswer, OPEN_THREAD } from "../src/platform/electron/bridge.ts";
 
 contextBridge.exposeInMainWorld(
   BRIDGE_NAME,
@@ -16,6 +16,9 @@ contextBridge.exposeInMainWorld(
     ]),
   ),
 );
+
+// Said to the page the way `sw.js` says it to a browser's, so both are heard in one place (`listenForOpenedNotices`).
+ipcRenderer.on(OPEN_THREAD, (_event, threadId: string) => window.postMessage({ type: "openThread", threadId }, location.origin));
 
 // Chromium's own `window.close()` destroys the window without the `close` event, past the tray and the running
 // sessions, so the page's call takes the same way as the window's button.

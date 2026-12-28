@@ -163,6 +163,35 @@ describe("UsageFooter", () => {
     expect(columns(second!).slice(1)).toEqual(columns(first!).slice(1));
   });
 
+  it("folds the agents with nothing to say behind one line, and none on a phone's sheet", () => {
+    const agent = (harness: HarnessInfo["harness"], name: string): HarnessInfo => ({ ...claudeHarness(), harness, name });
+    useAppStore.setState({
+      harnesses: [agent("opencode", "OpenCode"), claudeHarness(), agent("codex", "Codex"), { ...agent("antigravity", "Antigravity"), signedOut: true }],
+      usage: [usageWindow()],
+    });
+    const labels = () => screen.getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent);
+    const { unmount } = render(<UsageFooter />);
+    const shown = ["Claude Code usage: 45% used", "Antigravity signed out: sign in", "More agents2"];
+    expect(labels()).toEqual(shown);
+    fireEvent.click(line("More agents 2"));
+    expect(labels()).toEqual([...shown, "Codex usage: no reading yet", "OpenCode usage dashboard"]);
+    fireEvent.click(line("More agents 2"));
+    expect(labels()).toEqual(shown);
+
+    // The first reading brings an agent out, and a line left alone is not folded.
+    act(() => useAppStore.setState({ usage: [usageWindow(), usageWindow({ harness: "codex", usedPct: 3 })] }));
+    expect(labels()).toEqual(["Claude Code usage: 45% used", "Codex usage: 3% used", "Antigravity signed out: sign in", "OpenCode usage dashboard"]);
+    unmount();
+
+    useAppStore.setState({ usage: [] });
+    const sheet = render(<UsageFooter full />);
+    expect(screen.getAllByRole("button")).toHaveLength(4);
+    sheet.unmount();
+    useAppStore.setState({ harnesses: [agent("opencode", "OpenCode"), claudeHarness()] });
+    render(<UsageFooter />);
+    expect(labels()).toEqual(["Usage2"]);
+  });
+
   it("shows the window that stops the agent first, and says when a spent one is back", () => {
     useAppStore.setState({ usage: [usageWindow(), usageWindow({ id: "seven_day", label: "7-day", usedPct: 82, windowDurationMins: 10_080 })] });
     const { unmount } = render(<UsageFooter />);

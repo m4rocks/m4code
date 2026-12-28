@@ -78,30 +78,30 @@ const STATUS_LABEL: Record<SessionStatus, string> = {
 
 /** Said in the time's place, for the states where what is happening matters more than when. */
 const STATE_PHRASE: Partial<Record<SessionStatus, { text: string; className: string }>> = {
-  working: { text: "Working", className: "shimmer text-muted-foreground" },
+  working: { text: "Working", className: "text-muted-foreground" },
   needsYou: { text: "Needs you", className: "font-medium text-info" },
   failed: { text: "Failed", className: "text-destructive" },
   limited: { text: "At limit", className: "text-warning" },
 };
 
 /**
- * The mark every session starts with, so a glance down the list finds the ones at work: a slowly turning dotted circle
- * while it works, a question that pulses while it waits on you, an alert or a clock for trouble, and a faint dashed
- * circle at rest.
+ * The mark every session starts with, so a glance down the list finds the ones at work: a dotted circle while it works,
+ * a question while it waits on you, an alert or a clock for trouble, and a faint dashed circle at rest. Only the open
+ * session's moves (`motion`): several turning at the edge of the eye pull it off the conversation.
  */
-const STATE_MARK: Record<SessionStatus, { icon: LucideIcon; className: string }> = {
+const STATE_MARK: Record<SessionStatus, { icon: LucideIcon; className: string; motion?: string }> = {
   // A full turn in three seconds: the default second-long spin reads as busy rather than at work.
-  working: { icon: CircleDotDashed, className: "animate-[spin_3s_linear_infinite] text-foreground" },
-  needsYou: { icon: CircleQuestionMark, className: "animate-pulse text-info" },
+  working: { icon: CircleDotDashed, className: "text-foreground", motion: "animate-[spin_3s_linear_infinite]" },
+  needsYou: { icon: CircleQuestionMark, className: "text-info", motion: "animate-pulse" },
   failed: { icon: CircleAlert, className: "text-destructive" },
   limited: { icon: Clock, className: "text-warning" },
   idle: { icon: CircleDashed, className: "text-subtle-foreground/50" },
   stopped: { icon: CircleDashed, className: "text-subtle-foreground/50" },
 };
 
-export function StatusIndicator({ thread, status }: { thread: SessionThread; status?: SessionStatus }) {
+export function StatusIndicator({ thread, status, open }: { thread: SessionThread; status?: SessionStatus; open: boolean }) {
   const mark = STATE_MARK[status ?? sessionStatus(thread)];
-  return <mark.icon aria-hidden className={cn("size-[14px] shrink-0", mark.className)} />;
+  return <mark.icon aria-hidden className={cn("size-[14px] shrink-0", mark.className, open && mark.motion)} />;
 }
 
 /** One of a row's hover actions: a ghost icon button, small enough for the row's second line. */
@@ -284,7 +284,7 @@ export const SessionRow = memo(function SessionRow({
       data-session-id={thread.id}
       data-joined={showSelected ? "" : undefined}
       onClick={() => {
-        useSelection.getState().select(thread.id);
+        useSelection.getState().select(thread.id, phone);
         onSelect?.();
       }}
       onAuxClick={(event) => {
@@ -298,7 +298,7 @@ export const SessionRow = memo(function SessionRow({
         if (event.target !== event.currentTarget) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
-          useSelection.getState().select(thread.id);
+          useSelection.getState().select(thread.id, phone);
           onSelect?.();
         }
       }}
@@ -310,7 +310,7 @@ export const SessionRow = memo(function SessionRow({
     >
       {/* How it is doing and where it works, small, over the title, which starts under the project past the mark. */}
       <div className="flex h-[18px] min-w-0 items-center gap-1.5 text-[12.5px] text-subtle-foreground">
-        <StatusIndicator thread={thread} status={status} />
+        <StatusIndicator thread={thread} status={status} open={showSelected} />
         <HarnessLogo harness={thread.harness} className="size-3" />
         <span className={cn("min-w-0 truncate", changing?.includes("project") && "skeleton")}>{project}</span>
         {worktree !== null && (
@@ -326,6 +326,7 @@ export const SessionRow = memo(function SessionRow({
           className={cn(
             "ml-auto shrink-0",
             STATE_PHRASE[status]?.className,
+            showSelected && status === "working" && "shimmer",
             !phone && "group-hover/session:hidden group-focus-within/session:hidden group-has-[[data-state=open]]/session:hidden",
           )}
         >

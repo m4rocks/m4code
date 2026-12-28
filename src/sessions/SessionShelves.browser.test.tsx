@@ -1,13 +1,15 @@
 import "@/ui/theme.css";
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 
+import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 
 import { SessionList } from "./SessionList";
+import { UsageFooter } from "./UsageFooter";
 
 const NOW = Date.now();
 const HOUR = 60 * 60 * 1000;
@@ -50,7 +52,38 @@ afterEach(() => {
   cleanup();
   document.body.replaceChildren();
   useSelection.setState({ threadId: null });
-  useAppStore.setState({ projects: [], threads: {}, environments: {}, threadHosts: {} });
+  useAppStore.setState({ projects: [], threads: {}, environments: {}, threadHosts: {}, harnesses: [] });
+});
+
+it("fades the rows that scroll under the usage limits, with no shelf between them and under an open one", async () => {
+  const frame = document.createElement("div");
+  frame.style.cssText = "position:fixed;left:0;top:0;display:flex;flex-direction:column;width:280px;height:600px";
+  document.body.replaceChildren(frame);
+  const seed = (threads: ThreadSummary[]) => useAppStore.setState({
+    threads: Object.fromEntries(threads.map((entry) => [entry.id, entry])),
+    harnesses: ["claude", "codex"].map((harness) => ({ harness, name: harness, enabled: true, capabilities: ["usage"], models: [] })) as unknown as HarnessInfo[],
+  });
+  /** How far the lowest fade is from the usage lines it stands over. */
+  const gap = () => {
+    const fades = [...document.querySelectorAll("[data-list-fade]")].map((fade) => fade.getBoundingClientRect().bottom);
+    return screen.getByLabelText("Usage").getBoundingClientRect().top - Math.max(...fades);
+  };
+  seed(Array.from({ length: 20 }, (_, at) => thread(`live${at}`)));
+  render(<><SessionList /><UsageFooter /></>, { container: frame });
+  expect(Math.abs(gap())).toBeLessThanOrEqual(1);
+
+  act(() => seed([thread("live"), ...Array.from({ length: 20 }, (_, at) => thread(`gone${at}`, { closedAt: NOW - HOUR }))]));
+  fireEvent.click(screen.getByRole("button", { name: /Closed/ }));
+  await waitFor(() => expect(gap()).toBeLessThanOrEqual(5));
+  // The end of the shelf can still be read: its last row scrolls clear of the fade.
+  const content = document.querySelector<HTMLElement>('[data-slot="collapsible-content"][data-state="open"]')!;
+  const viewport = content.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+  const last = () => Math.max(...[...content.querySelectorAll("[data-session-id] > div:nth-child(2)")].map((line) => line.getBoundingClientRect().bottom));
+  await waitFor(() => {
+    viewport.scrollTop = viewport.scrollHeight;
+    expect(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop).toBeLessThanOrEqual(1);
+    expect(last()).toBeLessThanOrEqual(content.querySelector("[data-list-fade]")!.getBoundingClientRect().top + 1);
+  });
 });
 
 describe("session shelves", () => {
@@ -94,7 +127,7 @@ describe("session shelves", () => {
     });
     render(<SessionList />, { container: frame });
 
-    const fade = document.querySelector<HTMLElement>("[data-shelf-fade]")!;
+    const fade = document.querySelector<HTMLElement>("[data-list-fade]")!;
     const shelves = document.querySelector<HTMLElement>('[aria-label="Shelves"]')!;
     expect(getComputedStyle(fade).backgroundImage).toContain("linear-gradient");
     expect(getComputedStyle(fade).pointerEvents).toBe("none");

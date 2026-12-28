@@ -38,7 +38,7 @@ function RailItem({ thread, status }: { thread: SessionThread; status: SessionSt
         >
           <span className="flex items-center gap-1.5">
             <HarnessLogo harness={thread.harness} className="size-3" />
-            <StatusIndicator thread={thread} status={status} />
+            <StatusIndicator thread={thread} status={status} open={selected} />
           </span>
           <span className={cn("line-clamp-3 text-[12.5px] leading-[1.3] wrap-anywhere", selected ? "text-foreground" : unread ? "font-semibold text-foreground" : "text-muted-foreground")}>{thread.title}</span>
         </button>

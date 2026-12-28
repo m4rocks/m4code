@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
-import { parseLaunchIntent } from "./launchIntent";
+import { listenForOpenedNotices, parseLaunchIntent } from "./launchIntent";
 
 describe("parseLaunchIntent", () => {
   it("is nothing for an ordinary launch or a pairing link", () => {
@@ -21,4 +21,19 @@ describe("parseLaunchIntent", () => {
   it("opens the session a tapped notice is about", () => {
     expect(parseLaunchIntent("?thread=t-42")).toEqual({ kind: "thread", id: "t-42" });
   });
+});
+
+it("hears the desktop shell name a session, and no other window", () => {
+  const opened = vi.fn();
+  const stop = listenForOpenedNotices(opened);
+  const say = (source: Window | null, data: unknown) => window.dispatchEvent(new MessageEvent("message", { source, data }));
+  say(null, { type: "openThread", threadId: "t-1" });
+  say(window, { type: "other", threadId: "t-1" });
+  say(window, { type: "openThread", threadId: 7 });
+  expect(opened).not.toHaveBeenCalled();
+  say(window, { type: "openThread", threadId: "t-1" });
+  expect(opened.mock.calls).toEqual([["t-1"]]);
+  stop();
+  say(window, { type: "openThread", threadId: "t-2" });
+  expect(opened).toHaveBeenCalledTimes(1);
 });

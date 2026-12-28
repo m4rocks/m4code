@@ -6,6 +6,9 @@ import type { ConnectionInfo } from "@/platform";
 
 export const BRIDGE_NAME = "m4code";
 
+/** The one thing the main process says unasked: a notice was clicked, and which session it is about. */
+export const OPEN_THREAD = "m4code:openThread";
+
 export interface DesktopBridge {
   connection: () => Promise<ConnectionInfo>;
   openExternal: (url: string) => Promise<void>;

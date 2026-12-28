@@ -2,6 +2,7 @@ import { create } from "zustand";
 
 import { NARROW_QUERY } from "@/hooks/useMediaQuery";
 import { readStored, writeStored } from "@/lib/storage";
+import { showsUnreadDot } from "@/sessions/sessionList.logic";
 
 import { api } from "./api";
 import { loadThread, releaseThread } from "./details";
@@ -14,7 +15,22 @@ import { patchThreadOptimistic, useAppStore } from "./store";
  */
 interface SelectionState {
   threadId: string | null;
-  select: (id: string | null) => void;
+  /**
+   * Set when the open session was opened on a finished turn nobody had read, which the conversation then shows from the
+   * start of its reply. A new object each time, so opening the same session again counts again.
+   */
+  unreadReply: object | null;
+  /**
+   * `returning`: the reader comes back from elsewhere, by a notice or from a phone's list, so what the session already
+   * open did meanwhile was not seen either.
+   */
+  select: (id: string | null, returning?: boolean) => void;
+}
+
+/** Asked before the session is marked read, which opening it does at once. */
+function unreadReplyOf(id: string | null): object | null {
+  const thread = id === null ? undefined : useAppStore.getState().threads[id];
+  return thread !== undefined && showsUnreadDot(thread, Date.now()) ? {} : null;
 }
 
 function markReadOptimistically(id: string): void {
@@ -78,11 +94,12 @@ export function resetSelectionRestore(): void {
 
 export const useSelection = create<SelectionState>()((set, get) => ({
   threadId: null,
-  select: (id) => {
+  unreadReply: null,
+  select: (id, returning = false) => {
     userSelected = true;
     writeStored(LAST_THREAD_KEY, id);
     const previous = get().threadId;
-    set({ threadId: id });
+    set(previous !== id || returning ? { threadId: id, unreadReply: unreadReplyOf(id) } : { threadId: id });
     if (previous !== null && previous !== id) {
       // Everything that arrived while it was on screen was seen: leaving it must not leave it unread.
       markReadOptimistically(previous);

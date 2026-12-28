@@ -25,11 +25,13 @@ import { settingChoice } from "@/settings/settings.logic";
 import { Button } from "@/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 
+import { FoldRow } from "./FoldRow";
 import { wakeTimeLabel } from "./sessionList.logic";
 
 /**
- * Usage limits at the foot of the sessions sidebar: one line per agent, always. An agent whose limits can be read shows
- * the window that will stop it first; one whose limits cannot links to its provider's dashboard on the same line.
+ * Usage limits at the foot of the sessions sidebar: a line for each agent with a reading, or signed out. It shows the
+ * window that will stop the agent first. Agents with nothing to say yet, or only a link to their provider's dashboard,
+ * fold behind one line; a phone's sheet, opened to read them, lists every one.
  * Pointing at a line, or pressing it, shows every window, the pace and the resets beside it.
  */
 
@@ -442,7 +444,7 @@ export function UsageButton() {
           </Button>
         </PopoverTrigger>
         <PopoverContent aria-label="Usage limits" className="p-0">
-          <UsageFooter className="mx-1.5" onSignIn={setTerminal} />
+          <UsageFooter className="mx-1.5" full onSignIn={setTerminal} />
         </PopoverContent>
       </Popover>
       <SignInTerminalDialog terminal={terminal} setTerminal={setTerminal} />
@@ -450,39 +452,58 @@ export function UsageButton() {
   );
 }
 
-export function UsageFooter({ className, onSignIn }: { className?: string; onSignIn?: (terminal: SignInTerminal) => void }) {
+export function UsageFooter({ className, full = false, onSignIn }: {
+  className?: string;
+  /** Every agent has its line, with none folded away. */
+  full?: boolean;
+  onSignIn?: (terminal: SignInTerminal) => void;
+}) {
   const usage = useUsageSource();
   const settings = useAppStore((state) => state.settings);
   const left = settingChoice(settings, "usage_display", ["used", "left"] as const, "used") === "left";
   const now = useNow();
   const details = useUsageDetails();
   const [terminal, setTerminal] = useState<SignInTerminal | null>(null);
+  const [unfolded, setUnfolded] = useState(false);
   // A phone's button owns the terminal, outside its popover; here the footer keeps it beside its lines.
   const signIn: (terminal: SignInTerminal) => void = onSignIn ?? setTerminal;
   // An open terminal outlives its line: a finished sign-in clears the line, and the footer with it.
   if (usage.empty) return terminal === null ? null : <SignInTerminalDialog terminal={terminal} setTerminal={setTerminal} />;
 
+  const quiet = usage.rows.filter((row) => !row.signedOut && tightestRoom(usage.windows, row.harness, now) === null);
+  // A fold over a single line would take the room of the line itself.
+  const folded = full || quiet.length < 2 ? [] : quiet;
+  const kept = usage.rows.filter((row) => !folded.includes(row));
+  const lines = (rows: typeof usage.rows) =>
+    rows.map((row) =>
+      row.signedOut ? (
+        <SignedOutLine
+          key={row.harness}
+          harness={row.harness}
+          name={row.name}
+          onSignIn={() =>
+            signIn({ action: { harness: row.harness, name: row.name, kind: "signIn" }, hostId: usage.source?.id ?? null })
+          }
+        />
+      ) : row.bars ? (
+        <AgentLine key={row.harness} harness={row.harness} dashboard={row.dashboard} usage={usage} popover={details(row.harness)} left={left} now={now} />
+      ) : row.dashboard === null ? null : (
+        <DashboardLine key={row.harness} harness={row.harness} url={row.dashboard} />
+      ),
+    );
+
   return (
     <>
       <footer aria-label="Usage" className={cn("mx-2 mb-2 flex shrink-0 flex-col pt-2", className)}>
         {/* The details hold the device picker; with no line to open them, it stands here. */}
-        {usage.rows.some((row) => row.bars && !row.signedOut) ? null : <UsageDevicePicker devices={usage.devices} source={usage.source} />}
+        {kept.some((row) => row.bars && !row.signedOut) ? null : <UsageDevicePicker devices={usage.devices} source={usage.source} />}
         {usage.rows.length === 0 ? <p className="px-2.5 py-1 text-xs text-muted-foreground">No usage available on this device.</p> : null}
-        {usage.rows.map((row) =>
-          row.signedOut ? (
-            <SignedOutLine
-              key={row.harness}
-              harness={row.harness}
-              name={row.name}
-              onSignIn={() =>
-                signIn({ action: { harness: row.harness, name: row.name, kind: "signIn" }, hostId: usage.source?.id ?? null })
-              }
-            />
-          ) : row.bars ? (
-            <AgentLine key={row.harness} harness={row.harness} dashboard={row.dashboard} usage={usage} popover={details(row.harness)} left={left} now={now} />
-          ) : row.dashboard === null ? null : (
-            <DashboardLine key={row.harness} harness={row.harness} url={row.dashboard} />
-          ),
+        {lines(kept)}
+        {folded.length === 0 ? null : (
+          <>
+            <FoldRow label={kept.length === 0 ? "Usage" : "More agents"} count={folded.length} expanded={unfolded} onToggle={() => setUnfolded(!unfolded)} className="h-6" />
+            {unfolded ? lines(folded) : null}
+          </>
         )}
       </footer>
       <SignInTerminalDialog terminal={terminal} setTerminal={setTerminal} />

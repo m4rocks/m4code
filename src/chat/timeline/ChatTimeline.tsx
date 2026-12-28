@@ -10,6 +10,7 @@ import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import { deliverSends, NOTHING_DELIVERED, pendingFor, usePendingSends, type Delivered } from "@/runtime/pendingSends";
 import { loadThread, useLoadFailures } from "@/runtime/details";
+import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { registerCommands } from "@/shell/commands/registry";
 import { Button } from "@/ui/button";
@@ -42,6 +43,8 @@ import { TimelineStatus, TimelineStatusLine } from "./TimelineStatus";
 
 // Keep the previous row outside the viewport when a user bubble is anchored (pb-4 below).
 const TOP_INSET = 16;
+/** How far under the message it answers an unread reply may start for the two to be shown together. */
+const WITH_QUESTION = 240;
 const COLUMN = "mx-auto w-full max-w-3xl";
 /** How long the scrollbar stays visible after the last scroll event. */
 const SCROLLBAR_VISIBLE_MS = 600;
@@ -237,10 +240,15 @@ export function ChatTimeline({
   // acknowledging a pending send (same visible count) does not restart the scroll.
   let userCount = 0;
   let latestUserIndex: number | undefined;
+  // The last thing the agent said to that message.
+  let replyIndex: number | undefined;
   for (const [index, item] of items.entries()) {
-    if (item.kind !== "row" || item.row.kind !== "user") continue;
+    if (item.kind !== "row") continue;
+    if (item.row.kind === "agent") replyIndex = index;
+    if (item.row.kind !== "user") continue;
     userCount += 1;
     latestUserIndex = index;
+    replyIndex = undefined;
   }
   const loaded = entries !== EMPTY;
   // Messages the host's answer adds to a kept copy were sent before it was opened, so they do not slide in.
@@ -260,7 +268,7 @@ export function ChatTimeline({
   const [animated, setAnimated] = useState<number | null>(turn.anchored ? turn.count : null);
 
   // A virtualizer correction can reach the end too. Only a user scroll or Jump to latest opts into following.
-  const follow = useRef<"opening" | "sending" | "latest" | "idle">("opening");
+  const follow = useRef<"opening" | "reply" | "sending" | "latest" | "idle">("opening");
   const userScrolling = useRef(false);
   const lastTop = useRef(0);
   /** Holds the view to the end. Where that is counts as the last place seen, so a drag up from it reads as one. */
@@ -294,6 +302,32 @@ export function ChatTimeline({
   const height = virtualizer.getTotalSize();
   const anchorTop = anchor === undefined ? undefined : virtualizer.measurementsCache[anchor]?.start;
   const anchorTarget = anchorTop === undefined ? undefined : Math.max(0, anchorTop - TOP_INSET);
+
+  // Where an unread reply is read from: its first line, or the message it answers while that is just above it.
+  const replyTop = replyIndex === undefined ? undefined : virtualizer.measurementsCache[replyIndex]?.start;
+  const replyTarget = replyTop === undefined ? undefined
+    : anchorTop !== undefined && anchorTarget !== undefined && replyTop - anchorTop <= WITH_QUESTION ? anchorTarget
+    : Math.max(0, replyTop - TOP_INSET);
+  const unreadReply = useSelection((selection) => (readOnly || selection.threadId !== threadId ? null : selection.unreadReply));
+  useLayoutEffect(() => {
+    if (unreadReply === null) return;
+    userScrolling.current = false;
+    follow.current = "reply";
+  }, [unreadReply]);
+  /** The reader took over: the view stays where they have it. */
+  const releaseReply = () => {
+    if (follow.current === "reply") follow.current = "idle";
+  };
+  /** Puts the view where it is being held, if it is: at an unread reply's start, or at the end. */
+  const place = useCallback(() => {
+    // Another turn began: what it adds must not move the reader off the reply.
+    if (follow.current === "reply" && busy) follow.current = "idle";
+    const scroller = scrollRef.current;
+    if (follow.current === "reply" && replyTarget !== undefined && scroller !== null) {
+      scroller.scrollTop = replyTarget;
+      lastTop.current = scroller.scrollTop;
+    } else if (follow.current !== "idle" && follow.current !== "sending") pinToEnd();
+  }, [busy, replyTarget, pinToEnd]);
 
   // Slide a newly sent user message bubble to the top of the viewport once, keeping the same clock if row
   // measurements above it shift during the slide, and stopping immediately on completion or user scroll.
@@ -336,6 +370,7 @@ export function ChatTimeline({
     if (!userScrolling.current) lastTop.current = scrollRef.current?.scrollTop ?? 0;
     userScrolling.current = true;
     if (follow.current === "sending") follow.current = "idle";
+    releaseReply();
   };
 
   // The cursor's match scrolls into view; the query or the match set changing is what moves it, not every render.
@@ -385,14 +420,14 @@ export function ChatTimeline({
     [readOnly],
   );
 
-  // Keep the bottom in view as estimates become measurements, even if the mobile pane
+  // Keep the bottom, or an unread reply's start, in view as estimates become measurements, even if the mobile pane
   // starts hidden. A keyboard resize or streaming reply should move only a pinned view.
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
     const content = contentRef.current;
     if (!scroller || !content || !loaded) return;
     const syncEnd = () => {
-      if (follow.current === "latest" || follow.current === "opening") pinToEnd();
+      place();
       setAtEnd(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1);
     };
     syncEnd();
@@ -400,13 +435,12 @@ export function ChatTimeline({
     sizes.observe(content);
     sizes.observe(scroller);
     return () => sizes.disconnect();
-  }, [loaded, pinToEnd]);
+  }, [loaded, place]);
 
-  // Pin before paint when virtualized rows grow while following the bottom.
+  // Place before paint when virtualized rows grow while the view is held.
   useLayoutEffect(() => {
-    if (!loaded) return;
-    if (follow.current === "latest" || follow.current === "opening") pinToEnd();
-  }, [height, loaded, pinToEnd]);
+    if (loaded) place();
+  }, [height, loaded, place, unreadReply]);
 
   // A reader who scrolled up keeps the same line where it is when rows above it join, as they do when a run ends. Rows
   // that only change size are the virtualizer's to correct. The view is held by the message being read, which stays:
@@ -531,12 +565,14 @@ export function ChatTimeline({
           onTouchStart={beginScroll}
           onTouchMove={beginScroll}
           onPointerDown={(event) => {
+            releaseReply();
             if (loaded && event.pointerType === "mouse" && event.target === event.currentTarget) {
               beginScroll();
               if (follow.current === "opening") follow.current = "idle";
             }
           }}
           onKeyDown={(event) => {
+            releaseReply();
             if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
               beginScroll();
               if (["ArrowUp", "PageUp", "Home"].includes(event.key)) follow.current = "idle";

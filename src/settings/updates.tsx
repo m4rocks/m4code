@@ -1,5 +1,4 @@
 import { useEffect } from "react";
-import { toast } from "sonner";
 import { create } from "zustand";
 
 import { messageOf } from "@/lib/errors";
@@ -12,7 +11,6 @@ import { Button } from "@/ui/button";
 
 import {
   harnessStatusSummary,
-  isHarnessReadyToInstall,
   newerStableVersion,
   supportsHarnessUpdates,
   type UpdateTone,
@@ -162,8 +160,11 @@ export function agentUpdate(
   return { status, update: versions && upgradeAvailable(versions) ? versions : null, checking: report?.checking === true, live: null, tone: undefined };
 }
 
-/** The desktop app checks the primary host every six hours and opens Settings → Updates when anything is ready. */
-export function useUpdateChecks(open: (page: "updates") => void) {
+/**
+ * The desktop app checks the primary host every six hours. What it finds shows in the sessions panel (`UpdateIndicator`)
+ * and in Settings → Updates, never over the work.
+ */
+export function useUpdateChecks() {
   const platform = usePlatform();
   const id = useAppStore((s) => s.primaryHostId);
   const automatic = useAppStore((s) => settingFlag(s.settings, "auto_update", true));
@@ -172,31 +173,14 @@ export function useUpdateChecks(open: (page: "updates") => void) {
   const isDesktop = platform?.kind === "desktop";
   useEffect(() => {
     if (!isDesktop || !id || !automatic || !envOpen) return;
-    let active = true;
-    const run = async () => {
-      const result = await checkUpdates(id, { includeApp: canUpdate });
-      if (!active || !result) return;
-      // Any app update or coding-agent update ready — from the live host state or the check's own report.
-      // Self-updating CLIs (Antigravity) and custom-path CLIs never trigger the toast: there is nothing to install.
-      const live = useAppStore.getState().environments[id]?.update;
-      const agentsReady =
-        (live?.harnesses ?? []).some(isHarnessReadyToInstall) ||
-        Object.values(result.agents).some(installableUpdate);
-      if (result.app || agentsReady) {
-        toast("Updates available", {
-          id: "updates", duration: 15000,
-          action: { label: "Review", onClick: () => open("updates") },
-        });
-      }
-    };
-    const first = setTimeout(() => void run(), 15000);
-    const interval = setInterval(() => void run(), 6 * 60 * 60 * 1000);
+    const run = () => void checkUpdates(id, { includeApp: canUpdate });
+    const first = setTimeout(run, 15000);
+    const interval = setInterval(run, 6 * 60 * 60 * 1000);
     return () => {
-      active = false;
       clearTimeout(first);
       clearInterval(interval);
     };
-  }, [isDesktop, id, automatic, envOpen, canUpdate, open]);
+  }, [isDesktop, id, automatic, envOpen, canUpdate]);
 }
 
 /** Checks `hostId` now, including m4code itself when the host can update. */

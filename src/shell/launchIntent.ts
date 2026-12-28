@@ -50,14 +50,23 @@ export function applyLaunchIntent(): void {
   if (launchIntent.text.length > 0) useComposerDraft.getState().insert(NEW_SESSION_DRAFT, { kind: "text", text: launchIntent.text });
 }
 
-/** A notice tapped while the app is open: `sw.js` focuses this window and names the session. */
+/**
+ * A notice opened while the app is: `sw.js`, or the desktop shell's preload, brings this window up and names the session.
+ */
 export function listenForOpenedNotices(onOpen: (threadId: string) => void): () => void {
   const worker = typeof navigator === "undefined" ? undefined : navigator.serviceWorker;
-  if (worker === undefined) return () => {};
   const onMessage = (event: MessageEvent) => {
     const data = event.data as { type?: unknown; threadId?: unknown } | null;
     if (data?.type === "openThread" && typeof data.threadId === "string") onOpen(data.threadId);
   };
-  worker.addEventListener("message", onMessage);
-  return () => worker.removeEventListener("message", onMessage);
+  // The preload speaks from this very window; a message from any other is not the shell's.
+  const onWindowMessage = (event: MessageEvent) => {
+    if (event.source === window) onMessage(event);
+  };
+  worker?.addEventListener("message", onMessage);
+  window.addEventListener("message", onWindowMessage);
+  return () => {
+    worker?.removeEventListener("message", onMessage);
+    window.removeEventListener("message", onWindowMessage);
+  };
 }

@@ -73,6 +73,17 @@ const SortableSession = memo(function SortableSession({
   );
 });
 
+/** Over the foot of what scrolls, so its rows dissolve into whatever stands under it: a shelf, or the usage limits. */
+function ListFade() {
+  return (
+    <div
+      aria-hidden
+      data-list-fade
+      className="pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-[linear-gradient(to_top,var(--sidebar),transparent)]"
+    />
+  );
+}
+
 /**
  * An open shelf's sessions. The Closed shelf grows with every closed session, so it scrolls in a capped box and only
  * draws the rows in view; the cap leaves the live list most of the sidebar, on a phone too.
@@ -85,27 +96,32 @@ function ShelfSessions({ threads, draw }: { threads: SessionThread[]; draw: (thr
     estimateSize: () => 78,
     getItemKey: (index) => threads[index]?.id ?? index,
     overscan: 8,
+    // Scrolled to the end, the last row stands clear of the fade.
+    paddingEnd: 12,
   });
   return (
-    <ScrollArea
-      viewportRef={scrollRef}
-      className="max-h-[min(36dvh,320px)]"
-      viewportClassName="overscroll-contain"
-    >
-      <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
-        {virtualizer.getVirtualItems().map((item) => (
-          <div
-            key={item.key}
-            data-index={item.index}
-            ref={virtualizer.measureElement}
-            className="absolute inset-x-0 top-0 pb-0.5"
-            style={{ transform: `translateY(${item.start}px)` }}
-          >
-            {draw(threads[item.index]!)}
-          </div>
-        ))}
-      </div>
-    </ScrollArea>
+    <div className="relative">
+      <ScrollArea
+        viewportRef={scrollRef}
+        className="max-h-[min(36dvh,320px)]"
+        viewportClassName="overscroll-contain"
+      >
+        <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+          {virtualizer.getVirtualItems().map((item) => (
+            <div
+              key={item.key}
+              data-index={item.index}
+              ref={virtualizer.measureElement}
+              className="absolute inset-x-0 top-0 pb-0.5"
+              style={{ transform: `translateY(${item.start}px)` }}
+            >
+              {draw(threads[item.index]!)}
+            </div>
+          ))}
+        </div>
+      </ScrollArea>
+      <ListFade />
+    </div>
   );
 }
 
@@ -301,52 +317,48 @@ export function SessionList({
         }}
       >
         <div className="flex h-full min-h-0 flex-1 flex-col">
-          <ScrollArea aria-label="Sessions" className="min-h-0 flex-1" viewportClassName="px-2 pb-2">
-            {live.length === 0 && shelves.length === 0 ? (
-              loaded ? (
-                <p className="px-2 py-3 text-[13px] text-subtle-foreground">
-                  No sessions yet.
-                </p>
-              ) : null
-            ) : visible.length === 0 && folded.length === 0 && query !== "" ? (
-              <p className="px-2 py-3 text-[13px] text-subtle-foreground">Nothing matches “{query}”.</p>
-            ) : (
-              <DndContext
-                sensors={sensors}
-                collisionDetection={closestCenter}
-                modifiers={DND_MODIFIERS}
-                onDragStart={() => setDragging(true)}
-                onDragEnd={(event) => {
-                  setDragging(false);
-                  handleDragEnd(event);
-                }}
-                onDragCancel={() => setDragging(false)}
-              >
-                <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
-                  <div className="flex flex-col gap-1">
-                    {visible.map((thread) => (
-                      <SortableSession
-                        key={thread.id}
-                        thread={thread}
-                        disabled={visible.length < 2 || thread.id === renamingThreadId}
-                        draw={draw}
-                      />
-                    ))}
-                  </div>
-                </SortableContext>
-              </DndContext>
-            )}
-          </ScrollArea>
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <ScrollArea aria-label="Sessions" className="min-h-0 flex-1" viewportClassName="px-2 pb-2">
+              {live.length === 0 && shelves.length === 0 ? (
+                loaded ? (
+                  <p className="px-2 py-3 text-[13px] text-subtle-foreground">
+                    No sessions yet.
+                  </p>
+                ) : null
+              ) : visible.length === 0 && folded.length === 0 && query !== "" ? (
+                <p className="px-2 py-3 text-[13px] text-subtle-foreground">Nothing matches “{query}”.</p>
+              ) : (
+                <DndContext
+                  sensors={sensors}
+                  collisionDetection={closestCenter}
+                  modifiers={DND_MODIFIERS}
+                  onDragStart={() => setDragging(true)}
+                  onDragEnd={(event) => {
+                    setDragging(false);
+                    handleDragEnd(event);
+                  }}
+                  onDragCancel={() => setDragging(false)}
+                >
+                  <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
+                    <div className="flex flex-col gap-1">
+                      {visible.map((thread) => (
+                        <SortableSession
+                          key={thread.id}
+                          thread={thread}
+                          disabled={visible.length < 2 || thread.id === renamingThreadId}
+                          draw={draw}
+                        />
+                      ))}
+                    </div>
+                  </SortableContext>
+                </DndContext>
+              )}
+            </ScrollArea>
+            <ListFade />
+          </div>
 
           {folded.length === 0 ? null : (
-            <div aria-label="Shelves" className="relative flex shrink-0 flex-col px-2 py-1">
-              {/* Always over the foot of the list, so the shelves stay apart from the sessions above whether they are
-                  folded or open. */}
-              <div
-                aria-hidden
-                data-shelf-fade
-                className="pointer-events-none absolute inset-x-0 -top-5 h-5 bg-[linear-gradient(to_top,var(--sidebar),transparent)]"
-              />
+            <div aria-label="Shelves" className="flex shrink-0 flex-col px-2 py-1">
               {folded.map(({ shelf, count, held }) => {
                 const expanded = shelf === openShelf;
                 return (

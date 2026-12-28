@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useSelection } from "@/runtime/selection";
+import { useAppStore } from "@/runtime/store";
 
 import { SessionRow } from "./SessionRow";
 
@@ -89,4 +90,20 @@ it("shimmers the provisional title only while the model's title is pending", () 
   expect(title?.className).toContain("text-muted-foreground");
   unmount();
   expect(render(<SessionRow {...props} thread={thread} />).container.querySelector(".shimmer")).toBeNull();
+});
+
+it("opens an unread reply at its start again from a phone's list, not from the row beside the conversation", () => {
+  const props = { renaming: false, projectName: "app", hostName: null, hostId: null, hostAway: null, onEndRename: vi.fn() };
+  const unread = { ...thread, lastActivity: Date.now(), lastVisitedAt: 1 };
+  const press = (onSelect?: () => void) => {
+    useAppStore.setState({ threads: { t1: unread } });
+    useSelection.setState({ threadId: "t1", unreadReply: null });
+    const { unmount } = render(<SessionRow {...props} thread={unread} onSelect={onSelect} />);
+    fireEvent.click(screen.getByRole("button", { name: /Session one/ }));
+    unmount();
+    return useSelection.getState().unreadReply;
+  };
+  expect(press()).toBeNull();
+  expect(press(vi.fn())).not.toBeNull();
+  useAppStore.setState({ threads: {} });
 });

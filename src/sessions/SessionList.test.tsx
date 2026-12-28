@@ -163,7 +163,7 @@ describe("the session list", () => {
     expect(listedIds()).toEqual(["live", "gone"]);
   });
 
-  it("fades the list above the shelves whether they are folded or open, and animates them open", () => {
+  it("fades the foot of the list and of an open shelf, and animates shelves open", () => {
     seed([
       thread({ id: "live", title: "Live" }),
       thread({ id: "later", title: "Later", snoozedUntil: NOW + HOUR }),
@@ -172,8 +172,9 @@ describe("the session list", () => {
     render(<SessionList />);
 
     const shelves = document.querySelector<HTMLElement>('[aria-label="Shelves"]')!;
-    const fade = shelves.querySelector<HTMLElement>("[data-shelf-fade]");
-    expect(fade).not.toBeNull();
+    const fades = () => document.querySelectorAll<HTMLElement>("[data-list-fade]");
+    expect(fades()).toHaveLength(1);
+    const fade = fades()[0];
     expect(fade!.className).toContain("linear-gradient");
     expect(fade!.className).toContain("pointer-events-none");
     // A folded shelf's content stays hidden until it opens.
@@ -186,8 +187,9 @@ describe("the session list", () => {
     expect(content.hidden).toBe(false);
     expect(content.className).toContain("data-open:animate-shelf-open");
     expect(content.querySelector('[data-session-id="later"]')).not.toBeNull();
-    // The fade stays over the shelf after it opens.
-    expect(shelves.querySelector("[data-shelf-fade]")).not.toBeNull();
+    // The list keeps its own, and the shelf's rows have one over whatever is under them.
+    expect(fades()).toHaveLength(2);
+    expect(content.querySelector("[data-list-fade]")).not.toBeNull();
   });
 
   it("draws only the rows in view of a long Closed shelf", () => {
@@ -448,8 +450,9 @@ describe("the session list", () => {
 const DAY_MS = 24 * HOUR;
 
 describe("a session's row", () => {
-  it("says a state in words beside the time, and marks a session at work with a turning icon", () => {
-    useAppStore.setState({ threads: { t1: thread({ status: "working", currentStep: "Running the tests" }), t2: thread({ id: "t2", title: "Session two" }) } });
+  it("says a state in words beside the time, and turns the mark of the open session only", () => {
+    useAppStore.setState({ threads: { t1: thread({ status: "working", currentStep: "Running the tests" }), t2: thread({ id: "t2", title: "Session two" }), t3: thread({ id: "t3", status: "working" }) } });
+    useSelection.setState({ threadId: "t1" });
     render(<SessionList />);
     const row = (id: string) => document.querySelector<HTMLElement>(`[data-session-id="${id}"]`)!;
     expect(row("t1").textContent).toContain("Working");
@@ -459,6 +462,11 @@ describe("a session's row", () => {
     const turning = (id: string) => row(id).querySelectorAll("svg[class*='animate-[spin']");
     expect(turning("t1")).toHaveLength(1);
     expect(turning("t2")).toHaveLength(0);
+    // At work too, but not the one being looked at: it says so without moving.
+    expect(row("t3").textContent).toContain("Working");
+    expect(turning("t3")).toHaveLength(0);
+    expect(row("t1").querySelectorAll(".shimmer")).toHaveLength(1);
+    expect(row("t3").querySelectorAll(".shimmer")).toHaveLength(0);
   });
 
   it("marks a session at work in the sidebar while one of its subagents works", () => {
@@ -466,6 +474,7 @@ describe("a session's row", () => {
       thread({ id: "parent", title: "Parent", status: "idle" }),
       thread({ id: "child", title: "Child", parentId: "parent", status: "working" }),
     ]);
+    useSelection.setState({ threadId: "parent" });
     render(<SessionList />);
 
     const row = document.querySelector<HTMLElement>('[data-session-id="parent"]')!;

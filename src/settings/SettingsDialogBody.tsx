@@ -255,7 +255,6 @@ function OfflineNotice({ name, page, cached }: { name: string; page: PageId; cac
 
 export function SettingsDialogModal({
   open,
-  reviewNumber,
   page,
   browsing,
   motion,
@@ -266,7 +265,6 @@ export function SettingsDialogModal({
   onClose,
 }: {
   open: boolean;
-  reviewNumber: number;
   page: PageId;
   browsing: boolean;
   motion: PageMotion;
@@ -299,7 +297,6 @@ export function SettingsDialogModal({
         <DialogDescription className="sr-only">Preferences for your connected hosts and this window.</DialogDescription>
         {open && (
           <SettingsDialogBody
-            key={reviewNumber}
             page={page}
             browsing={browsing}
             motion={motion}
