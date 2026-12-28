@@ -102,4 +102,22 @@ describe("Settings on a phone", () => {
     expect(screen.getByRole("button", { name: "General" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "All settings" })).toBeNull();
   });
+
+  it("does not play a push left over from the desktop layout when the window narrows", async () => {
+    await page.viewport(1280, 860);
+    renderDialog();
+    await act(async () => {
+      runCommand("settings.open");
+    });
+    const sessions = await screen.findByRole("button", { name: /^Sessions/ }, { timeout: 10_000 });
+    await act(async () => {
+      fireEvent.click(sessions);
+    });
+
+    await page.viewport(390, 844);
+    await waitFor(() => expect(screen.getByRole("button", { name: "All settings" })).toBeDefined());
+    const names = document.getAnimations().map((a) => (a as CSSAnimation).animationName);
+    expect(names).not.toContain("page-push-under");
+    expect(screen.queryByRole("navigation", { name: "Settings pages" })).toBeNull();
+  });
 });

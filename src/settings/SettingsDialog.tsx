@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { LazyBoundary } from "@/components/LazyBoundary";
+import { useNarrow } from "@/hooks/useMediaQuery";
 import { lazyWarm } from "@/lib/warm";
 import { pushHistoryEntry } from "@/lib/backEntries";
 import { registerCommands } from "@/shell/commands/registry";
@@ -61,6 +62,7 @@ export function SettingsDialog() {
   const [page, setPage] = useState<PageId>("general");
   const [browsing, setBrowsing] = useState(true);
   const [motion, setMotion] = useState<PageMotion>(null);
+  const narrow = useNarrow();
   const ignoringPopsRef = useRef(0);
 
   useEffect(() => {
@@ -104,12 +106,13 @@ export function SettingsDialog() {
       if (!current || current.page !== next || current.browsing) {
         pushSettingsHistory(next, false);
       }
-      // Opening a subsection from the list pushes it in over the list, like the phone's own pages.
-      if (browsing) setMotion("push");
+      // Opening a subsection from the list pushes it in over the list, like the phone's own pages. A wide screen has
+      // no push to play, so nothing would end it.
+      if (narrow && browsing) setMotion("push");
       setPage(next);
       setBrowsing(false);
     },
-    [browsing],
+    [narrow, browsing],
   );
 
   const browsePages = useCallback(() => {
