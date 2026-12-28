@@ -10,6 +10,8 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 import { SubagentTools } from "../agents/subagents.ts";
 import { createBridge } from "../bridge/bridge.ts";
 import { tempDir } from "../git/test-repo.ts";
+import { vibe } from "../harness/vibe/adapter.ts";
+import { Prompting } from "../session/prompting.ts";
 import { closeTestHosts, type TestHost, testHost } from "../test-host.ts";
 import { configPath, writeConfig } from "./config.ts";
 import { createMcp } from "./launch.ts";
@@ -47,6 +49,25 @@ test("what could do nothing in a session is left out of it", async () => {
   });
   expect(h.host.settings.set([["m4code_tools_off", ["sessions", "lsp"]]], false)).toBe(null);
   expect(await off("auto", project, true)).toEqual(["sessions", "lsp"]);
+});
+
+test("Vibe gets the guidance through its MCP tool group, outside the user's message", async () => {
+  const h = await testHost({ adapters: { vibe: { mcpOff: vibe.mcpOff } } });
+  const mcp = support(h);
+  const thread = h.add({ harness: "vibe" });
+  const request = { thread, folder: thread.cwd, profile: "main" as const, targets: ["codex" as const] };
+  const off = await Effect.runPromise(mcp.toolsOff(request));
+  const guidance = mcp.promptGuidance(off, "main", true);
+  const prompting = new Prompting();
+  const settings = { ...h.host.settings.current, disable_agent_attribution: false };
+  for (const message of ["hello", "after compaction"]) {
+    expect(prompting.prepare(message, vibe, guidance, settings, () => null).blocks).toEqual([{ type: "text", text: message }]);
+    prompting.forgot();
+  }
+  expect(mcp.promptGuidance(off, "subagent", false)).toBeNull();
+  const { instructions } = await Effect.runPromise(mcp.tools({ ...request, off }));
+  expect(instructions.length).toBeLessThanOrEqual(4000);
+  expect(instructions).toContain(mcp.promptGuidance([], "main", true));
 });
 
 test("the helper a session is started with serves its tools and reaches the host", async () => {

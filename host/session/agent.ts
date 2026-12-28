@@ -223,7 +223,7 @@ export class Agent {
       });
       const tools = yield* Effect.option(host.launch.tools({ ...request, off }));
       const known = Option.isSome(tools);
-      this.guidance = host.launch.promptGuidance(known ? off : ["sessions"], profile, targets.length > 0);
+      this.guidance = host.launch.promptGuidance(known ? off : [...off, "sessions"], profile, targets.length > 0);
       if (!known) return { plan: prepared, instructions: null };
       return { plan: yield* adapter.configureMcp(tools.value.server, prepared), instructions: tools.value.instructions };
     });

@@ -111,7 +111,7 @@ export interface LaunchSupport {
   readonly toolsOff: (request: ToolsRequest) => Effect.Effect<readonly string[]>;
   readonly tools: (request: ToolsRequest & { readonly off: readonly string[] }) => Effect.Effect<PreparedTools, Failure>;
   /** What the first prompt says about m4code's tools, for agents that find MCP tools late. */
-  readonly promptGuidance: (off: readonly string[], profile: McpProfile, hasTargets: boolean) => string;
+  readonly promptGuidance: (off: readonly string[], profile: McpProfile, hasTargets: boolean) => string | null;
   /** Harnesses this session may start subagents on. */
   readonly subagentTargets: (harness: Harness) => readonly string[];
 }

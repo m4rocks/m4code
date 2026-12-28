@@ -10,7 +10,7 @@ import type { Architecture } from "../architecture/architecture.ts";
 import type { Host } from "../host.ts";
 import { ownCommand } from "../platform/process.ts";
 import type { LaunchSupport } from "../session/ports.ts";
-import { SHORT_WAIT, toolsOff } from "./features.ts";
+import { MCP_ONLY, SHORT_WAIT, toolsOff } from "./features.ts";
 import { configPath, CONFIG_ENV, removeConfig } from "./config.ts";
 import { promptGuidance, sessionInstructions } from "./instructions.ts";
 import { MCP_FLAG, PROFILE_ENV, RECORD_ENV, TARGETS_ENV, TOOLS_OFF_ENV, WORKSPACE_ENV } from "./server.ts";
@@ -72,6 +72,6 @@ export const createMcp = (host: Host, needs: McpNeeds): McpSupport => ({
         instructions: sessionInstructions(off, profile, targets.length > 0, context),
       };
     }),
-  promptGuidance: (off, profile, hasTargets) => promptGuidance(off, profile, hasTargets),
+  promptGuidance: (off, profile, hasTargets) => off.includes(MCP_ONLY) ? null : promptGuidance(off, profile, hasTargets),
   subagentTargets: (harness: Harness) => needs.subagents.targets(harness),
 });

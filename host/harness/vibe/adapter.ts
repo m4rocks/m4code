@@ -126,7 +126,8 @@ export const vibe: Adapter = {
   steeringInterruptsTools: true,
   steeringAcceptsAttachments: true,
   steeringReason: null,
-  mcpOff: [],
+  // Vibe flattens ACP text blocks into the user's message and can reject appended guidance as injected text.
+  mcpOff: ["first_prompt_guidance"],
   // Vibe's `tool_timeout_sec` default, which an MCP server passed over ACP cannot change.
   toolTimeoutMs: 60_000,
   provider: PROVIDER,

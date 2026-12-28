@@ -1,6 +1,6 @@
 /** What the server tells the model at `initialize`, and what the first prompt repeats for agents that find tools late. */
 import type { McpProfile } from "../session/ports.ts";
-import { isOff, PREFER_OWN_TOOLS, SHORT_WAIT } from "./features.ts";
+import { isOff, MCP_ONLY, PREFER_OWN_TOOLS, SHORT_WAIT } from "./features.ts";
 import * as words from "./texts.ts";
 import { BRIDGE_TOOLS } from "./tool-names.ts";
 
@@ -72,6 +72,11 @@ export function sessionInstructions(
   hasTargets: boolean,
   workspace: string | null,
 ): string {
+  // Vibe 3.2.9 caps a tool group's instructions at 4,000 characters. Keep the guidance intact and
+  // let the agent get the workspace and individual tool details from the server on demand.
+  if (off.includes(MCP_ONLY) && profile === "main") {
+    return `You are running inside m4code. ${promptGuidance(off, profile, hasTargets)}`;
+  }
   const text = instructions(off, profile, hasTargets);
   if (workspace === null) return text;
   return `${text} Your workspace at session start is ${workspace}. Use workspace_context to check its current branch and worktree.`;
