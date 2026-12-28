@@ -1,9 +1,10 @@
 /** What one side of a file's change holds, and line endings. */
-import { lstat, readFile, readlink } from "node:fs/promises";
-
 import type { FileDiff } from "@/protocol/FileDiff";
 
+import { disk } from "../platform/disk.ts";
 import { MAX_TEXT } from "./status.ts";
+
+const { lstat, readFile, readlink } = disk.promises;
 
 export type Side =
   /** Not there on this side: the file was added or deleted. */

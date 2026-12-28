@@ -1,7 +1,23 @@
 /** `fs.browse` and the `files.*` calls that list, read and change single files and folders. */
 import { randomUUID } from "node:crypto";
-import { type Dirent, type Stats, statSync } from "node:fs";
-import {
+import type { Dirent, Stats } from "node:fs";
+import { basename, dirname, join } from "node:path";
+
+import { Effect } from "effect";
+
+import type { DirEntry } from "@/protocol/DirEntry";
+
+import { messageOf, refuse, RpcError } from "../base/errors.ts";
+import { foldersFirst } from "../files.ts";
+import { discover } from "../git/repository.ts";
+import { disk } from "../platform/disk.ts";
+import { linkDir, removeDirLink } from "../platform/links.ts";
+import { isSameOrUnder, pathKey } from "../platform/paths.ts";
+import { type Access, canonical, guarded, guardedEntry, home } from "./access.ts";
+import { ignoreRules } from "./ignore.ts";
+
+const { statSync } = disk;
+const {
   chmod,
   copyFile,
   lstat,
@@ -15,20 +31,7 @@ import {
   stat,
   symlink,
   writeFile,
-} from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
-
-import { Effect } from "effect";
-
-import type { DirEntry } from "@/protocol/DirEntry";
-
-import { messageOf, refuse, RpcError } from "../base/errors.ts";
-import { foldersFirst } from "../files.ts";
-import { discover } from "../git/repository.ts";
-import { linkDir, removeDirLink } from "../platform/links.ts";
-import { isSameOrUnder, pathKey } from "../platform/paths.ts";
-import { type Access, canonical, guarded, guardedEntry, home } from "./access.ts";
-import { ignoreRules } from "./ignore.ts";
+} = disk.promises;
 
 /** The most text `files.read` hands back. A larger file is reported with no text, so a client never waits on it. */
 const MAX_TEXT = 5 * 1024 * 1024;

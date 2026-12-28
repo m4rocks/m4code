@@ -1,5 +1,4 @@
 /** The review of what a commit would hold, and the check that a commit still matches what was reviewed. */
-import { copyFile, mkdir, mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -8,11 +7,14 @@ import { Effect } from "effect";
 import type { FileDiff } from "@/protocol/FileDiff";
 
 import { type Failure, failure, messageOf, refuse, type RpcError } from "../base/errors.ts";
+import { disk } from "../platform/disk.ts";
 import { git, gitBytes, readBlobs } from "./exec.ts";
 import { byBytes } from "./order.ts";
 import { reviewPath } from "./paths.ts";
 import { BINARY, fileDiff, MISSING, readText, type Side } from "./sides.ts";
 import { exists } from "./status.ts";
+
+const { copyFile, mkdir, mkdtemp, rm, stat, utimes, writeFile } = disk.promises;
 
 interface Entry {
   readonly path: string;

@@ -1,7 +1,5 @@
 /** Per-turn snapshots under `refs/m4code/<session>/` using a temporary index so the user's index and HEAD stay
  * untouched. */
-import { existsSync } from "node:fs";
-import { rm, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -9,7 +7,11 @@ import { Clock, Effect, type Scope } from "effect";
 
 import { type Failure, failure, messageOf } from "../base/errors.ts";
 import { safeFileStem } from "../datadir.ts";
+import { disk } from "../platform/disk.ts";
 import { git, gitMaybe, gitSucceeds } from "./exec.ts";
+
+const { existsSync } = disk;
+const { rm, rmdir } = disk.promises;
 
 /** Snapshots kept per session, newest first. */
 const KEPT = 100;

@@ -1,5 +1,4 @@
 /** `git.status`: what changed in a checkout, with line counts. */
-import { lstat, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import { Effect } from "effect";
@@ -8,8 +7,11 @@ import type { GitFile } from "@/protocol/GitFile";
 import type { GitStatus } from "@/protocol/GitStatus";
 
 import type { Failure } from "../base/errors.ts";
+import { disk } from "../platform/disk.ts";
 import { git, gitMaybe } from "./exec.ts";
 import { root } from "./root.ts";
+
+const { lstat, readFile, stat } = disk.promises;
 
 /** Above this, one side of a file is left out of a diff: a client shows the file itself instead. */
 export const MAX_TEXT = 1 << 21;

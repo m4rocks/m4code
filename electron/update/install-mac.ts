@@ -6,20 +6,17 @@
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import * as nodeFs from "node:fs/promises";
-import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
 import { promisify } from "node:util";
 
 import { log } from "../../host/logging.ts";
+import { disk } from "../../host/platform/disk.ts";
 
 const { access, chmod, lstat, mkdtemp, readdir, rename, writeFile } = nodeFs;
 
-/** Electron's `fs` reads an `.asar` as a folder, so removing an app with it fails. Its `original-fs` does not; plain
- * Node, where the tests run, has only the one. */
-const { rm } = process.versions["electron"]
-  ? (createRequire(import.meta.url)("original-fs") as { promises: typeof nodeFs }).promises
-  : nodeFs;
+// The app being replaced holds an `app.asar`.
+const { rm } = disk.promises;
 
 export type Run = (program: string, args: readonly string[]) => Promise<string>;
 

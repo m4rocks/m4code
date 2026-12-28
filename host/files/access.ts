@@ -1,12 +1,14 @@
 /** Which of the host's folders a client's path may name. */
-import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import { Effect } from "effect";
 
 import { refuse, type RpcError } from "../base/errors.ts";
+import { disk } from "../platform/disk.ts";
 import { isSameOrUnder } from "../platform/paths.ts";
+
+const { lstatSync, realpathSync } = disk;
 
 export interface Access {
   /** The host's own guard, against the folders as it stores them. */

@@ -1,6 +1,4 @@
 /** `git.commit`, `git.push`, `git.pull`, `git.putFile`, `git.switch` and the worktree a new session is given. */
-import { existsSync, lstatSync } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { Effect } from "effect";
@@ -10,6 +8,7 @@ import type { FileDiff } from "@/protocol/FileDiff";
 import { type Failure, failure, messageOf, refuse, type RpcError } from "../base/errors.ts";
 import { type Access, guarded } from "../files/access.ts";
 import { createWith, readFileText, writeAtomic } from "../files/entries.ts";
+import { disk } from "../platform/disk.ts";
 import { checkBranchName, createBranch, switchBranch } from "./commit.ts";
 import { git, gitMaybe, gitSucceeds } from "./exec.ts";
 import { detect } from "./info.ts";
@@ -21,6 +20,9 @@ import { allCrlf, lf, sameText } from "./sides.ts";
 import { changedFiles } from "./status.ts";
 import { withoutAgentCredits } from "./message.ts";
 import { folder, source } from "./worktree.ts";
+
+const { existsSync, lstatSync } = disk;
+const { mkdir, rm } = disk.promises;
 
 const failed = (error: Failure) => refuse("failed", error.message);
 

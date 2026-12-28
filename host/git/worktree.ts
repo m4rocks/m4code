@@ -6,13 +6,14 @@
  * `store` is the folder all of m4code's worktrees are in, from `worktreeStore`.
  */
 import { existsSync, realpathSync, writeFileSync } from "node:fs";
-import { readdir, readFile, rm, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 import { Clock, Effect } from "effect";
 
 import { type Failure, failure, messageOf } from "../base/errors.ts";
 import { safeFileStem } from "../datadir.ts";
+import { disk } from "../platform/disk.ts";
 import { pathKey } from "../platform/paths.ts";
 import { processRunning } from "../platform/process.ts";
 import { hasOrigin, originDefaultBranch } from "./commit.ts";
@@ -134,7 +135,7 @@ export const deleteUnlisted = (store: string, tree: string): Effect.Effect<strin
     return Effect.tryPromise({
       try: async () => {
         await stat(tree);
-        await rm(tree, { recursive: true, force: true });
+        await disk.promises.rm(tree, { recursive: true, force: true });
         return `Deleted the folder ${name}.`;
       },
       catch: (error) => failure(`Could not delete ${name}: ${messageOf(error)}`, error),
@@ -382,7 +383,7 @@ export const deleteWorktreeWith = (
 const deleteLeftover = (tree: string, deadline: number): Effect.Effect<boolean> =>
   Effect.gen(function* () {
     for (;;) {
-      const gone = yield* Effect.promise(() => rm(tree, { recursive: true, force: true }).then(() => true, () => false));
+      const gone = yield* Effect.promise(() => disk.promises.rm(tree, { recursive: true, force: true }).then(() => true, () => false));
       if (gone) return true;
       if ((yield* Clock.currentTimeMillis) >= deadline) return false;
       yield* Effect.sleep(250);
