@@ -14,8 +14,8 @@ import { readOptions } from "./core/options.ts";
 
 const PATIENCE_MS = 30_000;
 
-/** Makes the calls in turn over one socket. */
-async function connect(url: string): Promise<{ call: <T>(method: string) => Promise<T>; close: () => void }> {
+/** Makes the calls in turn over one socket, each with its own timeout. Shared with `--update`. */
+export async function connect(url: string, patienceMs: number = PATIENCE_MS): Promise<{ call: <T>(method: string) => Promise<T>; close: () => void }> {
   const socket = new WebSocket(url);
   await new Promise<void>((resolve, reject) => {
     socket.once("open", () => resolve());
@@ -25,7 +25,7 @@ async function connect(url: string): Promise<{ call: <T>(method: string) => Prom
   const call = <T>(method: string): Promise<T> =>
     new Promise((resolve, reject) => {
       const id = ++last;
-      const late = setTimeout(() => reject(new Error(`The host did not answer ${method}.`)), PATIENCE_MS);
+      const late = setTimeout(() => reject(new Error(`The host did not answer ${method}.`)), patienceMs);
       socket.on("message", (data) => {
         const answer = JSON.parse((data as Buffer).toString("utf8")) as { id?: unknown; result?: T; error?: { message: string } };
         if (answer.id !== id) return;
@@ -38,6 +38,13 @@ async function connect(url: string): Promise<{ call: <T>(method: string) => Prom
   return { call, close: () => socket.close() };
 }
 
+/** Connects to the host running on `data` as its owner, with the token in `host.json`; null when none is running. */
+export async function connectOwner(data: string, patienceMs: number = PATIENCE_MS) {
+  const advert = readAdvert(data);
+  if (advert === null) return null;
+  return connect(`${advert.url}?protocol=${PROTOCOL_VERSION}&token=${advert.token}`, patienceMs).catch(() => null);
+}
+
 /** Answers the exit code. */
 export async function runPair(argv: readonly string[]): Promise<number> {
   const options = readOptions(argv);
@@ -45,8 +52,7 @@ export async function runPair(argv: readonly string[]): Promise<number> {
     process.stderr.write(`m4code: ${options.message}\n`);
     return 2;
   }
-  const advert = readAdvert(options.data);
-  const host = advert === null ? null : await connect(`${advert.url}?protocol=${PROTOCOL_VERSION}&token=${advert.token}`).catch(() => null);
+  const host = await connectOwner(options.data);
   if (host === null) {
     process.stderr.write(`m4code: no host is running on ${options.data}. Start it first.\n`);
     return 1;

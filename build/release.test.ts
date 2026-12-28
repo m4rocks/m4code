@@ -6,8 +6,8 @@ import { join, resolve } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
-import { downloadRelease, findRelease, type UpdateSource } from "../electron/update/download.ts";
-import { targetsFor } from "../electron/update/manifest.ts";
+import { downloadRelease, findRelease, type UpdateSource } from "../host/update/download.ts";
+import { serverTarget, targetsFor } from "../host/update/manifest.ts";
 import { artifacts, writeRelease } from "./release.mjs";
 
 const version = "1.0.0-beta.5";
@@ -47,8 +47,14 @@ const release = (over: Partial<Parameters<typeof writeRelease>[0]> = {}) =>
 beforeAll(() => {
   key = throwawayKey("key");
   for (const { file } of artifacts(version)) {
-    if (file.endsWith(".tar.gz")) pack(file);
-    else writeFileSync(join(folder, file), `MZ ${file}`);
+    if (file.endsWith(".app.tar.gz")) pack(file);
+    else if (file.endsWith(".tar.gz")) {
+      // A server package: any tarball will do, since only the Mac app's archive is checked before signing.
+      mkdirSync(join(folder, "server-pack/m4code-server"), { recursive: true });
+      writeFileSync(join(folder, "server-pack/m4code-server/file"), file);
+      expect(spawnSync("tar", ["-czf", join(folder, file), "m4code-server"], { cwd: join(folder, "server-pack") }).status).toBe(0);
+      rmSync(join(folder, "server-pack"), { recursive: true });
+    } else writeFileSync(join(folder, file), `MZ ${file}`);
   }
   manifest = release();
 }, 60_000);
@@ -119,8 +125,26 @@ describe("the release", () => {
     await expect(downloadRelease(source, found!)).resolves.toMatchObject({ release: { version } });
   });
 
-  it("offers Linux and Intel Macs nothing", () => {
-    expect(Object.keys(manifest.platforms).filter((target) => /^linux|^darwin-x86_64/.test(target))).toEqual([]);
+  it.each([["x64"], ["arm64"]] as const)("is one a Linux server installs on %s", async (arch) => {
+    const source: UpdateSource = {
+      endpoint: "https://github.com/feed",
+      publicKey: key.publicKey,
+      current: "1.0.0-beta.4",
+      targets: [serverTarget(arch)],
+      fetch: async (url) => new Response((url as string) === "https://github.com/feed" ? JSON.stringify(manifest) : new Uint8Array(served(url as string))),
+    };
+    const found = await findRelease(source);
+    expect(found!.url).toContain(`m4code-server_${version}_linux-${arch}.tar.gz`);
+    await expect(downloadRelease(source, found!)).resolves.toMatchObject({ release: { version } });
+  });
+
+  it("offers the Linux servers their own targets, and Intel Macs nothing", () => {
+    expect(Object.keys(manifest.platforms).filter((target) => target.startsWith("darwin-x86_64"))).toEqual([]);
+    for (const arch of ["x64", "arm64"]) {
+      const entry = manifest.platforms[serverTarget(arch)];
+      expect(entry).toBeDefined();
+      expect(entry!.url).toContain(`m4code-server_${version}_linux-${arch}.tar.gz`);
+    }
   });
 
   it("is not made with a key the installed apps do not carry, nor under another version's tag", () => {

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import type { UpdateState } from "@/protocol/UpdateState";
 
 import type { HostState } from "../host-link.ts";
-import { type Downloaded, downloadRelease, findRelease, type UpdateSource } from "./download.ts";
+import { type Downloaded, downloadRelease, findRelease, type UpdateSource } from "../../host/update/download.ts";
 
 /** What electron-builder's installer takes to update in place, showing its progress, and to start the app again. */
 export const INSTALLER_ARGS: readonly string[] = ["--updated", "--force-run"];

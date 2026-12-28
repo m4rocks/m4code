@@ -10,7 +10,7 @@ import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { testKey } from "../electron/test/sign.ts";
+import { testKey } from "../host/update/test-sign.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const address = "http://127.0.0.1:8797";

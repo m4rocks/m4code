@@ -34,10 +34,11 @@ export type HarnessUpdateState = {
 };
 
 /**
- * What a host's desktop shell knows about m4code's own updates, plus host-owned coding agent CLI updates.
+ * What a host knows about m4code's own updates — reported by its desktop shell, or set by its own updater on a
+ * headless Linux server — plus host-owned coding agent CLI updates.
  */
 export type UpdateState = {
-  /** Whether a packaged desktop shell is attached and can self-update this host. */
+  /** Whether this host can self-update: a packaged desktop shell is attached, or it is a packaged Linux server running under systemd. */
   canUpdate: boolean,
   /** The running app or host version (e.g. "1.0.0-beta.10"). */
   version: string,

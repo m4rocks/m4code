@@ -105,7 +105,7 @@ describe("update.check, update.install, update.cancel on the local host", () => 
 
   test("a host with no shell refuses commands", async () => {
     // Host B has not had a shell report yet.
-    await refuses(shellB.call("update.check"), "unsupported", "Updates require an installed m4code desktop app on this machine.");
+    await refuses(shellB.call("update.check"), "unsupported", "This host cannot update itself: it is neither a packaged desktop app with its shell attached nor a Linux server running under systemd.");
   });
 });
 
@@ -361,7 +361,7 @@ describe("a headless host's coding-agent updates", () => {
     await refuses(
       client.call("update.check", {}),
       "unsupported",
-      "Updates require an installed m4code desktop app on this machine.",
+      "This host cannot update itself: it is neither a packaged desktop app with its shell attached nor a Linux server running under systemd.",
     );
   });
 

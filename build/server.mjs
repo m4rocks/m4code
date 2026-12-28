@@ -4,6 +4,8 @@
  *
  * It is built on the processor and the system it is for: the terminal module has no Linux prebuild, so it is the one the
  * install compiled here.
+ *
+ * `m4code-server [pair|update|service] …`. What the user passes comes first, so it wins over the default port.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -19,6 +21,7 @@ root=$(dirname "$(dirname "$(readlink -f "$0")")")
 run() { exec "$root/node" "$root/out/host.mjs" "$@"; }
 case "$1" in
   pair) shift; run --pair "$@" ;;
+  update) shift; run --update "$@" ;;
   service)
     shift
     units="\${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"

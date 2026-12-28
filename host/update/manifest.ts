@@ -6,12 +6,23 @@ export interface Release {
   readonly signature: string;
 }
 
+/** The CPU name the feed targets use, shared by the desktop and server target names. */
+const cpuName = (arch: string): string => (arch === "arm64" ? "aarch64" : arch === "x64" ? "x86_64" : arch);
+
 /** The manifest's names for this machine, the more exact one first, as Tauri looks them up. */
 export function targetsFor(platform: NodeJS.Platform, arch: string): string[] {
-  const cpu = arch === "arm64" ? "aarch64" : arch === "x64" ? "x86_64" : arch;
+  const cpu = cpuName(arch);
   if (platform === "win32") return [`windows-${cpu}-nsis`, `windows-${cpu}`];
   if (platform === "darwin") return [`darwin-${cpu}-app`, `darwin-${cpu}`];
   return [];
+}
+
+/**
+ * The feed target of a headless Linux server package. The desktop path keeps returning [] for Linux, so the server
+ * names its own target and looks only for it in the feed.
+ */
+export function serverTarget(arch: string = process.arch): string {
+  return `linux-${cpuName(arch)}-server`;
 }
 
 const VERSION = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;

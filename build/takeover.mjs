@@ -12,8 +12,8 @@ import { join, resolve } from "node:path";
 
 import { chromium, _electron } from "playwright";
 
-import { PUBLIC_KEY } from "../electron/update/config.ts";
-import { Verifier } from "../electron/update/minisign.ts";
+import { PUBLIC_KEY } from "../host/update/config.ts";
+import { Verifier } from "../host/update/minisign.ts";
 
 if (process.env.GITHUB_ACTIONS !== "true" || process.platform !== "win32") {
   throw new Error("This installs and removes m4code: it runs on a GitHub Windows runner only.");
