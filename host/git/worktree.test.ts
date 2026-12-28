@@ -91,6 +91,14 @@ describe("worktrees", () => {
     expect(await run(worktree.ignoredOnlyHere(main, folder))).toEqual([".env.local", "debug.log"]);
   });
 
+  it("removes a managed branch once the main checkout contains its commits", async () => {
+    const { main, folder } = await withWorktree();
+    await sh(folder, "commit", "-qm", "work", "--allow-empty");
+    await sh(main, "merge", "-q", "--ff-only", "worktree-fix");
+    await run(worktree.remove(store, main, folder, false, 0));
+    expect(await sh(main, "branch", "--list", "worktree-fix")).toBe("");
+  });
+
   it("keeps the branch of unmerged commits and needs discard for changed files", async () => {
     const { main, folder } = await withWorktree();
     await sh(folder, "commit", "-q", "--allow-empty", "-m", "work");

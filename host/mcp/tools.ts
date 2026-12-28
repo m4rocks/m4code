@@ -245,6 +245,7 @@ function bridgeTools(): Tool[] {
       "Create a user-owned conversation in a project (on this device or a linked peer device). Only create a session when the user wants a new session; use a subagent for the model's delegated work. Auto-links local sessions to this one. Uses the user's default permission mode for new sessions.",
       {
         folder: text("Project name or folder path"),
+        worktree: text("Only when requested. Start in this existing or new worktree before the first prompt. Choose an unused name for a new one (letters, digits, - and _) based on the default branch. Leave worktree setup out of the prompt."),
         prompt: text("First message for the new session (optional, up to 20,000 chars)"),
         model: text("A model as list_models prints it, harness:model-id (optional: the user's default otherwise)"),
         effort,

@@ -19,6 +19,7 @@ import { Failure, failure, messageOf } from "../base/errors.ts";
 import { at, count, text } from "../base/json.ts";
 import { charCount } from "../base/text.ts";
 import { isBusy } from "../core/sessions.ts";
+import { checkName } from "../git/worktree-names.ts";
 import { crossingRefusal } from "../harness/capabilities.ts";
 import type { Host } from "../host.ts";
 import { seedImportedHistory } from "../peers/replication.ts";
@@ -86,6 +87,9 @@ const checkEffort = (effort: string | null): Effect.Effect<void, Failure> =>
     const refused = effort === null ? null : effortRefusal(effort);
     return refused === null ? Effect.void : Effect.fail(refused);
   });
+
+const startLocation = (folder: string, worktree: string | null) =>
+  worktree === null ? folder : `${folder}, opening or creating worktree ${worktree}`;
 
 /** The name a question gives a session on this desktop, and where it works. */
 const named = (thread: ThreadSummary) => `the session “${thread.title}” (id ${thread.id}) in ${thread.cwd}`;
@@ -225,6 +229,12 @@ export function managing(host: Host, needs: ManagingNeeds) {
         return yield* failure(`Say which project or folder to open it in (the folder argument). Projects: ${names}.`);
       }
       const path = yield* resolveFolder(asking, wanted);
+      const worktree = word(args, "worktree");
+      if (at(args, "worktree") !== undefined) {
+        const reason = checkName(worktree ?? "");
+        if (reason !== null) return yield* failure(reason);
+        if (worktree?.toLowerCase() === "main") return yield* failure("Omit worktree to start in the project folder.");
+      }
       const available = yield* availableModels;
       const named = word(args, "model");
       const chosen = named === null ? null : yield* findNamed(named);
@@ -246,11 +256,12 @@ export function managing(host: Host, needs: ManagingNeeds) {
         kind: "start",
         permission: host.settings.current.new_session.permission_mode,
         headline: "start a new session",
-        detail: `Start a ${host.adapter(harness).name} session in ${path}${chosen === null ? "" : ` with ${chosen.name}`}.`,
+        detail: `Start a ${host.adapter(harness).name} session in ${startLocation(path, worktree)}${chosen === null ? "" : ` with ${chosen.name}`}.`,
         message: prompt,
       }));
       const thread = yield* createThread(host, {
         cwd: path,
+        ...(worktree === null ? {} : { worktreeName: worktree }),
         harness,
         model: chosen?.id ?? null,
         effort,
@@ -259,7 +270,7 @@ export function managing(host: Host, needs: ManagingNeeds) {
         anywhere: true,
       }).pipe(Effect.mapError((error) => failure(error.message)));
       if (asking !== "") host.live.link(asking, thread.id);
-      return `Started “${thread.title}” (id ${thread.id}) in ${path}.`;
+      return `Started “${thread.title}” (id ${thread.id}) in ${thread.cwd}.`;
     });
 
   const start = (asking: string, args: unknown, gate: Gate) =>
@@ -269,14 +280,19 @@ export function managing(host: Host, needs: ManagingNeeds) {
         return yield* startLocal(asking, originOf(host, asking), host.db.thread(asking)?.harness ?? null, args, gate);
       }
       const model = word(args, "model");
+      const worktree = word(args, "worktree");
+      const location = startLocation(`“${word(args, "folder") ?? ""}”`, worktree);
       yield* gate(() => ({
         kind: "start",
         permission: "unknown",
         headline: "start a new session on another computer",
-        detail: `Start a session on ${peer.hostName} in “${word(args, "folder") ?? ""}”${model === null ? "" : ` with ${model}`}.`,
+        detail: `Start a session on ${peer.hostName} in ${location}${model === null ? "" : ` with ${model}`}.`,
         message: word(args, "prompt"),
       }));
-      const reply = yield* needs.forward(peer, "start_code_session", args, asking);
+      // Older peers must reject the request instead of ignoring the worktree and running in the main checkout.
+      const reply = yield* at(args, "worktree") === undefined
+        ? needs.forward(peer, "start_code_session", args, asking)
+        : needs.forward(peer, "start_worktree_session", args, asking, { patienceMs: 120_000 });
       return `${reply} (on device ${peer.hostName})`;
     });
 

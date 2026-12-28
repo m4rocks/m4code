@@ -67,6 +67,8 @@ test("Vibe gets the guidance through its MCP tool group, outside the user's mess
   expect(mcp.promptGuidance(off, "subagent", false)).toBeNull();
   const { instructions } = await Effect.runPromise(mcp.tools({ ...request, off }));
   expect(instructions.length).toBeLessThanOrEqual(4000);
+  expect(instructions).toContain("search_tool_functions");
+  expect(instructions).toContain("vibe:worktree");
   expect(instructions).toContain(mcp.promptGuidance([], "main", true));
 });
 

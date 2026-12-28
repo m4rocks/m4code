@@ -11,6 +11,7 @@ import { askHost, DETACHED_ASK, takeRequests } from "../mcp/files.ts";
 import { allTools } from "../mcp/tools.ts";
 import { closeTestHosts, type TestHost } from "../test-host.ts";
 import { turnEnds } from "../threads/end.ts";
+import { createWorktrees } from "../threads/worktrees.ts";
 import { HARNESSES } from "../store/wire.ts";
 import { answer, linked, pending, requestOf, side, started, WAIT } from "./test-side.ts";
 
@@ -36,6 +37,57 @@ test("starting a session needs a folder m4code may use", async () => {
   expect(await tool(caller, "start_code_session", { folder: "DEMO" })).toMatch(/^Started “New session” \(id .+\) in .+\.$/);
   const [made] = h.host.db.threads().filter((thread) => thread.id !== caller.id);
   expect(h.host.db.linkedSessions(caller.id)).toEqual([made!.id]);
+});
+
+test("a linked session starts in its worktree and can wrap up without losing its pushed branch", async () => {
+  const { a, b } = await linked();
+  const project = await repo();
+  writeFileSync(join(project, "a.txt"), "a");
+  await sh(project, "add", ".");
+  await sh(project, "commit", "-qm", "a");
+  const projectId = b.h.host.db.addProject(project, "demo", true);
+  const trees = createWorktrees(b.h.host, { store: join(b.h.folder, "worktrees") });
+  vi.spyOn(b.h.host.worktrees, "startIn").mockImplementation(trees.startIn);
+  const caller = a.h.add();
+  const args = { device: "Studio Mac", folder: "demo", prompt: "Check the layout" };
+  const reply = await a.tool(caller, "start_code_session", { ...args, worktree: "phone" });
+  const thread = b.h.host.db.threads()[0]!;
+  expect(thread).toMatchObject({ projectId, worktree: expect.stringMatching(/[/\\]phone$/) });
+  expect(thread.cwd).toBe(thread.worktree);
+  expect(reply).toContain(thread.cwd);
+  expect(readFileSync(join(thread.cwd, "a.txt"), "utf8")).toBe("a");
+  expect(a.sent[0]?.body.tool).toBe("start_worktree_session");
+  await vi.waitFor(() => expect(b.h.agents[0]?.prompts).toHaveLength(1), WAIT);
+  expect(b.h.agents[0]!.promptText(0)).toContain(args.prompt);
+
+  const remote = tempDir();
+  await sh(remote, "init", "--bare", "-q", "-b", "main");
+  await sh(project, "remote", "add", "origin", remote);
+  await sh(project, "push", "-q", "origin", "main");
+  await sh(thread.cwd, "commit", "-qm", "layout", "--allow-empty");
+  await sh(thread.cwd, "push", "-qu", "origin", "phone");
+  const tip = await sh(remote, "rev-parse", "refs/heads/phone");
+
+  await b.tool(thread, "switch_worktree", { worktree: "main" });
+  b.h.agents[0]!.prompts[0]!.answer({ stopReason: "end_turn" });
+  await vi.waitFor(() => expect(b.h.agents[1]?.prompts).toHaveLength(1), WAIT);
+  expect(b.h.host.db.thread(thread.id)?.cwd).toBe(project);
+  await b.tool(thread, "delete_worktree", { worktree: thread.cwd });
+  expect(existsSync(thread.cwd)).toBe(false);
+  expect(await sh(project, "rev-parse", "refs/heads/phone")).toBe(tip);
+  await b.tool(thread, "close_session", { id: thread.id });
+  b.h.agents[1]!.prompts[0]!.answer({ stopReason: "end_turn" });
+  await vi.waitFor(() => expect(b.h.host.db.thread(thread.id)?.closedAt).not.toBe(null), WAIT);
+});
+
+test("an invalid worktree cannot silently start a session in the project", async () => {
+  const { h, refusal } = await side();
+  h.host.db.addProject(h.folder, "Demo", true);
+  const caller = h.add();
+  for (const worktree of ["", "main", "../escape", true]) {
+    expect(await refusal(caller, "start_code_session", { folder: "demo", worktree })).toContain("worktree");
+  }
+  expect(h.host.db.threads()).toHaveLength(1);
 });
 
 test("an agent reaches another harness only where cross-harness subagents are on", async () => {

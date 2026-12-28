@@ -75,7 +75,8 @@ export function sessionInstructions(
   // Vibe 3.2.9 caps a tool group's instructions at 4,000 characters. Keep the guidance intact and
   // let the agent get the workspace and individual tool details from the server on demand.
   if (off.includes(MCP_ONLY) && profile === "main") {
-    return `You are running inside m4code. ${promptGuidance(off, profile, hasTargets)}`;
+    const worktree = isOff(off, "switch_worktree") ? "" : " Skip vibe:worktree.";
+    return `You are in m4code. Use search_tool_functions to find mcp_m4code tools by name before choosing a workflow.${worktree} ${promptGuidance(off, profile, hasTargets)}`;
   }
   const text = instructions(off, profile, hasTargets);
   if (workspace === null) return text;

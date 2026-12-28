@@ -288,6 +288,9 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
         return read.readLocal(args);
       case "list_models":
         return read.modelLines("");
+      case "start_worktree_session":
+        if (word(args, "worktree") === null) return Effect.fail(failure("Name the worktree to start in."));
+        return manage.startLocal("", origin, from, args, ALREADY_ALLOWED);
       case "start_code_session":
         return manage.startLocal("", origin, from, args, ALREADY_ALLOWED);
       case "send_session_message":

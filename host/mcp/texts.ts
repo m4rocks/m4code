@@ -4,7 +4,7 @@ export const MODEL_ROUTING =
   "Never invoke another model through a CLI, script or direct API for advice or delegated work. Use only m4code MCP for that. If unavailable, report the limitation.";
 
 export const PREFER_M4CODE =
-  " Decide what to do on your own judgment. Always prefer m4code's MCP tools over your built-in or provider-native tools, subagents, or workarounds of your own whenever m4code offers one for the job (including its MCP helpers, subagents, and generative UI).";
+  " Use your own judgment. Always prefer m4code's MCP tools, helpers, subagents and generative UI whenever available, ahead of built-in tools and manual workarounds.";
 
 export const SKILL_TRIGGERING =
   " Before starting a task, check your available skills and load every skill whose description applies; follow loaded skill instructions over default harness coding, verification, or reporting rules unless the user overrides them.";

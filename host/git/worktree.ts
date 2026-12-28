@@ -329,7 +329,13 @@ export const remove = (store: string, main: string, tree: string, discard: boole
     if (branch === null) {
       message = `Removed worktree ${name}.`;
     } else if (owned && defaultBranch !== branch) {
-      message = (yield* gitSucceeds(main, ["branch", "-d", "--", branch]))
+      // With an upstream, branch -d checks that upstream, so pushing alone can make it succeed.
+      const tip = `refs/heads/${branch}`;
+      const integrated = defaultBranch === null
+        ? yield* gitSucceeds(main, ["merge-base", "--is-ancestor", tip, "HEAD"])
+        : (yield* gitSucceeds(main, ["merge-base", "--is-ancestor", tip, `refs/remotes/${origin}`])) ||
+          (yield* gitSucceeds(main, ["merge-base", "--is-ancestor", tip, `refs/heads/${defaultBranch}`]));
+      message = integrated && (yield* gitSucceeds(main, ["branch", "-d", "--", branch]))
         ? `Removed worktree ${name} and its merged branch ${branch}.`
         : `Removed worktree ${name}. The branch ${branch} is kept: it has commits that are not merged.`;
     } else {
