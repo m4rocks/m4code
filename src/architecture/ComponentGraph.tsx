@@ -19,7 +19,7 @@ import {
   type NodeTypes,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 
 import { FitViewOnChange } from "@/components/FitViewOnChange";
 import { cn } from "@/lib/utils";
@@ -29,6 +29,12 @@ import type { Level, LevelLink, LevelNode } from "./components";
 // Large type on small boxes: a whole project has to fit the pane, so the graph is mostly read zoomed out.
 const WIDTH = 216;
 const HEIGHT = 68;
+/** How far a name wraps before it is ellipsized; past this the box would dwarf the graph. */
+const MAX_LINES = 3;
+/** The box's own classes, shared with the measuring probe so a style change moves both. */
+const BOX_CLASS = "flex cursor-pointer flex-col justify-center rounded-xl border px-3 py-2 text-left shadow-sm transition-colors select-none hover:border-info";
+/** The name's type and wrapping, shared with the probe; the probe carries no clamp, so it reads the natural height. */
+const NAME_CLASS = "text-[20px] leading-tight font-semibold tracking-tight [overflow-wrap:anywhere]";
 
 interface BoxData extends Record<string, unknown> {
   node: LevelNode;
@@ -40,12 +46,51 @@ interface BoxData extends Record<string, unknown> {
   dimmed: boolean;
   /** The level runs left to right, so arrows meet the box at its sides. */
   across: boolean;
+  /** The box's height, grown by the name's measured height beyond one line. */
+  height: number;
 }
 
 type BoxNode = Node<BoxData, "component">;
 
+/**
+ * The names' natural heights, read from hidden probes that wear the box's own classes. The browser, not a
+ * simulation, decides how a name wraps — hyphens, CJK glyphs and unbroken tokens included — so the measurement
+ * cannot drift from the render. Every probe is in the document before any height is read: one reflow per level.
+ */
+function measureNames(level: Level, faces: number): { natural: Map<string, number>; oneLine: number } {
+  if (typeof document === "undefined") return { natural: new Map(), oneLine: 0 };
+  const host = document.createElement("div");
+  host.style.cssText = "position:absolute;visibility:hidden;left:-9999px;top:0;pointer-events:none;";
+  // Which font state measured this layout, for debugging a box that looks wrong in devtools.
+  host.dataset.faces = String(faces);
+  const probe = (name: string) => {
+    const shell = document.createElement("div");
+    shell.className = BOX_CLASS;
+    shell.style.width = `${WIDTH}px`;
+    const span = document.createElement("span");
+    span.className = NAME_CLASS;
+    span.textContent = name;
+    shell.appendChild(span);
+    host.appendChild(shell);
+    return span;
+  };
+  try {
+    document.body.appendChild(host);
+    const one = probe("x");
+    const spans = new Map(level.nodes.map((node) => [node.key, probe(node.name)]));
+    return { natural: new Map([...spans].map(([key, span]) => [key, span.offsetHeight])), oneLine: one.offsetHeight };
+  } finally {
+    host.remove();
+  }
+}
+
+/** The box's height: the base, grown by the name's measured height beyond one line, capped where the clamp cuts. */
+function boxHeight(natural: number, oneLine: number): number {
+  return HEIGHT + Math.min(natural, MAX_LINES * oneLine) - oneLine;
+}
+
 function Box({ data }: NodeProps<BoxNode>) {
-  const { node, files, opens, across, dimmed } = data;
+  const { node, files, opens, across, dimmed, height } = data;
   const loose = node.index === null;
   return (
     <div
@@ -53,17 +98,18 @@ function Box({ data }: NodeProps<BoxNode>) {
       tabIndex={0}
       data-touch="off"
       aria-label={(node.ghost ? "Go to " : "Open ") + node.name}
-      title={node.purpose}
+      // The name leads the tooltip: a name past the line clamp is ellipsized in the box, and this is where it reads in full.
+      title={node.purpose ? `${node.name} · ${node.purpose}` : node.name}
       // The click bubbles to the ReactFlow node, which opens it as a pointer click does.
       onKeyDown={(event) => {
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
         event.currentTarget.click();
       }}
-      style={{ width: WIDTH, height: HEIGHT }}
+      style={{ width: WIDTH, height }}
       className={cn(
         // No `backdrop-filter` on transformed ReactFlow nodes: iOS Safari drops child text compositing.
-        "flex cursor-pointer flex-col justify-center rounded-xl border px-3 py-2 text-left shadow-sm transition-colors select-none hover:border-info",
+        BOX_CLASS,
         node.ghost ? "border-dashed bg-transparent text-muted-foreground" : "border-ring/70 bg-secondary text-foreground",
         loose && !node.ghost && "bg-muted/40 text-muted-foreground",
         dimmed && "opacity-25",
@@ -71,8 +117,12 @@ function Box({ data }: NodeProps<BoxNode>) {
     >
       <Handle type="target" position={across ? Position.Left : Position.Top} className="!size-1.5 !border-0 !bg-transparent" />
       <Handle type="source" position={across ? Position.Right : Position.Bottom} className="!size-1.5 !border-0 !bg-transparent" />
-      <span className="truncate text-[20px] leading-tight font-semibold tracking-tight">{node.name}</span>
-      <span className="flex items-center gap-1.5 truncate text-[15px] leading-snug tabular-nums text-muted-foreground">
+      {/* shrink-0 on both spans: a box that comes out too short must overflow visibly, not squeeze the name silently. */}
+      <span
+        className={NAME_CLASS + " shrink-0"}
+        style={{ display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: MAX_LINES, overflow: "hidden" }}
+      >{node.name}</span>
+      <span className="flex shrink-0 items-center gap-1.5 truncate text-[15px] leading-snug tabular-nums text-muted-foreground">
         {node.ghost ? "Outside this part" : `${files} ${files === 1 ? "file" : "files"}`}
         {opens && <span className="text-info">· opens</span>}
       </span>
@@ -170,11 +220,11 @@ type Direction = "TB" | "LR";
  * Importers before what they import, down the frame or across it. Each level has a dozen boxes or so, which dagre lays out at once.
  * The layout depends on the level alone, so selecting an arrow or any other render reuses it.
  */
-function arrange(level: Level, main: ReadonlySet<string>, rankdir: Direction) {
+function arrange(level: Level, main: ReadonlySet<string>, rankdir: Direction, heights: ReadonlyMap<string, number>) {
   const graph = new dagre.graphlib.Graph();
   graph.setGraph({ rankdir, nodesep: 36, ranksep: 64, marginx: 8, marginy: 8 });
   graph.setDefaultEdgeLabel(() => ({}));
-  for (const node of level.nodes) graph.setNode(node.key, { width: WIDTH, height: HEIGHT });
+  for (const node of level.nodes) graph.setNode(node.key, { width: WIDTH, height: heights.get(node.key) ?? HEIGHT });
   // The label gets room of its own, so counts never sit on a box or on each other.
   const links = level.links.filter((link) => main.has(linkKey(link)));
   for (const link of links) graph.setEdge(link.from, link.to, { width: 40, height: 24, labelpos: "c" });
@@ -185,7 +235,8 @@ function arrange(level: Level, main: ReadonlySet<string>, rankdir: Direction) {
     size: { width, height },
     boxes: new Map(level.nodes.map((node) => {
       const at = graph.node(node.key);
-      return [node.key, { x: (at?.x ?? 0) - WIDTH / 2, y: (at?.y ?? 0) - HEIGHT / 2 }];
+      const tall = heights.get(node.key) ?? HEIGHT;
+      return [node.key, { x: (at?.x ?? 0) - WIDTH / 2, y: (at?.y ?? 0) - tall / 2 }];
     })),
     routes: new Map(links.map((link) => {
       const route = graph.edge(link.from, link.to);
@@ -195,10 +246,24 @@ function arrange(level: Level, main: ReadonlySet<string>, rankdir: Direction) {
 }
 
 /** The direction that comes out nearer the frame's own squarish shape, and so is drawn larger. */
-function layout(level: Level, main: ReadonlySet<string>) {
-  const [down, across] = [arrange(level, main, "TB"), arrange(level, main, "LR")];
+function layout(level: Level, main: ReadonlySet<string>, faces: number) {
+  // The probe reads the DOM, so a font that finishes loading (faces) must lay the level out again.
+  const { natural, oneLine } = measureNames(level, faces);
+  const heights = new Map([...natural].map(([key, height]) => [key, boxHeight(height, oneLine)]));
+  const [down, across] = [arrange(level, main, "TB", heights), arrange(level, main, "LR", heights)];
   const longest = ({ size }: typeof down) => Math.max(size.width, size.height);
-  return longest(across) < longest(down) ? across : down;
+  return { ...(longest(across) < longest(down) ? across : down), heights };
+}
+
+/** Re-render when a font face finishes loading: font-display: swap subsets change the names' metrics. */
+function subscribeFonts(notify: () => void) {
+  document.fonts?.addEventListener("loadingdone", notify);
+  return () => document.fonts?.removeEventListener("loadingdone", notify);
+}
+
+/** How many font faces are loaded — a snapshot that moves when a swap completes, unlike `fonts.status`. */
+function loadedFaces() {
+  return typeof document === "undefined" ? 0 : [...document.fonts].filter((face) => face.status === "loaded").length;
 }
 
 export function ComponentGraph({ level, files, opens, selected, find, onOpen, onInspect }: {
@@ -213,24 +278,28 @@ export function ComponentGraph({ level, files, opens, selected, find, onOpen, on
   onInspect: (link: LevelLink | null) => void;
 }) {
   const main = useMemo(() => mainLinks(level), [level]);
-  const { boxes, routes, size, rankdir } = useMemo(() => layout(level, main), [level, main]);
+  const faces = useSyncExternalStore(subscribeFonts, loadedFaces);
+  const { boxes, routes, size, rankdir, heights } = useMemo(() => layout(level, main, faces), [level, main, faces]);
   // The view fits nodes only, and arrows swing out past the boxes: an empty node the size of the whole drawing keeps
   // them in the frame.
   const frame = useMemo((): Node => ({
     id: "frame", type: "frame", position: { x: 0, y: 0 }, data: {}, ...size,
     draggable: false, selectable: false, focusable: false, zIndex: -1, style: { pointerEvents: "none" },
   }), [size]);
-  const nodes = useMemo((): BoxNode[] => level.nodes.map((node) => ({
-    id: node.key,
-    type: "component",
-    position: boxes.get(node.key) ?? { x: 0, y: 0 },
-    data: { node, files: files(node), opens: opens(node), across: rankdir === "LR", dimmed: find !== "" && !`${node.name} ${node.purpose}`.toLowerCase().includes(find.toLowerCase()) },
-    // Sized up front: fitted before React Flow has measured them, the outer boxes would fall outside the frame.
-    width: WIDTH,
-    height: HEIGHT,
-    draggable: false,
-    selectable: false,
-  })), [level, boxes, files, opens, rankdir, find]);
+  const nodes = useMemo((): BoxNode[] => level.nodes.map((node) => {
+    const height = heights.get(node.key) ?? HEIGHT;
+    return {
+      id: node.key,
+      type: "component",
+      position: boxes.get(node.key) ?? { x: 0, y: 0 },
+      data: { node, files: files(node), opens: opens(node), across: rankdir === "LR", dimmed: find !== "" && !`${node.name} ${node.purpose}`.toLowerCase().includes(find.toLowerCase()), height },
+      // Sized up front: fitted before React Flow has measured them, the outer boxes would fall outside the frame.
+      width: WIDTH,
+      height,
+      draggable: false,
+      selectable: false,
+    };
+  }), [level, boxes, heights, files, opens, rankdir, find]);
   // Pointing at a box leaves only its own arrows drawn strongly: a dense level is unreadable all at once.
   const [pointed, setPointed] = useState<string | null>(null);
   const edges = useMemo((): RouteEdge[] => {
@@ -255,7 +324,8 @@ export function ComponentGraph({ level, files, opens, selected, find, onOpen, on
     });
   }, [level, main, routes, selected, pointed, onInspect]);
   const described = level.nodes.find((node) => node.key === pointed) ?? null;
-  const signature = nodes.map((n) => n.id).join("|");
+  // Heights in the signature: a font swap or a rename moves boxes, and the view must fit them again.
+  const signature = nodes.map((n) => `${n.id}:${n.height}`).join("|");
   return (
     <div className="relative h-[min(68vh,760px)] min-h-[300px] w-full overflow-hidden rounded-xl border bg-card">
       <ReactFlowProvider>
