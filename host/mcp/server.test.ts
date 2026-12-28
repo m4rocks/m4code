@@ -81,11 +81,12 @@ test("delegation never falls back to agent CLIs", () => {
 
 test("worktree guidance matches the tools there are, before discovery", () => {
   const text = promptGuidance([], "main", false);
-  for (const words of ["switch_worktree", "git worktree add", "list_worktrees"]) expect(text).toContain(words);
+  for (const words of ["switch_worktree", "git worktree add", "list_worktrees", "delete_worktree"]) expect(text).toContain(words);
   const switchOnly = promptGuidance(["list_worktrees"], "main", false);
   expect(switchOnly).toContain("switch_worktree");
   expect(switchOnly).not.toContain("list_worktrees");
   for (const off of ["sessions", "switch_worktree"]) expect(promptGuidance([off], "main", true)).not.toContain("switch_worktree");
+  for (const off of ["sessions", "delete_worktree"]) expect(promptGuidance([off], "main", true)).not.toContain("delete_worktree");
 });
 
 // session.rs:3969

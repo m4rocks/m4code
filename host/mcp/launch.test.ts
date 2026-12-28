@@ -72,7 +72,11 @@ test("the helper a session is started with serves its tools and reaches the host
   const subagents = new SubagentTools(h.host);
   const bridge = createBridge(h.host, {
     subagents,
-    worktrees: { describe: () => Effect.succeed("- main"), switchAfterTurn: () => Effect.succeed("") },
+    worktrees: {
+      describe: () => Effect.succeed("- main"),
+      switchAfterTurn: () => Effect.succeed(""),
+      deleteNamed: () => Effect.succeed(""),
+    },
     architecture: { tool: () => Effect.succeed("") },
     lsp: { tool: () => Effect.succeed("") },
     usage: h.usage,

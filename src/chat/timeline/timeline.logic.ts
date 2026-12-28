@@ -81,6 +81,7 @@ const KNOWN_M4CODE_TOOLS = new Set([
   "archive_session",
   "list_worktrees",
   "switch_worktree",
+  "delete_worktree",
   "delegate",
   "delegate_list",
   "delegate_send",

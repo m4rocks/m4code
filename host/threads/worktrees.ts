@@ -38,6 +38,10 @@ const directory = (path: string) => {
   }
 };
 const sessionOf = (t: ThreadSummary): WorktreeSession => ({ id: t.id, title: t.title, status: t.status });
+/** "a.txt and 2 more", for messages that name what would be lost. */
+const andMore = (names: readonly string[]) => `${names[0]}${names.length > 1 ? ` and ${names.length - 1} more` : ""}`;
+/** The refusal both main-checkout checks in `deleteNamed` give. */
+const MAIN_REFUSAL = "The main checkout cannot be deleted. Pass a worktree name from list_worktrees.";
 const BUSY = "Wait until the session finishes, then switch.";
 /** How long a switch waits for the turn that asked for it: one that never ends must not move a session hours later. */
 const SWITCH_PATIENCE_MS = 30 * 60 * 1000;
@@ -59,6 +63,12 @@ export interface WorktreeService extends Worktrees {
    * stops the agent and the tool's answer has to reach it first. Uncommitted files stay behind, as the model asked.
    */
   readonly switchAfterTurn: (id: string, wanted: string, base: WorktreeBase) => Effect.Effect<string, RpcError>;
+  /**
+   * `delete_worktree`, the model's own tool: removes a worktree of the session's project by the name `list_worktrees`
+   * prints. The main checkout and the worktree this session is in are refused, and so is one holding files that exist
+   * nowhere else unless `discard` is true.
+   */
+  readonly deleteNamed: (id: string, wanted: string, discard: boolean) => Effect.Effect<string, RpcError>;
 }
 
 export function createWorktrees(host: Host, needs: WorktreeNeeds = {}): WorktreeService {
@@ -273,7 +283,7 @@ export function createWorktrees(host: Host, needs: WorktreeNeeds = {}): Worktree
       if (current === null || current.closedAt === null || current.cwd !== thread.cwd) return;
       let text: string;
       if (ignored.length > 0)
-        text = `Closed with its changes merged. Kept the worktree ${basename(folder)}: git ignores files in it that exist nowhere else (${ignored[0]}${ignored.length > 1 ? ` and ${ignored.length - 1} more` : ""}).`;
+        text = `Closed with its changes merged. Kept the worktree ${basename(folder)}: git ignores files in it that exist nowhere else (${andMore(ignored)}).`;
       else
         text = yield* remove(folder, main, false, pullMerged).pipe(
           Effect.match({
@@ -343,10 +353,64 @@ export function createWorktrees(host: Host, needs: WorktreeNeeds = {}): Worktree
       const made = target.new ? "makes the worktree and " : "";
       return `m4code ${made}moves this session to ${name} as soon as your turn ends, so end your turn now: reply in one line and make no more tool calls. m4code then restarts you there with a message to continue, so you keep working on the task in the new folder.`;
     });
+  const deleteNamed: WorktreeService["deleteNamed"] = (id, wanted, discard) =>
+    Effect.gen(function* () {
+      const thread = host.db.thread(id);
+      if (thread === null) return yield* refuse("failed", "m4code doesn't know this session.");
+      const git = yield* detect(thread.cwd);
+      if (git === null)
+        return yield* refuse("failed", "This session's folder is not in a git repository, so it has no worktrees.");
+      const name = wanted.trim();
+      const main = mainCheckout(git);
+      if (name === "" || name.toLowerCase() === "main") return yield* refuse("failed", MAIN_REFUSAL);
+      // By folder name, as list_worktrees prints it, or by the folder path itself. The main checkout answers to its
+      // own name and path too, so refusing it says so rather than "no worktree called".
+      const matches = tree.folders(git).filter((f) => basename(f) === name || pathKey(f) === pathKey(name));
+      if (matches.length === 0)
+        return yield* refuse("failed", `No worktree called “${name}”. Pass one list_worktrees prints.`);
+      if (matches.length > 1)
+        return yield* refuse(
+          "failed",
+          `More than one worktree is called “${name}”: ${matches.join(", ")}. Pass the full folder path of the one to delete.`,
+        );
+      const folder = matches[0]!;
+      if (pathKey(folder) === pathKey(main)) return yield* refuse("failed", MAIN_REFUSAL);
+      const here = folderOf(git, thread.cwd);
+      if (here !== null && pathKey(here) === pathKey(folder))
+        return yield* refuse("failed", "This session is in that worktree. Switch to another one first, then delete it.");
+      // Another worktree inside this one would go with it, uncommitted work and all.
+      const nested = tree.folders(git).filter((f) => pathKey(f) !== pathKey(folder) && isSameOrUnder(f, folder));
+      if (nested.length > 0)
+        return yield* refuse("failed", `${basename(folder)} holds another worktree: ${nested.join(", ")}. Delete that one first.`);
+      if (directory(folder)) {
+        // Commits no ref contains would be lost with a detached HEAD; `discard` covers files, not commits.
+        const stranded = yield* failed(tree.unreachable(folder));
+        if (stranded > 0)
+          return yield* refuse(
+            "failed",
+            `${basename(folder)} has ${stranded} ${stranded === 1 ? "commit" : "commits"} on no branch. Commit them to a branch first, then delete the worktree.`,
+          );
+        if (!discard) {
+          const left = yield* failed(tree.leftovers(folder));
+          const ignored = yield* failed(tree.ignoredOnlyHere(main, folder));
+          const held = [
+            ...(left.files > 0 ? [`${left.files} uncommitted ${left.files === 1 ? "file" : "files"}`] : []),
+            ...(ignored.length > 0 ? [`ignored files that exist nowhere else (${andMore(ignored)})`] : []),
+          ];
+          if (held.length > 0)
+            return yield* refuse(
+              "failed",
+              `${basename(folder)} has ${held.join(" and ")}. Tell the user what would be lost and pass discard: true only if they agree, or move the files out first.`,
+            );
+        }
+      }
+      return yield* remove(folder, main, discard);
+    });
   return {
     startIn,
     describe,
     switchAfterTurn,
+    deleteNamed,
     switch: switchTo,
     list,
     remove,

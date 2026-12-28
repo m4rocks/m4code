@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { Effect, Fiber } from "effect";
@@ -517,6 +517,32 @@ test("an agent lists and switches its worktrees, moving once its turn has ended"
   expect(h.host.db.thread(thread.id)?.cwd).not.toBe(project);
   expect(h.host.holds.held(thread.id)).toBe(false);
   expect(readFileSync(join(h.host.db.thread(thread.id)!.cwd, "a.txt"), "utf8")).toBe("a");
+});
+
+test("an agent deletes a worktree only when nothing busy or uncommitted is in it", async () => {
+  const { h, tool, refusal } = await side();
+  const project = await repo();
+  writeFileSync(join(project, "a.txt"), "a");
+  await sh(project, "add", ".");
+  await sh(project, "commit", "-qm", "a");
+  const caller = h.add({ cwd: project });
+  const folder = join(tempDir(), "fix");
+  await sh(project, "worktree", "add", "-b", "fix", folder);
+  expect(await refusal(caller, "delete_worktree", {})).toContain("Name the worktree");
+  expect(await refusal(caller, "delete_worktree", { worktree: "main" })).toContain("The main checkout cannot be deleted");
+  expect(await refusal(caller, "delete_worktree", { worktree: "nope" })).toContain("No worktree called “nope”");
+  const inside = h.add({ cwd: folder });
+  expect(await refusal(inside, "delete_worktree", { worktree: "fix" })).toContain("This session is in that worktree");
+  writeFileSync(join(folder, "b.txt"), "b");
+  expect(await refusal(caller, "delete_worktree", { worktree: "fix" })).toContain("1 uncommitted file");
+  const busy = await started(h, { cwd: folder, title: "Busy" });
+  expect(await refusal(caller, "delete_worktree", { worktree: "fix", discard: true })).toContain(
+    "Switch it to another worktree, or stop it, first",
+  );
+  await Effect.runPromise(h.host.sessions.stop([busy.thread.id], 5_000));
+  expect(await tool(caller, "delete_worktree", { worktree: "fix", discard: true })).toContain("Removed worktree fix");
+  expect(existsSync(folder)).toBe(false);
+  expect(h.host.db.thread(inside.id)?.cwd).toBe(project);
 });
 
 test("list_models shows what each model takes and what is left of the limits", async () => {

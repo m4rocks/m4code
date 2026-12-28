@@ -2,7 +2,7 @@ import { expect, it } from "vite-plus/test";
 
 import { isNamedTool, isOwnTool, m4codeToolName } from "./tool-names.ts";
 
-it.each(["m4code: set_model", "m4code_start_code_session", "mcp__m4code__read_code_session", "m4code.link_session", "Run mcp_m4code_workspace_context", "mcp_m4code.list_models"])(
+it.each(["m4code: set_model", "m4code_start_code_session", "mcp__m4code__read_code_session", "m4code.link_session", "Run mcp_m4code_workspace_context", "mcp_m4code.list_models", "mcp__m4code__delete_worktree"])(
   "knows %s as its own",
   (title) => expect(isOwnTool(title)).toBe(true),
 );

@@ -29,6 +29,10 @@ export function promptGuidance(off: readonly string[], profile: McpProfile, hasT
     text +=
       " When the user asks to work in another worktree or return to main, call m4code's switch_worktree before starting work there. It can create a new worktree by name. Running git worktree add or changing directories leaves this session behind. Switch only on request. After a successful switch, end your turn immediately. m4code resumes the task in the new folder.";
   }
+  if (!isOff(off, "delete_worktree")) {
+    text +=
+      " When the user asks to delete a worktree, call m4code's delete_worktree instead of running git worktree remove, so m4code stops its sessions and moves them out first. Delete only on request, and pass discard only when the user agreed to lose the files it names.";
+  }
   return `${text}\n\n${words.REPLIES}`;
 }
 
