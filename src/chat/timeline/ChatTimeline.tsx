@@ -51,6 +51,10 @@ const TOP_INSET = 16;
 const WITH_QUESTION = 240;
 /** How long the scrollbar stays visible after the last scroll event. */
 const SCROLLBAR_VISIBLE_MS = 600;
+/** The tail of an iPhone's fling can pause this long between two pixels. Without a move for longer, it is over. */
+const FLING_GAP_MS = 150;
+/** The longest a sent message is held against a fling: whatever still moves the view then is the reader. */
+const FLING_MAX_MS = 2000;
 
 const EMPTY: never[] = [];
 
@@ -375,6 +379,10 @@ export function ChatTimeline({
   // A virtualizer correction can reach the end too. Only a user scroll or Jump to latest opts into following.
   const follow = useRef<"opening" | "reply" | "sending" | "latest" | "idle">("opening");
   const userScrolling = useRef(false);
+  /** When the view last moved. */
+  const movedAt = useRef(Number.NEGATIVE_INFINITY);
+  /** When the wheel turn going on began, and when it was last heard of. */
+  const wheel = useRef({ from: 0, last: Number.NEGATIVE_INFINITY });
   const lastTop = useRef(0);
   /** Holds the view to the end. Where that is counts as the last place seen, so a drag up from it reads as one. */
   const pinToEnd = useCallback(() => {
@@ -439,7 +447,8 @@ export function ChatTimeline({
 
   // Slide a newly sent user message bubble to the top of the viewport once, keeping the same clock if row
   // measurements above it shift during the slide, and stopping immediately on completion or user scroll.
-  const slide = useRef<{ count: number; from: number; started: number } | null>(null);
+  // A fling from before the send can outlast the slide: the message is held there until the fling has run out.
+  const slide = useRef<{ count: number; from: number; started: number; put: number; flungAt: number } | null>(null);
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller || !turn.anchored || anchorTarget === undefined) {
@@ -451,17 +460,21 @@ export function ChatTimeline({
     if (slide.current?.count !== turn.count) {
       userScrolling.current = false;
       follow.current = "sending";
-      slide.current = { count: turn.count, from: scroller.scrollTop, started: performance.now() };
+      slide.current = { count: turn.count, from: scroller.scrollTop, started: performance.now(), put: Number.NEGATIVE_INFINITY, flungAt: movedAt.current };
     }
     if (follow.current !== "sending") return;
-    const { from, started } = slide.current;
+    const sliding = slide.current;
+    const { from, started } = sliding;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let frame = 0;
     const move = () => {
       if (follow.current !== "sending") return;
-      const progress = reduced ? 1 : Math.min(1, (performance.now() - started) / 320);
+      const now = performance.now();
+      if (scroller.scrollTop < sliding.put) sliding.flungAt = now;
+      const progress = reduced ? 1 : Math.min(1, (now - started) / 320);
       scroller.scrollTop = anchorTarget + (from - anchorTarget) * (1 - progress) ** 3;
-      if (progress < 1) {
+      sliding.put = scroller.scrollTop;
+      if (progress < 1 || (now - sliding.flungAt < FLING_GAP_MS && now - started < FLING_MAX_MS)) {
         frame = requestAnimationFrame(move);
       } else {
         follow.current = "latest";
@@ -696,17 +709,26 @@ export function ChatTimeline({
             const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
             // Only moving up leaves the end: a reply growing under the finger puts it further away as well.
             // Do not gate leaving the end on `userScrolling` alone so iOS momentum scrolling after finger lift
-            // can never be yanked back to the bottom.
+            // can never be yanked back to the bottom. The slide to a sent message is not the reader's: a fling from
+            // before the send, or rows measured shorter on the way, must not end it. A new gesture does (`beginScroll`).
             if (userScrolling.current && distance <= 1) follow.current = "latest";
-            else if (scroller.scrollTop < lastTop.current - 1 && distance > 2) follow.current = "idle";
+            else if (follow.current !== "sending" && scroller.scrollTop < lastTop.current - 1 && distance > 2) follow.current = "idle";
             lastTop.current = scroller.scrollTop;
+            movedAt.current = performance.now();
             hold();
             setAtEnd(distance <= 1);
             setAtStart(scroller.scrollTop <= 1);
           }}
           onScrollEnd={() => { userScrolling.current = false; }}
           onWheel={(event) => {
-            if (!loaded) return;
+            // A sideways turn scrolls a table or code, not the conversation.
+            if (!loaded || event.deltaY === 0) return;
+            // When it was turned, not when a page busy drawing the message got to it.
+            const turnedAt = event.timeStamp;
+            if (turnedAt - wheel.current.last >= FLING_GAP_MS) wheel.current.from = turnedAt;
+            wheel.current.last = turnedAt;
+            // A trackpad goes on turning after the fingers left it: a turn from before the send does not stop its slide.
+            if (follow.current === "sending" && slide.current !== null && wheel.current.from < slide.current.started) return;
             if (event.deltaY > 0 && atEnd) follow.current = "latest";
             else {
               beginScroll();
