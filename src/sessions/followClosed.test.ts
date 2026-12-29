@@ -66,6 +66,44 @@ it("opens nothing behind a phone's session list", () => {
   expect(select).toHaveBeenCalledWith(null);
 });
 
+it("snoozing the session on screen moves to the next live session, and to the new-session box when none is left", () => {
+  const later = Date.now() + 60_000;
+  useAppStore.setState({ threads: list(row("a", 1, { closedAt: 5 }), all[1], all[2]) });
+  expect(select).not.toHaveBeenCalled();
+  // b leaves for the Snoozed shelf; a is closed, so the next live session in list order is c.
+  useAppStore.setState({ threads: list(row("a", 1, { closedAt: 5 }), row("b", 2, { snoozedUntil: later }), all[2]) });
+  expect(useSelection.getState().threadId).toBe("c");
+  // Nothing live is left, closed and snoozed sessions skipped: the new-session box.
+  useAppStore.setState({
+    threads: list(row("a", 1, { closedAt: 5 }), row("b", 2, { snoozedUntil: later }), row("c", 3, { snoozedUntil: later })),
+  });
+  expect(useSelection.getState().threadId).toBeNull();
+});
+
+it("stays when another session is snoozed, or when the one on screen was snoozed already", () => {
+  const later = Date.now() + 60_000;
+  useAppStore.setState({ threads: list(all[0], all[1], row("c", 3, { snoozedUntil: later })) });
+  expect(select).not.toHaveBeenCalled();
+  // Opened from the Snoozed shelf, an update is not a departure.
+  useSelection.setState({ threadId: "c" });
+  useAppStore.setState({ threads: list(all[0], all[1], row("c", 3, { snoozedUntil: later, title: "renamed" })) });
+  expect(select).not.toHaveBeenCalled();
+});
+
+it("moves on when a session is snoozed again after its snooze ran out", () => {
+  // An expired snooze is no snooze: b is back in the list.
+  useAppStore.setState({ threads: list(all[0], row("b", 2, { snoozedUntil: Date.now() - 60_000 }), all[2]) });
+  expect(select).not.toHaveBeenCalled();
+  useAppStore.setState({ threads: list(all[0], row("b", 2, { snoozedUntil: Date.now() + 60_000 }), all[2]) });
+  expect(useSelection.getState().threadId).toBe("a");
+});
+
+it("opens nothing behind a phone's session list when the session on screen is snoozed", () => {
+  setListCovers(true);
+  useAppStore.setState({ threads: list(all[0], row("b", 2, { snoozedUntil: Date.now() + 60_000 }), all[2]) });
+  expect(select).toHaveBeenCalledWith(null);
+});
+
 it("sends off what left the list for a shelf, not a subagent, a deletion or a crowd", () => {
   const before = list(...all, row("child", 4, { parentId: "a" }), row("shelved", 5, { closedAt: 1 }));
   const after = list(row("a", 1, { closedAt: 9 }), row("b", 2, { snoozedUntil: 99 }), row("child", 4, { parentId: "a", closedAt: 9 }), row("shelved", 5, { closedAt: 2 }));
