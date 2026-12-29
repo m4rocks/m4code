@@ -12,7 +12,7 @@ import type { Effort } from "@/protocol/Effort";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { activeSessionHostId, api } from "@/runtime/api";
-import { usePendingSends } from "@/runtime/pendingSends";
+import { preSendAfter, usePendingSends } from "@/runtime/pendingSends";
 import { listOutbox, removeOutbox, replayHost, type OutboxRow, type ReplayHandlers } from "@/runtime/sendOutbox";
 import { loadThread, releaseThread } from "@/runtime/details";
 import { useSelection } from "@/runtime/selection";
@@ -225,12 +225,14 @@ export function restoreOutboxRowDoc(row: OutboxRow): void {
 
 /** The handlers a retry of a queued row runs with, none of them tied to one composer's in-flight state. */
 function queuedRowHandlers(): ReplayHandlers {
+  const afterFor = (row: OutboxRow) => {
+    const detail = row.threadId === null ? undefined : useAppStore.getState().details[row.threadId];
+    return preSendAfter(row, detail?.entries, detail?.entryTimestamps);
+  };
   return {
-    onSent: (row, result) => {
-      usePendingSends.getState().markDispatched(
-        row.commandId,
-        row.threadId === null ? 0 : (useAppStore.getState().details[row.threadId]?.entries.length ?? 0),
-      );
+    beforeSend: afterFor,
+    onSent: (row, result, after) => {
+      usePendingSends.getState().markDispatched(row.commandId, after ?? afterFor(row));
       if (row.method !== "threads.create" || row.provisionalKey === null) return;
       const created = result as ThreadSummary;
       if (useAppStore.getState().threads[created.id] === undefined) {

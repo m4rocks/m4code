@@ -41,8 +41,10 @@ export interface OutboxRow {
 }
 
 export interface ReplayHandlers {
-  /** The host accepted the row; `result` is what the call resolved with. */
-  onSent: (row: OutboxRow, result: unknown) => void;
+  /** Snapshot taken right before the RPC goes out, handed back to `onSent` so an early entry event cannot outpace it. */
+  beforeSend?: (row: OutboxRow) => number | undefined;
+  /** The host accepted the row; `result` is what the call resolved with, and `after` is what `beforeSend` captured. */
+  onSent: (row: OutboxRow, result: unknown, after?: number) => void;
   /** The host definitively refused the row (an RpcError); the caller restores the doc to a draft. */
   onRefused: (row: OutboxRow, error: RpcError) => void;
   /** A transient failure kept the row queued; the row's own thread waits for it before sending more. */
@@ -363,8 +365,10 @@ async function uploadRowFiles(row: OutboxRow): Promise<boolean> {
 async function attemptRow(row: OutboxRow, handlers: ReplayHandlers): Promise<boolean> {
   if (!(await hasRow(row.commandId))) return false;
   let result: unknown;
+  let after: number | undefined;
   try {
     if (!(await uploadRowFiles(row))) return false;
+    after = handlers.beforeSend?.(row);
     result =
       row.method === "message.send"
         ? await api.sendMessage(row.params as SendMessage, {
@@ -390,7 +394,7 @@ async function attemptRow(row: OutboxRow, handlers: ReplayHandlers): Promise<boo
   // The row may have been cancelled while the send was in flight; only a row still in the outbox was really sent.
   const removed = await removeOutbox(row.commandId).catch(() => null);
   if (removed === null) return false;
-  handlers.onSent(row, result);
+  handlers.onSent(row, result, after);
   return false;
 }
 

@@ -40,7 +40,7 @@ import {
 } from "./hosts";
 import { handleMemberJoined, startNetwork } from "./network";
 import { peerListIgnoredIn } from "./networkState";
-import { usePendingSends } from "./pendingSends";
+import { preSendAfter, usePendingSends } from "./pendingSends";
 import { pushEnabled, registerPush } from "./push";
 import { clearRemoteCheckpoints, nudgeRelay, receiveClose, startRelay } from "./relay";
 import { deleteReplicas } from "./replicaDb";
@@ -370,12 +370,14 @@ function restoreRefusedDoc(row: OutboxRow): void {
  * session on the thread the host made, and put a refused document back in the composer it came from.
  */
 export function outboxReplayHandlers(): ReplayHandlers {
+  const afterFor = (row: OutboxRow) => {
+    const detail = row.threadId === null ? undefined : useAppStore.getState().details[row.threadId];
+    return preSendAfter(row, detail?.entries, detail?.entryTimestamps);
+  };
   return {
-    onSent: (row, result) => {
-      usePendingSends.getState().markDispatched(
-        row.commandId,
-        row.threadId === null ? 0 : (useAppStore.getState().details[row.threadId]?.entries.length ?? 0),
-      );
+    beforeSend: afterFor,
+    onSent: (row, result, after) => {
+      usePendingSends.getState().markDispatched(row.commandId, after ?? afterFor(row));
       if (row.method !== "threads.create" || row.provisionalKey === null) return;
       const id = (result as { id?: unknown } | null)?.id;
       if (typeof id !== "string") return;

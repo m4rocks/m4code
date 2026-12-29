@@ -309,10 +309,34 @@ export function settledSends(
   return { settled, waiting };
 }
 
+/**
+ * Where a durable outbox row's entry can first land, captured right before the RPC goes out.
+ * On the first attempt (`attempts === 0`) the host has never seen this `commandId`, so every entry already in the
+ * conversation predates it. On a retry (`attempts > 0`) an earlier attempt may already have landed before the socket
+ * dropped, so stop before any entry that could be that earlier attempt (no timestamp yet, or stamped at or after the
+ * row was created).
+ */
+export function preSendAfter(
+  row: Pick<OutboxRow, "threadId" | "attempts" | "createdAt">,
+  entries: ReadonlyArray<Entry> | undefined,
+  entryTimestamps?: ReadonlyArray<number | null> | null,
+): number | undefined {
+  if (row.threadId === null || entries === undefined) return 0;
+  if (row.attempts === 0) return entries.length;
+  if (!entryTimestamps) return undefined;
+  let after = 0;
+  while (after < entries.length) {
+    const stamp = entryTimestamps[after];
+    if (stamp == null || stamp >= row.createdAt) break;
+    after += 1;
+  }
+  return after;
+}
+
 /** What this client knows about the user entries it saw arrive. `stamp` tells an entry from a later one at its index. */
 export interface Delivered {
-  /** The React key each entry's row goes by, when its bubble was on screen before the entry was. */
-  keys: ReadonlyMap<number, { key: string; stamp: number | null }>;
+  /** The React key each entry's row goes by, when its bubble was on screen before the entry was. `owner` is the pending send id that claimed the entry. */
+  keys: ReadonlyMap<number, { key: string; stamp: number | null; owner?: string }>;
   /** The queued message each entry was. */
   queue: ReadonlyMap<number, { id: string; stamp: number | null }>;
   /** The queue as last seen: a message gone from it since is the likeliest to be an entry that is new. */
@@ -350,14 +374,24 @@ export function deliverSends({ pending, entries, entryTimestamps, queued, delive
   const left = queued.filter((message) => !placed.has(message.id));
   const { settled, waiting } = settledSends(pending, entries, left, isInline, (at, send) => {
     const known = delivered.keys.get(at);
-    return known !== undefined && known.stamp === stampOf(at) && known.key !== `user-${send.id}`;
+    return known !== undefined && known.owner !== undefined && known.stamp === stampOf(at) && known.owner !== send.id;
   });
   const keys = new Map(delivered.keys);
-  for (const [id, at] of settled) if (at !== "queue") keys.set(at, { key: `user-${id}`, stamp: stampOf(at) });
-  for (const [at, { id, stamp }] of queue) if (keys.get(at)?.stamp !== stamp) keys.set(at, { key: `user-${id}`, stamp });
+  for (const [id, at] of settled) {
+    if (at === "queue") continue;
+    const stamp = stampOf(at);
+    const existing = keys.get(at);
+    keys.set(at, { key: existing?.stamp === stamp ? existing.key : `user-${id}`, stamp, owner: id });
+  }
+  for (const [at, { id, stamp }] of queue) {
+    if (keys.get(at)?.stamp !== stamp) keys.set(at, { key: `user-${id}`, stamp });
+  }
   const drawn = new Set(waiting.values());
   const inline = left.filter((message) => isInline(message) && !drawn.has(message.id));
   const same = delivered.seen === queued && queue.size === delivered.queue.size && keys.size === delivered.keys.size &&
-    [...keys].every(([at, known]) => delivered.keys.get(at)?.key === known.key);
+    [...keys].every(([at, known]) => {
+      const prev = delivered.keys.get(at);
+      return prev?.key === known.key && prev?.owner === known.owner;
+    });
   return { settled, waiting, inline, next: same ? delivered : { keys, queue, seen: queued } };
 }

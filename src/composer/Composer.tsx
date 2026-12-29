@@ -24,7 +24,7 @@ import { cn } from "@/lib/utils";
 import type { CodeSymbol } from "@/protocol/CodeSymbol";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { api, callForSession } from "@/runtime/api";
-import { usePendingSends } from "@/runtime/pendingSends";
+import { preSendAfter, usePendingSends } from "@/runtime/pendingSends";
 import {
   clearOfflineFiles,
   enqueueCreate,
@@ -596,9 +596,11 @@ export function Composer({
     })().catch(() => undefined);
   };
 
-  /** Where the host's entry for an accepted row lands: after the entries the conversation holds now. */
-  const settledAfter = (row: OutboxRow): number =>
-    row.threadId === null ? 0 : (useAppStore.getState().details[row.threadId]?.entries.length ?? 0);
+  /** Where the host's entry for an accepted row lands: captured before the RPC goes out so an early entry event cannot push `after` past itself. */
+  const settledAfter = (row: OutboxRow): number | undefined => {
+    const detail = row.threadId === null ? undefined : useAppStore.getState().details[row.threadId];
+    return preSendAfter(row, detail?.entries, detail?.entryTimestamps);
+  };
 
   /**
    * The staged files for the offline chips in a document, in the chips' order. Reads IndexedDB directly when the
@@ -689,9 +691,10 @@ export function Composer({
     // The persisted row draws the starting view and its first-message bubble, under the key the row carries.
     usePendingSends.getState().hydrate([row]);
     await sendNow(row, {
-      onSent: (sentRow, result) => {
+      beforeSend: settledAfter,
+      onSent: (sentRow, result, after) => {
         const created = result as ThreadSummary;
-        usePendingSends.getState().markDispatched(sentRow.commandId, settledAfter(sentRow));
+        usePendingSends.getState().markDispatched(sentRow.commandId, after ?? settledAfter(sentRow));
         if (sentRow.doc !== null && typeof sentRow.doc === "object") rememberSentImages(created.id, sentRow.doc as JSONContent);
         // The answer is the session as it was made. Over a slow link the news that it is working can get here first.
         if (useAppStore.getState().threads[created.id] === undefined) {
@@ -821,8 +824,9 @@ export function Composer({
       durable: true,
     });
     await sendNow(row, {
-      onSent: (sentRow) => {
-        usePendingSends.getState().markDispatched(sentRow.commandId, settledAfter(sentRow));
+      beforeSend: settledAfter,
+      onSent: (sentRow, _result, after) => {
+        usePendingSends.getState().markDispatched(sentRow.commandId, after ?? settledAfter(sentRow));
       },
       onRefused: (refused, error) => {
         usePendingSends.getState().removeByCommandId(refused.commandId);

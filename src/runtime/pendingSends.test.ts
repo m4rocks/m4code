@@ -3,7 +3,7 @@ import { expect, it } from "vite-plus/test";
 import type { Entry } from "@/protocol/Entry";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 
-import { deliverSends, NOTHING_DELIVERED, settledSends, usePendingSends, type Delivered, type PendingSend } from "./pendingSends";
+import { deliverSends, NOTHING_DELIVERED, preSendAfter, settledSends, usePendingSends, type Delivered, type PendingSend } from "./pendingSends";
 import type { OutboxRow } from "./sendOutbox";
 
 const steer = (id: string, createdAt: number, text = "go"): QueuedMessage => ({ id, text, attachments: [], createdAt, origin: { kind: "steer" } });
@@ -222,4 +222,48 @@ it("markDispatched never lowers a send's after to an earlier position", () => {
   usePendingSends.getState().add({ threadId: "t1", text: "go", after: 3, commandId: "cmd-9", hostId: "h1", durable: true });
   usePendingSends.getState().markDispatched("cmd-9", 1);
   expect(usePendingSends.getState().byThread.t1?.[0]).toEqual(expect.objectContaining({ durable: false, after: 3 }));
+});
+
+it("preSendAfter captures entries.length on the first attempt and stops before matching entries on retries", () => {
+  const entries: Entry[] = [said("old"), said("go"), { Agent: "done" }];
+  // First attempt: the host has never seen this commandId, so every existing entry predates it.
+  expect(preSendAfter({ threadId: "t1", attempts: 0, createdAt: 1000 }, entries, [100, 1005, 1020])).toBe(3);
+  // Retry after a lost ack: entry 1 arrived at or after createdAt, so after must not jump past it.
+  expect(preSendAfter({ threadId: "t1", attempts: 1, createdAt: 1000 }, entries, [100, 1005, 1020])).toBe(1);
+  // Retry when the running session's new entry has no persisted timestamp yet: stop before it.
+  expect(preSendAfter({ threadId: "t1", attempts: 1, createdAt: 1000 }, entries, [100, null, null])).toBe(1);
+  // Retry with no timestamp array at all: leave a live send's existing `after` untouched.
+  expect(preSendAfter({ threadId: "t1", attempts: 1, createdAt: 1000 }, entries, null)).toBeUndefined();
+});
+
+it("settles a durable steer whose queued message already landed before markDispatched ran, without letting a second steer steal it", () => {
+  let delivered: Delivered = NOTHING_DELIVERED;
+  let pending: PendingSend[] = [
+    { id: "p1", threadId: "t", text: "go", after: 0, at: 1, origin: { kind: "steer" }, commandId: "c1", durable: true },
+  ];
+  const step = (entries: Entry[], stamps: number[], queued: QueuedMessage[]) => {
+    let result = deliverSends({ pending, entries, entryTimestamps: stamps, queued, delivered, isInline: () => true });
+    for (let turns = 0; result.next !== delivered; turns += 1) {
+      if (turns > 3) throw new Error("never settles");
+      delivered = result.next;
+      result = deliverSends({ pending, entries, entryTimestamps: stamps, queued, delivered, isInline: () => true });
+    }
+    const rows = entries.flatMap((entry, at) => ("User" in entry ? [delivered.keys.get(at)?.key ?? `user-${at}`] : []));
+    const waiting = [...result.inline, ...pending.filter((send) => !result.settled.has(send.id))].map((message) => `user-${message.id}`);
+    pending = pending.filter((send) => !result.settled.has(send.id));
+    return [...rows, ...waiting];
+  };
+
+  // While p1 is still durable (e.g. removeOutbox in flight), the host queues q1 and the agent reads it into entry 0.
+  step([], [], [steer("q1", 2)]);
+  step([said("go")], [5], []);
+
+  // Now markDispatched flips p1 to non-durable: p1 must settle against entry 0 instead of sticking as a duplicate.
+  pending = pending.map((send) => ({ ...send, durable: false }));
+  expect(step([said("go")], [5], [])).toEqual(["user-q1"]);
+  expect(pending).toEqual([]);
+
+  // A second identical steer sent afterwards must not claim entry 0 now that p1 claimed it.
+  pending = [{ id: "p2", threadId: "t", text: "go", after: 0, at: 6, origin: { kind: "steer" }, durable: false }];
+  expect(step([said("go")], [5], [])).toEqual(["user-q1", "user-p2"]);
 });

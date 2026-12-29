@@ -731,4 +731,26 @@ describe("cancellation race", () => {
     expect(sent).toHaveLength(0);
     expect(await listOutbox("h1")).toEqual([]);
   });
+
+  it("captures beforeSend before the RPC runs and passes that snapshot to onSent", async () => {
+    const host = registerHost("h1");
+    const row = await enqueueTestSend("h1", "t1", "hello");
+    let entriesLength = 4;
+    let observedAfter: number | undefined;
+    host.request.mockImplementation(async () => {
+      // Simulate the host's entry event arriving before the RPC response / removeOutbox completes.
+      entriesLength = 5;
+      return { queued: false };
+    });
+
+    await sendNow(row, {
+      beforeSend: () => entriesLength,
+      onSent: (_row, _result, after) => {
+        observedAfter = after;
+      },
+      onRefused: () => undefined,
+    });
+
+    expect(observedAfter).toBe(4);
+  });
 });
