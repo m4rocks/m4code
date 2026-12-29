@@ -17,6 +17,7 @@ export const SETTINGS_INDEX: readonly { page: PageId; label: string; words?: str
   { page: "sessions", label: "Messages sent while the agent works", words: "steer queue" },
   { page: "sessions", label: "Auto-compact", words: "context tokens" },
   { page: "sessions", label: "Compact when idle", words: "context cache" },
+  { page: "sessions", label: "Close nudging", words: "nudge small model loop verify" },
   { page: "sessions", label: "Close the session when all GitHub items close", words: "issue pull request" },
   { page: "sessions", label: "Remove its worktree once merged", words: "cleanup branch" },
   { page: "sessions", label: "Agent suggestions", words: "switch nudge" },

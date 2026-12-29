@@ -106,6 +106,8 @@ export interface Settings {
   /** The model group whose usage limits to show, per harness; absent means every group. */
   usage_groups: Record<string, string>;
   notify_model_on_limit: boolean;
+  /** Models (`harness:model`) that get closer nudging: failed-edit restarts and turn-end verification reminders. */
+  close_nudge_models: string[];
   disable_agent_attribution: boolean;
   notify_finished: boolean;
   notify_needs_you: boolean;
@@ -315,6 +317,7 @@ const FIELDS: { readonly [K in keyof Settings]: Field<Settings[K]> } = {
   usage_display: field(d.variant<UsageDisplay>(["used", "left"]), () => "used"),
   usage_groups: field(d.sortedMap(d.string), () => ({})),
   notify_model_on_limit: flag(true),
+  close_nudge_models: list(d.string),
   disable_agent_attribution: flag(false),
   notify_finished: flag(true),
   notify_needs_you: flag(true),
@@ -480,3 +483,7 @@ export function enabledHarnessesList(settings: Settings): Harness[] {
 }
 
 export const harnessEnabled = (settings: Settings, of: Harness): boolean => enabledHarnessesList(settings).includes(of);
+
+/** Whether `harness:model` is opted into closer nudging (failed-edit restarts and unverified-edit follow-ups). */
+export const hasCloseNudges = (settings: Settings, of: Harness, model: string | null): boolean =>
+  model !== null && model !== "" && settings.close_nudge_models.includes(`${of}:${model}`);

@@ -39,6 +39,7 @@ export const SHARED_SETTINGS = [
   "notify_failed",
   "notify_limited",
   "notify_model_on_limit",
+  "close_nudge_models",
   "remove_merged_worktrees",
   "auto_close_github",
   "scale",

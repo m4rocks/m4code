@@ -6,7 +6,7 @@ import type { ToolDetails } from "@/protocol/ToolDetails";
 import { newCall } from "../harness/thread/entry.ts";
 import { isHiddenPrompt } from "../harness/thread/prompt.ts";
 import { detailsOf, withDetails } from "../harness/thread/tool.ts";
-import { LoopMonitor, loopNudgePrompt } from "./loop-monitor.ts";
+import { LoopMonitor, loopNudgePrompt, VERIFY_NUDGE_PROMPT } from "./loop-monitor.ts";
 
 const call = (id: string, rest: Partial<ToolCall>, details: Partial<ToolDetails> = {}): ToolCall => {
   const made: ToolCall = { ...newCall(id), status: "Done", ...rest };
@@ -83,8 +83,75 @@ it("ignores calls that have not settled", () => {
 });
 
 it("only ever tells the agent, never the user", () => {
-  for (const reason of [{ failures: 3 }, "loop"] as const) {
+  for (const reason of [{ failures: 3 }, { editFailures: 2, file: "src/a.ts" }, "loop"] as const) {
     expect(isHiddenPrompt(loopNudgePrompt(reason))).toBe(true);
-    expect(loopNudgePrompt(reason)).toContain("delegate");
+    expect(isHiddenPrompt(loopNudgePrompt(reason, true))).toBe(true);
   }
+  expect(loopNudgePrompt({ failures: 3 })).toContain("delegate");
+  expect(loopNudgePrompt({ editFailures: 2, file: "src/a.ts" })).toContain("Re-read");
+  expect(isHiddenPrompt(VERIFY_NUDGE_PROMPT)).toBe(true);
+});
+
+it("nudges on failed edits only in Close tier, clearing on read or successful edit", () => {
+  const failedEdit = (id: string, file: string) =>
+    call(id, { title: `Edit ${file}`, kind: "edit", status: "Failed", locations: [[file, 10]] });
+  const readFile = (id: string, file: string) =>
+    call(id, { title: `Read ${file}`, kind: "read", locations: [[file, 1]] });
+
+  // Standard tier ignores failed edits
+  expect(monitor.observe(failedEdit("1", "a.ts"))).toBeNull();
+  expect(monitor.observe(failedEdit("2", "a.ts"))).toBeNull();
+  expect(monitor.observe(failedEdit("3", "a.ts"))).toBeNull();
+
+  // Close tier nudges on 2 failed edits to the same file without a read in between
+  monitor.resetTask();
+  expect(monitor.observe(failedEdit("1", "a.ts"), { close: true })).toBeNull();
+  expect(monitor.observe(failedEdit("2", "a.ts"), { close: true })).toEqual({
+    nudge: { editFailures: 2, file: "a.ts" },
+  });
+
+  // Reading the file clears the same-file count, but 3 total consecutive failed edits still nudges
+  monitor.resetTask();
+  expect(monitor.observe(failedEdit("1", "a.ts"), { close: true })).toBeNull();
+  expect(monitor.observe(readFile("2", "a.ts"), { close: true })).toBeNull();
+  expect(monitor.observe(failedEdit("3", "a.ts"), { close: true })).toBeNull();
+  expect(monitor.observe(readFile("4", "a.ts"), { close: true })).toBeNull();
+  expect(monitor.observe(failedEdit("5", "b.ts"), { close: true })).toEqual({
+    nudge: { editFailures: 3, file: "b.ts" },
+  });
+});
+
+it("tracks unverified code edits, skips docs-only edits, and requires a passing check after the last edit", () => {
+  // Docs-only edit does not ask for verification
+  monitor.observe(edit("1", "README.md"), { close: true });
+  monitor.observe(edit("2", "PRIVACY.md"), { close: true });
+  expect(monitor.needsVerification()).toBe(false);
+
+  // An early passing check before code edits does not satisfy later edits
+  monitor.observe(run("3", "bun test", 0), { close: true });
+  monitor.observe(edit("4", "src/app.ts"), { close: true });
+  expect(monitor.needsVerification()).toBe(true);
+
+  // A failing check does not clear needsVerification
+  monitor.observe(run("5", "bun test", 1), { close: true });
+  expect(monitor.needsVerification()).toBe(true);
+
+  // A passing raw shell check after the edit clears it
+  monitor.observe(run("6", "bun test", 0), { close: true });
+  expect(monitor.needsVerification()).toBe(false);
+
+  // Another edit re-arms it, and noteVerifyNudged caps it at once per task
+  monitor.observe(edit("7", "src/app.ts"), { close: true });
+  expect(monitor.needsVerification()).toBe(true);
+  monitor.noteVerifyNudged();
+  expect(monitor.needsVerification()).toBe(false);
+
+  // resetTurn keeps per-task caps; resetTask clears them
+  monitor.noteRestarted();
+  expect(monitor.canRestart()).toBe(false);
+  monitor.resetTurn();
+  expect(monitor.canRestart()).toBe(false);
+  expect(monitor.needsVerification()).toBe(false);
+  monitor.resetTask();
+  expect(monitor.canRestart()).toBe(true);
 });

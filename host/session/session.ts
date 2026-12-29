@@ -29,11 +29,12 @@ import { usageLimitMessage } from "../harness/limits/message.ts";
 import type { PaceNudge } from "../harness/limits/pace.ts";
 import { RunwayTracker } from "../harness/limits/runway.ts";
 import { transcriptOf } from "../harness/thread/entry.ts";
-import { handoffPrompt } from "../harness/thread/prompt.ts";
+import { handoffPrompt, isHiddenPrompt } from "../harness/thread/prompt.ts";
 import { Thread } from "../harness/thread/thread.ts";
 import { cacheReads, parseTurnUsage } from "../harness/thread/usage.ts";
 import { isOwnTool } from "../mcp/tool-names.ts";
-import { loopNudgePrompt } from "./loop-monitor.ts";
+import { hasCloseNudges } from "../store/settings.ts";
+import { loopNudgePrompt, VERIFY_NUDGE_PROMPT } from "./loop-monitor.ts";
 import { Agent, type AgentNews } from "./agent.ts";
 import { LIVE_BRIEF } from "./brief.ts";
 import { NativeChildren } from "./children.ts";
@@ -1264,7 +1265,11 @@ export class Session {
       host.queue.noteSend(message.id, from);
       host.db.setEntryAttachments(id, from, message.attachments);
       const slash = message.text.startsWith("/");
-      if (!slash && own) this.#prompting.monitor.resetTurn();
+      const hidden = isHiddenPrompt(message.text);
+      if (!slash && own) {
+        if (hidden) this.#prompting.monitor.resetTurn();
+        else this.#prompting.monitor.resetTask();
+      }
       const [command, ...args] = message.text.trim().split(/\s+/);
       const compacts = slash && command === "/compact" && allows(this.#adapter.capabilities, "compaction");
       if (this.#brief === null && (!compacts || args.length > 0)) this.#sent(message.text, message.origin ?? null, null);
@@ -1282,7 +1287,7 @@ export class Session {
       if (!this.#automaticCompaction) host.clearHeld(id);
       this.#setStatus("working", null);
       this.#publishState();
-      if (!slash && this.#brief === null && !this.#isReadOnlyWorker) yield* this.#checkpoint(from, message.text);
+      if (!slash && !hidden && this.#brief === null && !this.#isReadOnlyWorker) yield* this.#checkpoint(from, message.text);
       const turn = this.#beginTurn(from);
       turn.prompted = !slash && this.#brief === null;
       turn.pausedIdle = pausedIdle;
@@ -1292,7 +1297,7 @@ export class Session {
       this.#thread.expectEcho(promptText(prepared.blocks));
       const prompt = yield* this.#withFiles(prepared.blocks, message, true);
       agent.prompt(prompt, turn.generation);
-      if (!slash && own) host.maybeTitle(id, message.text);
+      if (!slash && !hidden && own) host.maybeTitle(id, message.text);
     });
 
   /** Captured before the turn starts, never mid-turn. */
@@ -1840,6 +1845,20 @@ export class Session {
       // instead of reading idle, or finished, in between.
       if (!stopped || steered) yield* this.#sendNext();
       if (this.#turn !== null) return;
+      if (
+        was.completed &&
+        !was.automatic &&
+        !stopped &&
+        this.#queue.length === 0 &&
+        this.#questions.isEmpty &&
+        this.#isCloseNudge() &&
+        this.#prompting.monitor.needsVerification()
+      ) {
+        this.#prompting.monitor.noteVerifyNudged();
+        this.#notice("Asked the agent to verify its edits.");
+        yield* this.#onSend(this.#message(VERIFY_NUDGE_PROMPT), false);
+        if (this.#turn !== null) return;
+      }
       this.#rest();
       if (was.automatic || stopped || this.#queue.length > 0 || !this.#questions.isEmpty) return;
       yield* this.#announce(turn, was.completed, regular);
@@ -1978,22 +1997,56 @@ export class Session {
     return this.#prompting.pace.evaluate(name, windows, delegates ? host.usage.peers(harness, now) : [], now);
   }
 
+  #isCloseNudge(): boolean {
+    const model = this.#agent.choice("model") ?? this.#host.db.thread(this.#id)?.model ?? null;
+    return hasCloseNudges(this.#host.settings(), this.#adapter.harness, model);
+  }
+
+  #hasRunningTool(): boolean {
+    return this.#thread.entries.some((entry) => "Tool" in entry && entry.Tool.status === "Running");
+  }
+
   readonly #maybeNudgeAdvisor = (index: number) =>
     Effect.gen({ self: this }, function* () {
       if (this.#turn === null || this.#turn.hold !== null || this.#brief !== null || this.#compaction !== null) return;
       const entry = this.#thread.entries[index];
-      const outcome = entry !== undefined && "Tool" in entry ? this.#prompting.monitor.observe(entry.Tool) : null;
+      const close = this.#isCloseNudge();
+      const outcome = entry !== undefined && "Tool" in entry ? this.#prompting.monitor.observe(entry.Tool, { close }) : null;
       if (outcome === null) return;
       if (outcome === "delegated") {
         this.#prompting.waiting = null;
         return;
       }
       const thread = this.#host.db.thread(this.#id);
-      if (thread === null || isSubagent(thread)) return;
-      this.#prompting.monitor.noteNudged();
-      const why = outcome.nudge === "loop" ? "repeating tool calls" : `${outcome.nudge.failures} consecutive tool failures`;
+      if (thread === null) return;
+      const isEditNudge = outcome.nudge !== "loop" && "editFailures" in outcome.nudge;
+      if (isSubagent(thread) && !isEditNudge) return;
+      const why =
+        outcome.nudge === "loop"
+          ? "repeating tool calls"
+          : "editFailures" in outcome.nudge
+            ? `${outcome.nudge.editFailures} failed edits${outcome.nudge.file ? ` on ${outcome.nudge.file}` : ""}`
+            : `${outcome.nudge.failures} consecutive tool failures`;
       const nudge = { prompt: loopNudgePrompt(outcome.nudge), notice: `Nudged the agent to reassess (${why}).` };
-      if (!(yield* this.#deliverHidden(nudge.prompt, nudge.notice))) this.#prompting.waiting = nudge;
+      if (yield* this.#deliverHidden(nudge.prompt, nudge.notice)) {
+        this.#prompting.monitor.noteNudged();
+        return;
+      }
+      if (
+        close &&
+        this.#agent.liveSteering === "interruptRestart" &&
+        this.#prompting.monitor.canRestart() &&
+        !this.#hasRunningTool() &&
+        this.#questions.isEmpty &&
+        this.#queue.length === 0
+      ) {
+        this.#prompting.monitor.noteRestarted();
+        this.#notice(`Restarted the turn to reassess (${why}).`);
+        this.#restartWith(this.#message(loopNudgePrompt(outcome.nudge, true)));
+        return;
+      }
+      this.#prompting.monitor.noteNudged();
+      this.#prompting.waiting = nudge;
     });
 
   /**

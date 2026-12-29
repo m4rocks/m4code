@@ -5,19 +5,32 @@ import { isHarnessStart } from "../harness/thread/entry.ts";
 import { detailsOf } from "../harness/thread/tool.ts";
 import { isNamedTool } from "../mcp/tool-names.ts";
 
-/** Why the agent should pause and reassess: this many failures in a row, or the same steps over and over. */
-export type NudgeReason = { readonly failures: number } | "loop";
+/** Why the agent should pause and reassess: failed runs, failed edits, or the same steps over and over. */
+export type NudgeReason =
+  | { readonly failures: number }
+  | { readonly editFailures: number; readonly file: string | null }
+  | "loop";
 
 /** `delegated` when the agent already delegated for a second opinion, which makes a waiting nudge pointless. */
 export type MonitorOutcome = { readonly nudge: NudgeReason } | "delegated" | null;
+
+export interface MonitorOptions {
+  /** Closer nudging for smaller models: tracks failed edits, edit verification, and permits one turn restart. */
+  readonly close?: boolean;
+}
 
 const WINDOW = 8;
 const REPEAT_WINDOW = 6;
 /** Consecutive failed execute or check calls before the nudge. */
 const FAILURE_THRESHOLD = 3;
+/** Failed edits to the same file with no read in between before a Close-tier nudge. */
+const SAME_FILE_EDIT_FAILURE_THRESHOLD = 2;
+/** Consecutive failed edits across any files before a Close-tier nudge. */
+const EDIT_FAILURE_THRESHOLD = 3;
 const REPEAT_THRESHOLD = 3;
 const COOLDOWN_CALLS = 6;
 const MAX_NUDGES_PER_TURN = 2;
+const MAX_RESTARTS_PER_TASK = 1;
 /** Calls remembered as seen, so a very long turn does not grow without end. */
 const SEEN = 256;
 
@@ -37,14 +50,29 @@ export class LoopMonitor {
   #recent: Settled[] = [];
   #settled = 0;
   #streak = 0;
+  #editStreak = 0;
+  #editFileFailures = new Map<string, number>();
   #lastNudgeAt: number | null = null;
   #nudges = 0;
+  #restarts = 0;
+  #needsVerify = false;
+  #verifyNudged = false;
+
+  /** Start of a new user request: clears both turn counters and per-task restart/verification caps. */
+  resetTask(): void {
+    this.#restarts = 0;
+    this.#needsVerify = false;
+    this.#verifyNudged = false;
+    this.resetTurn();
+  }
 
   resetTurn(): void {
     this.#seen.clear();
     this.#recent = [];
     this.#settled = 0;
     this.#streak = 0;
+    this.#editStreak = 0;
+    this.#editFileFailures.clear();
     this.#lastNudgeAt = null;
     this.#nudges = 0;
   }
@@ -54,13 +82,32 @@ export class LoopMonitor {
     this.#startOver();
   }
 
+  canRestart(): boolean {
+    return this.#restarts < MAX_RESTARTS_PER_TASK;
+  }
+
+  noteRestarted(): void {
+    this.#restarts++;
+    this.noteNudged();
+  }
+
+  needsVerification(): boolean {
+    return this.#needsVerify && !this.#verifyNudged;
+  }
+
+  noteVerifyNudged(): void {
+    this.#verifyNudged = true;
+  }
+
   #startOver(): void {
     this.#lastNudgeAt = this.#settled;
     this.#recent = [];
     this.#streak = 0;
+    this.#editStreak = 0;
+    this.#editFileFailures.clear();
   }
 
-  observe(call: ToolCall): MonitorOutcome {
+  observe(call: ToolCall, options?: MonitorOptions): MonitorOutcome {
     if (isHarnessStart(call) || call.id === "" || (call.status !== "Done" && call.status !== "Failed")) return null;
     if (isM4codeTool(call, "delegate")) {
       this.#seen.set(call.id, call.status === "Failed");
@@ -69,10 +116,17 @@ export class LoopMonitor {
     }
     const isCheck = isM4codeTool(call, "run_check");
     const response = isCheck ? responseText(call) : null;
-    if (!this.#take(call, isCheck, callFailed(call, response))) return null;
+    const failed = callFailed(call, response);
+    if (!this.#take(call, isCheck, failed)) return null;
     if (this.#nudges >= MAX_NUDGES_PER_TURN) return null;
     if (this.#lastNudgeAt !== null && this.#settled - this.#lastNudgeAt < COOLDOWN_CALLS) return null;
     if (this.#streak >= FAILURE_THRESHOLD) return { nudge: { failures: this.#streak } };
+    if (options?.close && call.kind === "edit" && failed) {
+      const file = fileOf(call);
+      const sameFile = file !== null ? (this.#editFileFailures.get(file) ?? 0) : 0;
+      if (sameFile >= SAME_FILE_EDIT_FAILURE_THRESHOLD) return { nudge: { editFailures: sameFile, file } };
+      if (this.#editStreak >= EDIT_FAILURE_THRESHOLD) return { nudge: { editFailures: this.#editStreak, file } };
+    }
     return this.#loops() ? { nudge: "loop" } : null;
   }
 
@@ -88,6 +142,7 @@ export class LoopMonitor {
       const item = this.#recent.findLast((settled) => settled.id === call.id);
       if (item !== undefined) item.failed = true;
       if (counts) this.#streak++;
+      if (call.kind === "edit") this.#noteEditFailure(call);
       return true;
     }
     if (this.#seen.size >= SEEN) this.#seen.clear();
@@ -97,7 +152,36 @@ export class LoopMonitor {
     // Reads and other tools in between leave the streak alone, so retrying a failed command between reads still counts.
     if (counts && failed) this.#streak++;
     else if ((counts || call.kind === "edit") && !failed) this.#streak = 0;
+    this.#trackEditsAndVerification(call, isCheck, failed);
     return true;
+  }
+
+  #noteEditFailure(call: ToolCall): void {
+    this.#editStreak++;
+    const file = fileOf(call);
+    if (file !== null) this.#editFileFailures.set(file, (this.#editFileFailures.get(file) ?? 0) + 1);
+  }
+
+  #trackEditsAndVerification(call: ToolCall, isCheck: boolean, failed: boolean): void {
+    if (call.kind === "edit") {
+      if (failed) {
+        this.#noteEditFailure(call);
+      } else {
+        this.#editStreak = 0;
+        const file = fileOf(call);
+        if (file !== null) this.#editFileFailures.delete(file);
+        if (!isDocOnlyEdit(call)) this.#needsVerify = true;
+      }
+      return;
+    }
+    if (call.kind === "read" && !failed) {
+      const file = fileOf(call);
+      if (file !== null) this.#editFileFailures.delete(file);
+      return;
+    }
+    if (!failed && (isCheck || isVerificationCommand(call))) {
+      this.#needsVerify = false;
+    }
   }
 
   #loops(): boolean {
@@ -154,11 +238,49 @@ function signatureOf(call: ToolCall): string {
   return path === null ? `${call.kind}:${title}` : `${call.kind}:${title}:${path}:${line}`;
 }
 
-/** What the agent is told, which the user never sees: it starts as a hidden notice. */
-export function loopNudgePrompt(reason: NudgeReason): string {
-  const intro =
-    reason === "loop"
-      ? "[m4code notice] A repeating loop of similar tool calls was detected."
-      : `[m4code notice] ${reason.failures} consecutive tool or command calls failed.`;
-  return `${intro} Stop repeating this. Reassess, or get a read-only second opinion with \`delegate\`.`;
+const DOC_EXTENSIONS = /\.(md|mdx|txt|rst|adoc)$/i;
+const DOC_BASENAMES = /^(license|copying|changelog|authors|contributors|notice)(\.[^.]+)?$/i;
+const VERIFY_COMMAND =
+  /\b(test|check|lint|build|typecheck|tsc|vitest|jest|pytest|phpunit|rspec|mocha|playwright|oxlint|eslint|biome|clippy|mypy|pyright|flake8|ruff|astro\s+check|cargo\s+(test|check|build|clippy)|go\s+(test|vet|build)|dotnet\s+(test|build)|gradle\s+(test|check|build)|mvn\s+(test|verify|compile))\b/i;
+
+function fileOf(call: ToolCall): string | null {
+  const path = call.locations[0]?.[0];
+  return typeof path === "string" && path.trim() !== "" ? path.trim() : null;
 }
+
+function isDocOnlyEdit(call: ToolCall): boolean {
+  const path = fileOf(call);
+  if (path === null) return false;
+  const base = path.split(/[/\\]/).at(-1) ?? path;
+  return DOC_EXTENSIONS.test(base) || DOC_BASENAMES.test(base);
+}
+
+/** Whether a shell command that exited 0 counts as verifying code changes (for harnesses that skip `run_check`). */
+function isVerificationCommand(call: ToolCall): boolean {
+  if (call.kind !== "execute") return false;
+  const { command, exit_code } = detailsOf(call);
+  if (exit_code !== null && exit_code !== 0) return false;
+  return VERIFY_COMMAND.test(command ?? call.title);
+}
+
+/** What the agent is told, which the user never sees: it starts as a hidden notice. */
+export function loopNudgePrompt(reason: NudgeReason, restarted = false): string {
+  if (reason === "loop") {
+    const tail = restarted
+      ? " Inspect any partial edits before continuing, reassess, or get a read-only second opinion with `delegate`."
+      : " Stop repeating this. Reassess, or get a read-only second opinion with `delegate`.";
+    return `[m4code notice] A repeating loop of similar tool calls was detected.${tail}`;
+  }
+  if ("editFailures" in reason) {
+    const where = reason.file ? ` on ${reason.file}` : "";
+    return `[m4code notice] ${reason.editFailures} failed edits${where}. Re-read the exact lines, inspect any partial edits, then make one smaller exact edit.`;
+  }
+  const tail = restarted
+    ? " Inspect any partial edits before continuing, reassess, or get a read-only second opinion with `delegate`."
+    : " Stop repeating this. Reassess, or get a read-only second opinion with `delegate`.";
+  return `[m4code notice] ${reason.failures} consecutive tool or command calls failed.${tail}`;
+}
+
+/** Turn-end hidden follow-up for Close-tier models that edited code without a passing check afterwards. */
+export const VERIFY_NUDGE_PROMPT =
+  "[m4code notice] You edited code without running a passing test, typecheck, or build afterwards. Verify your changes before finishing.";

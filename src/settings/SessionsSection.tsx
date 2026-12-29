@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { XIcon } from "lucide-react";
 
 import { cacheBudget, setCacheBudget } from "@/runtime/relay";
 import { modelEfforts } from "@/composer/controls.logic";
@@ -13,6 +14,7 @@ import type { LimitPolicy } from "@/protocol/LimitPolicy";
 import type { Permission } from "@/protocol/Permission";
 import type { JsonValue } from "@/protocol/serde_json/JsonValue";
 import { useAppStore } from "@/runtime/store";
+import { Button } from "@/ui/button";
 import { Slider } from "@/ui/slider";
 
 import { FlagRow, SelectRow, SettingNumber, SettingRow, SettingsSection, SwitchRow } from "./rows";
@@ -161,6 +163,31 @@ export function SessionsSection() {
   const generation = useModelSetting("text_generation_model", "Local summary");
   const architecture = useModelSetting("architecture_model", null);
 
+  const rawCloseNudge = readSetting(settings, "close_nudge_models");
+  const closeNudgeModels = Array.isArray(rawCloseNudge)
+    ? rawCloseNudge.filter((entry): entry is string => typeof entry === "string" && entry.length > 0)
+    : [];
+  const allCatalogModels = modelCatalog(infos);
+  const closeNudgePicker: PickerModel = {
+    models: allCatalogModels.filter((candidate) => !closeNudgeModels.includes(`${candidate.harness}:${candidate.id}`)),
+    selected: { harness: null, model: null },
+    modelName: "Add model",
+    effortName: null,
+    onPickModel: (choice) => {
+      const key = `${choice.harness}:${choice.id}`;
+      if (!closeNudgeModels.includes(key)) writeSetting("close_nudge_models", [...closeNudgeModels, key]);
+    },
+    thinking: null,
+  };
+  const labelForCloseNudge = (key: string) => {
+    const sep = key.indexOf(":");
+    if (sep < 0) return key;
+    const h = key.slice(0, sep) as Harness;
+    const id = key.slice(sep + 1);
+    const found = allCatalogModels.find((candidate) => candidate.harness === h && candidate.id === id);
+    return found !== undefined ? `${found.name} (${harnessLabel(h)})` : key;
+  };
+
   const threshold = compactThresholdK(settings);
   const auto = intelligenceConfig(settings);
   const saveAuto = (patch: Partial<IntelligenceConfig>) => writeSetting(intelligencePath, { ...auto, ...patch });
@@ -244,6 +271,44 @@ export function SessionsSection() {
           label="Compact when idle"
           description="Summarise an unused session just before its cache expires. Uses some tokens and can lose detail."
         />
+        <SettingRow
+          label="Close nudging"
+          description="Extra nudges for smaller models: restart once on failed edits or loops, and remind to verify code edits."
+          onReset={closeNudgeModels.length > 0 ? () => writeSetting("close_nudge_models", []) : undefined}
+          resetLabel="Clear close nudging models"
+          control={
+            <ModelPicker
+              picker={closeNudgePicker}
+              side="bottom"
+              align="end"
+              modal
+              ariaLabel="Add model for close nudging"
+              className="min-w-40 max-sm:col-span-full max-sm:w-full bg-background dark:bg-background"
+            />
+          }
+        >
+          {closeNudgeModels.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5 pt-2">
+              {closeNudgeModels.map((key) => (
+                <span
+                  key={key}
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/50 pl-2 pr-1 py-0.5 text-xs text-foreground"
+                >
+                  <span>{labelForCloseNudge(key)}</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="compact"
+                    aria-label={`Remove ${labelForCloseNudge(key)}`}
+                    onClick={() => writeSetting("close_nudge_models", closeNudgeModels.filter((item) => item !== key))}
+                  >
+                    <XIcon className="size-3" />
+                  </Button>
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </SettingRow>
       </SettingsSection>
 
       <SettingsSection title="Closing">
