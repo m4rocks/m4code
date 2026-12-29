@@ -516,3 +516,44 @@ describe("the waiting request at the end of the conversation", () => {
     expect(view.host.querySelector('[aria-label="Dismiss"]')).toBeNull();
   });
 });
+
+describe("scrolling up while the agent works", () => {
+  const turns: Entry[] = Array.from({ length: 4 }, (_, at) => [
+    { User: `Ask ${at}` }, { Agent: paragraphs(`Turn${at}`, 4) }, tool(`t${at}`),
+  ] as Entry[]).flat();
+
+  for (const how of ["wheel", "touch"] as const) {
+    it(`keeps a ${how} scroll that an update lands on before its scroll event`, async () => {
+      hold(turns, true);
+      const view = open(900);
+      await frames(20);
+      for (let step = 0; step < 6; step += 1) {
+        const before = view.scroller.scrollTop;
+        if (how === "wheel") view.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -40, bubbles: true }));
+        if (how === "touch") view.scroller.dispatchEvent(new Event("touchstart", { bubbles: true }));
+        view.scroller.scrollTop = before - 40;
+        // At once, as a streamed step can: the scroll event has not fired yet.
+        hold([...turns, ...Array.from({ length: step + 1 }, (_, at) => tool(`x${at}`))], true);
+        await frames();
+        expect(Math.abs(view.scroller.scrollTop - (before - 40))).toBeLessThanOrEqual(2);
+      }
+    });
+  }
+
+  it("keeps the line being read when folded notes leave the page too short for where the view was", async () => {
+    const update = (at: number): Entry => ({ Agent: `Part ${at}. ${"The loop leaves the way a finished string does here. ".repeat(10)}` });
+    const live: Entry[] = [{ User: "Go" }, { Agent: paragraphs("Case", 6) }, ...[1, 2, 3, 4, 5, 6, 7, 8].flatMap((at) => [tool(`part-${at}`), update(at)]), tool("last"), { Agent: paragraphs("End", 12) }];
+    hold(live, true);
+    const view = open(900);
+    await frames(20);
+    await view.scrollTo(view.line("End 8.")!, 250);
+    const before = view.line("End 8.")!.getBoundingClientRect().top;
+    const [top, tall] = [view.scroller.scrollTop, view.scroller.scrollHeight];
+    expect(view.fromEnd()).toBeGreaterThan(2);
+    hold(live, false);
+    await frames(20);
+    expect(view.scroller.scrollHeight).toBeLessThan(tall);
+    expect(top).toBeGreaterThan(view.scroller.scrollHeight - view.scroller.clientHeight);
+    expect(Math.abs(view.line("End 8.")!.getBoundingClientRect().top - before)).toBeLessThanOrEqual(1);
+  });
+});

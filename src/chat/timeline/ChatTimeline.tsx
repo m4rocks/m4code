@@ -428,6 +428,9 @@ export function ChatTimeline({
     // Another turn began: what it adds must not move the reader off the reply.
     if (follow.current === "reply" && busy) follow.current = "idle";
     const scroller = scrollRef.current;
+    // An update can land after the reader moved up and before the scroll event says so.
+    if (userScrolling.current && scroller !== null && scroller.scrollTop < lastTop.current - 1
+      && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop > 2) follow.current = "idle";
     if (follow.current === "reply" && replyTarget !== undefined && scroller !== null) {
       scroller.scrollTop = replyTarget;
       lastTop.current = scroller.scrollTop;
@@ -552,16 +555,17 @@ export function ChatTimeline({
   // that only change size are the virtualizer's to correct. The view is held by the message being read, which stays:
   // a work line takes in its neighbours, and a note goes into one. With none of the rows in view left, the line that
   // took one in stands where it was, or at the top when the row began above it.
-  const anchors = useRef<{ key: unknown; offset: number }[]>([]);
+  const anchors = useRef<{ top: number; rows: { key: unknown; start: number }[] }>({ top: 0, rows: [] });
   const shown = useRef(items);
   const hold = useCallback(() => {
     const scroller = scrollRef.current;
     if (scroller === null) return;
     const top = scroller.scrollTop;
     const rank = (item: TimelineItem | undefined) => (item?.kind === "activity" ? 2 : item?.kind === "row" && item.bare === true ? 1 : 0);
-    anchors.current = virtualizer.getVirtualItems().filter((row) => row.end > top && row.start < top + scroller.clientHeight)
+    const rows = virtualizer.getVirtualItems().filter((row) => row.end > top && row.start < top + scroller.clientHeight)
       .sort((a, b) => rank(shown.current[a.index]) - rank(shown.current[b.index]))
-      .map((row) => ({ key: row.key, offset: row.start - top }));
+      .map((row) => ({ key: row.key, start: row.start }));
+    anchors.current = { top, rows };
   }, [virtualizer]);
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
@@ -570,9 +574,13 @@ export function ChatTimeline({
       const still = (key: unknown) => items.findIndex((item) => item.key === key);
       const tookIn = (key: unknown) => items.findIndex((item) =>
         item.kind === "activity" && item.block.steps.some((step) => step.key === key || `work-${step.index}` === key));
+      // Where the reader is now, who may have scrolled before the scroll event said so. At the very end it can be the
+      // browser that moved the view, as the rows under it got shorter.
+      const clamped = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1;
+      const top = clamped ? Math.max(anchors.current.top, scroller.scrollTop) : scroller.scrollTop;
       const places = [
-        ...anchors.current.map(({ key, offset }) => ({ at: still(key), offset })),
-        ...anchors.current.map(({ key, offset }) => ({ at: tookIn(key), offset: Math.max(0, offset) })),
+        ...anchors.current.rows.map(({ key, start }) => ({ at: still(key), offset: start - top })),
+        ...anchors.current.rows.map(({ key, start }) => ({ at: tookIn(key), offset: Math.max(0, start - top) })),
       ];
       for (const { at, offset } of places) {
         const start = virtualizer.measurementsCache[at]?.start;
