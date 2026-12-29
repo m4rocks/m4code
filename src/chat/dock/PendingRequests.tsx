@@ -1,4 +1,4 @@
-import { Check, TriangleAlert } from "lucide-react";
+import { Ban, Check, TriangleAlert, X } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { isImeKey } from "@/lib/ime";
@@ -20,6 +20,7 @@ import { commandEffects } from "./command.logic";
 import { respondApproval, respondQuestion } from "../actions";
 import { overlayOpen } from "../parts";
 import { collectAnswers, type Answer } from "./question.logic";
+import { useResolvedRequests, type SettledRequest } from "./resolvedRequests";
 import { Kbd } from "@/ui/kbd";
 
 /**
@@ -57,6 +58,20 @@ function Hints({ embedded, children }: { embedded: boolean; children: React.Reac
       {children}
     </div>
   );
+}
+
+/**
+ * One of the card's two regions. Docked to the message box, each scrolls in its own clamped box; standing in the
+ * timeline, the card has no clamps of its own and the conversation's scroll carries it.
+ */
+function Region({ inline, clamped, flowing, children }: {
+  inline: boolean;
+  clamped: string;
+  flowing: string;
+  children: React.ReactNode;
+}) {
+  if (inline) return <div className={flowing}>{children}</div>;
+  return <ScrollArea className={clamped} viewportClassName="overscroll-contain">{children}</ScrollArea>;
 }
 
 function OptionRow({
@@ -207,11 +222,14 @@ export function PendingRequestCard({
   threadId,
   requests,
   embedded = false,
+  inline = false,
   answeredBelow = false,
 }: {
   threadId: string;
   requests: PendingRequest[];
   embedded?: boolean;
+  /** Stands in the timeline as its own card, scrolling with the conversation instead of a clamped box. */
+  inline?: boolean;
   /** The message box under the card takes an answer of the user's own, so the card needs no field for one. */
   answeredBelow?: boolean;
 }) {
@@ -334,9 +352,18 @@ export function PendingRequestCard({
 
   return (
     // The title and the actions stay put; only the options scroll, on the app's own scrollbar. A long title scrolls
-    // within its own third of the card, so it can never squeeze the options out.
-    <div data-pending-request={embedded ? "pane" : "chat"} ref={cardRef} className="group/card flex max-h-[45dvh] flex-col rounded-t-xl border-b border-panel-border break-words">
-      <ScrollArea className="max-h-[15dvh] shrink-0" viewportClassName="overscroll-contain">
+    // within its own third of the card, so it can never squeeze the options out. Inline, nothing is clamped: the
+    // timeline's own scroll carries the whole card.
+    <div
+      data-pending-request={embedded ? "pane" : "chat"}
+      ref={cardRef}
+      tabIndex={inline ? -1 : undefined}
+      className={cn(
+        "group/card flex flex-col break-words",
+        inline ? "rounded-xl border border-panel-border bg-card outline-none" : "max-h-[45dvh] rounded-t-xl border-b border-panel-border",
+      )}
+    >
+      <Region inline={inline} clamped="max-h-[15dvh] shrink-0" flowing="shrink-0">
         <div className="flex items-baseline gap-2 px-3 pt-3 pb-2 md:px-4">
           <p className="min-w-0 flex-1 text-sm font-semibold text-foreground">
             {request.title === command ? "Run this command?" : request.title}
@@ -355,9 +382,9 @@ export function PendingRequestCard({
             <CommandContext threadId={threadId} command={command} />
           </>
         )}
-      </ScrollArea>
+      </Region>
 
-      <ScrollArea className="flex min-h-0 flex-1 flex-col" viewportClassName="overscroll-contain">
+      <Region inline={inline} clamped="flex min-h-0 flex-1 flex-col" flowing="flex flex-col">
         <div className="flex flex-col gap-3 px-3 pb-3 md:px-4">
           {lasting !== undefined ? (
             <div role="group" aria-label="Confirm a lasting permission" className="flex flex-wrap items-center gap-2 rounded-md bg-inset px-3 py-2.5">
@@ -456,7 +483,7 @@ export function PendingRequestCard({
             </div>
           ) : null}
         </div>
-      </ScrollArea>
+      </Region>
 
       {request.kind === "question" ? (
         <div className="flex items-center justify-between gap-2 border-t border-panel-border px-3 py-2 md:px-4">
@@ -483,6 +510,73 @@ export function PendingRequestCard({
           {embedded && !choices.some((choice) => isReject(choice.kind)) && declineButton}
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * A request just settled, standing where its card was so the answer does not vanish mid-read: the outcome, the
+ * request's title and what was chosen, fading in as the card leaves. Dismissible, and retired when a new turn starts.
+ */
+export function SettledRequestCard({ threadId, entry }: { threadId: string; entry: SettledRequest }) {
+  const dismiss = useResolvedRequests((state) => state.dismiss);
+  return <SettledCard entry={entry} onDismiss={() => dismiss(threadId, entry.id)} />;
+}
+
+/** The card itself. One drawn from the conversation's own answer entry stays, so it has nothing to dismiss. */
+export function SettledCard({ entry, onDismiss }: {
+  entry: Pick<SettledRequest, "id" | "kind" | "title" | "outcome" | "detail">;
+  onDismiss?: () => void;
+}) {
+  const declined = entry.outcome === "declined";
+  const label = entry.outcome === "answered" ? "Answered" : entry.outcome === "allowed" ? "Allowed" : "Declined";
+  const isQuestion = entry.kind === "question";
+  return (
+    <div
+      data-settled-request={entry.id}
+      className="flex items-start gap-2.5 rounded-xl border border-panel-border bg-card px-3 py-2.5 motion-safe:animate-in motion-safe:fade-in duration-200 md:px-4"
+    >
+      {declined ? (
+        <Ban aria-hidden className="mt-0.5 size-4 shrink-0 text-subtle-foreground" />
+      ) : (
+        <Check aria-hidden className="mt-0.5 size-4 shrink-0 text-success" />
+      )}
+      <div className="min-w-0 flex-1 text-2sm leading-5 break-words">
+        {isQuestion ? (
+          <>
+            <p className="text-muted-foreground">
+              <span className="font-medium text-foreground">{label}</span>
+              {entry.detail === null ? null : (
+                <>
+                  {" · "}
+                  <span className="font-medium text-foreground">{entry.detail}</span>
+                </>
+              )}
+            </p>
+            <p className="line-clamp-2 text-subtle-foreground" title={entry.title}>
+              {entry.title}
+            </p>
+          </>
+        ) : (
+          <p className="text-muted-foreground">
+            <span className="font-medium text-foreground">{label}</span>
+            {" · "}
+            {entry.title}
+            {entry.detail === null ? null : ` · ${entry.detail}`}
+          </p>
+        )}
+      </div>
+      {onDismiss === undefined ? null : <button
+        type="button"
+        data-touch="off"
+        aria-label="Dismiss"
+        title="Dismiss"
+        onClick={onDismiss}
+        // Drawn small so the card stays compact; pressed anywhere in a finger's reach of it.
+        className="relative mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-sm text-subtle-foreground transition-colors after:absolute after:-inset-2.5 hover:bg-row-hover hover:text-foreground"
+      >
+        <X className="size-3.5" aria-hidden />
+      </button>}
     </div>
   );
 }

@@ -9,6 +9,7 @@ import { getPlatform } from "@/platform";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import type { Effort } from "@/protocol/Effort";
+import type { PendingRequest } from "@/protocol/PendingRequest";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { activeSessionHostId, api } from "@/runtime/api";
@@ -23,6 +24,7 @@ import { clipQuote, NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/compo
 import { localDrafts, readDraft, writeDraft } from "@/composer/composer.logic";
 import { addToDraft } from "@/composer/editor/draft.logic";
 import { withoutAttachments } from "@/composer/editor/references.logic";
+import { settledApproval, settledQuestion, useResolvedRequests, type SettledRequest } from "./dock/resolvedRequests";
 import { buildRetryPrompt, nextThinkingLevel } from "./message/retry.logic";
 import { checkpointForEntry } from "./timeline/timeline.logic";
 
@@ -119,6 +121,22 @@ export function useCopy(text: string): [copied: boolean, copy: () => void] {
  */
 export function focusComposer(): void {
   document.querySelector<HTMLElement>('[aria-label="Message the agent"]')?.focus();
+}
+
+/** The open timelines' "show me the end" actions, by thread, so a notice above the composer can bring its request into view. */
+const timelineEnds = new Map<string, () => void>();
+
+/** Subscribes a timeline's scroll-to-the-end action; the returned function unsubscribes it. */
+export function subscribeTimelineEnd(threadId: string, show: () => void): () => void {
+  timelineEnds.set(threadId, show);
+  return () => {
+    if (timelineEnds.get(threadId) === show) timelineEnds.delete(threadId);
+  };
+}
+
+/** Scrolls the thread's timeline to its end and focuses the waiting request card there, if it has one. */
+export function scrollTimelineToEnd(threadId: string): void {
+  timelineEnds.get(threadId)?.();
 }
 
 /** Attachments the host holds, as the composer takes them. */
@@ -458,11 +476,39 @@ function hideRequest(threadId: string, id: string) {
   return patchThreadStateOptimistic(threadId, (state) => ({ ...state, pending: state.pending.filter((item) => item.id !== id) }));
 }
 
+/** The request being answered, read before the optimistic removal takes it out of the state. */
+function pendingRequest(threadId: string, requestId: string): PendingRequest | null {
+  return useAppStore.getState().details[threadId]?.state?.pending.find((item) => item.id === requestId) ?? null;
+}
+
+/**
+ * Answers a request and keeps a settled card in the timeline where it stood, taken back out when the answer fails.
+ * Both the card and the settled entry are drawn ahead of the host's answer, so the request never vanishes mid-read.
+ */
+function respondSettled(
+  failure: string,
+  threadId: string,
+  requestId: string,
+  entry: SettledRequest | null,
+  work: () => Promise<unknown>,
+): Promise<boolean> {
+  const takeBackSettled = entry === null ? null : useResolvedRequests.getState().settle(threadId, entry);
+  const takeBackRequest = hideRequest(threadId, requestId);
+  return attempt(failure, work, () => {
+    takeBackRequest?.();
+    takeBackSettled?.();
+  });
+}
+
 export function respondApproval(threadId: string, requestId: string, optionId: string | null): Promise<boolean> {
-  return attempt(
+  const request = pendingRequest(threadId, requestId);
+  const afterEntry = useAppStore.getState().details[threadId]?.entries.length ?? 0;
+  return respondSettled(
     "Could not answer the request",
+    threadId,
+    requestId,
+    request === null ? null : settledApproval(request, optionId, afterEntry),
     () => api.respondApproval(threadId, requestId, optionId),
-    hideRequest(threadId, requestId),
   );
 }
 
@@ -471,9 +517,13 @@ export function respondQuestion(
   requestId: string,
   answers: Record<string, string | string[] | boolean> | null,
 ): Promise<boolean> {
-  return attempt(
+  const request = pendingRequest(threadId, requestId);
+  const afterEntry = useAppStore.getState().details[threadId]?.entries.length ?? 0;
+  return respondSettled(
     "Could not answer the question",
+    threadId,
+    requestId,
+    request === null ? null : settledQuestion(request, answers, afterEntry),
     () => api.respondQuestion(threadId, requestId, answers),
-    hideRequest(threadId, requestId),
   );
 }

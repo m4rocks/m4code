@@ -4,10 +4,13 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import type { Entry } from "@/protocol/Entry";
+import type { ThreadState } from "@/protocol/ThreadState";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore, type ThreadDetails } from "@/runtime/store";
 import { TooltipProvider } from "@/ui/tooltip";
 
+import { scrollTimelineToEnd } from "../actions";
+import { useResolvedRequests } from "../dock/resolvedRequests";
 import { ChatTimeline } from "./ChatTimeline";
 import "@/ui/theme.css";
 
@@ -16,6 +19,7 @@ afterEach(() => {
   unmount();
   useAppStore.setState({ details: {} });
   useSelection.setState({ threadId: null, unreadReply: null });
+  useResolvedRequests.setState({ byThread: {} });
 });
 
 const paragraphs = (name: string, count: number) =>
@@ -29,9 +33,9 @@ const tool = (id: string): Entry => ({
  * What the host would hold: `running` leaves the run open, otherwise it ended after three seconds. `seeded` is a copy
  * kept from the last visit, shown until the host answers.
  */
-function hold(entries: Entry[], running: boolean, seeded = false) {
+function hold(entries: Entry[], running: boolean, seeded = false, pending: ThreadState["pending"] = []) {
   const state = {
-    plan: [], commands: [], config: [], modes: [], mode: null, pending: [], queued: [], checkpoints: [],
+    plan: [], commands: [], config: [], modes: [], mode: null, pending, queued: [], checkpoints: [],
     turnStartedAt: running ? 1_000 : null,
     turns: [{ entryIndex: 0, startedAt: 1_000, endedAt: running ? null : 4_000 }],
     configErrors: [], attachedGithub: [], linkedSessions: [],
@@ -351,3 +355,82 @@ for (const [name, width] of [["desktop", 900], ["phone", 390]] as const) {
     });
   });
 }
+
+describe("the waiting request at the end of the conversation", () => {
+  const start: Entry[] = [{ User: "Fix the parser" }, { Agent: "Let me look." }];
+
+  it("stands in the timeline, and the composer's notice jumps to it and focuses it", async () => {
+    hold([...start, { Agent: paragraphs("Case", 24) }], false, false, [{
+      kind: "permission", id: "p", title: "Run the tests?", tool: null,
+      options: [{ id: "yes", name: "Allow", kind: "allow_once" }],
+    }]);
+    const view = open(900);
+    await frames();
+    const card = view.host.querySelector<HTMLElement>('[data-pending-request="chat"]');
+    expect(card).not.toBeNull();
+    // Opened at the end, the card is in view at the bottom of the conversation.
+    expect(view.seen(card)).toBe(true);
+
+    // Scrolled away, the notice's jump brings the reader back and focuses the card.
+    view.scroller.scrollTop = 0;
+    await frames();
+    expect(view.seen(card)).toBe(false);
+    scrollTimelineToEnd("t");
+    await frames();
+    expect(view.fromEnd()).toBeLessThanOrEqual(1);
+    expect(view.host.ownerDocument.activeElement).toBe(card);
+  });
+
+  it("keeps a settled request in chronological order across replies and subsequent turns", async () => {
+    hold(start, false);
+    const view = open(900);
+    await frames();
+    flushSync(() => useResolvedRequests.getState().settle("t", {
+      id: "q", kind: "question", title: "Colour?", outcome: "answered", detail: "Red", afterEntry: start.length,
+    }));
+    await frames();
+    const settled = view.host.querySelector<HTMLElement>('[data-settled-request="q"]');
+    expect(settled).not.toBeNull();
+    expect(settled!.textContent).toContain("Answered");
+    expect(settled!.textContent).toContain("Colour?");
+    expect(settled!.textContent).toContain("Red");
+
+    // Subsequent replies and user turns appear after the settled card without erasing it.
+    flushSync(() => useAppStore.setState((current) => {
+      const detail = current.details["t"]!;
+      return { details: { ...current.details, t: { ...detail, entries: [...detail.entries, { Agent: "You chose red." }, { User: "Next turn" }] } } };
+    }));
+    await frames();
+    const kept = view.host.querySelector<HTMLElement>('[data-settled-request="q"]');
+    expect(kept).not.toBeNull();
+    const rows = [...view.host.querySelectorAll<HTMLElement>("[data-index]")];
+    const settledRow = rows.find((row) => row.contains(kept));
+    const replyRow = rows.find((row) => row.textContent?.includes("You chose red."));
+    expect(settledRow).toBeDefined();
+    expect(replyRow).toBeDefined();
+    expect(Number(settledRow!.dataset.index)).toBeLessThan(Number(replyRow!.dataset.index));
+  });
+
+  it("draws an answer the agent did not wait on as one settled card, not as a quoted message", async () => {
+    hold(start, false);
+    const view = open(900);
+    await frames();
+    flushSync(() => useResolvedRequests.getState().settle("t", {
+      id: "q", kind: "question", title: "Colour?\nPick one.", outcome: "answered", detail: "Red", afterEntry: start.length,
+    }));
+    await frames();
+    expect(view.host.querySelectorAll("[data-settled-request]").length).toBe(1);
+
+    flushSync(() => useAppStore.setState((current) => {
+      const detail = current.details["t"]!;
+      const entries: Entry[] = [...detail.entries, { User: "> Colour?\n> Pick one.\n\nRed" }];
+      return { details: { ...current.details, t: { ...detail, entries, entryOrigins: [null, null, { kind: "answer" }] } } };
+    }));
+    await frames();
+    const cards = view.host.querySelectorAll<HTMLElement>("[data-settled-request]");
+    expect(cards.length).toBe(1);
+    expect(cards[0]!.textContent).toContain("Answered · Red");
+    expect(view.host.textContent).not.toContain("> Colour?");
+    expect(view.host.querySelector('[aria-label="Dismiss"]')).toBeNull();
+  });
+});

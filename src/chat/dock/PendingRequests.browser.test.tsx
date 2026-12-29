@@ -17,3 +17,24 @@ it("shows a message to be allowed in full, line by line", () => {
   }]} />);
   expect(screen.getByText(/rm -rf build/).innerText).toBe(detail);
 });
+
+// Whether a card is clamped is the browser's to say: happy-dom gives every element a size of zero.
+it("clamps a long question in the docked card, but lets it grow inline with the timeline", () => {
+  const fields = Array.from({ length: 12 }, (_, at) => ({
+    title: `Question ${at + 1}?`, field: `q${at}`, kind: "Choice" as const,
+    options: [{ value: "yes", label: "Yes", description: null }], note: null,
+  }));
+  const request = { kind: "question" as const, id: "q", title: "Many questions", fields };
+  const clamp = window.innerHeight * 0.45;
+
+  const docked = render(<PendingRequestCard threadId="t" requests={[request]} />);
+  const dockedCard = document.querySelector<HTMLElement>('[data-pending-request="chat"]')!;
+  expect(dockedCard.getBoundingClientRect().height).toBeLessThanOrEqual(clamp + 1);
+  expect(dockedCard.querySelector('[data-slot="scroll-area"]')).not.toBeNull();
+  docked.unmount();
+
+  render(<PendingRequestCard threadId="t" requests={[request]} inline />);
+  const inlineCard = document.querySelector<HTMLElement>('[data-pending-request="chat"]')!;
+  expect(inlineCard.getBoundingClientRect().height).toBeGreaterThan(clamp + 1);
+  expect(inlineCard.querySelector('[data-slot="scroll-area"]')).toBeNull();
+});

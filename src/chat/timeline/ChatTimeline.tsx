@@ -16,8 +16,11 @@ import { registerCommands } from "@/shell/commands/registry";
 import { Button } from "@/ui/button";
 
 import { takesTyping } from "@/lib/typing";
-import { cancelQueuedSend, focusComposer, InThread, interruptThread, retryQueuedSend } from "../actions";
+import { cancelQueuedSend, focusComposer, InThread, interruptThread, retryQueuedSend, subscribeTimelineEnd } from "../actions";
 import { COLUMN, GUTTER, SCROLLED_GUTTER, TEXT_GUTTER } from "../column";
+import { PendingRequestCard, SettledRequestCard } from "../dock/PendingRequests";
+import { ownAnswerField } from "../dock/question.logic";
+import { parseAnswerMessage, useResolvedRequests, type SettledRequest } from "../dock/resolvedRequests";
 import { matchesForFolded } from "../find/find.logic";
 import { useFind } from "../find/useFind";
 import { FindBar } from "../find/FindBar";
@@ -52,12 +55,20 @@ const SCROLLBAR_VISIBLE_MS = 600;
 const EMPTY: never[] = [];
 
 type UserRow = Extract<TimelineRow, { kind: "user" }>;
+type TimelineItem = FoldedItem | { kind: "settled"; key: string; entry: SettledRequest };
+
+function itemStartIndex(item: FoldedItem): number {
+  if (item.kind === "row") return item.row.index;
+  if (item.kind === "activity") return item.block.steps[0]?.index ?? Number.MAX_SAFE_INTEGER;
+  return item.group.notices[0]?.index ?? Number.MAX_SAFE_INTEGER;
+}
 
 /**
  * How tall a row is likely to be before it is drawn. Close enough that opening a conversation draws a screenful of long
  * replies, not the twenty of them that would fit if each were one line.
  */
-function estimatedHeight(item: FoldedItem, narrow: boolean): number {
+function estimatedHeight(item: TimelineItem, narrow: boolean): number {
+  if (item.kind === "settled") return 56;
   if (item.kind !== "row") return 64;
   const text = item.row.text;
   const wrapWidth = narrow ? 40 : 90;
@@ -149,6 +160,8 @@ export function ChatTimeline({
   const busy = running && !(seeded && state === null);
   const cwd = thread?.cwd ?? null;
   const waiting = state?.pending[0]?.kind ?? null;
+  // The requests just settled here, standing where their cards were until a new turn starts or they are dismissed.
+  const settledRequests = useResolvedRequests((store) => (readOnly ? EMPTY : (store.byThread[threadId] ?? EMPTY)));
 
   /** The steps and blocks the reader opened. */
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
@@ -251,8 +264,40 @@ export function ChatTimeline({
     const last = folded.map((item) => item.kind === "activity" && item.block.live).lastIndexOf(true);
     const latest = last < 0 ? null : folded.splice(last, 1)[0]!;
     for (const row of pendingRows) folded.push({ kind: "row", key: row.key, row });
-    return { items: folded, work: latest?.kind === "activity" ? latest.block : null };
-  }, [entries, pendingRows, next, spans, entryTimestamps, entryOrigins, busy, ended, turnStartedAt, opened, finding]);
+    // Once a question's answer is in the conversation, that entry is its card.
+    const answers = folded.flatMap((item) => {
+      if (item.kind !== "row" || item.row.kind !== "user" || item.row.origin?.kind !== "answer") return [];
+      const answer = parseAnswerMessage(item.row.text);
+      return answer === null ? [] : [{ title: answer.title, index: item.row.index }];
+    });
+    const local = settledRequests.filter((entry) => {
+      const at = entry.kind !== "question" ? -1
+        : answers.findIndex((answer) => answer.index >= entry.afterEntry && answer.title === entry.title.trim().replaceAll("\r\n", "\n"));
+      if (at >= 0) answers.splice(at, 1);
+      return at < 0;
+    });
+    if (local.length === 0) {
+      return { items: folded as TimelineItem[], work: latest?.kind === "activity" ? latest.block : null };
+    }
+    const merged: TimelineItem[] = [];
+    const remaining = local.sort((a, b) => a.afterEntry - b.afterEntry);
+    let cursor = 0;
+    for (const item of folded) {
+      const start = itemStartIndex(item);
+      while (cursor < remaining.length && remaining[cursor]!.afterEntry <= start) {
+        const entry = remaining[cursor]!;
+        merged.push({ kind: "settled", key: `settled:${entry.id}`, entry });
+        cursor += 1;
+      }
+      merged.push(item);
+    }
+    while (cursor < remaining.length) {
+      const entry = remaining[cursor]!;
+      merged.push({ kind: "settled", key: `settled:${entry.id}`, entry });
+      cursor += 1;
+    }
+    return { items: merged, work: latest?.kind === "activity" ? latest.block : null };
+  }, [entries, pendingRows, settledRequests, next, spans, entryTimestamps, entryOrigins, busy, ended, turnStartedAt, opened, finding]);
 
   // Until the host starts the turn (which can take seconds while the agent's CLI loads), the status says so already.
   const lastPending = pendingRows[pendingRows.length - 1];
@@ -279,10 +324,17 @@ export function ChatTimeline({
         : null;
 
   // Matches are counted across both rows and activity blocks so Find in Session highlights and scrolls to either.
-  const matchedRows = useMemo(
-    () => (findOpen ? matchesForFolded(items, findQuery) : EMPTY),
-    [findOpen, items, findQuery],
-  );
+  const matchedRows = useMemo(() => {
+    if (!findOpen) return EMPTY;
+    const folded: FoldedItem[] = [];
+    const indexMap: number[] = [];
+    items.forEach((item, index) => {
+      if (item.kind === "settled") return;
+      folded.push(item);
+      indexMap.push(index);
+    });
+    return matchesForFolded(folded, findQuery).map((at) => indexMap[at]!);
+  }, [findOpen, items, findQuery]);
   const matchKey = matchedRows.join(",");
   const matchCount = matchedRows.length;
   useEffect(() => {
@@ -451,7 +503,8 @@ export function ChatTimeline({
     seen.observe(place);
     return () => seen.disconnect();
   }, [hasStatus]);
-  const pinned = shownStatus !== null && statusAway;
+  // When a request is waiting, the composer's own notice already says so above the box, so no status strip is pinned over it.
+  const pinned = shownStatus !== null && statusAway && waiting === null;
   // The way to the top of a long conversation, which a phone reaches by tapping its title.
   useEffect(
     () =>
@@ -504,7 +557,7 @@ export function ChatTimeline({
     const scroller = scrollRef.current;
     if (scroller === null) return;
     const top = scroller.scrollTop;
-    const rank = (item: FoldedItem | undefined) => (item?.kind === "activity" ? 2 : item?.kind === "row" && item.bare === true ? 1 : 0);
+    const rank = (item: TimelineItem | undefined) => (item?.kind === "activity" ? 2 : item?.kind === "row" && item.bare === true ? 1 : 0);
     anchors.current = virtualizer.getVirtualItems().filter((row) => row.end > top && row.start < top + scroller.clientHeight)
       .sort((a, b) => rank(shown.current[a.index]) - rank(shown.current[b.index]))
       .map((row) => ({ key: row.key, offset: row.start - top }));
@@ -558,12 +611,38 @@ export function ChatTimeline({
     return () => window.removeEventListener("keydown", onKey);
   }, [running, readOnly, threadId]);
 
-  const jumpToLatest = () => {
+  const jumpToLatest = useCallback(() => {
     userScrolling.current = false;
     follow.current = "latest";
     pinToEnd();
     setAtEnd(true);
-  };
+  }, [pinToEnd]);
+
+  // A notice above the composer sends the reader here: the waiting request (aligned to its top when taller than the
+  // viewport so the question itself is visible, otherwise the end of the conversation), with focus kept off scroll.
+  useEffect(() => {
+    if (readOnly) return;
+    const showPendingCard = () => {
+      const scroller = scrollRef.current;
+      const card = scroller?.querySelector<HTMLElement>('[data-pending-request="chat"]') ?? null;
+      if (scroller !== null && card !== null && card.offsetHeight > scroller.clientHeight - 24) {
+        userScrolling.current = false;
+        follow.current = "idle";
+        const top = card.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 16;
+        scroller.scrollTop = Math.max(0, top);
+        lastTop.current = scroller.scrollTop;
+        setAtEnd(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1);
+      } else {
+        jumpToLatest();
+      }
+      card?.focus({ preventScroll: true });
+    };
+    return subscribeTimelineEnd(threadId, () => {
+      showPendingCard();
+      // On mobile, tapping the notice while the composer is focused can resize the viewport one frame later.
+      requestAnimationFrame(showPendingCard);
+    });
+  }, [readOnly, threadId, jumpToLatest]);
 
   const jump = (
     // The composer's own column and gutter, so the pill lines up with the box's end rather than the pane's.
@@ -640,6 +719,8 @@ export function ChatTimeline({
               ? undefined
               : (event) => {
                   const target = event.target as HTMLElement | null;
+                  // A click inside a waiting request works that request; it must not pull the caret into the box.
+                  if (target?.closest("[data-pending-request]") !== null) return;
                   if (target?.closest("button, a, input, textarea, select, [role=button], [role=menu]") !== null) return;
                   if ((window.getSelection()?.toString() ?? "").length > 0) return;
                   focusComposer();
@@ -677,10 +758,12 @@ export function ChatTimeline({
                   onAnimationEnd={virtual.index === latestUserIndex ? (event) => {
                     if (event.animationName === "sent-message") setAnimated(turn.count);
                   } : undefined}
-                  className={`${SCROLLED_GUTTER} ${lastEntryRow ? "pb-8" : item.kind === "row" && item.row.kind === "user" ? "pb-0" : "pb-2"}`}
+                  className={`${SCROLLED_GUTTER} ${lastEntryRow ? "pb-8" : item.kind === "row" && item.row.kind === "user" && item.row.origin?.kind !== "answer" ? "pb-0" : "pb-2"}`}
                 >
                   <div className={matchedRows.includes(virtual.index) ? `${COLUMN} rounded-sm bg-card` : COLUMN}>
-                    {item.kind === "activity" ? (
+                    {item.kind === "settled" ? (
+                      <SettledRequestCard threadId={threadId} entry={item.entry} />
+                    ) : item.kind === "activity" ? (
                       <ActivityBlock
                         block={item.block}
                         cwd={cwd}
@@ -718,6 +801,19 @@ export function ChatTimeline({
               </div>
             </div>
           )}
+          {readOnly || state === null || state.pending.length === 0 ? null : (
+            // What the turn is waiting on stands at the end of the conversation so it scrolls away cleanly.
+            <div className={cn("relative shrink-0 pb-5", SCROLLED_GUTTER)}>
+              <div className={cn(COLUMN, "flex flex-col gap-2")}>
+                <PendingRequestCard
+                  threadId={threadId}
+                  requests={state.pending}
+                  inline
+                  answeredBelow={ownAnswerField(state.pending[0]) !== null}
+                />
+              </div>
+            </div>
+          )}
           </div>
         </div>
 
@@ -749,7 +845,7 @@ export function ChatTimeline({
           </div>
         ) : null}
 
-        {atEnd ? null : <div className={cn("absolute inset-x-0", pinned ? "bottom-10" : "bottom-2.5")}>{jump}</div>}
+        {atEnd || waiting !== null ? null : <div className={cn("absolute inset-x-0", pinned ? "bottom-10" : "bottom-2.5")}>{jump}</div>}
       </div>
     </div>
     </InThread.Provider>

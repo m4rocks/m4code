@@ -19,6 +19,7 @@ import { registerCommand } from "@/shell/commands/registry";
 
 import { parseReferences } from "./editor/references.logic";
 import { injectIndexedDB } from "@/runtime/sendOutbox";
+import { subscribeTimelineEnd } from "@/chat/actions";
 import { Composer } from "./Composer";
 import { readDraft, resolveKeyIntent } from "./composer.logic";
 
@@ -766,6 +767,41 @@ it("puts a refused message back in the box, ahead of anything typed since", asyn
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
     expect(sendMessage.mock.calls[0][0]).toMatchObject({ text: "Run the suite afterwards" });
+  });
+
+  it("points at the waiting request in the timeline instead of docking its card", () => {
+    seed();
+    const pending: ThreadState["pending"] = [
+      {
+        id: "q", kind: "question", title: "Colour?", fields: [{
+          title: "Colour?", field: "colour", kind: "Choice",
+          options: [{ label: "Red", value: "red", description: null }],
+          note: { field: "comment", value: "None of the above" },
+        }],
+      },
+      { id: "p", kind: "permission", title: "Run?", tool: null, options: [{ id: "yes", name: "Allow", kind: "allow_once" }] },
+    ];
+    act(() => useAppStore.setState({ details: { t1: { entries: [], state: { ...state(), pending } } } }));
+    renderComposer();
+    // The card itself has moved to the timeline; the box only says what is waiting and where to find it.
+    expect(document.querySelector("[data-pending-request]")).toBeNull();
+    expect(screen.getByText(/Question waiting for your answer \(\+1 more\)/)).toBeTruthy();
+    const jumped: string[] = [];
+    const unsubscribe = subscribeTimelineEnd("t1", () => jumped.push("t1"));
+    fireEvent.click(screen.getByRole("button", { name: "Jump to question" }));
+    expect(jumped).toEqual(["t1"]);
+    unsubscribe();
+  });
+
+  it("names an approval waiting in the timeline", () => {
+    seed();
+    const pending: ThreadState["pending"] = [
+      { id: "p", kind: "permission", title: "Run?", tool: null, options: [{ id: "yes", name: "Allow", kind: "allow_once" }] },
+    ];
+    act(() => useAppStore.setState({ details: { t1: { entries: [], state: { ...state(), pending } } } }));
+    renderComposer();
+    expect(screen.getByText("Approval needed to continue")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Jump to request" })).toBeTruthy();
   });
 
   it("treats a pending approval as a busy session", async () => {

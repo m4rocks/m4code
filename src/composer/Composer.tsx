@@ -1,13 +1,12 @@
 import { isImeKey } from "@/lib/ime";
 import { messageOf } from "@/lib/errors";
-import { interruptThread, notifyFailure, respondQuestion, restoreOutboxRowDoc, showPending, useStopping } from "@/chat/actions";
+import { interruptThread, notifyFailure, respondQuestion, restoreOutboxRowDoc, scrollTimelineToEnd, showPending, useStopping } from "@/chat/actions";
 import { GUTTER } from "@/chat/column";
 import { ownAnswerField } from "@/chat/dock/question.logic";
-import { PendingRequestCard } from "@/chat/dock/PendingRequests";
 import { plural } from "@/chat/markdown/markdown.logic";
 import { useCallback, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { Editor, JSONContent } from "@tiptap/react";
-import { ArrowLeftRight, ArrowUp, Bot, Clock, CornerDownRight, GitBranch, Paperclip, Square, WifiOff } from "lucide-react";
+import { ArrowLeftRight, ArrowUp, Bot, CircleHelp, Clock, CornerDownRight, GitBranch, Paperclip, ShieldAlert, Square, WifiOff } from "lucide-react";
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
@@ -1059,8 +1058,26 @@ export function Composer({
               dragging && "ring-1 ring-ring bg-accent/40",
             )}
           >
-            {threadId !== null && state?.pending.length ? (
-              <PendingRequestCard threadId={threadId} requests={state.pending} answeredBelow={answers !== null} embedded={beside} />
+            {threadId !== null && asked !== undefined && !beside ? (
+              // The request itself stands at the end of the conversation; the box only says it is waiting.
+              <ComposerNotice
+                icon={asked.kind === "question" ? <CircleHelp /> : <ShieldAlert />}
+                tone="warning"
+                action={
+                  <Button
+                    type="button"
+                    size="compact"
+                    variant="secondary"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => scrollTimelineToEnd(threadId)}
+                  >
+                    {asked.kind === "question" ? "Jump to question" : "Jump to request"}
+                  </Button>
+                }
+              >
+                {asked.kind === "question" ? "Question waiting for your answer" : "Approval needed to continue"}
+                {state !== null && state.pending.length > 1 ? ` (+${state.pending.length - 1} more)` : null}
+              </ComposerNotice>
             ) : null}
             {signedOut && activeHarnessInfo && (
               <ComposerNotice

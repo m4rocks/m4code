@@ -21,6 +21,8 @@ import { Bubble, BubbleContent } from "@/ui/bubble";
 import { Message, MessageContent, MessageFooter as MessageFoot, MessageHeader } from "@/ui/message";
 import { Spinner } from "@/ui/spinner";
 
+import { SettledCard } from "../dock/PendingRequests";
+import { parseAnswerMessage } from "../dock/resolvedRequests";
 import { ChatMarkdown } from "../markdown/ChatMarkdown";
 import { EntryNote } from "./EntryNote";
 import { AgentMessageActions, UserMessageActions } from "../message/MessageActions";
@@ -133,6 +135,11 @@ export function UserMessageRow({
   const shown = shownText(row.text, row.origin);
   const text = shown.trim();
   const images = useSentImages(threadId, row.pending ? null : row.index, shown, row.timestamp ?? null);
+  // An answer to a question the agent did not wait on reads as the settled question, not as a quote the user typed.
+  const answered = row.origin?.kind === "answer" ? parseAnswerMessage(shown) : null;
+  if (answered !== null) {
+    return <SettledCard entry={{ id: row.key, kind: "question", outcome: "answered", ...answered }} />;
+  }
   return (
     <Message align="end" className="group">
       <MessageContent className="gap-2">

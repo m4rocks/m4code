@@ -1,11 +1,18 @@
+import { parseAnswerMessage } from "./resolvedRequests";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { respondApproval, respondQuestion } from "../actions";
-import { PendingRequestCard } from "./PendingRequests";
+import { PendingRequestCard, SettledRequestCard } from "./PendingRequests";
+import { settledApproval, settledQuestion, useResolvedRequests } from "./resolvedRequests";
 
 vi.mock("../actions", () => ({ respondQuestion: vi.fn(), respondApproval: vi.fn() }));
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useResolvedRequests.setState({ byThread: {} });
+  vi.mocked(respondApproval).mockClear();
+  vi.mocked(respondQuestion).mockClear();
+});
 
 it("keeps unfocused shortcuts on the conversation's request when a child is also waiting", () => {
   const permission = { kind: "permission" as const, id: "p", title: "Run?", tool: null,
@@ -118,3 +125,89 @@ it("asks again before a lasting permission, saying what it covers", () => {
   fireEvent.click(screen.getByRole("button", { name: "Always allow" }));
   expect(respondApproval).toHaveBeenCalledExactlyOnceWith("t", "p", "always");
 });
+
+it("stands inline as its own timeline card, unclamped and without nested scrollboxes", () => {
+  const permission = { kind: "permission" as const, id: "p", title: "Run?", tool: null,
+    options: [{ id: "yes", name: "Allow", kind: "allow_once" }] };
+  render(<PendingRequestCard threadId="t" requests={[permission]} inline />);
+  const card = document.querySelector<HTMLElement>('[data-pending-request="chat"]')!;
+  expect(card.tabIndex).toBe(-1);
+  expect(card.className).toContain("rounded-xl");
+  expect(card.className).toContain("bg-card");
+  expect(card.className).not.toContain("max-h-");
+  expect(card.querySelector('[data-slot="scroll-area"]')).toBeNull();
+  // The keys still answer it from the page.
+  fireEvent.keyDown(document.body, { key: "1" });
+  expect(respondApproval).toHaveBeenCalledExactlyOnceWith("t", "p", "yes");
+});
+
+it("keeps the docked card's clamps and scrollboxes when not inline", () => {
+  const permission = { kind: "permission" as const, id: "p", title: "Run?", tool: null,
+    options: [{ id: "yes", name: "Allow", kind: "allow_once" }] };
+  render(<PendingRequestCard threadId="t" requests={[permission]} />);
+  const card = document.querySelector<HTMLElement>('[data-pending-request="chat"]')!;
+  expect(card.className).toContain("max-h-[45dvh]");
+  expect(card.querySelector('[data-slot="scroll-area"]')).not.toBeNull();
+});
+
+it("shows a settled request where its card stood, and dismisses it", () => {
+  useResolvedRequests.getState().settle("t", {
+    id: "q", kind: "question", title: "Colour?", outcome: "answered", detail: "Red", afterEntry: 1,
+  });
+  const entry = useResolvedRequests.getState().byThread["t"]![0]!;
+  render(<SettledRequestCard threadId="t" entry={entry} />);
+  const card = document.querySelector<HTMLElement>('[data-settled-request="q"]')!;
+  expect(card.textContent).toContain("Answered");
+  expect(card.textContent).toContain("Colour?");
+  expect(card.textContent).toContain("Red");
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(useResolvedRequests.getState().byThread["t"]).toEqual([]);
+});
+
+it("marks a declined request without a detail", () => {
+  render(<SettledRequestCard threadId="t" entry={{
+    id: "p", kind: "permission", title: "Run?", outcome: "declined", detail: null, afterEntry: 1,
+  }} />);
+  const card = document.querySelector<HTMLElement>('[data-settled-request="p"]')!;
+  expect(card.textContent).toContain("Declined");
+  expect(card.textContent).toContain("Run?");
+});
+
+it("takes a settled entry back out when the answer fails", () => {
+  const rollback = useResolvedRequests.getState().settle("t", {
+    id: "p", kind: "permission", title: "Run?", outcome: "allowed", detail: null, afterEntry: 1,
+  });
+  expect(useResolvedRequests.getState().byThread["t"]).toHaveLength(1);
+  rollback();
+  expect(useResolvedRequests.getState().byThread["t"]).toEqual([]);
+});
+
+it("describes what a question was answered with", () => {
+  const question = { id: "q", kind: "question" as const, title: "Colour?", fields: [{
+    title: "Colour?", field: "colour", kind: "Choice" as const,
+    options: [{ label: "Red", value: "red", description: null }],
+    note: { field: "comment", value: "None of the above" },
+  }] };
+  expect(settledQuestion(question, { colour: "red" })).toMatchObject({ outcome: "answered", detail: "Red" });
+  expect(settledQuestion(question, { colour: "Green" })).toMatchObject({ outcome: "answered", detail: "Green" });
+  expect(settledQuestion(question, { comment: "Green" })).toMatchObject({ outcome: "answered", detail: "Green" });
+  expect(settledQuestion(question, null)).toMatchObject({ outcome: "declined", detail: null });
+});
+
+it("describes what a permission was answered with", () => {
+  const permission = { kind: "permission" as const, id: "p", title: "Run?", tool: null, options: [
+    { id: "yes", name: "Allow once", kind: "allow_once" },
+    { id: "always", name: "Always allow git status", kind: "allow_always" },
+    { id: "no", name: "Deny", kind: "reject_once" },
+  ] };
+  expect(settledApproval(permission, "yes")).toMatchObject({ outcome: "allowed", detail: null });
+  expect(settledApproval(permission, "always")).toMatchObject({ outcome: "allowed", detail: "Always allow git status" });
+  expect(settledApproval(permission, "no")).toMatchObject({ outcome: "declined", detail: null });
+  expect(settledApproval(permission, null)).toMatchObject({ outcome: "declined", detail: null });
+});
+
+it("reads the question and answer back from an answer message, and nothing from other text", () => {
+  expect(parseAnswerMessage("> Colour?\n>\n> Pick one.\n\nRed, Blue")).toEqual({ title: "Colour?\n\nPick one.", detail: "Red, Blue" });
+  for (const other of ["Red", "> Colour?", "> Colour?\nRed", "> Colour?\n\n", ""]) expect(parseAnswerMessage(other)).toBeNull();
+});
+
