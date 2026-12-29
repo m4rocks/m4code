@@ -34,7 +34,6 @@ import { Drawer, DrawerContent } from "@/ui/drawer";
 
 import { APP_SHORTCUTS, installKeybindings } from "./commands/keybindings";
 import { registerCommands } from "./commands/registry";
-import { ConnectionBanner } from "./ConnectionBanner";
 import { offerInstall } from "./installHint";
 import { applyLaunchIntent, launchIntent, listenForOpenedNotices } from "./launchIntent";
 import { CHAT_MIN_WIDTH, hidesLeft, loadWidth, splitMinWidth, useShellLayout } from "./layout";
@@ -370,24 +369,21 @@ export function Shell() {
           >
             <PaneLayout
               top={
-                <>
-                  <TopBar
-                    narrow={narrow}
-                    windowButtons={!rightShown}
-                    onOpenLeft={() => {
-                      if (!narrow) {
-                        useShellLayout.getState().toggleLeft();
-                        return;
-                      }
-                      setPageMotion("pop");
-                      goToSessions();
-                    }}
-                    onOpenRight={toggleRight}
-                    mobilePane={mobilePane}
-                    onClosePane={closeOverlay}
-                  />
-                  <ConnectionBanner />
-                </>
+                <TopBar
+                  narrow={narrow}
+                  windowButtons={!rightShown}
+                  onOpenLeft={() => {
+                    if (!narrow) {
+                      useShellLayout.getState().toggleLeft();
+                      return;
+                    }
+                    setPageMotion("pop");
+                    goToSessions();
+                  }}
+                  onOpenRight={toggleRight}
+                  mobilePane={mobilePane}
+                  onClosePane={closeOverlay}
+                />
               }
               rightTop={
                 <div data-drag-region className="flex min-h-[var(--panel-gap)] shrink-0 justify-end [&>div]:h-8"><WindowButtons /></div>
@@ -415,7 +411,6 @@ export function Shell() {
               pageMotion === "pop" && "animate-[page-pop-under_240ms_cubic-bezier(0.32,0.72,0,1)_both]",
             )}
           >
-            <ConnectionBanner />
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               <SessionsPanel onOpenSession={() => setMobilePage("thread")} />
             </div>
