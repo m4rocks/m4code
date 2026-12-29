@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import type { Entry } from "@/protocol/Entry";
 import type { ThreadState } from "@/protocol/ThreadState";
+import { usePendingSends } from "@/runtime/pendingSends";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore, type ThreadDetails } from "@/runtime/store";
 import { TooltipProvider } from "@/ui/tooltip";
@@ -19,6 +20,7 @@ afterEach(() => {
   unmount();
   useAppStore.setState({ details: {} });
   useSelection.setState({ threadId: null, unreadReply: null });
+  usePendingSends.setState({ byThread: {} });
   useResolvedRequests.setState({ byThread: {} });
 });
 
@@ -220,6 +222,77 @@ for (const [name, width] of [["desktop", 900], ["phone", 390]] as const) {
       hold([...whole, tool("one"), { Agent: paragraphs("Next", 8) }], true);
       await frames();
       expect(Math.abs(view.scroller.scrollTop - at)).toBeLessThanOrEqual(1);
+    });
+
+    // Rows of many kinds and sizes, so what a row is guessed to be tall and what it is differ both ways.
+    const varied = (count: number): Entry[] => Array.from({ length: count }, (_, at): Entry[] => [
+      { User: `Ask ${at}` },
+      tool(`t${at}`),
+      { Agent: at % 2 === 0 ? `Short ${at}\n\n${Array.from({ length: 30 }, () => "- a").join("\n")}` : `| a | b |\n|---|---|\n${Array.from({ length: 12 }, (_, row) => `| ${row} | ${"word ".repeat(30)} |`).join("\n")}` },
+    ]).flat();
+    const sentAt = (view: ReturnType<typeof open>) => top(view, view.line("Newest") ?? null);
+    const send = (after: number) => flushSync(() => void usePendingSends.getState().add({ threadId: "t", text: "Newest", after }));
+
+    it("puts a sent message at the top while a fling from before the send is still running out", async () => {
+      const long = varied(30);
+      hold(long, false);
+      const view = open(width);
+      await frames(20);
+      view.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
+      view.scroller.scrollTop *= 0.5;
+      await frames(20);
+      send(long.length);
+      // Momentum moves the view with no touch or wheel event of its own.
+      for (let step = 0; step < 40; step += 1) {
+        await frames(1);
+        view.scroller.scrollTop -= 60;
+      }
+      await expect.poll(() => sentAt(view)).toBeLessThan(80);
+      hold([...long, { User: "Newest" }, { Agent: "On it." }], true);
+      await frames(20);
+      expect(sentAt(view)).toBeGreaterThanOrEqual(0);
+      expect(sentAt(view)).toBeLessThan(80);
+    });
+
+    it("lets a new wheel turn stop the slide to a sent message, but not the tail of an older one or a sideways one", async () => {
+      const long = varied(30);
+      hold(long, false);
+      const view = open(width);
+      await frames(20);
+      const wheel = (deltaY: number, at = performance.now()) => {
+        const event = new WheelEvent("wheel", { deltaY, deltaX: 5, bubbles: true });
+        Object.defineProperty(event, "timeStamp", { value: at });
+        view.scroller.dispatchEvent(event);
+      };
+      wheel(-100);
+      view.scroller.scrollTop *= 0.5;
+      await frames(20);
+      const turned = performance.now();
+      wheel(-20, turned);
+      send(long.length);
+      for (let step = 0; step < 10; step += 1) {
+        // Drawing the message can hold the page still for longer than the tail pauses.
+        wheel(-10, turned + 16 * (step + 1));
+        view.scroller.scrollTop -= 10;
+        await frames(1);
+      }
+      await expect.poll(() => sentAt(view)).toBeLessThan(80);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+
+      flushSync(() => void usePendingSends.getState().add({ threadId: "t", text: "Second", after: long.length }));
+      wheel(0);
+      await expect.poll(() => top(view, view.line("Second") ?? null)).toBeLessThan(80);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+
+      wheel(-100);
+      view.scroller.scrollTop *= 0.5;
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      flushSync(() => void usePendingSends.getState().add({ threadId: "t", text: "Third", after: long.length }));
+      wheel(-100);
+      const at = view.scroller.scrollTop;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(Math.abs(view.scroller.scrollTop - at)).toBeLessThanOrEqual(2);
+      expect(view.fromEnd()).toBeGreaterThan(600);
     });
 
     it("follows the end while the reply streams", async () => {
