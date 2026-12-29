@@ -63,7 +63,7 @@ it("defaults to unified on desktop and remembers an explicit split choice", asyn
   render(<DiffTab tab={tab} />);
   const pierre = await screen.findByTestId("pierre-diff");
   expect(pierre.getAttribute("data-style")).toBe("unified");
-  fireEvent.click(screen.getByRole("button", { name: "Split" }));
+  fireEvent.click(screen.getByRole("radio", { name: "Split" }));
   await waitFor(() => expect(screen.getByTestId("pierre-diff").getAttribute("data-style")).toBe("split"));
 });
 
@@ -73,7 +73,7 @@ it("forces unified on a phone and hides the layout toggle, whatever was chosen o
   render(<DiffTab tab={tab} />);
   const pierre = await screen.findByTestId("pierre-diff");
   expect(pierre.getAttribute("data-style")).toBe("unified");
-  expect(screen.getByRole("group", { name: "Diff layout" }).className).toContain("max-md:hidden");
+  expect(screen.getByRole("radiogroup", { name: "Diff layout" }).className).toContain("max-md:hidden");
 });
 
 it("resumes the saved choice back on desktop", async () => {

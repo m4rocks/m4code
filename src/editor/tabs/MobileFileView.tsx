@@ -43,7 +43,7 @@ const MOBILE_CODE_CSS = `
 const MARKDOWN_COMPONENTS: Components = {
   h1: ({ children }) => <h1 className="mt-4 mb-2 text-lg font-semibold first:mt-0">{children}</h1>,
   h2: ({ children }) => <h2 className="mt-4 mb-2 text-base font-semibold first:mt-0">{children}</h2>,
-  h3: ({ children }) => <h3 className="mt-3 mb-1.5 text-[15px] font-semibold first:mt-0">{children}</h3>,
+  h3: ({ children }) => <h3 className="mt-3 mb-1.5 text-sm font-semibold first:mt-0">{children}</h3>,
   p: ({ children }) => <p className="my-2.5 leading-[1.6] first:mt-0 last:mb-0">{children}</p>,
   ul: ({ children }) => <ul className="my-2.5 list-disc space-y-1 pl-5">{children}</ul>,
   ol: ({ children }) => <ol className="my-2.5 list-decimal space-y-1 pl-5">{children}</ol>,
@@ -58,10 +58,10 @@ const MARKDOWN_COMPONENTS: Components = {
     </a>
   ),
   code: ({ children, className }) => (
-    <code className={cn("rounded-[4px] bg-secondary px-[5px] py-[1px] font-mono text-[0.92em]", className)}>{children}</code>
+    <code className={cn("rounded-xs bg-secondary px-1.5 py-0.5 font-mono text-[0.92em]", className)}>{children}</code>
   ),
   pre: ({ children }) => (
-    <pre className="my-2.5 overflow-x-auto rounded-lg bg-card p-3 font-mono text-[12.5px] leading-[1.55] [&_code]:rounded-none [&_code]:bg-transparent [&_code]:p-0">
+    <pre className="my-2.5 overflow-x-auto rounded-lg bg-card p-3 font-mono text-2sm leading-[1.55] [&_code]:rounded-none [&_code]:bg-transparent [&_code]:p-0">
       {children}
     </pre>
   ),
@@ -156,7 +156,7 @@ export function MobileFileView({ tab }: { tab: Extract<EditorTab, { kind: "file"
 
   const lines = view.text.split("\n");
   const body = !asCode ? (
-    <div ref={scroller} className="min-h-0 flex-1 overflow-auto px-4 py-3 text-[14px]">
+    <div ref={scroller} className="min-h-0 flex-1 overflow-auto px-4 py-3 text-sm">
       <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>
         {view.text}
       </ReactMarkdown>
@@ -167,17 +167,17 @@ export function MobileFileView({ tab }: { tab: Extract<EditorTab, { kind: "file"
       <div
         ref={scroller}
         className={cn(
-          "mobile-code min-h-0 flex-1 overflow-auto py-2 font-mono text-[13px] leading-[1.55]",
+          "mobile-code min-h-0 flex-1 overflow-auto py-2 font-mono text-sm leading-[1.55]",
           wrap ? "wrap" : "nowrap",
         )}
         dangerouslySetInnerHTML={{ __html: html }}
       />
     </>
   ) : (
-    <div ref={scroller} className="min-h-0 flex-1 overflow-auto py-2 font-mono text-[13px] leading-[1.55]">
+    <div ref={scroller} className="min-h-0 flex-1 overflow-auto py-2 font-mono text-sm leading-[1.55]">
       {lines.length <= LINE_ROW_LIMIT ? (
         lines.map((chunk, at) => (
-          <div key={at} data-line={at + 1} className="flex px-3.5">
+          <div key={at} data-line={at + 1} className="flex px-3">
             <span aria-hidden className="w-9 shrink-0 select-none pr-3 text-right text-subtle-foreground">
               {at + 1}
             </span>
@@ -188,7 +188,7 @@ export function MobileFileView({ tab }: { tab: Extract<EditorTab, { kind: "file"
         ))
       ) : (
         // A row per line would flood the phone's DOM: one <pre>, no numbers.
-        <pre className={cn("px-3.5", wrap ? "whitespace-pre-wrap wrap-anywhere" : "whitespace-pre")}>{view.text}</pre>
+        <pre className={cn("px-3", wrap ? "whitespace-pre-wrap wrap-anywhere" : "whitespace-pre")}>{view.text}</pre>
       )}
     </div>
   );
@@ -196,7 +196,7 @@ export function MobileFileView({ tab }: { tab: Extract<EditorTab, { kind: "file"
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-panel-border bg-card-header px-2">
-        <span className="min-w-0 flex-1 truncate pl-1 font-mono text-[12px] text-subtle-foreground">{language}</span>
+        <span className="min-w-0 flex-1 truncate pl-1 font-mono text-xs text-subtle-foreground">{language}</span>
         {markdown ? (
           <Button
             type="button"

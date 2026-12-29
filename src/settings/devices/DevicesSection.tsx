@@ -487,7 +487,7 @@ function EditAddressDialog({ host, saved, onClose }: { host: ScannedHost; saved:
         autoFocus
       />
       {error !== null && (
-        <p role="alert" className="text-[13px] text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}

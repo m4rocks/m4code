@@ -32,7 +32,7 @@ function HostRow({ env }: { env: EnvironmentState }) {
       role="status"
       className="flex shrink-0 items-center justify-center gap-2 bg-notice px-3 py-1 text-xs text-warning"
     >
-      {env.status === "reconnecting" ? <Spinner className="size-[13px] shrink-0" /> : null}
+      {env.status === "reconnecting" ? <Spinner className="size-3.5 shrink-0" /> : null}
       <span className="min-w-0 truncate">
         <span className="font-medium">{env.name}</span> · {reason}
       </span>
