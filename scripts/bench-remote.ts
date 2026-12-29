@@ -176,16 +176,19 @@ async function launchBrowser(tls: { cert: Buffer }): Promise<Browser> {
   return browser;
 }
 
-async function phone(browser: Browser, token: string, hostPort: number, dismissed: string[] = []): Promise<BrowserContext> {
+async function phone(browser: Browser, token: string, hostPort: number, blockedPort?: number): Promise<BrowserContext> {
   const { defaultBrowserType: _, ...iphone } = devices["iPhone 15"];
   const context = await browser.newContext(iphone);
+  if (blockedPort !== undefined) {
+    // Keep the phone from reaching the peer directly, so opening its session exercises the live mesh relay.
+    await context.route(`**://127.0.0.1:${blockedPort}/**`, (route) => route.abort("connectionrefused"));
+  }
   await context.addInitScript(
     (saved) => {
       if (localStorage.getItem("m4code.hosts") === null) localStorage.setItem("m4code.hosts", saved);
     },
     JSON.stringify({
       hosts: [{ id: `wss://127.0.0.1:${hostPort}/ws`, name: "bench", url: `wss://127.0.0.1:${hostPort}/ws`, token }],
-      dismissedPeerIds: dismissed,
     }),
   );
   return context;
@@ -201,7 +204,7 @@ async function journeys(
     project: string;
     call: Call;
     /** The linked peer host the phone's host proxies to live, when the run linked one. */
-    peer?: { id: string; title: string; marker: string };
+    peer?: { id: string; port: number; title: string; marker: string };
   },
 ) {
   const { call, project } = ends;
@@ -211,7 +214,7 @@ async function journeys(
   const otherId = await session(call, project, other, 3, run * 1000 + 501);
   const last = `marker-${run * 1000 + 1}-29`;
 
-  const context = await phone(browser, ends.token, ends.ws, ends.peer ? [ends.peer.id] : []);
+  const context = await phone(browser, ends.token, ends.ws, ends.peer?.port);
   let page = await context.newPage();
   const address = `https://127.0.0.1:${ends.web}/`;
   await quiet();
@@ -342,8 +345,8 @@ try {
     const peer = await startHost({ work, run: `${run}-peer`, hostRoot: args.host!, cleanups });
     const onPeer = await owner(peer.port, peer.token, cleanups);
     const { code } = await call("devices.pair");
-    await onPeer.call("peers.link", { address: `http://127.0.0.1:${host.port}`, code });
-    const peerWelcome = await onPeer.call("host.hello", {
+    await onPeer("peers.link", { address: `http://127.0.0.1:${host.port}`, code });
+    const peerWelcome = await onPeer("host.hello", {
       clientKind: "web",
       clientId: "bench-owner",
       deviceName: "bench owner",
@@ -375,7 +378,7 @@ try {
       token: host.token,
       project: host.project,
       call,
-      peer: { id: peerId, title: peerTitle, marker: `marker-${peerSeed}-1` },
+      peer: { id: peerId, port: peer.port, title: peerTitle, marker: `marker-${peerSeed}-1` },
     });
 
     // ---- measurements over the same throttled link, without the page ---------------------------------
@@ -387,8 +390,11 @@ try {
     // while attached, kept while detached, replayed on reattach over the slow link.
     const tty = await call("terminal.open", { cwd: host.project, cols: 80, rows: 24 });
     const sentinel = join(work, `tty-${run}-done`);
-    const line = "0123456789abcdef".repeat(64);
-    await call("terminal.input", { id: tty.id, data: `yes '${line}' | head -c 1000000; echo done > '${sentinel}'\n` });
+    // Keep the command well under macOS MAX_CANON (1024 bytes) while emitting ~950 KiB of scrollback.
+    await call("terminal.input", {
+      id: tty.id,
+      data: `node -e 'process.stdout.write(("0123456789abcdef".repeat(4)+"\\n").repeat(14500))' && echo done > '${sentinel}'\n`,
+    });
     for (let tries = 0; tries < 400 && !existsSync(sentinel); tries++) await sleep(50);
     if (!existsSync(sentinel)) throw new Error("the terminal never produced its MiB");
     await call("terminal.detach", { id: tty.id });
