@@ -15,6 +15,7 @@ import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { usePendingSends } from "@/runtime/pendingSends";
 import { useNewSessionTarget, startNewSession } from "@/sessions/newSession";
+import { installKeybindings } from "@/shell/commands/keybindings";
 import { registerCommand } from "@/shell/commands/registry";
 
 import { parseReferences } from "./editor/references.logic";
@@ -1153,6 +1154,24 @@ it("puts a refused message back in the box, ahead of anything typed since", asyn
     fireEvent.click(screen.getByRole("button", { name: /^Model:/ }));
     expect(await screen.findByText("40% used")).toBeDefined();
     expect(screen.queryByText("10% used")).toBeNull();
+  });
+
+  it("opens the model picker with Ctrl+Shift+M", async () => {
+    seed();
+    const userAgent = navigator.userAgent;
+    Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (X11; Linux x86_64)", configurable: true });
+    const off = installKeybindings();
+    try {
+      renderComposer();
+      expect(screen.queryByPlaceholderText("Search models")).toBeNull();
+      fireEvent.keyDown(window, { key: "M", code: "KeyM", ctrlKey: true, shiftKey: true });
+      expect(await screen.findByPlaceholderText("Search models")).toBeTruthy();
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByPlaceholderText("Search models")).toBeNull());
+    } finally {
+      off();
+      Object.defineProperty(navigator, "userAgent", { value: userAgent, configurable: true });
+    }
   });
 
   it("updates welcome effort choices for DeepSeek and keeps the model picker open", async () => {

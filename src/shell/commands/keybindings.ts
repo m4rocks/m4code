@@ -26,6 +26,7 @@ export const APP_SHORTCUTS = {
   sessions: "mod+shift+b",
   context: "mod+alt+b",
   editor: "mod+shift+e",
+  modelPicker: "mod+shift+m",
   terminal: "mod+j",
   find: "mod+f",
 } as const;

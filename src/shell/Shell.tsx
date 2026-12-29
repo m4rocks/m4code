@@ -20,6 +20,7 @@ import { TooltipProvider } from "@/ui/tooltip";
 // The side effects are the registrations: these commands answer to the keyboard whether or not the pane they belong
 // to happens to be in the tree.
 import "@/chat/find/commands";
+import "@/composer/modelPicker";
 import "@/editor/editorCommands";
 import { useEditor } from "@/editor/editorStore";
 import { setListCovers } from "@/sessions/followClosed";

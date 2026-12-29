@@ -105,6 +105,12 @@ export function stepChoice(row: ChoiceRow, delta: number): string | null {
 
 const DEFAULT_VALUE = "__model_default__";
 
+/** Whether the picker has nothing left to offer. */
+export function modelPickerDisabled(picker: Pick<PickerModel, "models" | "defaultOption" | "thinking">): boolean {
+  const topOptions = [picker.defaultOption ?? []].flat();
+  return picker.models.length === 0 && topOptions.length === 0 && picker.thinking === null;
+}
+
 /**
  * Shared searchable model picker used in the composer and Settings → Sessions: models grouped by harness
  * (up and down move, Enter picks), an optional default/clear option at the top, and an optional thinking slider
@@ -381,6 +387,8 @@ export function ModelPicker({
   className,
   favorites: favoritesProp,
   onToggleFavorite: onToggleFavoriteProp,
+  open: openProp,
+  onOpenChange,
 }: {
   picker: PickerModel;
   disabled?: boolean;
@@ -395,8 +403,16 @@ export function ModelPicker({
   /** Overrides the persisted `client.favoriteModels` list (mainly for tests). */
   favorites?: readonly string[];
   onToggleFavorite?: (key: string) => void;
+  /** Controlled open state; omit to let the picker keep its own. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = openProp ?? uncontrolledOpen;
+  const setOpen = (next: boolean) => {
+    if (openProp === undefined) setUncontrolledOpen(next);
+    onOpenChange?.(next);
+  };
   // Whether the effort slider glides between checkpoints. False on open and while dragging, so the thumb never
   // animates into place; discrete changes (keys, label picks, the snap on release) turn it on.
   const [sliderGlide, setSliderGlide] = useState(false);
@@ -431,7 +447,7 @@ export function ModelPicker({
     picker.usage !== undefined && group.every((model) => (agentRoom(picker.usage ?? [], model.harness, openedAt, model.id)?.used ?? 0) >= 100);
   const isComposer = appearance === "composer";
   const shownUsage = picker.shownUsage ?? picker.usage;
-  const isDisabled = disabled || (picker.models.length === 0 && topOptions.length === 0 && picker.thinking === null);
+  const isDisabled = disabled || modelPickerDisabled(picker);
   const isOpen = !isDisabled && open;
   // Reset the glide whenever the picker opens or closes or the slider appears or leaves, so a remount never glides
   // on its own; adjusted during render, as the repo's lint rules require.

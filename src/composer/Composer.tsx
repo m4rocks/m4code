@@ -11,7 +11,7 @@ import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
 import type { HarnessTerminalAction } from "@/components/HarnessTerminalDialog";
-import { ModelPicker, modelCatalog, type ModelChoice } from "@/components/ModelPicker";
+import { ModelPicker, modelCatalog, modelPickerDisabled, type ModelChoice } from "@/components/ModelPicker";
 import { agentRoom, shownUsageWindows, roomLabel } from "@/context/usage.logic";
 import { config as intelligenceConfig } from "@/intelligence/config";
 import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
@@ -75,6 +75,7 @@ import {
 import { availableHarnesses, defaultEffort, initialNewSession, type NewSessionDraft, NO_PROJECT } from "./controls.logic";
 import { addToDraft, attachmentNodes, countAttachments, draftContent, nextImageNumber } from "./editor/draft.logic";
 import { MessageEditor, type EditorTrigger, type MessageEditorHandle } from "./editor/MessageEditor";
+import { registerModelPickerOpener } from "./modelPicker";
 
 const drafts = localDrafts();
 
@@ -184,6 +185,7 @@ export function Composer({
   const [uploading, setUploading] = useState(0);
   const [sending, setSending] = useState(false);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [found, setFound] = useState<{ root: string; paths: string[]; symbols: CodeSymbol[] }>({
     root: "",
     paths: [],
@@ -940,6 +942,11 @@ export function Composer({
           staged,
           onStageHandoff: (next) => useComposerDraft.getState().setHandoff(threadId, next),
         });
+  const pickerDisabled = modelPickerDisabled(picker);
+  useEffect(
+    () => (pickerDisabled ? undefined : registerModelPickerOpener(draftKey, () => setModelPickerOpen(true))),
+    [draftKey, pickerDisabled],
+  );
 
   // Two agents in one folder overwrite each other's work: a new session there is offered a checkout of its own.
   const busyHere = allThreads === null || !project ? undefined : Object.values(allThreads).find((thread) =>
@@ -1039,7 +1046,7 @@ export function Composer({
   return (
     <TooltipProvider delayDuration={200}>
       {/* On a phone the strip's finger-sized chips already leave room under their labels, above the home indicator. */}
-      <div className={cn("w-full pb-1 md:pb-4", GUTTER, hideContextStrip && "px-2")}>
+      <div data-composer-key={draftKey} className={cn("w-full pb-1 md:pb-4", GUTTER, hideContextStrip && "px-2")}>
         <div className="@container/composer mx-auto w-full max-w-3xl">
           <div
             onDragOver={(e) => {
@@ -1245,7 +1252,12 @@ export function Composer({
               }}
               className="flex items-center gap-2 pt-1.5 pr-3 pb-1.5 pl-2.5 tight:gap-0.5 md:pr-4 md:pb-3 md:pl-2"
             >
-              <ModelPicker picker={{ ...picker, usage, shownUsage }} appearance="composer" />
+              <ModelPicker
+                picker={{ ...picker, usage, shownUsage }}
+                appearance="composer"
+                open={modelPickerOpen}
+                onOpenChange={setModelPickerOpen}
+              />
               <PermissionChip
                 value={threadId === null ? newSession.permission : (summary?.permission ?? null)}
                 allowed={activeHarnessInfo?.permissions}
