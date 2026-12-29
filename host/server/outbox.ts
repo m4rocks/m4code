@@ -16,7 +16,9 @@ export type Outgoing =
   /** An answer holding a snapshot. It keeps its place among the events, so none from before it lands on top of it. */
   | { readonly kind: "snapshot"; readonly reply: string }
   /** Events were dropped: the client has to load everything again. */
-  | { readonly kind: "resync" };
+  | { readonly kind: "resync" }
+  /** A notification relayed from a linked peer (`mesh.event` / `mesh.resync`), in place among the replies. */
+  | { readonly kind: "mesh"; readonly method: "mesh.event" | "mesh.resync"; readonly params: unknown };
 
 /**
  * What a waiting event means for a newer one: `same`, the newer says all it did; `before`, the newer builds on it and must
@@ -107,6 +109,12 @@ export class Outbox {
   /** False when the snapshot could not be kept at all: the queue held only snapshots at the limit. */
   snapshot(reply: string): boolean {
     return this.#push({ kind: "snapshot", reply });
+  }
+
+  /** Queue a relayed mesh notification. Like an event (never coalesced, droppable past the limit with a resync owed),
+   * but it keeps its place among the snapshot replies around it. */
+  mesh(method: "mesh.event" | "mesh.resync", params: unknown): boolean {
+    return this.#push({ kind: "mesh", method, params });
   }
 
   /**

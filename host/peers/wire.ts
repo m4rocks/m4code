@@ -37,6 +37,7 @@ export interface AdvertisedPeer {
   readonly clients: readonly Device[];
   readonly threads: readonly ThreadSummary[];
   readonly update?: UpdateState | null;
+  readonly liveCapabilities?: readonly string[];
 }
 export interface SyncPayload {
   readonly protocolVersion: number;
@@ -54,6 +55,8 @@ export interface SyncPayload {
   readonly peers: readonly AdvertisedPeer[];
   readonly devices: readonly Device[];
   readonly threads: readonly ThreadSummary[];
+  /** The sender's live-mesh capabilities (from `CAPABILITIES`); absent on hosts from before the mesh. */
+  readonly liveCapabilities?: readonly string[];
 }
 const machine = d.variant<MachineKind>(["desktop", "laptop"]);
 /** The kind as every host can read it: those up to beta.13 refuse a whole payload that says `server`. */
@@ -224,6 +227,7 @@ export function decodeSync(raw: unknown): SyncPayload {
       clients: d.optional(a, "clients", d.array(device), []),
       threads: d.optional(a, "threads", d.array(threadSummary), []),
       update: d.maybe(a, "update", updateState),
+      liveCapabilities: d.optional(a, "liveCapabilities", d.array(d.string), []),
     };
   };
   return {
@@ -257,6 +261,7 @@ export function decodeSync(raw: unknown): SyncPayload {
     peers: d.optional(p, "peers", d.array(advertised), []),
     devices: d.optional(p, "devices", d.array(device), []),
     threads: d.optional(p, "threads", d.array(threadSummary), []),
+    liveCapabilities: d.optional(p, "liveCapabilities", d.array(d.string), []),
   };
 }
 export const newer = (ts: number, origin: string, before: number, source: string): boolean =>

@@ -8,7 +8,14 @@ import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { Welcome } from "@/protocol/Welcome";
 
-import { createAwayClock, outboxReplayHandlers, reconnectHost, RESUME_RELOAD_AFTER_MS, startRuntime } from "./boot";
+import {
+  createAwayClock,
+  outboxReplayHandlers,
+  reconnectHost,
+  RESUME_RELOAD_AFTER_MS,
+  startRuntime,
+  subscribeHostEvents,
+} from "./boot";
 import { useHosts } from "./hosts";
 import { usePendingSends } from "./pendingSends";
 import { Connection, ProtocolMismatchError, RpcError, type SocketLike } from "./rpc";
@@ -31,6 +38,12 @@ const mocks = vi.hoisted(() => ({
   listOutbox: vi.fn(),
   replayHost: vi.fn(),
   clearHostOutbox: vi.fn(),
+  meshSubscribe: vi.fn(),
+  meshUnsubscribe: vi.fn(),
+  hasProxiedTerminals: vi.fn(),
+  liveSubscription: vi.fn(),
+  unsubscribeLiveTarget: vi.fn(),
+  forgetLiveRelay: vi.fn(),
 }));
 
 vi.mock("@/runtime/api", () => ({
@@ -46,6 +59,12 @@ vi.mock("@/runtime/api", () => ({
   registerConnection: () => undefined,
   rekeyConnection: () => undefined,
   unregisterConnection: () => undefined,
+  meshSubscribe: (...args: unknown[]) => mocks.meshSubscribe(...args),
+  meshUnsubscribe: (...args: unknown[]) => mocks.meshUnsubscribe(...args),
+  hasProxiedTerminals: (...args: unknown[]) => mocks.hasProxiedTerminals(...args),
+  liveSubscription: (...args: unknown[]) => mocks.liveSubscription(...args),
+  unsubscribeLiveTarget: (...args: unknown[]) => mocks.unsubscribeLiveTarget(...args),
+  forgetLiveRelay: (...args: unknown[]) => mocks.forgetLiveRelay(...args),
 }));
 
 vi.mock("@/platform", () => ({ getPlatform: () => mocks.getPlatform() }));
@@ -236,6 +255,12 @@ beforeEach(() => {
   mocks.listOutbox.mockReset().mockResolvedValue([]);
   mocks.replayHost.mockReset().mockResolvedValue(undefined);
   mocks.clearHostOutbox.mockReset().mockResolvedValue(undefined);
+  mocks.meshSubscribe.mockReset().mockResolvedValue({ subscriptionId: "sub-1", bootId: "b", seq: 1, liveId: "live-1" });
+  mocks.meshUnsubscribe.mockReset();
+  mocks.hasProxiedTerminals.mockReset().mockReturnValue(false);
+  mocks.liveSubscription.mockReset().mockReturnValue(null);
+  mocks.unsubscribeLiveTarget.mockReset();
+  mocks.forgetLiveRelay.mockReset();
   useSelection.setState({ threadId: null });
   usePendingSends.setState({ byThread: {}, starting: null });
   useComposerDraft.setState({ pending: {}, handoff: {} });
@@ -588,6 +613,78 @@ describe("runtime wiring", () => {
     await settle();
 
     expect(useSelection.getState().threadId).toBeNull();
+    stop();
+  });
+
+  it("routes a relay's mesh.event to the target host's conversation and to event listeners", async () => {
+    const { socket, stop } = await attach("browser");
+    socket.open();
+    await settle();
+    const heard: Array<[string, unknown, string]> = [];
+    const unsubscribe = subscribeHostEvents((method, params, hostId) => heard.push([method, params, hostId]));
+    useAppStore.getState().openThread("t9");
+    useAppStore.setState({ threadHosts: { t9: "env-9" } });
+    const entry = { type: "entry", threadId: "t9", index: 0, entry: { User: "hi" } };
+
+    socket.receive({
+      jsonrpc: "2.0",
+      method: "mesh.event",
+      params: { hostId: "env-9", subscriptionId: "sub-1", event: entry },
+    });
+    await settle();
+
+    expect(useAppStore.getState().details.t9?.entries).toEqual([{ User: "hi" }]);
+    expect(heard).toContainEqual(["event", entry, "env-9"]);
+    // No environment is fabricated for a host this client is not connected to.
+    expect(useAppStore.getState().environments["env-9"]).toBeUndefined();
+    unsubscribe();
+    stop();
+  });
+
+  it("leaves a relay's workspace summaries out of the store rather than fabricating an environment", async () => {
+    const { socket, stop } = await attach("browser");
+    socket.open();
+    await settle();
+
+    socket.receive({
+      jsonrpc: "2.0",
+      method: "mesh.event",
+      params: {
+        hostId: "env-9",
+        subscriptionId: "sub-1",
+        event: { type: "thread", seq: 1, thread: detail("t9", []).summary },
+      },
+    });
+    await settle();
+
+    expect(useAppStore.getState().environments["env-9"]).toBeUndefined();
+    stop();
+  });
+
+  it("refreshes the open threads of the host a relay resynced, and no other host's", async () => {
+    const { socket, stop } = await attach("browser");
+    socket.open();
+    await settle();
+    useAppStore.getState().openThread("t9");
+    useAppStore.setState({ threadHosts: { t9: "env-9" } });
+    mocks.getThread.mockClear();
+
+    socket.receive({ jsonrpc: "2.0", method: "mesh.resync", params: { hostId: "env-9", subscriptionId: "sub-1" } });
+    await settle();
+    expect(mocks.getThread).toHaveBeenCalledWith("t9");
+
+    mocks.getThread.mockClear();
+    socket.receive({ jsonrpc: "2.0", method: "mesh.resync", params: { hostId: "env-other", subscriptionId: "sub-1" } });
+    await settle();
+    expect(mocks.getThread).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("drops relay subscriptions for a host once its direct connection welcomes us", async () => {
+    const { socket, stop } = await attach("browser");
+    socket.open();
+    await settle();
+    expect(mocks.unsubscribeLiveTarget).toHaveBeenCalledWith("env-1");
     stop();
   });
 

@@ -5,17 +5,38 @@ import type { Replica } from "@/protocol/Replica";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadState } from "@/protocol/ThreadState";
 
-import { clearCachedThreads, loadThread, releaseThread, routeEvent, routeEvents, useLoadFailures } from "./details";
+import {
+  WARM_LIMIT,
+  activateThread,
+  clearCachedThreads,
+  loadThread,
+  parkThread,
+  releaseThread,
+  routeEvent,
+  routeEvents,
+  useLoadFailures,
+} from "./details";
 import { replicas, replicaKey } from "./sessionCache";
-import { useAppStore } from "./store";
+import { useAppStore, type EnvironmentState } from "./store";
 
-const mocks = vi.hoisted(() => ({ getThread: vi.fn(), unsubscribeThread: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  getThread: vi.fn(),
+  unsubscribeThread: vi.fn(),
+  meshSubscribe: vi.fn(),
+  meshUnsubscribe: vi.fn(),
+  hasProxiedTerminals: vi.fn(),
+  liveSubscription: vi.fn(),
+}));
 
 vi.mock("@/runtime/api", () => ({
   api: {
     getThread: (id: string, ifContent?: number | null) => mocks.getThread(id, ifContent),
     unsubscribeThread: (id: string) => mocks.unsubscribeThread(id),
   },
+  meshSubscribe: (...args: unknown[]) => mocks.meshSubscribe(...args),
+  meshUnsubscribe: (...args: unknown[]) => mocks.meshUnsubscribe(...args),
+  hasProxiedTerminals: (...args: unknown[]) => mocks.hasProxiedTerminals(...args),
+  liveSubscription: (...args: unknown[]) => mocks.liveSubscription(...args),
 }));
 
 const user: Entry = { User: "hello" };
@@ -94,6 +115,10 @@ beforeEach(() => {
   clearCachedThreads();
   mocks.getThread.mockReset();
   mocks.unsubscribeThread.mockReset().mockResolvedValue(null);
+  mocks.meshSubscribe.mockReset().mockResolvedValue({ subscriptionId: "sub-1", bootId: "b", seq: 1, liveId: "live-1" });
+  mocks.meshUnsubscribe.mockReset();
+  mocks.hasProxiedTerminals.mockReset().mockReturnValue(false);
+  mocks.liveSubscription.mockReset().mockReturnValue({ subscriptionId: "sub-1", liveId: "live-1" });
   replicas.delete(replicaKey("source", "t1"));
   useAppStore.setState({
     status: "open",
@@ -106,8 +131,45 @@ beforeEach(() => {
     details: {},
     openThreads: [],
     threadHosts: {},
+    environments: {},
   });
 });
+
+/** The store as boot leaves it when host A is open and lists host B as a live, linked, single-hop peer. */
+function relayReachesBeta(): void {
+  const alpha = {
+    id: "env-a",
+    name: "Alpha",
+    url: "",
+    address: null,
+    isLocal: true,
+    status: "open",
+    welcome: { host: { capabilities: ["peer-proxy-v1", "peer-live-v1"] } },
+    projects: [],
+    threads: {},
+    harnesses: [],
+    usage: [],
+    settings: null,
+    peers: [
+      {
+        hostId: "env-b",
+        hostName: "Beta",
+        address: "",
+        linked: true,
+        reachable: true,
+        lastReachedAt: null,
+        lastError: null,
+        viaHostId: null,
+        machine: null,
+        clients: [],
+        threads: [],
+        live: true,
+        liveCapabilities: ["peer-proxy-v1", "peer-live-v1"],
+      },
+    ],
+  } as unknown as EnvironmentState;
+  useAppStore.setState({ environments: { "env-a": alpha }, threadHosts: { t1: "env-b" } });
+}
 
 describe("thread details", () => {
   it("fetches once and subscribes with that one threads.get", async () => {
@@ -435,5 +497,186 @@ describe("thread details", () => {
     }
     expect(commits).toBe(1);
     expect(useAppStore.getState().details.t1?.entries[1]).toEqual({ Agent: "Hello world!" });
+  });
+
+  describe("warm parked threads", () => {
+    /** The detail answer for a thread id, whose summary names that id. */
+    const detailFor = (id: string): ThreadDetail => ({ ...detail([user]), summary: { ...detail([user]).summary, id } });
+
+    /** Opens `id` the way the selection does: park the previous, activate the next, load it. */
+    const open = async (id: string, previous: string | null = null) => {
+      if (previous !== null) parkThread(previous);
+      activateThread(id);
+      await loadThread(id);
+    };
+
+    it("keeps a parked thread subscribed and applying live events", async () => {
+      mocks.getThread.mockResolvedValue(detail([user]));
+      await open("t1");
+      parkThread("t1");
+
+      expect(mocks.unsubscribeThread).not.toHaveBeenCalled();
+      expect(useAppStore.getState().openThreads).toEqual(["t1"]);
+
+      // Viewing something else meanwhile, its events still land on the parked conversation.
+      routeEvent({ type: "entry", threadId: "t1", index: 1, entry: agent }, "env-1");
+      expect(useAppStore.getState().details.t1?.entries).toEqual([user, agent]);
+    });
+
+    it("returns to a parked thread with no refetch and no wipe", async () => {
+      mocks.getThread.mockResolvedValue(detail([user]));
+      await open("t1");
+      parkThread("t1");
+      const live = useAppStore.getState().details.t1;
+
+      await loadThread("t1");
+      expect(mocks.getThread).toHaveBeenCalledTimes(1);
+      expect(useAppStore.getState().details.t1).toBe(live);
+    });
+
+    it("refreshes a parked thread on reconnect like any open thread", async () => {
+      mocks.getThread.mockResolvedValue(detail([user]));
+      await open("t1");
+      parkThread("t1");
+
+      mocks.getThread.mockResolvedValueOnce(detail([user, agent]));
+      await loadThread("t1", { refresh: true });
+      expect(mocks.getThread).toHaveBeenCalledTimes(2);
+      expect(useAppStore.getState().details.t1?.entries).toEqual([user, agent]);
+      expect(useAppStore.getState().openThreads).toEqual(["t1"]);
+    });
+
+    it("evicts the least-recently-parked thread past WARM_LIMIT", async () => {
+      mocks.getThread.mockImplementation((id: string) => Promise.resolve(detailFor(id)));
+      const ids = ["t1", "t2", "t3", "t4", "t5", "t6"];
+      for (const [index, id] of ids.entries()) await open(id, index === 0 ? null : ids[index - 1]!);
+
+      expect(WARM_LIMIT).toBe(5);
+      expect(mocks.unsubscribeThread.mock.calls).toEqual([["t1"]]);
+      expect(useAppStore.getState().openThreads).toEqual(["t2", "t3", "t4", "t5", "t6"]);
+      expect(useAppStore.getState().details.t1).toBeUndefined();
+      expect(useAppStore.getState().details.t6).toBeDefined();
+    });
+
+    it("evicts by touch recency: returning to a thread protects it", async () => {
+      mocks.getThread.mockImplementation((id: string) => Promise.resolve(detailFor(id)));
+      const ids = ["t1", "t2", "t3", "t4", "t5"];
+      for (const [index, id] of ids.entries()) await open(id, index === 0 ? null : ids[index - 1]!);
+
+      // Back to t1: already live, so no fetch, and t1 becomes the most recently used.
+      await open("t1", "t5");
+      expect(mocks.getThread).toHaveBeenCalledTimes(5);
+      expect(mocks.unsubscribeThread).not.toHaveBeenCalled();
+
+      await open("t6", "t1");
+      expect(mocks.unsubscribeThread.mock.calls).toEqual([["t2"]]);
+      expect(useAppStore.getState().openThreads).toEqual(["t1", "t3", "t4", "t5", "t6"]);
+    });
+
+    it("drops a deleted parked thread from the warm set without leaking a slot", async () => {
+      mocks.getThread.mockImplementation((id: string) => Promise.resolve(detailFor(id)));
+      const ids = ["t1", "t2", "t3", "t4", "t5"];
+      for (const [index, id] of ids.entries()) await open(id, index === 0 ? null : ids[index - 1]!);
+
+      // t2 is parked; the host deletes it.
+      routeEvent({ type: "threadRemoved", seq: 1, id: "t2" }, "env-1");
+      expect(useAppStore.getState().openThreads).toEqual(["t1", "t3", "t4", "t5"]);
+      expect(useAppStore.getState().details.t2).toBeUndefined();
+
+      // The freed slot means a sixth thread evicts no one.
+      await open("t6", "t5");
+      expect(mocks.unsubscribeThread).not.toHaveBeenCalled();
+      expect(useAppStore.getState().openThreads).toEqual(["t1", "t3", "t4", "t5", "t6"]);
+    });
+  });
+});
+
+describe("a session whose host is reachable through a live relay", () => {
+  const detailFor = (id: string, entries: Entry[] = [user]): ThreadDetail => ({
+    ...detail(entries),
+    summary: { ...detail(entries).summary, id },
+  });
+
+  it("opens live through the relay instead of the frozen checkpoint view", async () => {
+    relayReachesBeta();
+    // A checkpoint on this device would be the frozen view; the relay answers threads.get live instead.
+    replicas.set(replicaKey("env-b", "t1"), {
+      hostId: "env-b",
+      hostName: "Beta",
+      id: "t1",
+      version: 13,
+      guard: 0,
+      contentVersion: 12,
+      floor: 0,
+      summary: detailFor("t1").summary,
+      projectName: null,
+      checkpoint: {
+        version: 12,
+        savedAt: 3,
+        branch: null,
+        head: null,
+        dirty: null,
+        blocks: ["block"],
+        chunks: [JSON.stringify([[user, null, null]])],
+      },
+    });
+    mocks.getThread.mockResolvedValue(detailFor("t1", [user, agent]));
+
+    await loadThread("t1");
+
+    // The fetch went out (over the relay) and its answer replaced the seeded checkpoint.
+    expect(mocks.getThread).toHaveBeenCalledWith("t1", 12);
+    expect(useAppStore.getState().details.t1?.entries).toEqual([user, agent]);
+    expect(useAppStore.getState().details.t1?.state).not.toBeNull();
+    // The relay holds a subscription covering the open conversation, workspace included.
+    expect(mocks.meshSubscribe).toHaveBeenCalledWith("env-a", "env-b", {
+      threadIds: ["t1"],
+      workspace: true,
+      appends: true,
+      lazyImages: true,
+    });
+    replicas.delete(replicaKey("env-b", "t1"));
+  });
+
+  it("keeps the subscription covering the open threads and unsubscribes when the last one leaves", async () => {
+    relayReachesBeta();
+    useAppStore.setState({ threadHosts: { t1: "env-b", t2: "env-b" } });
+    mocks.getThread.mockImplementation((id: string) => Promise.resolve(detailFor(id)));
+
+    await loadThread("t1");
+    expect(mocks.meshSubscribe).toHaveBeenLastCalledWith(
+      "env-a",
+      "env-b",
+      expect.objectContaining({ threadIds: ["t1"] }),
+    );
+
+    await loadThread("t2");
+    expect(mocks.meshSubscribe).toHaveBeenLastCalledWith(
+      "env-a",
+      "env-b",
+      expect.objectContaining({ threadIds: ["t1", "t2"] }),
+    );
+
+    releaseThread("t1");
+    expect(mocks.meshSubscribe).toHaveBeenLastCalledWith(
+      "env-a",
+      "env-b",
+      expect.objectContaining({ threadIds: ["t2"] }),
+    );
+    expect(mocks.meshUnsubscribe).not.toHaveBeenCalled();
+
+    releaseThread("t2");
+    expect(mocks.meshUnsubscribe).toHaveBeenCalledWith("env-a", "env-b");
+  });
+
+  it("subscribes nothing when the host is directly open", async () => {
+    useAppStore.getState().upsertEnvironment({ id: "env-b", status: "open" });
+    useAppStore.setState({ threadHosts: { t1: "env-b" } });
+    mocks.getThread.mockResolvedValue(detailFor("t1"));
+
+    await loadThread("t1");
+
+    expect(mocks.getThread).toHaveBeenCalled();
+    expect(mocks.meshSubscribe).not.toHaveBeenCalled();
   });
 });

@@ -152,9 +152,10 @@ export function Composer({
   // connected desktop that dropped keeps what is sent until it is back.
   const remoteHost = threadId !== null && targetHostId !== null && targetEnv === undefined ? (remoteHosts[targetHostId] ?? null) : null;
   const remoteHostName = remoteHost?.name ?? null;
-  const unreachable = threadId !== null && targetEnv === undefined;
+  const liveRelayed = remoteHost !== null && remoteHost.liveVia !== undefined;
+  const unreachable = threadId !== null && targetEnv === undefined && !liveRelayed;
   // Offline or reconnecting, on a session's host or the one a new session targets: sends wait in the durable outbox.
-  const targetOffline = targetHostId !== null && (targetEnv === undefined || hostOffline(targetEnv.status));
+  const targetOffline = targetHostId !== null && !liveRelayed && (targetEnv === undefined || hostOffline(targetEnv.status));
   const offlineHostName = unreachable
     ? (remoteHostName ?? "Its desktop")
     : targetEnv !== undefined && hostOffline(targetEnv.status)

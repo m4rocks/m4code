@@ -155,7 +155,7 @@ export function SessionList({
     );
     // Desktops this client is not connected to, whose sessions it lists anyway.
     for (const [id, host] of Object.entries(state.remoteHosts)) {
-      entries.push(`${id}\u0000${host.name}\u00000\u0000${host.away}`);
+      entries.push(`${id}\u0000${host.name}\u00000\u0000${host.away ?? ""}`);
     }
     return entries.join("\u0001");
   });

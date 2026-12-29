@@ -102,7 +102,7 @@ function QueuedSendNote({ send, environments, remoteHosts }: {
 }) {
   const env = send.hostId !== undefined ? environments[send.hostId] : undefined;
   const name = env?.name ?? (send.hostId !== undefined ? remoteHosts[send.hostId]?.name : undefined) ?? "its desktop";
-  const open = env?.status === "open";
+  const open = env?.status === "open" || (send.hostId !== undefined && remoteHosts[send.hostId]?.liveVia !== undefined);
   return (
     <div className="mt-1 flex items-center justify-end gap-2 text-xs text-muted-foreground" data-queued-send={send.commandId}>
       <span title={send.failed ?? undefined}>

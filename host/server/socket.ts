@@ -128,6 +128,11 @@ export class ClientSocket {
       appends: false,
       lazyImages: false,
       isGone: () => this.#closed,
+      sendMesh: (message) => {
+        if (this.#closed) return;
+        this.#outbox.mesh(message.method, message.params);
+        this.#pump();
+      },
     };
     const unsubscribe = needs.events.subscribe((published) => this.#onEvent(published));
     // Zombie detection and pairing revalidation run on their own timers. Only a `pong` answers a ping: a message
@@ -409,6 +414,7 @@ export class ClientSocket {
     this.#sending = true;
     let words: string;
     if (next.kind === "snapshot") words = next.reply;
+    else if (next.kind === "mesh") words = JSON.stringify({ jsonrpc: "2.0", method: next.method, params: next.params });
     else if (next.kind === "resync") words = JSON.stringify({ jsonrpc: "2.0", method: "resync", params: {} });
     else {
       const params = (next.appends ? this.#sent.append(next.event) : null) ?? next.event;

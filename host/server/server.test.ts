@@ -177,7 +177,7 @@ describe("what waits for a socket", () => {
   const words = (outbox: Outbox): string[] => {
     const out: string[] = [];
     for (let next = outbox.next(); next !== null; next = outbox.next()) {
-      if (next.kind !== "event") out.push(next.kind === "resync" ? "resync" : next.reply);
+      if (next.kind !== "event") out.push(next.kind === "resync" ? "resync" : next.kind === "mesh" ? next.method : next.reply);
       else {
         const { event } = next;
         if (event.type === "entry") out.push(`${event.threadId}${event.index}=${"Agent" in event.entry ? event.entry.Agent : "?"}`);

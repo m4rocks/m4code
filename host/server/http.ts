@@ -24,7 +24,7 @@ import type { EventBus } from "../core/events.ts";
 import { type Address, isLoopback, showAddress } from "../core/options.ts";
 import { DEV } from "../datadir.ts";
 import type { Db } from "../store/db.ts";
-import { allowsScope, type Auth, type Identity } from "./auth.ts";
+import { allowsScope, hashToken, type Auth, type Identity } from "./auth.ts";
 import type { Dispatch } from "./client.ts";
 import { ClientSocket } from "./socket.ts";
 import { isTailnetIp } from "./tailscale.ts";
@@ -56,7 +56,14 @@ class Refused extends Error {
 
 /** What a linked host may ask over plain HTTP. */
 export type PeerPath =
-  | "/sync" | "/sync/v2" | "/session-sync" | "/session-sync/v2" | "/peer-code" | "/peer-invite" | "/peer-unlink" | "/peer-bridge" | "/peer-update" | "/peer-update/v2";
+  | "/sync" | "/sync/v2" | "/session-sync" | "/session-sync/v2" | "/peer-code" | "/peer-invite" | "/peer-unlink" | "/peer-bridge" | "/peer-update" | "/peer-update/v2" | "/peer-proxy" | "/peer-live";
+
+/** The socket a `/peer-live` connection is handed to its owner as: the minimum `ws` gives below. */
+export interface PeerLiveSocket {
+  readonly send: (data: string) => void;
+  readonly close: () => void;
+  readonly on: (event: "message" | "close", listener: (data?: unknown) => void) => void;
+}
 
 export interface PeerAnswer {
   readonly status: number;
@@ -96,6 +103,14 @@ export interface ServerNeeds {
   readonly stampOf: (hostId: string) => number | null;
   /** Answers a linked host. The caller may orchestrate; what else it may do is up to the answer. */
   readonly peer: (path: PeerPath, caller: Identity, body: unknown) => Effect.Effect<PeerAnswer>;
+  /**
+   * Answers `POST /peer-proxy` for a linked host (the live RPC proxy). Optional so a server without linked peers
+   * answers it 404. `tokenHash` is `sha256` of the bearer token shown: the stored `token_hash` of the caller's
+   * device row, and the HMAC key its scope proof was signed with.
+   */
+  readonly peerProxy?: (caller: Identity, tokenHash: string, body: unknown) => Effect.Effect<PeerAnswer>;
+  /** Takes over a bearer-authenticated `GET /peer-live` socket for a linked host. Optional like `peerProxy`. */
+  readonly peerLive?: (socket: PeerLiveSocket, caller: Identity, tokenHash: string) => void;
   /** The image file at a client's path, resolved and allowed. */
   readonly image: (path: string) => Effect.Effect<string, { readonly message: string }>;
   /** Ends the host for the installer once nothing runs in it. Null for a host that lives in a window. */
@@ -104,7 +119,7 @@ export interface ServerNeeds {
 }
 
 const PEER_PATHS: ReadonlySet<string> = new Set<PeerPath>([
-  "/sync", "/sync/v2", "/session-sync", "/session-sync/v2", "/peer-code", "/peer-invite", "/peer-unlink", "/peer-bridge", "/peer-update", "/peer-update/v2",
+  "/sync", "/sync/v2", "/session-sync", "/session-sync/v2", "/peer-code", "/peer-invite", "/peer-unlink", "/peer-bridge", "/peer-update", "/peer-update/v2", "/peer-proxy",
 ]);
 /** The paths a caller may lose its access by calling, and must still hear the answer of. They withhold the rest themselves. */
 const MAY_END_ACCESS: ReadonlySet<string> = new Set<PeerPath>(["/sync", "/sync/v2", "/peer-unlink"]);
@@ -198,6 +213,28 @@ class HostServer {
     this.server.on("upgrade", (request, socket, head) => {
       socket.on("error", () => undefined);
       try {
+        const liveUrl = new URL(request.url ?? "/", "http://host");
+        if (liveUrl.pathname === "/peer-live") {
+          if (liveUrl.searchParams.get("protocol") !== String(PROTOCOL_VERSION)) throw new Refused(426, "Update m4code");
+          const { identity, token } = this.#admitLive(request);
+          if (!allowsScope(identity, "orchestrate")) throw new Refused(403, "This device lacks orchestrate permission.");
+          const peerLive = this.#needs.peerLive;
+          if (peerLive === undefined) throw new Refused(404, "Not found");
+          this.#sockets.handleUpgrade(request, socket, head, (opened) => {
+            peerLive(
+              {
+                send: (data) => opened.send(data),
+                close: () => opened.close(),
+                on: (event, listener) => {
+                  opened.on(event, listener as (data?: Buffer) => void);
+                },
+              },
+              identity,
+              hashToken(token),
+            );
+          });
+          return;
+        }
         const { identity, token } = this.#admit(request);
         this.#sockets.handleUpgrade(request, socket, head, (opened) => {
           const { events, dispatch, fork, auth, revocations, disconnected, connected } = needs;
@@ -220,6 +257,21 @@ class HostServer {
     if (url.pathname !== "/ws") throw new Refused(404, "Not found");
     if (url.searchParams.get("protocol") !== String(PROTOCOL_VERSION)) throw new Refused(426, "Update m4code");
     return identify(this.#needs.auth, request, url.searchParams.get("token"));
+  }
+
+  /**
+   * The caller of `/peer-live`, from the bearer header only: never a query token (URLs leak), never the cookie
+   * (this route belongs to a linked host, not a browser). A token this host left its network with still says so.
+   */
+  #admitLive(request: IncomingMessage): { readonly identity: Identity; readonly token: string } {
+    this.#refuseForwarded(request);
+    const authorization = request.headers.authorization;
+    if (authorization?.startsWith("Bearer ") !== true) throw new Refused(401, "Pair this device first.");
+    const token = authorization.slice("Bearer ".length);
+    if (this.#needs.auth.leftWith(token)) throw new Refused(410, "This computer left the network.");
+    const identity = this.#needs.auth.check(token);
+    if (identity === null) throw new Refused(401, "This device is not paired, or its pairing was revoked.");
+    return { identity, token };
   }
 
   #refuseForwarded(request: IncomingMessage): void {
@@ -268,7 +320,7 @@ class HostServer {
   async #route(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = new URL(request.url ?? "/", "http://host");
     const { pathname: path, searchParams } = url;
-    const gets = path === "/.well-known/m4code/host" || path === "/.well-known/m4code/auth" || path === "/ws" || path === "/files/image" || /^\/attachments\/[^/]+$/.test(path);
+    const gets = path === "/.well-known/m4code/host" || path === "/.well-known/m4code/auth" || path === "/ws" || path === "/peer-live" || path === "/files/image" || /^\/attachments\/[^/]+$/.test(path);
     const posts = path === "/desktop-update" || path === "/attachments" || path === "/pair" || PEER_PATHS.has(path);
     if (!gets && !posts) throw new Refused(404, "");
     const method = request.method === "HEAD" ? "GET" : request.method;
@@ -288,6 +340,10 @@ class HostServer {
         identify(this.#needs.auth, request, null);
         response.writeHead(204).end();
         return;
+      case "/peer-live":
+        if (searchParams.get("protocol") !== String(PROTOCOL_VERSION)) throw new Refused(426, "Update m4code");
+        this.#admitLive(request);
+        throw new Refused(400, "This address takes WebSocket connections only.");
       case "/ws":
         this.#admit(request);
         throw new Refused(400, "This address takes WebSocket connections only.");
@@ -321,6 +377,18 @@ class HostServer {
     const body = await readJson(request, MAX_PEER_JSON);
     // The body and the answer can each take minutes: a caller revoked meanwhile gets nothing.
     this.#allow(request, null, "orchestrate");
+    if (path === "/peer-proxy") {
+      // Bearer only, like `/peer-live`: the token shown is also the HMAC key's source, and no other credential
+      // (query, cookie) names it. The proxy itself re-checks trust, scopes and the method before anything runs.
+      if (shown === null) throw new Refused(401, "Pair this device first.");
+      const peerProxy = this.#needs.peerProxy;
+      if (peerProxy === undefined) throw new Refused(404, "Not found");
+      const proxied = await Effect.runPromise(peerProxy(caller, hashToken(shown), body));
+      this.#allow(request, null, "orchestrate");
+      if (proxied.body === null) response.writeHead(proxied.status).end();
+      else await json(request, response, proxied.status, proxied.body);
+      return;
+    }
     const outdated = VERSIONED.has(path) ? versionRefusal(body) : null;
     if (outdated !== null) throw new Refused(400, outdated.message);
     const answer = await Effect.runPromise(this.#needs.peer(path as PeerPath, caller, body));

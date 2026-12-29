@@ -1,10 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { CreateThread } from "@/protocol/CreateThread";
+import type { PeerSummary } from "@/protocol/PeerSummary";
 
-import { api, connectedHostIds, registerConnection, unregisterConnection } from "./api";
+import {
+  api,
+  canProxyMethod,
+  connectedHostIds,
+  liveSubscription,
+  meshSubscribe,
+  registerConnection,
+  unregisterConnection,
+  unsubscribeLiveTarget,
+} from "./api";
 import { ProtocolMismatchError, type Connection } from "./rpc";
-import { useAppStore } from "./store";
+import { useAppStore, type EnvironmentState } from "./store";
 
 function fakeConnection() {
   const request = vi.fn().mockResolvedValue(null);
@@ -13,8 +23,57 @@ function fakeConnection() {
 
 afterEach(() => {
   for (const id of connectedHostIds()) unregisterConnection(id);
-  useAppStore.setState({ threadHosts: {}, primaryHostId: null, activeSessionHostId: null });
+  useAppStore.setState({ threadHosts: {}, primaryHostId: null, activeSessionHostId: null, environments: {} });
 });
+
+/** A peer summary as a relay reports a live, linked, single-hop target. */
+function livePeer(hostId: string, overrides: Record<string, unknown> = {}): PeerSummary {
+  return {
+    hostId,
+    hostName: hostId,
+    address: "",
+    linked: true,
+    reachable: true,
+    lastReachedAt: null,
+    lastError: null,
+    viaHostId: null,
+    machine: null,
+    clients: [],
+    threads: [],
+    live: true,
+    liveCapabilities: ["peer-proxy-v1", "peer-live-v1"],
+    ...overrides,
+  } as PeerSummary;
+}
+
+/** Sets the store's environments the way boot leaves them: status, welcome capabilities and peer lists. */
+function setEnvironments(
+  envs: Record<string, { status: string; isLocal?: boolean; capabilities?: string[]; peers?: PeerSummary[] }>,
+): void {
+  const environments = Object.fromEntries(
+    Object.entries(envs).map(([id, env]) => [
+      id,
+      {
+        id,
+        name: id,
+        url: "",
+        address: null,
+        isLocal: env.isLocal ?? false,
+        status: env.status,
+        welcome: { host: { capabilities: env.capabilities ?? [] } },
+        projects: [],
+        threads: {},
+        harnesses: [],
+        usage: [],
+        settings: null,
+        peers: env.peers ?? [],
+      } as unknown as EnvironmentState,
+    ]),
+  );
+  useAppStore.setState({ environments });
+}
+
+const RELAY_CAPABILITIES = ["peer-proxy-v1", "peer-live-v1"];
 
 describe("session-level host routing", () => {
   it("sends a thread's interrupt to the host that owns the session, not the default connection", async () => {
@@ -229,5 +288,153 @@ describe("durable send options", () => {
     await api.createThread(thread, "local");
 
     expect(local.request).toHaveBeenCalledWith("threads.create", { ...thread });
+  });
+});
+
+describe("live mesh relay routing", () => {
+  it("routes directly while the target has an open connection, even when a relay could reach it", async () => {
+    const relay = fakeConnection();
+    const direct = fakeConnection();
+    registerConnection("relay", relay.connection, { url: "", token: null, primary: true });
+    registerConnection("target", direct.connection, { url: "", token: null });
+    setEnvironments({
+      relay: { status: "open", capabilities: RELAY_CAPABILITIES, peers: [livePeer("target")] },
+      target: { status: "open" },
+    });
+    useAppStore.setState({ threadHosts: { t1: "target" }, primaryHostId: "relay" });
+
+    await api.interruptThread("t1");
+
+    expect(direct.request).toHaveBeenCalledWith("threads.interrupt", { id: "t1" });
+    expect(relay.request).not.toHaveBeenCalled();
+  });
+
+  it("routes through mesh.call when the target is not directly open and a relay lists it live", async () => {
+    const relay = fakeConnection();
+    registerConnection("relay", relay.connection, { url: "", token: null, primary: true });
+    setEnvironments({
+      relay: { status: "open", capabilities: RELAY_CAPABILITIES, peers: [livePeer("target")] },
+      target: { status: "offline" },
+    });
+    useAppStore.setState({ threadHosts: { t1: "target" }, primaryHostId: "relay" });
+    relay.request.mockResolvedValue({ ok: true });
+
+    await expect(api.interruptThread("t1")).resolves.toEqual({ ok: true });
+
+    // The inner params travel verbatim inside mesh.call's params; nothing is wrapped at the top level.
+    expect(relay.request).toHaveBeenCalledWith("mesh.call", {
+      targetHostId: "target",
+      method: "threads.interrupt",
+      params: { id: "t1" },
+    });
+  });
+
+  it("never proxies the methods the host refuses to relay", async () => {
+    const relay = fakeConnection();
+    registerConnection("relay", relay.connection, { url: "", token: null, primary: true });
+    setEnvironments({
+      relay: { status: "open", capabilities: RELAY_CAPABILITIES, peers: [livePeer("target")] },
+    });
+    useAppStore.setState({ primaryHostId: "relay" });
+
+    await expect(api.devices("target")).rejects.toThrow("not connected");
+    await expect(api.setSettings("theme", "dark", "target")).rejects.toThrow("not connected");
+    await expect(api.peers("target")).rejects.toThrow("not connected");
+    expect(relay.request).not.toHaveBeenCalled();
+
+    expect(canProxyMethod("devices.list")).toBe(false);
+    expect(canProxyMethod("settings.set")).toBe(false);
+    expect(canProxyMethod("peers.list")).toBe(false);
+    expect(canProxyMethod("replicas.list")).toBe(false);
+    expect(canProxyMethod("mesh.call")).toBe(false);
+    expect(canProxyMethod("host.hello")).toBe(false);
+    expect(canProxyMethod("threads.get")).toBe(true);
+    expect(canProxyMethod("message.send")).toBe(true);
+    expect(canProxyMethod("terminal.input")).toBe(true);
+  });
+
+  it("keeps a proxied terminal on its relay after a direct socket to its host opens", async () => {
+    const relay = fakeConnection();
+    registerConnection("relay", relay.connection, { url: "", token: null, primary: true });
+    registerConnection("target", fakeConnection().connection, { url: "", token: null });
+    setEnvironments({
+      relay: { status: "open", capabilities: RELAY_CAPABILITIES, peers: [livePeer("target")] },
+    });
+    useAppStore.setState({ primaryHostId: "relay" });
+    relay.request.mockImplementation((method: string) =>
+      method === "mesh.subscribe"
+        ? Promise.resolve({ subscriptionId: "sub-1", bootId: "b", seq: 1, liveId: "live-1" })
+        : method === "mesh.call"
+          ? Promise.resolve({ id: "tty-1" })
+          : Promise.resolve(null),
+    );
+
+    const opened = await api.openTerminal("/work", 80, 24, "target");
+
+    expect(opened.id).toBe("tty-1");
+    // The open bound to the subscription's liveId, so the terminal's output flows back over mesh.event.
+    expect(relay.request).toHaveBeenCalledWith("mesh.call", {
+      targetHostId: "target",
+      method: "terminal.open",
+      params: { cwd: "/work", cols: 80, rows: 24 },
+      liveId: "live-1",
+    });
+
+    // A direct socket to the target opens and welcomes: new calls would go direct, but the shell stays put.
+    const direct = fakeConnection();
+    registerConnection("target", direct.connection, { url: "", token: null });
+    setEnvironments({
+      relay: { status: "open", capabilities: RELAY_CAPABILITIES, peers: [livePeer("target")] },
+      target: { status: "open" },
+    });
+    relay.request.mockClear();
+
+    await api.terminalInput("tty-1", "ls\r");
+
+    // Input is one request per keystroke: marked durable so a drop rejects it instead of replaying it stale.
+    expect(relay.request).toHaveBeenCalledWith(
+      "mesh.call",
+      {
+        targetHostId: "target",
+        method: "terminal.input",
+        params: { id: "tty-1", data: "ls\r" },
+        liveId: "live-1",
+      },
+      { durable: true },
+    );
+    expect(direct.request).not.toHaveBeenCalled();
+  });
+
+  it("drops relay subscriptions on direct takeover, but keeps one streaming a proxied terminal", async () => {
+    const relay = fakeConnection();
+    registerConnection("relay", relay.connection, { url: "", token: null, primary: true });
+    registerConnection("target", fakeConnection().connection, { url: "", token: null });
+    relay.request.mockImplementation((method: string) =>
+      method === "mesh.subscribe"
+        ? Promise.resolve({ subscriptionId: "sub-1", bootId: "b", seq: 1, liveId: "live-1" })
+        : method === "mesh.call"
+          ? Promise.resolve({ id: "tty-1" })
+          : Promise.resolve(null),
+    );
+
+    await meshSubscribe("relay", "target", { threadIds: ["t1"] });
+    expect(liveSubscription("relay", "target")).toMatchObject({ liveId: "live-1" });
+
+    unsubscribeLiveTarget("target");
+    expect(liveSubscription("relay", "target")).toBeNull();
+    expect(relay.request).toHaveBeenCalledWith("mesh.unsubscribe", { subscriptionId: "sub-1" });
+
+    // With a proxied terminal latched, the subscription stays: its output still flows over it.
+    setEnvironments({
+      relay: { status: "open", capabilities: RELAY_CAPABILITIES, peers: [livePeer("target")] },
+    });
+    useAppStore.setState({ primaryHostId: "relay" });
+    await api.openTerminal("/work", 80, 24, "target");
+    await meshSubscribe("relay", "target", { threadIds: [] });
+    relay.request.mockClear();
+
+    unsubscribeLiveTarget("target");
+    expect(liveSubscription("relay", "target")).not.toBeNull();
+    expect(relay.request).not.toHaveBeenCalledWith("mesh.unsubscribe", expect.anything());
   });
 });

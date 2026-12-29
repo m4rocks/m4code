@@ -83,7 +83,10 @@ export type HostAway = "reconnecting" | "offline" | "needsHttps" | "notConnected
 /** A desktop that owns listed sessions but that this client is not connected to. */
 export interface RemoteHost {
   name: string;
-  away: HostAway;
+  /** Why it cannot be reached directly; null when a live relay reaches it, named in `liveVia`. */
+  away: HostAway | null;
+  /** The connected host proxying live calls and events to this one, when one does. */
+  liveVia?: string;
 }
 
 /** What a turn in flight looks like when its desktop cannot say otherwise: no agent running, for all this client knows. */
@@ -99,7 +102,10 @@ export interface AppState {
   settings: JsonValue | null;
   /** Details for the threads whose conversation is open, kept in step with `entry`, `truncate` and `state`. */
   details: Record<string, ThreadDetails>;
-  /** Thread ids whose conversation this client holds; re-fetched after a reconnect. */
+  /**
+   * Thread ids whose conversation this client holds: the one on screen plus the parked warm ones behind it, all
+   * re-fetched after a reconnect.
+   */
   openThreads: string[];
 
   /** All simultaneously connected (or reconnecting) host environments keyed by host id. */
@@ -143,6 +149,35 @@ export interface AppState {
 /** Whether a host's sessions cannot be reached from here: its socket dropped, or never opened after the first try. */
 export function hostOffline(status: ConnectionStatus): boolean {
   return status === "reconnecting" || status === "offline";
+}
+
+/**
+ * The connected host that proxies live calls and events to `targetHostId`, when one can. A direct open
+ * connection always wins and returns null here. The relay must itself be open, advertise `peer-proxy-v1` and
+ * `peer-live-v1`, and list the target as a linked, live peer of its own — a single hop, never a peer reached
+ * through another peer. The window's own host is preferred for the lowest latency, then host id order.
+ */
+export function findLiveRelay(
+  targetHostId: string,
+  environments: Record<string, EnvironmentState> = useAppStore.getState().environments,
+): { viaHostId: string; peer: PeerSummary } | null {
+  if (environments[targetHostId]?.status === "open") return null;
+  let best: { viaHostId: string; peer: PeerSummary; isLocal: boolean } | null = null;
+  for (const env of Object.values(environments)) {
+    if (env.status !== "open") continue;
+    const capabilities = env.welcome?.host.capabilities ?? [];
+    if (!capabilities.includes("peer-proxy-v1") || !capabilities.includes("peer-live-v1")) continue;
+    const peer = trustedPeers(environments, env).find((candidate) => candidate.hostId === targetHostId);
+    if (peer === undefined || peer.live !== true || !peer.linked || typeof peer.viaHostId === "string") continue;
+    if (
+      best === null ||
+      Number(env.isLocal) > Number(best.isLocal) ||
+      (env.isLocal === best.isLocal && env.id < best.viaHostId)
+    ) {
+      best = { viaHostId: env.id, peer, isLocal: env.isLocal };
+    }
+  }
+  return best === null ? null : { viaHostId: best.viaHostId, peer: best.peer };
 }
 
 /** What a desktop runs on: as it says itself, else as a linked one passed on, else as last known. */
@@ -420,6 +455,13 @@ function projectEnvironments(
           if (reachableSocketUrl(peer.address) !== null) remote.away = "notConnected";
           else if (remote.away === "offline") remote.away = "needsHttps";
         }
+      }
+      // An indirect desktop a live relay reaches is not away at all: its sessions answer through the relay.
+      for (const [hostId, remote] of Object.entries(remoteHosts)) {
+        const relay = findLiveRelay(hostId, environments);
+        if (relay === null) continue;
+        remote.away = null;
+        remote.liveVia = relay.viaHostId;
       }
     }
     if (rebuildProjects) {
@@ -712,6 +754,13 @@ function withThread(state: AppState, hostId: string, thread: ThreadSummary, seq?
   };
 }
 
+/** Whether two string lists hold the same strings in the same order. */
+function sameStrings(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined || a.length !== b.length) return false;
+  return a.every((value, index) => value === b[index]);
+}
+
 /** Whether a peer list update changed anything `projectEnvironments` reads when merging remote threads. */
 function peersAffectThreads(prev: readonly PeerSummary[], next: readonly PeerSummary[]): boolean {
   if (prev === next) return false;
@@ -724,7 +773,11 @@ function peersAffectThreads(prev: readonly PeerSummary[], next: readonly PeerSum
       a.hostName !== b.hostName ||
       a.reachable !== b.reachable ||
       a.address !== b.address ||
-      a.access !== b.access
+      a.access !== b.access ||
+      a.linked !== b.linked ||
+      a.live !== b.live ||
+      a.viaHostId !== b.viaHostId ||
+      !sameStrings(a.liveCapabilities, b.liveCapabilities)
     ) {
       return true;
     }

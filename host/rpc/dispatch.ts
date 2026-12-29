@@ -10,9 +10,12 @@ import { scopeOf } from "./scopes.ts";
 /** Answers the calls of one area: `git.`, `files.`, `threads.`. */
 export type Area = (client: Client, method: string, params: unknown) => Effect.Effect<unknown, RpcError>;
 
-/** Per-keystroke calls (a terminal's, a language server's) keep no receipt: it would be a row for each character typed. */
+/** Per-keystroke calls (a terminal's, a language server's) keep no receipt: it would be a row for each character typed.
+ * The `mesh.*` calls keep none here either: a relayed call's `commandId` lives in its inner params and is claimed
+ * only on the peer that runs it, never on the host that relays it. */
 const NO_RECEIPT: ReadonlySet<string> = new Set([
   "terminal.input", "terminal.resize", "terminal.attach", "terminal.detach", "terminal.list", "lsp.send",
+  "mesh.call", "mesh.subscribe", "mesh.unsubscribe",
 ]);
 
 /** The id a changing call carries so that a retry gets the first result. */

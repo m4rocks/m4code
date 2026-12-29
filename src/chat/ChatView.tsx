@@ -32,7 +32,8 @@ export function ChatView({ threadId }: { threadId: string }) {
     const hostId = store.threadHosts[threadId] ?? store.primaryHostId;
     if (hostId === null) return false;
     const env = store.environments[hostId];
-    return env === undefined || hostOffline(env.status);
+    if (env !== undefined) return hostOffline(env.status);
+    return store.remoteHosts[hostId]?.liveVia === undefined;
   });
   const pendingSends = usePendingSends(pendingFor(threadId));
   const busy = turnIsRunning(status, state?.turnStartedAt);

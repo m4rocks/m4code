@@ -13,9 +13,16 @@ import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { followClosed } from "@/sessions/followClosed";
 import { useNewSessionTarget } from "@/sessions/newSession";
 
-import { api, registerConnection, rekeyConnection, unregisterConnection } from "./api";
+import {
+  api,
+  forgetLiveRelay,
+  registerConnection,
+  rekeyConnection,
+  unsubscribeLiveTarget,
+  unregisterConnection,
+} from "./api";
 import { installAppBadge } from "./appBadge";
-import { loadThread, routeEvent, routeEvents } from "./details";
+import { detailThreadId, loadThread, routeEvent, routeEvents } from "./details";
 import { createEventBatcher } from "./eventBatch";
 import { lazyToast } from "./lazyToast";
 import {
@@ -270,6 +277,8 @@ async function reloadHost(entry: MountedHost, full = false): Promise<void> {
     isLocal: entry.isLocal,
     address: welcome.host.address ?? displayHostAddress(entry.url),
   });
+  // The direct connection takes over from any relay subscription naming this host; sticky terminals keep theirs.
+  unsubscribeLiveTarget(entry.realId);
   // The host answers from before it sent these, so the welcome just put older rows over them.
   for (const event of early) if (event.seq > welcome.seq) routeEvent(event, entry.realId);
   // The welcome may have renamed the environment id; keep the new-session target on the same host.
@@ -296,6 +305,14 @@ async function reloadHost(entry: MountedHost, full = false): Promise<void> {
     for (const env of Object.values(useAppStore.getState().environments)) {
       if (env.id !== entry.realId) void autoConnectPeers(env.id, env.peers);
     }
+  }
+}
+
+/** Reloads the open conversations of a host whose relay says its event stream was resynced. */
+function resyncProxiedHost(hostId: string): void {
+  const store = useAppStore.getState();
+  for (const id of store.openThreads) {
+    if (store.threadHosts[id] === hostId) void loadThread(id, { refresh: true }).catch(() => undefined);
   }
 }
 
@@ -545,6 +562,8 @@ function mountHost(
 
   const detachStatus = connection.onStatus((status) => {
     useAppStore.getState().setEnvironmentStatus(entry.realId, status);
+    // A socket's live subscriptions die with it; the next load over a relay subscribes again.
+    if (status !== "open") forgetLiveRelay(entry.realId);
     if (status === "open") {
       entry.probingAuth = false;
       resyncHost(entry)
@@ -598,6 +617,34 @@ function mountHost(
   });
 
   const detachEvents = connection.onEvent((method, params) => {
+    if (method === "mesh.event") {
+      // A relay's proxied event belongs to the target host, not to the relay that carried it: the surfaces
+      // (terminals, language servers) hear it as a normal event of that host, and what the open conversations
+      // need lands in the store under it. Workspace summaries are left out: applying them would fabricate an
+      // environment for a host this client is not connected to — they keep coming through the relay's own
+      // peer lists instead.
+      const mesh = params as { hostId?: unknown; event?: unknown };
+      if (typeof mesh.hostId === "string" && typeof mesh.event === "object" && mesh.event !== null) {
+        const event = mesh.event as Event;
+        for (const listener of eventListeners) listener("event", event, mesh.hostId);
+        if (
+          detailThreadId(event) !== null ||
+          event.type === "terminal" ||
+          event.type === "terminalExit" ||
+          event.type === "lsp" ||
+          event.type === "notify"
+        ) {
+          hostEvents.push(mesh.hostId, event);
+        }
+      }
+      return;
+    }
+    if (method === "mesh.resync") {
+      // The relay's link to the target dropped and was remade: reload what this client shows of that host.
+      const mesh = params as { hostId?: unknown };
+      if (typeof mesh.hostId === "string") resyncProxiedHost(mesh.hostId);
+      return;
+    }
     for (const listener of eventListeners) {
       listener(method, params, entry.realId);
     }

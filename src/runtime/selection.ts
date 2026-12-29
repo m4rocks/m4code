@@ -5,13 +5,13 @@ import { readStored, writeStored } from "@/lib/storage";
 import { showsUnreadDot } from "@/sessions/sessionList.logic";
 
 import { api } from "./api";
-import { loadThread, releaseThread } from "./details";
+import { activateThread, loadThread, parkThread } from "./details";
 import { patchThreadOptimistic, useAppStore } from "./store";
 
 /**
- * Which session the main pane shows. `null` shows Home (the new-session composer). Exactly one thread is open in
- * this client at a time: selecting one releases the previous subscription and its conversation, so the socket
- * only carries events for what is on screen.
+ * Which session the main pane shows. `null` shows Home (the new-session composer). The thread left behind is parked
+ * warm rather than released, so the socket keeps carrying events for the last few conversations and switching back
+ * to one is instant.
  */
 interface SelectionState {
   threadId: string | null;
@@ -111,7 +111,8 @@ export const useSelection = create<SelectionState>()((set, get) => ({
       // Everything that arrived while it was on screen was seen: leaving it must not leave it unread.
       markReadOptimistically(previous);
       void api.triageThread(previous, "read").catch(() => undefined);
-      releaseThread(previous);
+      // Park it warm instead of releasing: its subscription and details stay live so switching back is instant.
+      parkThread(previous);
     }
     if (id === null) {
       return;
@@ -123,6 +124,8 @@ export const useSelection = create<SelectionState>()((set, get) => ({
     // Every select, not only the first: an agent reply to the thread already on screen must clear its unread dot.
     markReadOptimistically(id);
     void api.triageThread(id, "read").catch(() => undefined);
+    // On screen now, so not parked: warm-limit eviction must never take the thread being viewed.
+    activateThread(id);
     void loadThread(id);
   },
 }));

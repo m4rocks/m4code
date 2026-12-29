@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { Entry } from "@/protocol/Entry";
+import type { PeerSummary } from "@/protocol/PeerSummary";
 import type { Project } from "@/protocol/Project";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
@@ -8,7 +9,7 @@ import type { Welcome } from "@/protocol/Welcome";
 
 import { useHosts } from "./hosts";
 import { forgetHost, pendingCloses, queueClose, rememberHost, syncCloses } from "./sessionCache";
-import { createAppStore, machineOf, placeEntry, removeThreadOptimistic, useAppStore } from "./store";
+import { createAppStore, findLiveRelay, machineOf, placeEntry, removeThreadOptimistic, useAppStore, type EnvironmentState } from "./store";
 import { setClosed, setSnoozed } from "./writes";
 
 function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
@@ -753,6 +754,56 @@ describe("workspace store", () => {
   });
 });
 
+describe("warm open threads", () => {
+  it("keeps several open conversations' details independent in one batch", () => {
+    const store = createAppStore();
+    for (const id of ["t1", "t2", "t3"]) store.getState().openThread(id);
+    store.getState().applyEnvironmentEvents([
+      { hostId: "env-1", event: { type: "entry", threadId: "t1", index: 0, entry: user } },
+      { hostId: "env-1", event: { type: "entry", threadId: "t2", index: 0, entry: agent } },
+      { hostId: "env-1", event: { type: "entry", threadId: "t3", index: 0, entry: user } },
+    ]);
+    expect(store.getState().openThreads).toEqual(["t1", "t2", "t3"]);
+    expect(store.getState().details.t1?.entries).toEqual([user]);
+    expect(store.getState().details.t2?.entries).toEqual([agent]);
+    expect(store.getState().details.t3?.entries).toEqual([user]);
+  });
+
+  it("drops only the removed thread from the open set and its details", () => {
+    const store = createAppStore();
+    for (const id of ["t1", "t2", "t3"]) store.getState().openThread(id);
+    store.getState().applyEnvironmentEvents([
+      { hostId: "env-1", event: { type: "entry", threadId: "t1", index: 0, entry: user } },
+      { hostId: "env-1", event: { type: "entry", threadId: "t2", index: 0, entry: agent } },
+    ]);
+    store.getState().applyEnvironmentEvent("env-1", { type: "threadRemoved", seq: 1, id: "t2" });
+    expect(store.getState().openThreads).toEqual(["t1", "t3"]);
+    expect(store.getState().details.t2).toBeUndefined();
+    expect(store.getState().details.t1?.entries).toEqual([user]);
+  });
+
+  it("drops a removed host's open threads but keeps another host's", () => {
+    const store = createAppStore();
+    const wA = welcome();
+    wA.host.environmentId = "env-a";
+    wA.threads = [thread({ id: "tA" })];
+    const wB = welcome();
+    wB.host.environmentId = "env-b";
+    wB.threads = [thread({ id: "tB" })];
+    store.getState().applyEnvironmentWelcome("env-a", wA, { isLocal: true });
+    store.getState().applyEnvironmentWelcome("env-b", wB, { isLocal: false });
+    store.getState().openThread("tA");
+    store.getState().openThread("tB");
+    store.getState().applyEnvironmentEvent("env-a", { type: "entry", threadId: "tA", index: 0, entry: user });
+    store.getState().applyEnvironmentEvent("env-b", { type: "entry", threadId: "tB", index: 0, entry: agent });
+
+    store.getState().removeEnvironment("env-b");
+    expect(store.getState().openThreads).toEqual(["tA"]);
+    expect(store.getState().details.tB).toBeUndefined();
+    expect(store.getState().details.tA?.entries).toEqual([user]);
+  });
+});
+
 describe("network access in the store", () => {
   beforeEach(() => {
     useHosts.setState({ hosts: [], dismissedPeerIds: [], pendingJoins: [], vouched: {}, controlled: [] });
@@ -900,5 +951,141 @@ describe("environment errors and names", () => {
     useHosts.getState().renameHost("env-1", null);
     store.getState().applyEnvironmentWelcome("env-1", welcome());
     expect(store.getState().environments["env-1"]?.name).toBe("studio");
+  });
+});
+
+describe("findLiveRelay", () => {
+  beforeEach(() => {
+    useHosts.setState({ hosts: [], dismissedPeerIds: [], pendingJoins: [], vouched: {}, controlled: [] });
+  });
+
+  const env = (id: string, patch: Partial<EnvironmentState> = {}): EnvironmentState => ({
+    id,
+    name: id,
+    url: "",
+    address: null,
+    isLocal: false,
+    status: "open",
+    welcome: null,
+    projects: [],
+    threads: {},
+    harnesses: [],
+    usage: [],
+    settings: null,
+    peers: [],
+    ...patch,
+  });
+  const relayWelcome = { host: { capabilities: ["peer-proxy-v1", "peer-live-v1"] } } as unknown as Welcome;
+  const livePeer = (hostId: string, patch: Record<string, unknown> = {}): PeerSummary =>
+    ({
+      hostId,
+      hostName: hostId,
+      address: "",
+      linked: true,
+      reachable: true,
+      lastReachedAt: null,
+      lastError: null,
+      viaHostId: null,
+      machine: null,
+      clients: [],
+      threads: [],
+      live: true,
+      ...patch,
+    }) as PeerSummary;
+
+  it("returns null while the target has a direct open connection", () => {
+    const environments = {
+      a: env("a", { welcome: relayWelcome, peers: [livePeer("b")] }),
+      b: env("b"),
+    };
+    expect(findLiveRelay("b", environments)).toBeNull();
+  });
+
+  it("prefers the window's own host, then deterministic id order", () => {
+    const environments = {
+      zed: env("zed", { welcome: relayWelcome, peers: [livePeer("b")] }),
+      alpha: env("alpha", { welcome: relayWelcome, peers: [livePeer("b")] }),
+      local: env("local", { isLocal: true, welcome: relayWelcome, peers: [livePeer("b")] }),
+    };
+    expect(findLiveRelay("b", environments)?.viaHostId).toBe("local");
+    const withoutLocal = { zed: environments.zed, alpha: environments.alpha };
+    expect(findLiveRelay("b", withoutLocal)?.viaHostId).toBe("alpha");
+  });
+
+  it("refuses relays that lack the capabilities, the liveness, the link, the single hop, or the open socket", () => {
+    expect(findLiveRelay("b", { a: env("a", { peers: [livePeer("b")] }) })).toBeNull();
+    expect(
+      findLiveRelay("b", { a: env("a", { welcome: relayWelcome, peers: [livePeer("b", { live: false })] }) }),
+    ).toBeNull();
+    expect(
+      findLiveRelay("b", { a: env("a", { welcome: relayWelcome, peers: [livePeer("b", { linked: false })] }) }),
+    ).toBeNull();
+    expect(
+      findLiveRelay("b", { a: env("a", { welcome: relayWelcome, peers: [livePeer("b", { viaHostId: "c" })] }) }),
+    ).toBeNull();
+    expect(
+      findLiveRelay("b", { a: env("a", { status: "reconnecting", welcome: relayWelcome, peers: [livePeer("b")] }) }),
+    ).toBeNull();
+  });
+});
+
+describe("an indirect peer a live relay reaches", () => {
+  beforeEach(() => {
+    useHosts.setState({ hosts: [], dismissedPeerIds: [], pendingJoins: [], vouched: {}, controlled: [] });
+  });
+
+  const peerOnBeta = (patch: Record<string, unknown> = {}): PeerSummary =>
+    ({
+      hostId: "env-b",
+      hostName: "Beta",
+      address: "https://beta.tail.ts.net:8734",
+      linked: true,
+      reachable: true,
+      lastReachedAt: null,
+      lastError: null,
+      viaHostId: null,
+      machine: null,
+      clients: [],
+      threads: [thread({ id: "tB", title: "On Beta" })],
+      live: true,
+      liveCapabilities: ["peer-proxy-v1", "peer-live-v1"],
+      ...patch,
+    }) as PeerSummary;
+
+  const welcomeFromAlpha = (peer: PeerSummary): Welcome => {
+    const w = welcome();
+    w.host.environmentId = "env-a";
+    w.host.capabilities = ["peer-proxy-v1", "peer-live-v1"];
+    w.threads = [];
+    w.peers = [peer];
+    return w;
+  };
+
+  it("marks the peer reachable through the relay instead of away", () => {
+    const store = createAppStore();
+    store.getState().upsertEnvironment({ id: "env-a", name: "Alpha", isLocal: true, status: "open" });
+    store.getState().applyEnvironmentWelcome("env-a", welcomeFromAlpha(peerOnBeta()), { isLocal: true });
+
+    expect(store.getState().threadHosts.tB).toBe("env-b");
+    expect(store.getState().remoteHosts["env-b"]).toEqual({ name: "Beta", away: null, liveVia: "env-a" });
+  });
+
+  it("drops the marking when the relay's peer list stops naming the peer live", () => {
+    const store = createAppStore();
+    store.getState().upsertEnvironment({ id: "env-a", name: "Alpha", isLocal: true, status: "open" });
+    store.getState().applyEnvironmentWelcome("env-a", welcomeFromAlpha(peerOnBeta()), { isLocal: true });
+    expect(store.getState().remoteHosts["env-b"]?.liveVia).toBe("env-a");
+
+    store.getState().applyEnvironmentEvent("env-a", { type: "peers", peers: [peerOnBeta({ live: false })] });
+
+    expect(store.getState().remoteHosts["env-b"]).toEqual({ name: "Beta", away: "notConnected" });
+  });
+
+  it("leaves a peer no relay reaches marked away as before", () => {
+    const store = createAppStore();
+    store.getState().upsertEnvironment({ id: "env-a", name: "Alpha", isLocal: true, status: "open" });
+    store.getState().applyEnvironmentWelcome("env-a", welcomeFromAlpha(peerOnBeta({ live: false })), { isLocal: true });
+
+    expect(store.getState().remoteHosts["env-b"]).toEqual({ name: "Beta", away: "notConnected" });
   });
 });
