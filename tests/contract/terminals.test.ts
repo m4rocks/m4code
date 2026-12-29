@@ -103,20 +103,43 @@ describe("terminals", () => {
     await first.close();
 
     // The process runs on without its socket: output it makes now is missed output, kept in the scrollback.
-    await client.call("terminal.input", { id, data: echo("while-gone") });
+    // Write a marker file right after the echo so we wait for the command itself to run (not just the first
+    // echoed input chunk on Windows ConPTY) before reattaching.
+    const goneFile = join(host.work, "while-gone.done");
+    await client.call("terminal.input", {
+      id,
+      data: windows ? "echo wh^ile-gone& echo ok> while-gone.done\r" : "echo wh''ile-gone; echo ok > while-gone.done\n",
+    });
+    await eventually("the detached command to finish", () =>
+      client.call("files.read", { path: goneFile }).catch(() => undefined),
+    );
+    let settledSeq = -1;
+    let settledAt = 0;
     const pending = await eventually("the missed output to be kept", async () => {
       const list = (await client.call("terminal.list", {})) as { id: string; seq: number; attached: boolean }[];
       const found = list.find((t) => t.id === id);
-      return found !== undefined && found.seq > seqAtGone ? found : undefined;
+      if (found === undefined || found.seq <= seqAtGone) return undefined;
+      if (windows) {
+        // Give ConPTY a brief quiet window after the command exits so its final screen flush lands in the ring.
+        if (found.seq !== settledSeq) {
+          settledSeq = found.seq;
+          settledAt = Date.now();
+          return undefined;
+        }
+        if (Date.now() - settledAt < 200) return undefined;
+      }
+      return found;
     });
     expect(pending.attached).toBe(false);
 
     const attached = await client.call("terminal.attach", { id, afterSeq: seqAtGone });
     expect(attached).toMatchObject({ id, exited: false, truncated: false });
     expect(attached.seq).toBeGreaterThan(seqAtGone);
-    expect(
-      client.events.some((e) => e.type === "terminal" && e.id === id && e.replay === true && e.data.includes("while-gone")),
-    ).toBe(true);
+    const replayed = client.events
+      .filter((e) => e.type === "terminal" && e.id === id && e.replay === true)
+      .map((e) => e.data)
+      .join("");
+    expect(replayed).toContain("while-gone");
 
     // Live output resumes on the new socket, and the list shows the terminal attached to it.
     await client.call("terminal.input", { id, data: echo("after-back") });
