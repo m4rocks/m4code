@@ -1,5 +1,5 @@
 import { Bot, ChevronDown, Star } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { ComposerChip } from "@/components/ComposerChip";
 import { HarnessLogo } from "@/components/HarnessLogo";
@@ -118,7 +118,7 @@ function SectionLabel({ children }: { children: string }) {
 /** A harness's mark in the list or on the chip, at the size the picker draws it. */
 const MARK_CLASS = "size-3.5 shrink-0 text-muted-foreground";
 
-/** Half the thumb width (`size-4` = 16px in `ui/slider.tsx`), matching Radix Slider's in-bounds thumb offset. */
+/** Half the thumb width (the picker's `size-5` = 20px thumb in `ui/slider.tsx`), matching Radix Slider's in-bounds thumb offset. */
 const SLIDER_THUMB_HALF_PX = 10;
 
 /** CSS `left` value matching Radix Slider's thumb center for step `at` of `count`. */
@@ -129,8 +129,28 @@ function sliderStopLeft(at: number, count: number): string {
   return `calc(${pct}% ${offset > 0 ? "+" : "-"} ${Math.abs(offset).toFixed(3)}px)`;
 }
 
-/** The thinking levels as the steps of one slider, lowest on the left, with each step's name under it. */
-function ThinkingSlider({ row }: { row: ChoiceRow }) {
+/** The checkpoint a slider key steps to from `index`, mirroring Radix Slider's own keys; null for keys it ignores. */
+export function sliderKeyTarget(key: string, shiftKey: boolean, index: number, last: number): number | null {
+  if (last < 0) return null;
+  if (key === "Home") return 0;
+  if (key === "End") return last;
+  const back = key === "ArrowLeft" || key === "ArrowDown" || key === "PageDown";
+  const forward = key === "ArrowRight" || key === "ArrowUp" || key === "PageUp";
+  if (!back && !forward) return null;
+  const multiplier = key === "PageUp" || key === "PageDown" || (shiftKey && key.startsWith("Arrow")) ? 10 : 1;
+  return Math.min(last, Math.max(0, index + (back ? -multiplier : multiplier)));
+}
+
+/** The checkpoint a drag snaps to when it ends at `value`. */
+export function snapSliderIndex(value: number, last: number): number {
+  return Math.min(last, Math.max(0, Math.round(value)));
+}
+
+/**
+ * The thinking levels as the steps of one slider, lowest on the left, with each step's name under it. Dragging moves
+ * the thumb freely and snaps to the nearest level on release; the keys step level by level, as Radix Slider did.
+ */
+function ThinkingSlider({ row, glide, onGlideChange }: { row: ChoiceRow; glide: boolean; onGlideChange: (glide: boolean) => void }) {
   const index = Math.max(
     0,
     row.choices.findIndex((choice) => choice.value === row.value),
@@ -138,6 +158,33 @@ function ThinkingSlider({ row }: { row: ChoiceRow }) {
   const count = row.choices.length;
   const last = count - 1;
   const disabled = count < 2;
+  // Where the thumb is while a drag is in flight; null outside one, so the committed level shows. The refs hold the
+  // same for the event handlers, which can run before the state has rendered: the drag value, and the pointer that
+  // owns the drag, so a second pointer cannot end it and a key press can.
+  const [drag, setDrag] = useState<number | null>(null);
+  const dragRef = useRef<number | null>(null);
+  const pointerRef = useRef<number | null>(null);
+  const shown = drag ?? index;
+
+  /** Commit where a drag ended: snap to the nearest level and pick it. */
+  const endDrag = () => {
+    const value = dragRef.current;
+    if (value === null) return;
+    dragRef.current = null;
+    setDrag(null);
+    onGlideChange(true);
+    const choice = row.choices[snapSliderIndex(value, last)];
+    if (choice && choice.value !== row.value) row.onPick(choice.value);
+  };
+
+  /** Abandon a drag the pointer did not finish (a cancelled gesture or a lost capture): glide back, pick nothing. */
+  const cancelDrag = () => {
+    if (dragRef.current === null) return;
+    dragRef.current = null;
+    setDrag(null);
+    onGlideChange(true);
+  };
+
   return (
     <div className="flex flex-col gap-2.5">
       <div className="flex items-center justify-between">
@@ -148,13 +195,59 @@ function ThinkingSlider({ row }: { row: ChoiceRow }) {
         aria-label={row.label}
         min={0}
         max={Math.max(1, last)}
-        step={1}
-        value={[index]}
+        // A fine step lets the thumb follow the pointer between checkpoints; the keys are handled below, so Radix never steps by it.
+        step={0.001}
+        value={[shown]}
         disabled={disabled}
-        className="**:data-[slot=slider-track]:h-3 **:data-[slot=slider-thumb]:size-5 *:has-[>[data-slot=slider-thumb]]:transition-[left] *:has-[>[data-slot=slider-thumb]]:duration-200 *:has-[>[data-slot=slider-thumb]]:ease-out *:has-[>[data-slot=slider-thumb]]:motion-reduce:transition-none **:data-[slot=slider-range]:transition-[left,right] **:data-[slot=slider-range]:duration-200 **:data-[slot=slider-range]:ease-out **:data-[slot=slider-range]:motion-reduce:transition-none"
-        onValueChange={([next]) => {
-          const choice = row.choices[next];
+        className={cn(
+          "**:data-[slot=slider-track]:h-3 **:data-[slot=slider-thumb]:size-5",
+          // Only discrete changes glide (keys, label picks, the snap on release); mounting and dragging never do.
+          glide &&
+            "*:has-[>[data-slot=slider-thumb]]:transition-[left] *:has-[>[data-slot=slider-thumb]]:duration-200 *:has-[>[data-slot=slider-thumb]]:ease-out *:has-[>[data-slot=slider-thumb]]:motion-reduce:transition-none **:data-[slot=slider-range]:transition-[left,right] **:data-[slot=slider-range]:duration-200 **:data-[slot=slider-range]:ease-out **:data-[slot=slider-range]:motion-reduce:transition-none",
+        )}
+        onPointerDown={(event) => {
+          onGlideChange(false);
+          if (pointerRef.current === null) pointerRef.current = event.pointerId;
+        }}
+        onPointerUp={(event) => {
+          if (event.pointerId !== pointerRef.current) return;
+          pointerRef.current = null;
+          endDrag();
+        }}
+        onPointerCancel={(event) => {
+          if (event.pointerId !== pointerRef.current) return;
+          pointerRef.current = null;
+          cancelDrag();
+        }}
+        onLostPointerCapture={(event) => {
+          if (event.pointerId !== pointerRef.current) return;
+          pointerRef.current = null;
+          cancelDrag();
+        }}
+        onKeyDown={(event) => {
+          const dragValue = dragRef.current;
+          const base = dragValue !== null ? snapSliderIndex(dragValue, last) : index;
+          const target = sliderKeyTarget(event.key, event.shiftKey, base, last);
+          if (target === null) return;
+          // Keep Radix's own key handling from stepping by the fine step as well.
+          event.preventDefault();
+          if (disabled) return;
+          if (dragValue !== null) {
+            // A key press ends a drag in flight, stepping once from the checkpoint the thumb snaps to; the held
+            // pointer no longer owns the thumb.
+            dragRef.current = null;
+            setDrag(null);
+            pointerRef.current = null;
+          }
+          if (target === base && dragValue === null) return;
+          onGlideChange(true);
+          const choice = row.choices[target];
           if (choice && choice.value !== row.value) row.onPick(choice.value);
+        }}
+        onValueChange={([next]) => {
+          if (next === undefined || pointerRef.current === null) return;
+          dragRef.current = next;
+          setDrag(next);
         }}
       />
       <div className="relative h-4 text-xs leading-4 text-subtle-foreground">
@@ -167,13 +260,16 @@ function ThinkingSlider({ row }: { row: ChoiceRow }) {
               data-touch="off"
               disabled={disabled}
               onClick={() => {
-                if (choice.value !== row.value) row.onPick(choice.value);
+                if (choice.value !== row.value) {
+                  onGlideChange(true);
+                  row.onPick(choice.value);
+                }
               }}
               style={position}
               className={cn(
                 "absolute top-0 cursor-pointer whitespace-nowrap transition-colors hover:text-foreground disabled:cursor-default",
                 at > 0 && at < last && "-translate-x-1/2",
-                at === index && "font-medium text-foreground",
+                at === Math.round(shown) && "font-medium text-foreground",
               )}
             >
               {choice.label}
@@ -301,6 +397,9 @@ export function ModelPicker({
   onToggleFavorite?: (key: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  // Whether the effort slider glides between checkpoints. False on open and while dragging, so the thumb never
+  // animates into place; discrete changes (keys, label picks, the snap on release) turn it on.
+  const [sliderGlide, setSliderGlide] = useState(false);
   const openedAt = useNow();
   const settings = useAppStore((state) => state.settings);
   const favorites = favoritesProp ?? favoriteModelsSetting(settings);
@@ -333,9 +432,24 @@ export function ModelPicker({
   const isComposer = appearance === "composer";
   const shownUsage = picker.shownUsage ?? picker.usage;
   const isDisabled = disabled || (picker.models.length === 0 && topOptions.length === 0 && picker.thinking === null);
+  const isOpen = !isDisabled && open;
+  // Reset the glide whenever the picker opens or closes or the slider appears or leaves, so a remount never glides
+  // on its own; adjusted during render, as the repo's lint rules require.
+  const glideScope = `${isOpen}:${picker.thinking !== null}`;
+  const [lastGlideScope, setLastGlideScope] = useState(glideScope);
+  if (lastGlideScope !== glideScope) {
+    setLastGlideScope(glideScope);
+    setSliderGlide(false);
+  }
+
+  // Picking a model can move the effort slider under it; the thumb jumps there rather than gliding.
+  const pickModel = (model: ModelChoice) => {
+    setSliderGlide(false);
+    picker.onPickModel(model);
+  };
 
   return (
-    <Popover open={!isDisabled && open} onOpenChange={setOpen} modal={modal}>
+    <Popover open={isOpen} onOpenChange={setOpen} modal={modal}>
       <PopoverTrigger asChild disabled={isDisabled}>
         <ComposerChip
           tone={isComposer ? "ghost" : "card"}
@@ -380,7 +494,10 @@ export function ModelPicker({
             if (event.target instanceof HTMLInputElement && event.target.value !== "") return;
             event.preventDefault();
             const next = stepChoice(thinking, event.key === "ArrowLeft" ? -1 : 1);
-            if (next !== null) thinking.onPick(next);
+            if (next !== null) {
+              setSliderGlide(true);
+              thinking.onPick(next);
+            }
           }}
         >
           <PickerSearch placeholder="Search models" />
@@ -395,7 +512,10 @@ export function ModelPicker({
                       key={value}
                       value={value}
                       keywords={option.model ? [option.label, option.model.name] : [option.label]}
-                      onSelect={() => option.onPick()}
+                      onSelect={() => {
+                        setSliderGlide(false);
+                        option.onPick();
+                      }}
                       className={cn(PICKER_ROW, "gap-2 data-[selected=true]:bg-foreground/6", option.selected && "bg-foreground/4")}
                     >
                       {option.model ? (
@@ -424,7 +544,7 @@ export function ModelPicker({
                         selected={key === selectedKey}
                         favorite
                         showHarnessLogo
-                        onSelect={() => picker.onPickModel(model)}
+                        onSelect={() => pickModel(model)}
                         onToggleFavorite={() => toggleFavorite(key)}
                       />
                     );
@@ -461,7 +581,7 @@ export function ModelPicker({
                       value={key}
                       selected={key === selectedKey}
                       favorite={favoriteSet.has(key)}
-                      onSelect={() => picker.onPickModel(model)}
+                      onSelect={() => pickModel(model)}
                       onToggleFavorite={() => toggleFavorite(key)}
                     />
                   );
@@ -474,7 +594,11 @@ export function ModelPicker({
         {picker.thinking ? (
           // A rule ends the scrolling list above, so its last heading never runs into the slider.
           <PickerFooter className="p-4 pt-3">
-            <ThinkingSlider row={{ ...picker.thinking, label: picker.selected.model === null ? picker.thinking.label : `${picker.thinking.label} for ${picker.modelName}` }} />
+            <ThinkingSlider
+              row={{ ...picker.thinking, label: picker.selected.model === null ? picker.thinking.label : `${picker.thinking.label} for ${picker.modelName}` }}
+              glide={sliderGlide}
+              onGlideChange={setSliderGlide}
+            />
           </PickerFooter>
         ) : null}
       </PickerContent>

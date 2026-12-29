@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import { useAppStore } from "@/runtime/store";
 
-import { ModelPicker, modelCatalog, type PickerModel } from "./ModelPicker";
+import { ModelPicker, modelCatalog, sliderKeyTarget, snapSliderIndex, type PickerModel } from "./ModelPicker";
 
 beforeAll(() => {
   vi.stubGlobal(
@@ -97,6 +97,144 @@ describe("ModelPicker thinking slider", () => {
     expect(onPick).toHaveBeenCalledWith("high");
     fireEvent.keyDown(screen.getByLabelText("Search models"), { key: "ArrowLeft" });
     expect(onPick).toHaveBeenCalledWith("low");
+  });
+
+  it("steps the effort with the keys on the slider itself", () => {
+    const onPick = vi.fn();
+    const picker: PickerModel = {
+      models: [{ harness: "claude", harnessName: "Claude Code", id: "opus", name: "Opus 5.5" }],
+      selected: { harness: "claude", model: "opus" },
+      modelName: "Opus 5.5", effortName: "Medium", onPickModel: vi.fn(),
+      thinking: {
+        id: "thinking", label: "Thinking", value: "medium", onPick,
+        choices: [
+          { value: "low", label: "Low" },
+          { value: "medium", label: "Medium" },
+          { value: "high", label: "High" },
+          { value: "xhigh", label: "Extra high" },
+        ],
+      },
+    };
+    render(<ModelPicker picker={picker} />);
+    fireEvent.click(screen.getByRole("button", { name: /Model: Opus 5\.5/ }));
+    const slider = screen.getByRole("slider");
+    // The mock onPick never changes the value, so every key steps from the committed medium.
+    expect(fireEvent.keyDown(slider, { key: "ArrowRight" })).toBe(false);
+    expect(onPick).toHaveBeenLastCalledWith("high");
+    fireEvent.keyDown(slider, { key: "ArrowLeft" });
+    expect(onPick).toHaveBeenLastCalledWith("low");
+    fireEvent.keyDown(slider, { key: "ArrowUp" });
+    expect(onPick).toHaveBeenLastCalledWith("high");
+    fireEvent.keyDown(slider, { key: "ArrowDown" });
+    expect(onPick).toHaveBeenLastCalledWith("low");
+    fireEvent.keyDown(slider, { key: "End" });
+    expect(onPick).toHaveBeenLastCalledWith("xhigh");
+    fireEvent.keyDown(slider, { key: "Home" });
+    expect(onPick).toHaveBeenLastCalledWith("low");
+    fireEvent.keyDown(slider, { key: "PageUp" });
+    expect(onPick).toHaveBeenLastCalledWith("xhigh");
+    fireEvent.keyDown(slider, { key: "PageDown" });
+    expect(onPick).toHaveBeenLastCalledWith("low");
+    fireEvent.keyDown(slider, { key: "ArrowRight", shiftKey: true });
+    expect(onPick).toHaveBeenLastCalledWith("xhigh");
+    expect(onPick).toHaveBeenCalledTimes(9);
+    // A key the slider ignores is not prevented and picks nothing.
+    expect(fireEvent.keyDown(slider, { key: "Enter" })).toBe(true);
+    expect(onPick).toHaveBeenCalledTimes(9);
+  });
+
+  it("glides only after a discrete change, never when the picker opens", () => {
+    const onPick = vi.fn();
+    const picker: PickerModel = {
+      models: [{ harness: "claude", harnessName: "Claude Code", id: "opus", name: "Opus 5.5" }],
+      selected: { harness: "claude", model: "opus" },
+      modelName: "Opus 5.5", effortName: "Medium", onPickModel: vi.fn(),
+      thinking: {
+        id: "thinking", label: "Thinking", value: "medium", onPick,
+        choices: [
+          { value: "low", label: "Low" },
+          { value: "medium", label: "Medium" },
+          { value: "high", label: "High" },
+        ],
+      },
+    };
+    render(<ModelPicker picker={picker} />);
+    fireEvent.click(screen.getByRole("button", { name: /Model: Opus 5\.5/ }));
+    const root = screen.getByRole("slider").closest("[data-slot=slider]");
+    expect(root?.className).not.toContain("transition-[left]");
+    fireEvent.keyDown(screen.getByRole("slider"), { key: "ArrowRight" });
+    expect(root?.className).toContain("transition-[left]");
+    expect(root?.className).toContain("transition-[left,right]");
+    fireEvent.click(screen.getByRole("button", { name: "Low" }));
+    expect(onPick).toHaveBeenCalledWith("low");
+    expect(root?.className).toContain("transition-[left]");
+  });
+
+  it("never glides when the picker reopens after being disabled mid-session", () => {
+    const onPick = vi.fn();
+    const picker: PickerModel = {
+      models: [{ harness: "claude", harnessName: "Claude Code", id: "opus", name: "Opus 5.5" }],
+      selected: { harness: "claude", model: "opus" },
+      modelName: "Opus 5.5", effortName: "Medium", onPickModel: vi.fn(),
+      thinking: {
+        id: "thinking", label: "Thinking", value: "medium", onPick,
+        choices: [
+          { value: "low", label: "Low" },
+          { value: "medium", label: "Medium" },
+          { value: "high", label: "High" },
+        ],
+      },
+    };
+    const { rerender } = render(<ModelPicker picker={picker} />);
+    fireEvent.click(screen.getByRole("button", { name: /Model: Opus 5\.5/ }));
+    fireEvent.keyDown(screen.getByRole("slider"), { key: "ArrowRight" });
+    expect(screen.getByRole("slider").closest("[data-slot=slider]")?.className).toContain("transition-[left]");
+
+    // Being disabled closes the popover without an open-change event; re-enabling reopens it on its own.
+    rerender(<ModelPicker picker={picker} disabled />);
+    rerender(<ModelPicker picker={picker} />);
+    expect(screen.getByRole("slider").closest("[data-slot=slider]")?.className).not.toContain("transition-[left]");
+  });
+});
+
+describe("sliderKeyTarget", () => {
+  it("steps the arrows by one checkpoint, held at the ends", () => {
+    expect(sliderKeyTarget("ArrowRight", false, 1, 3)).toBe(2);
+    expect(sliderKeyTarget("ArrowLeft", false, 1, 3)).toBe(0);
+    expect(sliderKeyTarget("ArrowUp", false, 1, 3)).toBe(2);
+    expect(sliderKeyTarget("ArrowDown", false, 1, 3)).toBe(0);
+    expect(sliderKeyTarget("ArrowLeft", false, 0, 3)).toBe(0);
+    expect(sliderKeyTarget("ArrowRight", false, 3, 3)).toBe(3);
+  });
+
+  it("jumps Home and End to the ends", () => {
+    expect(sliderKeyTarget("Home", false, 2, 3)).toBe(0);
+    expect(sliderKeyTarget("End", false, 0, 3)).toBe(3);
+  });
+
+  it("steps ten for page keys and shift arrows, held at the ends", () => {
+    expect(sliderKeyTarget("PageUp", false, 1, 3)).toBe(3);
+    expect(sliderKeyTarget("PageDown", false, 2, 3)).toBe(0);
+    expect(sliderKeyTarget("ArrowRight", true, 1, 3)).toBe(3);
+    expect(sliderKeyTarget("ArrowLeft", true, 2, 3)).toBe(0);
+    expect(sliderKeyTarget("PageUp", false, 0, 20)).toBe(10);
+  });
+
+  it("ignores keys the slider does not handle", () => {
+    expect(sliderKeyTarget("Enter", false, 1, 3)).toBeNull();
+    expect(sliderKeyTarget("a", false, 1, 3)).toBeNull();
+    expect(sliderKeyTarget("ArrowRight", false, 0, -1)).toBeNull();
+  });
+});
+
+describe("snapSliderIndex", () => {
+  it("rounds to the nearest checkpoint, held at the ends", () => {
+    expect(snapSliderIndex(1.4, 3)).toBe(1);
+    expect(snapSliderIndex(1.5, 3)).toBe(2);
+    expect(snapSliderIndex(2.6, 3)).toBe(3);
+    expect(snapSliderIndex(-0.4, 3)).toBe(0);
+    expect(snapSliderIndex(3.4, 3)).toBe(3);
+    expect(snapSliderIndex(2, 3)).toBe(2);
   });
 });
 
