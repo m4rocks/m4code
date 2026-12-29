@@ -634,6 +634,47 @@ describe("the user", () => {
     expect(b.agent.answered).toEqual([{ id: 7, result: { outcome: { outcome: "selected", optionId: "yes" } } }]);
     expect(b.status(thread.id)).toBe("working");
   });
+
+  it("a read-only worker's refused request is answered, and its cancelled turn says why", async () => {
+    const b = bench();
+    const thread = b.add({ permission: "read-only" });
+    b.db.updateThreadMeta(thread.id, (meta) => {
+      meta["mcpProfile"] = "readonly_worker";
+      return meta;
+    });
+    b.send(thread.id, "hello");
+    await b.settle();
+    const options = [
+      { optionId: "allow_once", name: "Yes", kind: "allow_once" },
+      { optionId: "cancel", name: "No", kind: "reject_once" },
+    ];
+    b.agent.emit({ type: "permission", id: 7, params: { sessionId: "s1", toolCall: { title: "Get-Content secret.txt", kind: "execute" }, options } });
+    await b.settle();
+    expect(b.agent.answered).toEqual([{ id: 7, result: { outcome: { outcome: "selected", optionId: "cancel" } } }]);
+    expect(b.status(thread.id)).toBe("working");
+    b.agent.prompts[0]?.answer({ stopReason: "cancelled" });
+    await b.settle();
+    expect(said(b.entries(thread.id)).at(-1)).toEqual({ Notice: { text: "Stopped: read-only mode refused Get-Content secret.txt.", error: true } });
+  });
+
+  it("a read-only worker stopped after an earlier refusal is not said to have ended on it", async () => {
+    const b = bench();
+    const thread = b.add({ permission: "read-only" });
+    b.db.updateThreadMeta(thread.id, (meta) => {
+      meta["mcpProfile"] = "readonly_worker";
+      return meta;
+    });
+    b.send(thread.id, "hello");
+    await b.settle();
+    const options = [{ optionId: "decline", name: "No", kind: "reject_once" }];
+    b.agent.emit({ type: "permission", id: 7, params: { sessionId: "s1", toolCall: { title: "Get-Content secret.txt", kind: "execute" }, options } });
+    await b.settle();
+    b.session(thread.id).send({ type: "interrupt" });
+    await b.settle();
+    b.agent.prompts[0]?.answer({ stopReason: "cancelled" });
+    await b.settle();
+    expect(said(b.entries(thread.id)).at(-1)).toEqual({ Notice: { text: "Stopped.", error: false } });
+  });
 });
 
 describe("the end of an agent", () => {

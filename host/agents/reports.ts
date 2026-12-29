@@ -39,6 +39,12 @@ export function failedBefore(entries: readonly Entry[], since: number): string[]
   return tail.slice(0, Math.max(followed, 0)).flatMap((entry) => ("Notice" in entry && entry.Notice.error ? [entry.Notice.text] : []));
 }
 
+/** An error notice that ends the reported stretch: the turn was cut short right after it, so the report says so. */
+export function endedInError(entries: readonly Entry[], from: number): string | null {
+  const last = entries.at(-1);
+  return entries.length > from && last !== undefined && "Notice" in last && last.Notice.error ? last.Notice.text : null;
+}
+
 /** The last thing a session said, for a glance at how far it is. */
 export function lastSaid(entries: readonly Entry[]): string | null {
   const last = lastTurn(entries, 0).findLast((entry) => "Agent" in entry && entry.Agent.trim() !== "");

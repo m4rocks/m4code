@@ -19,6 +19,10 @@ export function promptGuidance(off: readonly string[], profile: McpProfile, hasT
     if (profile === "subagent" && !isOff(off, "run_check")) {
       text += " Always prefer run_check over raw shell commands to run builds, linters, or tests with failure-focused output.";
     }
+    if (profile === "readonly_worker") {
+      text +=
+        " You are read-only: m4code refuses every tool call that asks it for permission, and on some harnesses a refusal ends your turn, so do not retry a refused call. When you cannot read what you need, say so in your final message.";
+    }
     return text;
   }
   let text = words.MODEL_ROUTING + words.PREFER_M4CODE + words.SKILL_TRIGGERING;

@@ -151,16 +151,19 @@ export function currentStepOf(entries: readonly Entry[], folder: string, working
 }
 
 /**
- * The answer to a permission request m4code answers by itself: an allowing option, or a refusing one. codex-acp offers
- * two refusals of the same kind: `decline` lets Codex carry on without the action, `cancel` ends its turn, so `decline`
- * comes first. Never picks `reject_always`, which could persist a denial in the agent's settings. Without a fitting
- * option the request is answered as cancelled, which refuses it too.
+ * The answer to a permission request m4code answers by itself: an allowing option, or a refusing one. A refusal that
+ * lets the agent carry on comes first: codex-acp's `decline`, then any `reject_once` that is not its turn-ending
+ * `cancel`, which is the last resort. Never picks `reject_always`, which could persist a denial in the agent's
+ * settings. Without a fitting option the request is answered as cancelled, which refuses it too.
  */
 export function automaticOutcome(options: unknown, allow: boolean): object {
   const offered = list(options);
   const ofKind = (kind: string) => offered.find((option) => at(option, "kind") === kind);
   const declines = offered.find((option) => at(option, "optionId") === "decline" && at(option, "kind") === "reject_once");
-  const chosen = allow ? (ofKind("allow_once") ?? ofKind("allow_always")) : (declines ?? ofKind("reject_once"));
+  const refusals = offered.filter((option) => at(option, "kind") === "reject_once");
+  const chosen = allow
+    ? (ofKind("allow_once") ?? ofKind("allow_always"))
+    : (declines ?? refusals.find((option) => at(option, "optionId") !== "cancel") ?? refusals[0]);
   const id = text(at(chosen, "optionId"));
   return id === null ? { outcome: "cancelled" } : { outcome: "selected", optionId: id };
 }

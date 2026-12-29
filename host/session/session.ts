@@ -104,6 +104,9 @@ interface Turn {
   hold: Hold | null;
   /** A command that leaves the context alone (`/context`) pauses the idle compaction timer instead of clearing it. */
   pausedIdle: number | null;
+  /** A permission request m4code refused this turn, whose refusal may have ended it: the notice and the parent's
+   * report name it, instead of a bare "Stopped.". */
+  refused: string | null;
 }
 
 interface Compaction {
@@ -1608,6 +1611,9 @@ export class Session {
     }
     if (this.#isReadOnlyWorker) {
       respond(automaticOutcome(at(params, "options"), false));
+      // The refusal can end the turn (codex-acp's only refusal does); remember what was refused so the turn's notice
+      // and the parent's report say why, instead of a bare "Stopped.".
+      if (this.#turn !== null) this.#turn.refused = title;
       return;
     }
     const toolId = text(at(call, "toolCallId"));
@@ -1743,7 +1749,7 @@ export class Session {
     this.#interrupted = false;
     this.#stateStale = true;
     this.#limitsDue = this.#now() + LIMITS_TICK;
-    this.#turn = { run, generation: ++this.#generation, from, hold: null, prompted: false, contextUpdated: false, pausedIdle: null };
+    this.#turn = { run, generation: ++this.#generation, from, hold: null, prompted: false, contextUpdated: false, pausedIdle: null, refused: null };
     return this.#turn;
   }
 
@@ -1854,7 +1860,11 @@ export class Session {
       this.#endRun(turn, was.cancelled ? "cancelled" : "completed", usage ?? null, null);
       // A brief m4code asked for and then stopped is not the user's turn to report, and a cancel for a steer goes straight
       // on with the steered message.
-      if (was.cancelled && !steered && !was.compacted && !was.automatic) this.#notice("Stopped.");
+      if (was.cancelled && !steered && !was.compacted && !was.automatic) {
+        // A Stop from outside is what ended it, whatever was refused before.
+        const refused = this.#interrupted ? "" : (turn.refused?.trim() ?? "");
+        this.#notice(refused === "" ? "Stopped." : `Stopped: read-only mode refused ${firstChars(refused, 200)}.`, refused !== "");
+      }
       yield* this.#followWorktree(turn.from);
       host.usage.refreshAfterTurn(harness);
       this.#save();

@@ -235,6 +235,24 @@ test("a wait that runs out says the child is still working, and the report still
   await vi.waitFor(() => expect(reportsSent(h)).toHaveLength(1), WAIT);
 });
 
+test("a read-only worker's refused request is named in its notice and in its parent's report", async () => {
+  const { h, spawn } = await setup();
+  const parent = parentOf(h);
+  const child = await spawn(parent, "inspect the auth code", { read_only: true });
+  expect(child.thread().permission).toBe("read-only");
+  expect(h.host.db.threadMeta(child.id)["mcpProfile"]).toBe("readonly_worker");
+  child.agent.says("I will inspect it.");
+  ask(child.agent, 12, ["allow_once", "reject_once"]);
+  await vi.waitFor(() => expect(child.agent.answered).toHaveLength(1), WAIT);
+  expect(child.agent.answered[0]).toEqual({ id: 12, result: { outcome: { outcome: "selected", optionId: "opt-reject_once" } } });
+  child.agent.prompts[0]?.answer({ stopReason: "cancelled" });
+  await vi.waitFor(() => expect(reportsSent(h)).toHaveLength(1), WAIT);
+  const report = reportsSent(h)[0]!;
+  expect(report).toContain("Stopped: read-only mode refused Count files.");
+  expect(report).toContain("Partial output:\n\nI will inspect it.");
+  expect(h.host.db.entries(child.id).at(-1)).toEqual({ Notice: { text: "Stopped: read-only mode refused Count files.", error: true } });
+});
+
 test("a wait ends for a message steered to the parent, which its agent reads only then", async () => {
   const { h, call, spawn } = await setup();
   const parent = parentOf(h);

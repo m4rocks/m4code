@@ -25,7 +25,7 @@ import { createThread, newMessage } from "../threads/create.ts";
 import { treeOf } from "../threads/tree.ts";
 import { originOf, promptIn, timeLeft, word } from "./args.ts";
 import { effortRefusal, modelEffortRefusal, modelToRun } from "./models.ts";
-import { failedBefore, lastSaid, Reports, saidInLastTurn, saidSince, type Turn } from "./reports.ts";
+import { endedInError, failedBefore, lastSaid, Reports, saidInLastTurn, saidSince, type Turn } from "./reports.ts";
 
 /**
  * m4code's subagent tools, answered for any agent. A subagent is a child session on the agent its parent picked, in the
@@ -616,6 +616,9 @@ export class SubagentTools implements Subagents, SubagentSupport {
     if (child.status === "failed" && reason !== null) {
       return said === null ? `The subagent failed: ${reason}` : `The subagent failed (${reason}). Partial output:\n\n${said}`;
     }
+    // A turn that ended right after an error notice (a refused request, say) was cut short, not reported.
+    const cutShort = endedInError(entries, from);
+    if (cutShort !== null) return said === null ? cutShort : `${cutShort}\n\nPartial output:\n\n${said}`;
     return said ?? "The subagent ended its turn without a report.";
   }
 

@@ -88,4 +88,16 @@ it("answers a prompt once, and never saves a refusal in the agent's settings", (
   expect(automaticOutcome(refusing, false)).toEqual({ outcome: "selected", optionId: "reject_once" });
   expect(automaticOutcome([{ kind: "allow_once", optionId: "decline" }, { kind: "reject_always", optionId: "decline" }], false)).toEqual({ outcome: "cancelled" });
   expect(automaticOutcome(null, true)).toEqual({ outcome: "cancelled" });
+  // A refusal that lets the agent carry on beats the turn-ending `cancel`, in either order.
+  const both = [
+    { kind: "reject_once", optionId: "cancel" },
+    { kind: "reject_once", optionId: "keep_waiting" },
+  ];
+  expect(automaticOutcome(both, false)).toEqual({ outcome: "selected", optionId: "keep_waiting" });
+  expect(automaticOutcome([...both].reverse(), false)).toEqual({ outcome: "selected", optionId: "keep_waiting" });
+  // `cancel` is the last resort when it is the only refusal offered.
+  expect(automaticOutcome([{ kind: "allow_once", optionId: "allow_once" }, { kind: "reject_once", optionId: "cancel" }], false)).toEqual({
+    outcome: "selected",
+    optionId: "cancel",
+  });
 });
