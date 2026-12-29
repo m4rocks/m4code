@@ -69,7 +69,7 @@ export function ChatView({ threadId }: { threadId: string }) {
           </div>
         </div>
       ) : null}
-      {!offline && <SessionProgress key={threadId} threadId={threadId} state={state} entries={entries} />}
+      {!offline && <SessionProgress key={threadId} threadId={threadId} state={state} />}
       <div className="shrink-0">
         <Composer threadId={threadId} />
       </div>

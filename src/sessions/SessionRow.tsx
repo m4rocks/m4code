@@ -4,7 +4,6 @@ import {
   MessageSquareReply,
   CircleAlert,
   CircleDashed,
-  CircleDotDashed,
   CircleQuestionMark,
   Clock,
   GitBranch,
@@ -13,6 +12,7 @@ import {
 
 import { DeviceIcon } from "@/components/DeviceIcon";
 import { HarnessLogo } from "@/components/HarnessLogo";
+import { WORKING_MARK } from "@/components/workingMark";
 import { lastPathSegment } from "@/lib/path";
 import {
   cloneElement,
@@ -90,8 +90,7 @@ const STATE_PHRASE: Partial<Record<SessionStatus, { text: string; className: str
  * session's moves (`motion`): several turning at the edge of the eye pull it off the conversation.
  */
 const STATE_MARK: Record<SessionStatus, { icon: LucideIcon; className: string; motion?: string }> = {
-  // A full turn in three seconds: the default second-long spin reads as busy rather than at work.
-  working: { icon: CircleDotDashed, className: "text-foreground", motion: "animate-[spin_3s_linear_infinite]" },
+  working: { ...WORKING_MARK, className: "text-foreground" },
   needsYou: { icon: CircleQuestionMark, className: "text-info", motion: "animate-pulse" },
   failed: { icon: CircleAlert, className: "text-destructive" },
   limited: { icon: Clock, className: "text-warning" },
