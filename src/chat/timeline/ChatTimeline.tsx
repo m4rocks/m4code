@@ -8,15 +8,15 @@ import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
-import { deliverSends, NOTHING_DELIVERED, pendingFor, usePendingSends, type Delivered } from "@/runtime/pendingSends";
+import { deliverSends, NOTHING_DELIVERED, pendingFor, usePendingSends, type Delivered, type PendingSend } from "@/runtime/pendingSends";
 import { loadThread, useLoadFailures } from "@/runtime/details";
 import { useSelection } from "@/runtime/selection";
-import { useAppStore } from "@/runtime/store";
+import { useAppStore, type EnvironmentState, type RemoteHost } from "@/runtime/store";
 import { registerCommands } from "@/shell/commands/registry";
 import { Button } from "@/ui/button";
 
 import { takesTyping } from "@/lib/typing";
-import { focusComposer, InThread, interruptThread } from "../actions";
+import { cancelQueuedSend, focusComposer, InThread, interruptThread, retryQueuedSend } from "../actions";
 import { COLUMN, GUTTER, SCROLLED_GUTTER, TEXT_GUTTER } from "../column";
 import { matchesForFolded } from "../find/find.logic";
 import { useFind } from "../find/useFind";
@@ -91,6 +91,41 @@ const StepRow = memo(
   ({ row: before, ...prev }, { row: after, ...next }) => shallow(prev, next) && shallow(before, after),
 );
 
+/**
+ * The line under a durable offline send's bubble: where it waits, and the ways to retry or cancel it. The row stays
+ * in the outbox until the host accepts it, so cancelling puts the writer's document back rather than losing it.
+ */
+function QueuedSendNote({ send, environments, remoteHosts }: {
+  send: PendingSend;
+  environments: Record<string, EnvironmentState>;
+  remoteHosts: Record<string, RemoteHost>;
+}) {
+  const env = send.hostId !== undefined ? environments[send.hostId] : undefined;
+  const name = env?.name ?? (send.hostId !== undefined ? remoteHosts[send.hostId]?.name : undefined) ?? "its desktop";
+  const open = env?.status === "open";
+  return (
+    <div className="mt-1 flex items-center justify-end gap-2 text-xs text-muted-foreground" data-queued-send={send.commandId}>
+      <span title={send.failed ?? undefined}>
+        {open ? "Queued — sending…" : `Queued — sends when ${name} reconnects`}
+      </span>
+      <button
+        type="button"
+        className="underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+        onClick={() => void retryQueuedSend(send.commandId!)}
+      >
+        Retry
+      </button>
+      <button
+        type="button"
+        className="underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+        onClick={() => void cancelQueuedSend(send.commandId!)}
+      >
+        Cancel
+      </button>
+    </div>
+  );
+}
+
 export function ChatTimeline({
   threadId,
   readOnly = false,
@@ -143,6 +178,16 @@ export function ChatTimeline({
 
   // What the user sent that the host has not shown yet goes at the end, as their own messages.
   const pending = usePendingSends(pendingFor(threadId));
+  // Durable offline sends draw their own queued line under the bubble, with the ways to retry or cancel them.
+  const queuedSends = useMemo(() => {
+    const byKey = new Map<string, PendingSend>();
+    for (const send of pending) {
+      if (send.durable === true && send.commandId !== undefined) byKey.set(`user-${send.id}`, send);
+    }
+    return byKey;
+  }, [pending]);
+  const environments = useAppStore((state) => state.environments);
+  const remoteHosts = useAppStore((state) => state.remoteHosts);
   const queued = state?.queued ?? EMPTY;
   // A steer the host holds until the agent reads it shows here rather than in the queue dock. A notice m4code steers in
   // for the model (a usage warning) shows as its compact notice row, not as the user's words.
@@ -217,6 +262,14 @@ export function ChatTimeline({
     () => timelineStatus(entries, { spans, running: busy, turnStartedAt, work, sending, waiting, threadId, threads }),
     [entries, spans, busy, turnStartedAt, work, sending, waiting, threadId, threads],
   );
+  // A durable send still waiting for its host is not a turn starting: its bubble's own queued line says where it is.
+  // One whose host is open is genuinely in flight, and the status says so as before.
+  const lastPendingRow = pendingRows[pendingRows.length - 1];
+  const lastQueuedSend = lastPendingRow !== undefined ? queuedSends.get(lastPendingRow.key) : undefined;
+  const lastQueuedHostOpen =
+    lastQueuedSend?.hostId !== undefined ? environments[lastQueuedSend.hostId]?.status === "open" : false;
+  const shownStatus =
+    status?.phase === "starting" && lastQueuedSend !== undefined && !lastQueuedHostOpen ? null : status;
   const startingAgent = !sending
     ? null
     : thread === undefined
@@ -389,7 +442,7 @@ export function ChatTimeline({
   // in-timeline status has fully left the view, never while any part of it is still on screen.
   const statusPlace = useRef<HTMLDivElement>(null);
   const [statusAway, setStatusAway] = useState(false);
-  const hasStatus = status !== null;
+  const hasStatus = shownStatus !== null;
   useEffect(() => {
     const place = statusPlace.current;
     if (place === null || typeof IntersectionObserver === "undefined") return;
@@ -398,7 +451,7 @@ export function ChatTimeline({
     seen.observe(place);
     return () => seen.disconnect();
   }, [hasStatus]);
-  const pinned = status !== null && statusAway;
+  const pinned = shownStatus !== null && statusAway;
   // The way to the top of a long conversation, which a phone reaches by tapping its title.
   useEffect(
     () =>
@@ -604,7 +657,9 @@ export function ChatTimeline({
           <div className="relative w-full shrink-0" style={{ height }}>
             {virtualizer.getVirtualItems().map((virtual) => {
               const item = items[virtual.index]!;
-              const lastEntryRow = virtual.index === items.length - 1 && status === null;
+              const lastEntryRow = virtual.index === items.length - 1 && shownStatus === null;
+              // Home's starting view carries its own waiting notice, so the bubble there goes without this line.
+              const queuedSend = item.kind === "row" && starting === null ? queuedSends.get(item.key) : undefined;
               return (
                 <div
                   key={item.key}
@@ -648,15 +703,18 @@ export function ChatTimeline({
                         readOnly={readOnly}
                       />
                     )}
+                    {queuedSend !== undefined ? (
+                      <QueuedSendNote send={queuedSend} environments={environments} remoteHosts={remoteHosts} />
+                    ) : null}
                   </div>
                 </div>
               );
             })}
           </div>
-          {status === null ? null : (
+          {shownStatus === null ? null : (
             <div className={cn("relative shrink-0 pb-5", SCROLLED_GUTTER)}>
               <div ref={statusPlace} className={COLUMN}>
-                <TimelineStatus status={status} cwd={cwd} threadId={threadId} harness={thread?.harness ?? starting?.harness} starting={startingAgent} readOnly={readOnly} stepOpen={isStepOpen} onToggle={onToggle} />
+                <TimelineStatus status={shownStatus} cwd={cwd} threadId={threadId} harness={thread?.harness ?? starting?.harness} starting={startingAgent} readOnly={readOnly} stepOpen={isStepOpen} onToggle={onToggle} />
               </div>
             </div>
           )}
@@ -686,7 +744,7 @@ export function ChatTimeline({
         {pinned ? (
           <div className={cn("absolute inset-x-0 bottom-0 bg-background pb-0.5 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-3 before:bg-linear-to-t before:from-background", TEXT_GUTTER)}>
             <div className={COLUMN}>
-              <TimelineStatusLine status={status} cwd={cwd} starting={startingAgent} onClick={jumpToLatest} />
+              <TimelineStatusLine status={shownStatus!} cwd={cwd} starting={startingAgent} onClick={jumpToLatest} />
             </div>
           </div>
         ) : null}

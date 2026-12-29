@@ -92,6 +92,10 @@ const CONNECTING = 0;
 const OPEN = 1;
 const BACKOFF_START = 150;
 const BACKOFF_MAX = 4_000;
+/** Long-term backoff ceiling: after the fast retries, back off gradually so a sleeping host is not hammered. */
+const BACKOFF_CEILING = 30_000;
+/** Attempts up to this keep the fast (<= BACKOFF_MAX) retry pace; later ones step up toward BACKOFF_CEILING. */
+const BACKOFF_FAST_ATTEMPTS = 5;
 const PING_EVERY = 10_000;
 const SILENCE_LIMIT = 22_000;
 /** How long a socket has to answer the ping `check()` sends before it is replaced. */
@@ -132,6 +136,8 @@ export interface ConnectionOptions {
 interface InFlight {
   body: string;
   method: string;
+  /** When set, the durable outbox owns the retry and `commandId`; a drop rejects instead of requeuing. */
+  durable?: boolean;
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   answer?: Promise<unknown>;
@@ -162,7 +168,9 @@ function takeEarlySocket(url: string): SocketLike | null {
 }
 
 function backoffMs(attempt: number): number {
-  const base = Math.min(BACKOFF_START * 2 ** Math.max(attempt - 1, 0), BACKOFF_MAX);
+  const exponential = BACKOFF_START * 2 ** Math.max(attempt - 1, 0);
+  const cap = attempt <= BACKOFF_FAST_ATTEMPTS ? BACKOFF_MAX : BACKOFF_CEILING;
+  const base = Math.min(exponential, cap);
   return Math.round(base * (0.8 + Math.random() * 0.4));
 }
 
@@ -202,6 +210,8 @@ export class Connection {
   private nextCheck = 1;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private connectDeadlineAt: number | null = null;
+  /** The latest measured hello round-trip in ms, so wake checks can wait proportionally on a slow link. */
+  private helloMs = 0;
 
   private readonly inFlight = new Map<number, InFlight>();
   /** Ids sent on the current socket, in send order, so a drop can requeue them. */
@@ -227,6 +237,11 @@ export class Connection {
     return this.status;
   }
 
+  /** Records the latest measured hello round-trip, so wake checks wait proportionally on a slow link. */
+  noteHelloMs(ms: number): void {
+    if (ms > 0) this.helloMs = ms;
+  }
+
   onStatus(listener: (status: ConnectionStatus) => void): () => void {
     this.statusListeners.add(listener);
     return () => this.statusListeners.delete(listener);
@@ -244,24 +259,27 @@ export class Connection {
    * nothing but a new one can carry the cookie.
    */
   connect(): void {
-    this.replace(this.connectTimeout);
+    this.replace(this.connectTimeout, { reset: true });
   }
 
-  private replace(connectTimeout: number): void {
+  private replace(connectTimeout: number, options?: { reset?: boolean }): void {
     this.closed = false;
-    this.attempt = 0;
-    this.lostAt = this.now();
+    if (options?.reset ?? true) {
+      this.attempt = 0;
+      this.lostAt = this.now();
+    }
     this.clearTimers();
     this.detach();
     this.open(connectTimeout);
   }
 
   private replaceOnResume(): void {
-    this.replace(Math.min(this.connectTimeout, RESUME_CONNECT_DEADLINE));
+    // A wake storm must not reset the backoff clock or delay reaching "offline".
+    this.replace(Math.min(this.connectTimeout, RESUME_CONNECT_DEADLINE), { reset: false });
   }
 
   /** Sends a request. While the socket is down it is queued and sent once the socket opens. */
-  request<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  request<T>(method: string, params: Record<string, unknown> = {}, options?: { durable?: boolean }): Promise<T> {
     if (this.closed || (method.startsWith("replicas.") && this.status !== "open")) return Promise.reject(new Error("Device disconnected."));
     const id = this.nextId++;
     const body = JSON.stringify({
@@ -274,6 +292,7 @@ export class Connection {
       this.inFlight.set(id, {
         body,
         method,
+        durable: options?.durable,
         resolve: resolve as (value: unknown) => void,
         reject,
       });
@@ -291,7 +310,7 @@ export class Connection {
    * `deadline`, a CONNECTING socket from before the page slept is replaced immediately, and one that is down retries
    * now instead of waiting out its backoff. `onAlive` runs only when an already-open socket answers the ping.
    */
-  check(deadline = this.loadingConversation() ? LOADING_RESUME_DEADLINE : RESUME_DEADLINE, onAlive?: () => void): void {
+  check(deadline = this.loadingPayload() ? LOADING_RESUME_DEADLINE : this.resumeDeadline(), onAlive?: () => void): void {
     if (this.closed) return;
     const socket = this.socket;
     if (socket !== null && socket.readyState === CONNECTING) {
@@ -355,6 +374,26 @@ export class Connection {
       entry.answer?.catch(() => undefined);
       entry.reject(new Error("Device disconnected."));
     }
+  }
+
+  /**
+   * The browser fired `offline`: detach the socket without closing it (a captive portal may recover on its own),
+   * mark the connection offline, and retry with backoff so a false positive still recovers.
+   */
+  goOffline(): void {
+    if (this.closed) return;
+    this.clearTimers();
+    const socket = this.socket;
+    this.socket = null;
+    if (socket) {
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onclose = null;
+      socket.onerror = null;
+    }
+    this.setStatus("offline");
+    this.requeueSent();
+    this.scheduleRetry();
   }
 
   private bodyParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
@@ -510,20 +549,41 @@ export class Connection {
   /**
    * Puts the current socket's in-flight requests back at the front of the queue, in the order they were sent.
    * Requests made while the socket was down stay behind them, so a reconnect replays history in sequence.
+   * Durable requests are rejected (the outbox owns their retry), UNREPEATABLE ones are discarded rather than
+   * replayed stale, and only the latest `terminal.resize` per terminal survives.
    */
   private requeueSent(): void {
     const ids = this.sent;
     this.sent = [];
+    const latestResize = new Set<string>();
     for (const id of ids.slice().reverse()) {
       const entry = this.inFlight.get(id);
-      if (entry?.method.startsWith("replicas.")) {
-        // The next exchange starts with a fresh inventory. Never replay a stale batch after re-pairing.
+      if (!entry) continue;
+      if (entry.durable || entry.method.startsWith("replicas.")) {
+        // The durable outbox owns the retry and commandId; replication starts with a fresh inventory.
         this.inFlight.delete(id);
         entry.reject(new Error("Device disconnected."));
-      } else if (entry) {
-        if (SOCKET_BOUND.has(entry.method)) entry.body = withoutCommandId(entry.body);
-        this.queued.unshift(id);
+        continue;
       }
+      if (UNREPEATABLE.has(entry.method)) {
+        if (entry.method === "terminal.resize") {
+          const terminalId = (JSON.parse(entry.body).params as { id?: string }).id;
+          if (terminalId !== undefined && latestResize.has(terminalId)) {
+            // A newer resize for this terminal is already kept; replaying this one would restore stale dimensions.
+            this.inFlight.delete(id);
+            entry.reject(new Error("Device disconnected."));
+            continue;
+          }
+          if (terminalId !== undefined) latestResize.add(terminalId);
+        } else {
+          // One request per keystroke: replaying stale input, LSP messages or invites would corrupt state.
+          this.inFlight.delete(id);
+          entry.reject(new Error("Device disconnected."));
+          continue;
+        }
+      }
+      if (SOCKET_BOUND.has(entry.method)) entry.body = withoutCommandId(entry.body);
+      this.queued.unshift(id);
     }
   }
 
@@ -539,7 +599,7 @@ export class Connection {
   private startPing(): void {
     this.stopPing();
     this.pingTimer = setInterval(() => {
-      const limit = this.loadingConversation() ? Math.max(this.silenceLimit, LOADING_SILENCE_LIMIT) : this.silenceLimit;
+      const limit = this.loadingPayload() ? Math.max(this.silenceLimit, LOADING_SILENCE_LIMIT) : this.silenceLimit;
       if (this.now() - this.lastMessageAt > limit) {
         this.detach();
         this.drop();
@@ -549,9 +609,21 @@ export class Connection {
     }, this.pingEvery);
   }
 
-  /** Whether this socket still owes a conversation it was asked for. */
-  private loadingConversation(): boolean {
-    return this.sent.some((id) => this.inFlight.get(id)?.method === "threads.get");
+  /**
+   * Whether this socket still owes a payload its caller is waiting on: a whole conversation, or a relay block
+   * download. Replacing the socket would start the download over, so wake checks wait longer while one is in flight.
+   */
+  private loadingPayload(): boolean {
+    return this.sent.some((id) => {
+      const method = this.inFlight.get(id)?.method;
+      return method === "threads.get" || (method !== undefined && method.startsWith("replicas."));
+    });
+  }
+
+  /** How long an open socket has to answer the resume ping: scaled to the measured hello RTT on a slow link. */
+  private resumeDeadline(): number {
+    if (this.helloMs <= 0) return RESUME_DEADLINE;
+    return Math.min(10_000, Math.max(RESUME_DEADLINE, Math.round(this.helloMs * 2)));
   }
 
   private stopPing(): void {

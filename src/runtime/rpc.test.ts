@@ -131,7 +131,7 @@ describe("Connection", () => {
   it("sends language server traffic without a commandId", () => {
     const { connection, sockets } = connect();
     sockets[0].open();
-    void connection.request("lsp.send", { id: "l1", messages: [] });
+    void connection.request("lsp.send", { id: "l1", messages: [] }).catch(() => undefined);
     expect(sockets[0].frames()[0].params.commandId).toBeUndefined();
     connection.close();
   });
@@ -141,9 +141,9 @@ describe("Connection", () => {
     const socket = sockets[0];
     socket.open();
 
-    void connection.request("terminal.open", { cwd: "/work", cols: 80, rows: 24 });
-    void connection.request("terminal.input", { id: "tty", data: "h" });
-    void connection.request("terminal.resize", { id: "tty", cols: 100, rows: 30 });
+    void connection.request("terminal.open", { cwd: "/work", cols: 80, rows: 24 }).catch(() => undefined);
+    void connection.request("terminal.input", { id: "tty", data: "h" }).catch(() => undefined);
+    void connection.request("terminal.resize", { id: "tty", cols: 100, rows: 30 }).catch(() => undefined);
 
     const [open, input, resize] = socket.frames();
     expect(typeof open?.params.commandId).toBe("string");
@@ -597,6 +597,311 @@ describe("Connection", () => {
     // By the 30 s tick (past 22 s silence limit), the silent socket is dropped and retried.
     vi.advanceTimersByTime(11_000);
     expect(sockets.length).toBeGreaterThan(1);
+
+    connection.close();
+    vi.useRealTimers();
+  });
+
+  it("rejects durable requests on drop instead of requeuing them", async () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    sockets[0].open();
+
+    const durable = connection.request("message.send", { threadId: "t1", text: "hi" }, { durable: true });
+    void connection.request("threads.rename", { id: "a", title: "one" }).catch(() => undefined);
+
+    sockets[0].close();
+
+    // The durable outbox owns the retry and commandId; the connection lets go of the promise.
+    await expect(durable).rejects.toThrow("Device disconnected.");
+
+    // A non-durable mutation is still requeued and resent on the next socket.
+    vi.advanceTimersByTime(1_000);
+    const reopened = sockets[1];
+    reopened.open();
+    const [resent] = reopened.frames();
+    expect(resent?.method).toBe("threads.rename");
+
+    connection.close();
+    vi.useRealTimers();
+  });
+
+  it("discards unrepeatable requests on drop instead of replaying stale input", async () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    sockets[0].open();
+
+    const input = connection.request("terminal.input", { id: "tty", data: "h" });
+    const lsp = connection.request("lsp.send", { id: "l1", messages: [] });
+    const invite = connection.request("peers.invite", { url: "wss://peer.example/ws" });
+    void connection.request("threads.rename", { id: "a", title: "one" }).catch(() => undefined);
+
+    sockets[0].close();
+
+    await expect(input).rejects.toThrow("Device disconnected.");
+    await expect(lsp).rejects.toThrow("Device disconnected.");
+    await expect(invite).rejects.toThrow("Device disconnected.");
+
+    // Only the repeatable mutation is resent.
+    vi.advanceTimersByTime(1_000);
+    const reopened = sockets[1];
+    reopened.open();
+    expect(reopened.frames().map((frame) => frame.method)).toEqual(["threads.rename"]);
+
+    connection.close();
+    vi.useRealTimers();
+  });
+
+  it("keeps only the latest terminal.resize per terminal on drop", async () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    sockets[0].open();
+
+    const stale = connection.request("terminal.resize", { id: "tty1", cols: 80, rows: 24 });
+    void connection.request("terminal.resize", { id: "tty2", cols: 100, rows: 30 }).catch(() => undefined);
+    void connection.request("terminal.resize", { id: "tty1", cols: 120, rows: 40 }).catch(() => undefined);
+
+    sockets[0].close();
+
+    // The older resize for tty1 is superseded by the newer one for the same terminal.
+    await expect(stale).rejects.toThrow("Device disconnected.");
+
+    vi.advanceTimersByTime(1_000);
+    const reopened = sockets[1];
+    reopened.open();
+    // Only the latest resize per terminal survives, in send order.
+    expect(reopened.frames().map((frame) => frame.params)).toEqual([
+      { id: "tty2", cols: 100, rows: 30 },
+      { id: "tty1", cols: 120, rows: 40 },
+    ]);
+
+    connection.close();
+    vi.useRealTimers();
+  });
+
+  it("steps the backoff up to a 30 s ceiling after the fast retries", () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0.5); // deterministic jitter of 1.0
+    let created = 0;
+    const connection = new Connection({
+      url: "ws://127.0.0.1:8734/ws",
+      createSocket: () => {
+        created += 1;
+        throw new Error("no host");
+      },
+    });
+    connection.connect();
+    expect(created).toBe(1);
+
+    // Fast retries through attempt 5: 150, 300, 600, 1200, 2400 ms.
+    vi.advanceTimersByTime(150);
+    expect(created).toBe(2);
+    vi.advanceTimersByTime(300);
+    expect(created).toBe(3);
+    vi.advanceTimersByTime(600);
+    expect(created).toBe(4);
+    vi.advanceTimersByTime(1_200);
+    expect(created).toBe(5);
+    vi.advanceTimersByTime(2_400);
+    expect(created).toBe(6);
+
+    // Attempt 6 steps up past the old 4 s cap: 4800 ms.
+    vi.advanceTimersByTime(4_799);
+    expect(created).toBe(6);
+    vi.advanceTimersByTime(1);
+    expect(created).toBe(7);
+
+    // Attempt 7: 9600 ms. Attempt 8: 19200 ms. Attempt 9+: the 30 s ceiling.
+    vi.advanceTimersByTime(9_600);
+    expect(created).toBe(8);
+    vi.advanceTimersByTime(19_200);
+    expect(created).toBe(9);
+    vi.advanceTimersByTime(29_999);
+    expect(created).toBe(9);
+    vi.advanceTimersByTime(1);
+    expect(created).toBe(10);
+    vi.advanceTimersByTime(30_000);
+    expect(created).toBe(11);
+
+    connection.close();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("keeps the backoff clock across a resume so repeated wake storms still reach offline", () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const { connection, sockets } = connect();
+    sockets[0].open();
+
+    // Three drops over more than 6 s: the status reads offline.
+    sockets[0].close();
+    vi.advanceTimersByTime(4_000);
+    sockets[1].close();
+    vi.advanceTimersByTime(4_000);
+    sockets[2].close();
+    expect(connection.getStatus()).toBe("offline");
+
+    // A wake fires check(): the socket is replaced but the attempt count and lostAt are kept.
+    connection.check();
+    expect(connection.getStatus()).toBe("reconnecting");
+
+    // The replacement socket fails too. Because the clock was not reset, this reads offline at once.
+    sockets.at(-1)!.close();
+    expect(connection.getStatus()).toBe("offline");
+
+    connection.close();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("resets the backoff clock on an explicit connect()", () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const { connection, sockets } = connect();
+    sockets[0].open();
+
+    sockets[0].close();
+    vi.advanceTimersByTime(4_000);
+    sockets[1].close();
+    vi.advanceTimersByTime(4_000);
+    sockets[2].close();
+    expect(connection.getStatus()).toBe("offline");
+
+    // An explicit connect() starts fresh: the next failure is a fast retry, not offline.
+    connection.connect();
+    expect(connection.getStatus()).toBe("reconnecting");
+    sockets.at(-1)!.close();
+    expect(connection.getStatus()).toBe("reconnecting");
+
+    connection.close();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("scales the resume deadline to the measured hello RTT", () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    sockets[0].open();
+
+    // With no hello measured, the default resume deadline is 1.2 s.
+    connection.check();
+    vi.advanceTimersByTime(1_199);
+    expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(2);
+
+    // A slow link (hello RTT 3 s) gets a proportionally longer deadline: 2 * 3000 = 6 s.
+    sockets[1].open();
+    connection.noteHelloMs(3_000);
+    connection.check();
+    vi.advanceTimersByTime(5_999);
+    expect(sockets).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(3);
+
+    // A fast link (hello RTT 100 ms) stays at the 1.2 s floor.
+    sockets[2].open();
+    connection.noteHelloMs(100);
+    connection.check();
+    vi.advanceTimersByTime(1_199);
+    expect(sockets).toHaveLength(3);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(4);
+
+    // The deadline is capped at 10 s even for a very slow link.
+    sockets[3].open();
+    connection.noteHelloMs(30_000);
+    connection.check();
+    vi.advanceTimersByTime(9_999);
+    expect(sockets).toHaveLength(4);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(5);
+
+    connection.close();
+    vi.useRealTimers();
+  });
+
+  it("ignores a non-positive hello RTT", () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    sockets[0].open();
+
+    connection.noteHelloMs(0);
+    connection.noteHelloMs(-500);
+    connection.check();
+    vi.advanceTimersByTime(1_199);
+    expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(2);
+
+    connection.close();
+    vi.useRealTimers();
+  });
+
+  it("gives relay block downloads the loading deadline on wake", () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    sockets[0].open();
+
+    // A replicas.* request is in flight: the wake check waits for the download, not 1.2 s.
+    void connection.request("replicas.pull", { since: 0 }).catch(() => undefined);
+    connection.check();
+    vi.advanceTimersByTime(19_999);
+    expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(2);
+
+    connection.close();
+    vi.useRealTimers();
+  });
+
+  it("goOffline detaches without closing, marks offline, and retries with backoff", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const { connection, sockets } = connect();
+    sockets[0].open();
+
+    const pending = connection.request<{ ok: boolean }>("threads.rename", { id: "a", title: "one" });
+    const durable = connection.request("message.send", { threadId: "t1", text: "hi" }, { durable: true });
+
+    connection.goOffline();
+
+    // Status is offline, and the socket was detached without being closed.
+    expect(connection.getStatus()).toBe("offline");
+    expect(sockets[0].readyState).toBe(1);
+    expect(sockets[0].onclose).toBeNull();
+
+    // The durable request is rejected; the normal one is requeued.
+    await expect(durable).rejects.toThrow("Device disconnected.");
+
+    // A retry is scheduled with backoff (attempt 0: 150 ms).
+    vi.advanceTimersByTime(149);
+    expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(2);
+    sockets[1].open();
+
+    // The requeued request is sent on the new socket and resolves normally.
+    const [resent] = sockets[1].frames();
+    expect(resent?.method).toBe("threads.rename");
+    sockets[1].receive({ jsonrpc: "2.0", id: resent?.id, result: { ok: true } });
+    await expect(pending).resolves.toEqual({ ok: true });
+
+    connection.close();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("goOffline works on a socket that is still connecting", () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    // The socket is still CONNECTING; goOffline detaches it without closing.
+
+    connection.goOffline();
+    expect(connection.getStatus()).toBe("offline");
+    expect(sockets[0].readyState).toBe(0);
+    expect(sockets[0].onclose).toBeNull();
 
     connection.close();
     vi.useRealTimers();

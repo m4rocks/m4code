@@ -26,7 +26,7 @@ import { ALL_SCOPES, Auth, CONTROLLED_NEEDS_PEER, hashToken, MAX_OPEN_CODES, typ
 import type { Client, Dispatch } from "./client.ts";
 import { identify, isSafeBind, type Paired, serve, type ServerNeeds, WINDOW_ORIGIN, windowOrigins } from "./http.ts";
 import { Outbox, OUTBOX_LIMIT, SentText } from "./outbox.ts";
-import { ClientSocket, laneOf, type SocketNeeds } from "./socket.ts";
+import { ClientSocket, laneOf, MAX_MISSED_PINGS, PING_MS, REVALIDATE_MS, type SocketNeeds } from "./socket.ts";
 import { locateIn, readStatus } from "./tailscale.ts";
 
 let folder: string;
@@ -255,8 +255,82 @@ describe("what waits for a socket", () => {
     expect([all.length, all.at(-1)]).toEqual([OUTBOX_LIMIT + 1, "resync"]);
     outbox.event(entry("t", 0, "after"), true);
     expect(words(outbox)).toEqual(["t0=after"]);
+    // Only snapshots past the limit: nothing can be evicted, so they are refused (and overflow signalled) instead
+    // of being kept, and no resync is owed for a queue that held only answers.
     for (let n = 0; n < OUTBOX_LIMIT + 5; n++) outbox.snapshot("s");
-    expect(words(outbox)).toHaveLength(OUTBOX_LIMIT + 1);
+    expect(words(outbox)).toEqual(Array.from({ length: OUTBOX_LIMIT }, () => "s"));
+  });
+
+  it("a snapshot at the limit evicts the oldest event instead of being dropped, and a resync is owed", () => {
+    const outbox = new Outbox();
+    const evicted: string[] = [];
+    for (let n = 0; n < OUTBOX_LIMIT; n++) outbox.event(entry("t", n, `w${n}`), true, n === 0 ? () => void evicted.push("oldest") : undefined);
+    expect(outbox.snapshot("answer")).toBe(true);
+    expect(evicted).toEqual(["oldest"]);
+    const all = words(outbox);
+    expect(all).toHaveLength(OUTBOX_LIMIT + 1);
+    expect(all[0]).toBe("t1=w1");
+    expect(all.at(-2)).toBe("answer");
+    expect(all.at(-1)).toBe("resync");
+    expect(all).not.toContain("t0=w0");
+  });
+
+  it("a snapshot with only snapshots waiting overflows instead of growing the queue", () => {
+    let overflows = 0;
+    const outbox = new Outbox(() => overflows++);
+    for (let n = 0; n < OUTBOX_LIMIT; n++) expect(outbox.snapshot("s")).toBe(true);
+    expect(outbox.snapshot("one too many")).toBe(false);
+    expect(outbox.snapshot("and another")).toBe(false);
+    expect(overflows).toBe(2);
+    expect(words(outbox)).toEqual(Array.from({ length: OUTBOX_LIMIT }, () => "s"));
+  });
+
+  it("coalesced and dropped events always invoke every sent callback exactly once", () => {
+    const calls: string[] = [];
+    const outbox = new Outbox();
+    outbox.event(entry("t", 0, "a"), true, () => void calls.push("first"));
+    outbox.event(entry("t", 0, "a2"), true, () => void calls.push("second"));
+    outbox.event(entry("t", 0, "a3"), true, () => void calls.push("third"));
+    const waiting = outbox.next();
+    if (waiting?.kind !== "event") throw new Error("expected a wrapped event");
+    waiting.sent?.();
+    expect(calls).toEqual(["first", "second", "third"]);
+    // Dropped by a truncate and by leaving the conversation: the sender still hears from every one.
+    const dropped: string[] = [];
+    const brief = new Outbox();
+    brief.event(entry("t", 0, "kept"), true, () => void dropped.push("kept"));
+    brief.event(entry("t", 1, "cut"), true, () => void dropped.push("cut"));
+    brief.event(entry("u", 0, "left"), true, () => void dropped.push("left"));
+    brief.event(cut(1), true, () => void dropped.push("truncate itself"));
+    expect(dropped).toEqual(["cut"]);
+    brief.forget("u");
+    expect(dropped).toEqual(["cut", "left"]);
+    // A coalesced-away copy whose replacement is then dropped: both callbacks fire, once each.
+    brief.event(entry("t", 0, "again"), true, () => void dropped.push("again-1"));
+    brief.event(entry("t", 0, "again2"), true, () => void dropped.push("again-2"));
+    brief.forget("t");
+    expect(dropped).toEqual(["cut", "left", "kept", "truncate itself", "again-1", "again-2"]);
+  });
+
+  it("a late entry update does not coalesce back across a state change for the same session", () => {
+    // The state barrier: the second entry stays behind the state that came after the first entry, rather than
+    // replacing the first entry ahead of it.
+    expect(words(holding(state(1), entry("t", 0, "a"), state(null), entry("t", 0, "a2")))).toEqual(["turn 1", "t0=a", "turn null", "t0=a2"]);
+    // And the other way round: a state update does not coalesce back across the entry in between.
+    const sameState = state(1);
+    expect(words(holding(sameState, entry("t", 0, "a"), state(1)))).toEqual(["turn 1", "t0=a", "turn 1"]);
+    // A different session's state is no barrier.
+    const other: Event = { type: "state", threadId: "u", state: { turnStartedAt: 2, pending: [], queued: [] } as unknown as ThreadState };
+    expect(words(holding(entry("t", 0, "a"), other, entry("t", 0, "a2")))).toEqual(["t0=a2", "turn 2"]);
+  });
+
+  it("state coalescing compares the whole ThreadState, not only the turn, pending and queued", () => {
+    const base = { mode: "a", plan: [] };
+    // Identical states coalesce into one.
+    expect(words(holding(state(1, base), state(1, base)))).toEqual(["turn 1"]);
+    // Differing only outside the old three fields still stays behind, as its own news.
+    expect(words(holding(state(1, base), state(1, { mode: "b", plan: [] })))).toEqual(["turn 1", "turn 1"]);
+    expect(words(holding(state(1), state(1, { turns: [{ startedAt: 5 }] } as Partial<ThreadState>)))).toEqual(["turn 1", "turn 1"]);
   });
 
   it("a growing message goes out as what was added, and anything else whole", () => {
@@ -694,15 +768,61 @@ describe("a socket", () => {
     slow.send(true);
     await talk.answer(2);
     expect(order).toEqual(["git.status {}", 'threads.get {"id":"a"}', 'threads.unsubscribe {"id":"a"}']);
-    expect(laneOf("threads.get", {})).toBe(laneOf("host.hello", {}));
     expect(laneOf("message.send", { threadId: "a" })).not.toBe(laneOf("message.send", { threadId: "b" }));
     expect(laneOf("threads.create", {})).toBeNull();
   });
 
-  it("leaving a session and coming back run in order: its get, unsubscribe and hello share one lane", () => {
-    expect(laneOf("threads.get", { id: "t" })).not.toBeNull();
+  it("leaving a session and coming back run in order on that session's lane, and sessions do not block each other", () => {
+    expect(laneOf("threads.get", { id: "t" })).toBe("following:t");
     expect(laneOf("threads.get", { id: "t" })).toBe(laneOf("threads.unsubscribe", { id: "t" }));
-    expect(laneOf("threads.get", { id: "t" })).toBe(laneOf("host.hello", { id: "t" }));
+    expect(laneOf("threads.get", { id: "t" })).not.toBe(laneOf("threads.get", { id: "u" }));
+    expect(laneOf("threads.get", { id: "t" })).not.toBe(laneOf("host.hello", { id: "t" }));
+    expect(laneOf("host.hello", {})).toBe("following:hello");
+  });
+
+  it("a get pipelined behind hello waits for it, the two threads' gets run together, and answers publish in arrival order", async () => {
+    const gates = { hello: new OneShot<true>(), a: new OneShot<true>(), b: new OneShot<true>() };
+    const started: string[] = [];
+    const finished: string[] = [];
+    const { open } = await host((client, method, params) => {
+      const id = String((params as { id: string }).id);
+      if (method === "host.hello") {
+        started.push("hello");
+        return Effect.tap(gates.hello.wait, () => Effect.sync(() => void finished.push("hello")));
+      }
+      if (method === "threads.get") {
+        client.subscriptions.add(id);
+        started.push(`get ${id}`);
+        const gate = id === "a" ? gates.a : gates.b;
+        return Effect.as(
+          Effect.tap(gate.wait, () => Effect.sync(() => void finished.push(`get ${id}`))),
+          id,
+        );
+      }
+      return Effect.succeed("ok");
+    });
+    const talk = await open();
+    talk.say(1, "host.hello");
+    talk.say(2, "threads.get", { id: "a" });
+    talk.say(3, "threads.get", { id: "b" });
+    await expect.poll(() => started).toEqual(["hello"]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Neither get has started its dispatch: both are gated behind the hello still in flight.
+    expect(started).toEqual(["hello"]);
+    gates.hello.send(true);
+    await talk.answer(1);
+    // Both threads' dispatches have now started, on their own lanes, while neither gate below is open.
+    await expect.poll(() => [...started].sort()).toEqual(["get a", "get b", "hello"]);
+    expect(finished).toEqual(["hello"]);
+    // Let the later call finish first: its answer must wait at the FIFO gate behind the earlier thread's answer.
+    gates.b.send(true);
+    await expect.poll(() => finished).toEqual(["hello", "get b"]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(talk.heard.filter((m) => m["id"] === 3)).toEqual([]);
+    gates.a.send(true);
+    expect(await talk.answer(2)).toMatchObject({ result: "a" });
+    expect(await talk.answer(3)).toMatchObject({ result: "b" });
+    expect(talk.heard.filter((m) => typeof m["id"] === "number").map((m) => m["id"])).toEqual([1, 2, 3]);
   });
 
   it("gets the events of the sessions it follows, its own and everyone's", async () => {
@@ -788,6 +908,9 @@ describe("a socket with no room", () => {
    * which is when the socket above is allowed to send the next thing waiting for it. */
   class FakeSocket {
     bufferedAmount = 0;
+    pings = 0;
+    terminated = false;
+    #closedFired = false;
     readonly taken: string[] = [];
     readonly #callbacks: ((error?: Error) => void)[] = [];
     readonly #handlers = new Map<string, ((...args: never[]) => void)[]>();
@@ -798,8 +921,20 @@ describe("a socket with no room", () => {
       this.taken.push(words);
       this.#callbacks.push(callback);
     }
+    ping(): void {
+      this.pings += 1;
+    }
+    terminate(): void {
+      this.terminated = true;
+      this.close();
+    }
     close(): void {
+      if (this.#closedFired) return;
+      this.#closedFired = true;
       for (const handler of this.#handlers.get("close") ?? []) handler();
+    }
+    pong(): void {
+      for (const handler of this.#handlers.get("pong") ?? []) handler();
     }
     say(id: number, method: string, params: object = {}): void {
       const raw = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
@@ -813,7 +948,7 @@ describe("a socket with no room", () => {
     }
   }
 
-  const held = (results: string[], revokedDuring?: string) => {
+  const held = (results: string[], revokedDuring?: string, extra: Partial<SocketNeeds> = {}) => {
     const fake = new FakeSocket();
     const bus = new EventBus();
     const closed: string[] = [];
@@ -821,6 +956,7 @@ describe("a socket with no room", () => {
     let revoked = 0;
     const resultsLeft = [...results];
     const needs: SocketNeeds = {
+      ...extra,
       events: bus,
       dispatch: (client, method) =>
         Effect.sync(() => {
@@ -916,6 +1052,56 @@ describe("a socket with no room", () => {
     expect(fake.taken).toHaveLength(1);
     fake.say(3, "threads.get", { id: "t" });
     expect(calls).toEqual(["threads.get", "threads.get"]);
+  });
+
+  it("only a pong answers a ping: messages do not reset the missed-ping count, and the socket is terminated within two ping cycles", async () => {
+    expect([PING_MS, REVALIDATE_MS, MAX_MISSED_PINGS]).toEqual([15_000, 30_000, 2]);
+    const { fake, closed } = held([], undefined, { pingIntervalMs: 10, revalidateMs: 60_000 });
+    let saying: ReturnType<typeof setInterval> | undefined;
+    try {
+      // The first ping went out as soon as the socket opened.
+      expect(fake.pings).toBe(1);
+      // The client keeps talking but never pongs: that must not buy it more cycles.
+      saying = setInterval(() => fake.say(99, "git.status", {}), 3);
+      await expect.poll(() => fake.terminated, { timeout: 2_000 }).toBe(true);
+      // One more interval ping (the second unanswered), then termination at the next cycle.
+      expect(fake.pings).toBe(2);
+      await expect.poll(() => closed).toHaveLength(1);
+    } finally {
+      if (saying !== undefined) clearInterval(saying);
+      fake.close();
+    }
+  });
+
+  it("a pong resets the missed-ping count, so a socket that keeps answering is never terminated", async () => {
+    const { fake } = held([], undefined, { pingIntervalMs: 10, revalidateMs: 60_000 });
+    const ponging = setInterval(() => fake.pong(), 3);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(fake.terminated).toBe(false);
+      expect(fake.pings).toBeGreaterThan(2);
+    } finally {
+      clearInterval(ponging);
+    }
+    // And once the pongs stop, the same socket is given the usual two cycles.
+    try {
+      await expect.poll(() => fake.terminated, { timeout: 2_000 }).toBe(true);
+    } finally {
+      fake.close();
+    }
+  });
+
+  it("an outbox holding only snapshots at the limit terminates the socket", async () => {
+    const { fake, closed } = held([]);
+    try {
+      // One snapshot is in flight (the fake never releases it), then enough replies to fill the waiting
+      // outbox with snapshots alone, then one reply too many.
+      for (let id = 1; id <= OUTBOX_LIMIT + 2; id++) fake.say(id, "threads.get", { id: "t" });
+      await expect.poll(() => fake.terminated, { timeout: 5_000 }).toBe(true);
+      await expect.poll(() => closed).toHaveLength(1);
+    } finally {
+      fake.close();
+    }
   });
 });
 

@@ -1,9 +1,15 @@
+import type { JSONContent } from "@tiptap/react";
+
+import { localDrafts, readDraft, writeDraft } from "@/composer/composer.logic";
+import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
+import { addToDraft } from "@/composer/editor/draft.logic";
 import { messageOf } from "@/lib/errors";
 import { answersAs, isUnpaired, pair } from "@/pairing/pairing";
 import { getPlatform, type Platform } from "@/platform";
 import type { Event } from "@/protocol/Event";
 import type { NotifyKind } from "@/protocol/NotifyKind";
 import type { PeerSummary } from "@/protocol/PeerSummary";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { followClosed } from "@/sessions/followClosed";
 import { useNewSessionTarget } from "@/sessions/newSession";
 
@@ -26,11 +32,13 @@ import {
 } from "./hosts";
 import { handleMemberJoined, startNetwork } from "./network";
 import { peerListIgnoredIn } from "./networkState";
+import { usePendingSends } from "./pendingSends";
 import { pushEnabled, registerPush } from "./push";
 import { clearRemoteCheckpoints, nudgeRelay, receiveClose, startRelay } from "./relay";
 import { deleteReplicas } from "./replicaDb";
 import { Connection, PROTOCOL_VERSION, ProtocolMismatchError } from "./rpc";
 import { tryRestoreSelection, useSelection } from "./selection";
+import { clearHostOutbox, listOutbox, replayHost, type OutboxRow, type ReplayHandlers } from "./sendOutbox";
 import { forgetHost, rememberedHosts, rememberHost, replicas, syncCloses } from "./sessionCache";
 import { machineOf, useAppStore } from "./store";
 
@@ -203,7 +211,9 @@ async function reloadHost(entry: MountedHost, full = false): Promise<void> {
   const preloads = preloadedIds.map((id) => loadThread(id, { refresh: true }));
   for (const pending of preloads) void pending.catch(() => undefined);
   const welcome = await welcomePromise;
-  helloTook ||= performance.now() - asked;
+  const helloMs = performance.now() - asked;
+  helloTook ||= helloMs;
+  entry.connection.noteHelloMs(helloMs);
   // What the host sent before this answer lands first, under the id it came in on, as it did before events waited
   // for a frame; the welcome then replaces it and moves the host to its real id.
   hostEvents.flush();
@@ -259,6 +269,8 @@ async function reloadHost(entry: MountedHost, full = false): Promise<void> {
   entry.slotId = entry.realId;
   if (!welcome.threadsUnchanged) void syncCloses(entry.realId, welcome.threads, api.triageThread);
   tryRestoreSelection();
+  // Sends persisted while this host was unreachable go out now that it has answered, in their original order.
+  void replayHost(entry.realId, outboxReplayHandlers()).catch(() => undefined);
 
   // Re-fetch any open conversations owned by this host (subscriptions are per-socket), skipping those already
   // pipelined alongside `host.hello`.
@@ -302,6 +314,60 @@ function resyncHost(entry: MountedHost, full = false): Promise<void> {
     entry.resyncFull = false;
   });
   return entry.resyncing;
+}
+
+/**
+ * Puts a refused outbox row's document back where its writer is: the composer on screen, or the saved draft of the
+ * thread it belongs to. A send whose thread is gone, and a session start that never happened, go back to the box
+ * that starts a new session.
+ */
+function restoreRefusedDoc(row: OutboxRow): void {
+  const doc = row.doc;
+  if (typeof doc !== "object" || doc === null || !Array.isArray((doc as { content?: unknown }).content)) return;
+  const content = doc as JSONContent;
+  const drafts = localDrafts();
+  const selected = useSelection.getState().threadId;
+  const threadId =
+    row.threadId !== null && useAppStore.getState().threads[row.threadId] !== undefined ? row.threadId : null;
+  if (selected === threadId) {
+    useComposerDraft.getState().insert(threadId ?? NEW_SESSION_DRAFT, { kind: "message", doc: content });
+    return;
+  }
+  writeDraft(drafts, threadId, addToDraft(readDraft(drafts, threadId), content.content ?? [], true));
+}
+
+/**
+ * What replaying the durable outbox does with each row's outcome: settle the optimistic bubble, land a started
+ * session on the thread the host made, and put a refused document back in the composer it came from.
+ */
+export function outboxReplayHandlers(): ReplayHandlers {
+  return {
+    onSent: (row, result) => {
+      usePendingSends.getState().markDispatched(row.commandId);
+      if (row.method !== "threads.create" || row.provisionalKey === null) return;
+      const id = (result as { id?: unknown } | null)?.id;
+      if (typeof id !== "string") return;
+      // The welcome may not have listed the thread the host just made; put it on the board before selection follows.
+      if (useAppStore.getState().threads[id] === undefined) {
+        useAppStore.getState().applyEnvironmentEvent(row.hostId, { type: "thread", seq: 0, thread: result as ThreadSummary });
+      }
+      useNewSessionTarget.getState().clearPicked();
+      const ownsHome = usePendingSends.getState().starting?.key === row.provisionalKey;
+      usePendingSends.getState().land(row.provisionalKey, id);
+      if (ownsHome && useSelection.getState().threadId === null) useSelection.getState().select(id);
+    },
+    onRefused: (row, error) => {
+      usePendingSends.getState().removeByCommandId(row.commandId);
+      if (row.provisionalKey !== null) usePendingSends.getState().abandon(row.provisionalKey);
+      restoreRefusedDoc(row);
+      lazyToast.error(row.method === "threads.create" ? "Could not start the session" : "Could not send the message", {
+        description: messageOf(error),
+      });
+    },
+    onDeferred: (row, error) => {
+      usePendingSends.getState().markError(row.commandId, messageOf(error));
+    },
+  };
 }
 
 /**
@@ -601,6 +667,7 @@ export async function disconnectHost(hostId: string, dismiss: true | "revoked" =
   useHosts.getState().removeHost(id, dismiss);
   forgetHost(id);
   clearRemoteCheckpoints(id);
+  void clearHostOutbox(id).catch(() => undefined);
   await deleteReplicas(id).catch(() => undefined);
   if (entry && !entry.isLocal) unmountHost(entry);
 }
@@ -635,6 +702,7 @@ function rememberSessions(): () => void {
     for (const id of cachedHosts) if (!known.has(id)) {
       forgetHost(id);
       clearRemoteCheckpoints(id);
+      void clearHostOutbox(id).catch(() => undefined);
       void deleteReplicas(id).catch(() => undefined);
     }
   };
@@ -706,12 +774,20 @@ async function start(): Promise<Runtime> {
   if (mounted.size === 0) {
     useAppStore.setState({ status: "offline" });
   }
+  // Sends persisted in the durable outbox while the app was closed come back as optimistic bubbles and a starting
+  // view before any host answers; each host's replay, wired in `reloadHost`, sends them once it welcomes us.
+  void listOutbox()
+    .then((rows) => usePendingSends.getState().hydrate(rows))
+    .catch(() => undefined);
 
   // A phone freezes a backgrounded page's sockets; on its way back every host's socket proves it is alive or is
   // replaced, instead of the conversation sitting stale until the silence check notices. Also tell every host
   // whether the app is in use so it skips web push while the user is already looking at it.
   const away = createAwayClock(() => Date.now());
   away.visible(document.visibilityState === "visible");
+  /** Repeated `focus` events inside this window collapse into one connection check. */
+  const FOCUS_CHECK_THROTTLE_MS = 2_000;
+  let lastFocusCheck = 0;
   const reportAttention = () => {
     const using = inUse();
     for (const [hostId, entry] of mounted) {
@@ -745,7 +821,20 @@ async function start(): Promise<Runtime> {
   const reportFocus = () => {
     reportAttention();
     if (document.visibilityState !== "visible") return;
+    // A wake storm fires focus again and again; one check every couple of seconds is plenty, and `check()` itself
+    // keeps a down host's backoff clock rather than resetting it.
+    const now = Date.now();
+    if (now - lastFocusCheck < FOCUS_CHECK_THROTTLE_MS) return;
+    lastFocusCheck = now;
     for (const entry of mounted.values()) entry.connection.check();
+  };
+  const reportOffline = () => {
+    // The browser says the network is gone: every remote host reads offline at once, through the connection's own
+    // status listener, instead of waiting out the silence limit. The window's own host does not need the network,
+    // so the desktop shell remains its reporter.
+    for (const entry of mounted.values()) {
+      if (!entry.isLocal) entry.connection.goOffline();
+    }
   };
   const restored = (event: PageTransitionEvent) => {
     if (event.persisted) reportVisibility();
@@ -753,6 +842,7 @@ async function start(): Promise<Runtime> {
   document.addEventListener("visibilitychange", reportVisibility);
   window.addEventListener("pageshow", restored);
   window.addEventListener("online", reportVisibility);
+  window.addEventListener("offline", reportOffline);
   window.addEventListener("focus", reportFocus);
   window.addEventListener("blur", reportAttention);
   const detachBadge = platform.kind === "desktop" ? () => {} : installAppBadge();
@@ -772,6 +862,7 @@ async function start(): Promise<Runtime> {
       document.removeEventListener("visibilitychange", reportVisibility);
       window.removeEventListener("pageshow", restored);
       window.removeEventListener("online", reportVisibility);
+      window.removeEventListener("offline", reportOffline);
       window.removeEventListener("focus", reportFocus);
       window.removeEventListener("blur", reportAttention);
       detachBadge();

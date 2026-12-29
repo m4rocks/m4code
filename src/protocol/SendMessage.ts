@@ -14,4 +14,8 @@ handoff?: HandoffTarget,
  * How the message came about when the user did not type it, such as a retry. Only origins a client may claim
  * (`EntryOrigin::from_client`) are kept.
  */
-origin?: EntryOrigin, };
+origin?: EntryOrigin,
+/**
+ * Set by a durable client outbox so a replay after a drop returns the first result instead of sending twice.
+ */
+commandId?: string, };

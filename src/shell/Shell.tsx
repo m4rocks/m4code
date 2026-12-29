@@ -125,7 +125,10 @@ export function Shell() {
   }, []);
   useEffect(
     () =>
-      listenForOpenedNotices((id) => {
+      listenForOpenedNotices((id, hostId) => {
+        // The notice names the host that owns the session: route to it even before that host's list arrives.
+        // `select` overrides this with the listed owner once the thread is known.
+        if (hostId !== null) useAppStore.getState().setActiveSessionHost(hostId);
         useSelection.getState().select(id, true);
         if (narrowRef.current) setMobilePage("thread");
       }),

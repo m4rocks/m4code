@@ -13,8 +13,13 @@ const mocks = vi.hoisted(() => ({
   replicasList: vi.fn(),
   readReplicas: vi.fn(),
   writeReplicas: vi.fn(),
+  readEvictions: vi.fn(),
+  writeEviction: vi.fn(),
+  deleteEviction: vi.fn(),
+  clearEvictions: vi.fn(),
   replicasApply: vi.fn(),
   replicasContinue: vi.fn(),
+  replicasSnapshot: vi.fn(),
   triageThread: vi.fn(),
   info: vi.fn(),
 }));
@@ -24,19 +29,23 @@ vi.mock("./lazyToast", () => ({ lazyToast: { info: mocks.info, error: vi.fn() } 
 vi.mock("./api", () => ({
   api: {
     replicasList: (known: unknown, hostId: string) => mocks.replicasList(known, hostId),
-    replicasSnapshot: vi.fn(),
+    replicasSnapshot: (id: string, version: number, hostId: string) => mocks.replicasSnapshot(id, version, hostId),
     replicasBlock: vi.fn(),
     replicasMissing: vi.fn(async () => []),
     replicasUpload: vi.fn(),
     replicasApply: (rows: unknown, changes: unknown, hostId: string) => mocks.replicasApply(rows, changes, hostId),
     replicasContinue: (params: unknown, hostId: string) => mocks.replicasContinue(params, hostId),
-    triageThread: (id: string, action: string) => mocks.triageThread(id, action),
+    triageThread: (id: string, action: string) => Promise.resolve(mocks.triageThread(id, action)),
   },
 }));
 
 vi.mock("./replicaDb", () => ({
   readReplicas: () => mocks.readReplicas(),
   writeReplicas: (rows: unknown) => mocks.writeReplicas(rows),
+  readEvictions: () => Promise.resolve(mocks.readEvictions() ?? []),
+  writeEviction: (row: unknown) => Promise.resolve(mocks.writeEviction(row)),
+  deleteEviction: (key: string) => Promise.resolve(mocks.deleteEviction(key)),
+  clearEvictions: (kind?: string) => Promise.resolve(mocks.clearEvictions(kind)),
   mergeReplica: (_prev: unknown, row: unknown) => row,
   pruneCheckpoints: () => Promise.resolve(),
 }));
@@ -46,7 +55,12 @@ afterEach(() => {
   mocks.replicasList.mockReset();
   mocks.readReplicas.mockReset();
   mocks.writeReplicas.mockReset();
+  mocks.readEvictions.mockReset();
+  mocks.writeEviction.mockReset();
+  mocks.deleteEviction.mockReset();
+  mocks.clearEvictions.mockReset();
   mocks.replicasApply.mockReset();
+  mocks.replicasSnapshot.mockReset();
   mocks.info.mockReset();
   useAppStore.setState({ environments: {} });
 });
@@ -117,6 +131,100 @@ describe("relay nudge", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(mocks.replicasList).toHaveBeenCalledTimes(1);
     expect(mocks.replicasList).toHaveBeenCalledWith({}, "env-1");
+    stop();
+  });
+});
+
+describe("persisted evictions", () => {
+  const evictedSummary = {
+    id: "t-evicted",
+    title: "Evicted",
+    projectId: null,
+    parentId: null,
+    status: "idle",
+    lastActivity: 1,
+    closedAt: null,
+    snoozedUntil: null,
+  } as unknown as ThreadSummary;
+  const evictedRow: Replica = {
+    hostId: "env-1",
+    hostName: "studio",
+    id: "t-evicted",
+    version: 2,
+    guard: 1,
+    contentVersion: 5,
+    floor: 1,
+    summary: evictedSummary,
+    projectName: null,
+    checkpoint: undefined,
+  };
+  const evictionKey = replicaKey("env-1", "t-evicted");
+
+  afterEach(() => {
+    replicas.clear();
+    localStorage.clear();
+    useSelection.setState({ threadId: null });
+    forgetHost("env-1");
+  });
+
+  it("hydrates persisted evictions on startup so a cold start does not re-download them", async () => {
+    mocks.readReplicas.mockResolvedValue([evictedRow]);
+    mocks.readEvictions.mockResolvedValue([
+      { key: evictionKey, hostId: "env-1", contentVersion: 5, kind: "evicted", at: 1 },
+    ]);
+    // The host advertises a checkpoint at the same contentVersion the eviction was recorded at.
+    mocks.replicasList.mockResolvedValue({
+      heads: { "env-1": { "t-evicted": [2, 5] } },
+      rows: [],
+      changes: [],
+    });
+    mocks.writeReplicas.mockResolvedValue(undefined);
+    openDesktop(["session-replication-v2"]);
+
+    const { startRelay } = await import("./relay");
+    const stop = startRelay();
+    await vi.waitFor(() => expect(mocks.replicasList).toHaveBeenCalled());
+    // Let the sync loop finish its download candidates.
+    await new Promise((done) => setTimeout(done, 20));
+    // The evicted row is skipped: no snapshot capture is attempted for it.
+    expect(mocks.replicasSnapshot).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("clears a persisted eviction when the user opens the thread", async () => {
+    mocks.readReplicas.mockResolvedValue([evictedRow]);
+    mocks.readEvictions.mockResolvedValue([
+      { key: evictionKey, hostId: "env-1", contentVersion: 5, kind: "evicted", at: 1 },
+    ]);
+    mocks.replicasList.mockResolvedValue({ heads: {}, rows: [], changes: [] });
+    mocks.writeReplicas.mockResolvedValue(undefined);
+    openDesktop(["session-replication-v2"]);
+    useAppStore.setState({ threadHosts: { "t-evicted": "env-1" } });
+
+    const { startRelay } = await import("./relay");
+    const stop = startRelay();
+    await vi.waitFor(() => expect(mocks.readEvictions).toHaveBeenCalled());
+
+    // The user opens the thread: the selection subscription clears the eviction.
+    useSelection.getState().select("t-evicted");
+    await vi.waitFor(() => expect(mocks.deleteEviction).toHaveBeenCalledWith(evictionKey));
+    stop();
+  });
+
+  it("clears persisted evictions when the cache budget increases", async () => {
+    mocks.readReplicas.mockResolvedValue([]);
+    mocks.readEvictions.mockResolvedValue([
+      { key: evictionKey, hostId: "env-1", contentVersion: 5, kind: "evicted", at: 1 },
+    ]);
+    mocks.replicasList.mockResolvedValue({ heads: {}, rows: [], changes: [] });
+    openDesktop(["session-replication-v2"]);
+
+    const { setCacheBudget, startRelay } = await import("./relay");
+    const stop = startRelay();
+    await vi.waitFor(() => expect(mocks.readEvictions).toHaveBeenCalled());
+
+    setCacheBudget(128);
+    await vi.waitFor(() => expect(mocks.clearEvictions).toHaveBeenCalledWith("evicted"));
     stop();
   });
 });

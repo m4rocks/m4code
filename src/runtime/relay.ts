@@ -11,7 +11,17 @@ import { evictCachedThread, showCheckpoint } from "./details";
 import { useHosts } from "./hosts";
 import { lazyToast } from "./lazyToast";
 import { peerListIgnoredIn } from "./networkState";
-import { mergeReplica, pruneCheckpoints, readReplicas, writeReplicas } from "./replicaDb";
+import {
+  clearEvictions,
+  deleteEviction,
+  mergeReplica,
+  pruneCheckpoints,
+  readEvictions,
+  readReplicas,
+  writeEviction,
+  writeReplicas,
+  type PersistedEviction,
+} from "./replicaDb";
 import { tryRestoreSelection, useSelection } from "./selection";
 import {
   acceptChange,
@@ -77,6 +87,7 @@ export function cacheBudget(): number {
 export function setCacheBudget(mb: number): void {
   localStorage.setItem(budgetKey, String(mb));
   evicted.clear();
+  persistClearEvictions("evicted");
   void trimCache().catch(storageFailure);
 }
 
@@ -84,6 +95,19 @@ export function setCacheBudget(mb: number): void {
 const evicted = new Map<string, number>();
 // A revision whose capture hits the storage limit is skipped on background polls until contentVersion advances.
 const failedCapture = new Map<string, number>();
+
+// Persist eviction state so a cold start does not re-download what was already skipped. IDB failures are ignored:
+// the in-memory maps still prevent re-downloads for this session.
+function persistEviction(key: string, hostId: string, contentVersion: number, kind: PersistedEviction["kind"]): void {
+  void writeEviction({ key, hostId, contentVersion, kind, at: Date.now() }).catch(() => {});
+}
+function persistDeleteEviction(key: string): void {
+  void deleteEviction(key).catch(() => {});
+}
+function persistClearEvictions(kind: PersistedEviction["kind"]): void {
+  void clearEvictions(kind).catch(() => {});
+}
+
 function storageFailure() {
   lazyToast.error("Could not save offline conversations. Check this device’s storage.", { id: "session-quota" });
 }
@@ -98,6 +122,7 @@ async function trimCache(): Promise<void> {
       remaining -= bytes;
     } else {
       evicted.set(key(row), row.contentVersion);
+      persistEviction(key(row), row.hostId, row.contentVersion, "evicted");
       replicas.set(key(row), { ...row, checkpoint: undefined });
       dropped.push(row);
     }
@@ -330,6 +355,7 @@ async function sync(id: string, requested?: string) {
       if (requested || error instanceof DOMException) throw error;
       if (capture && error instanceof Error && error.message.toLowerCase().includes("limit")) {
         failedCapture.set(key(row), row.contentVersion);
+        persistEviction(key(row), row.hostId, row.contentVersion, "failedCapture");
       }
       // A turn may have started between list and snapshot. Other sessions are still available.
       continue;
@@ -413,13 +439,21 @@ export function startRelay(): () => void {
   const detachSelection = useSelection.subscribe((state) => {
     if (!state.threadId) return;
     const owner = useAppStore.getState().threadHosts[state.threadId];
-    if (owner) evicted.delete(replicaKey(owner, state.threadId));
+    if (owner) {
+      const evictionKey = replicaKey(owner, state.threadId);
+      evicted.delete(evictionKey);
+      persistDeleteEviction(evictionKey);
+    }
     schedule(true);
   });
   // Safety-net poll for older hosts that do not push `replicasChanged`.
   const poll = window.setInterval(run, 5000);
-  void readReplicas().then(async (rows) => {
+  void Promise.all([readReplicas(), readEvictions()]).then(async ([rows, evictionRows]) => {
     if (!stopped) {
+      for (const row of evictionRows) {
+        if (row.kind === "evicted") evicted.set(row.key, row.contentVersion);
+        else failedCapture.set(row.key, row.contentVersion);
+      }
       install(rows);
       await trimCache();
     }

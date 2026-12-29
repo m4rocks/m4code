@@ -3,7 +3,8 @@ import { expect, it } from "vite-plus/test";
 import type { Entry } from "@/protocol/Entry";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 
-import { deliverSends, NOTHING_DELIVERED, usePendingSends, type Delivered, type PendingSend } from "./pendingSends";
+import { deliverSends, NOTHING_DELIVERED, settledSends, usePendingSends, type Delivered, type PendingSend } from "./pendingSends";
+import type { OutboxRow } from "./sendOutbox";
 
 const steer = (id: string, createdAt: number, text = "go"): QueuedMessage => ({ id, text, attachments: [], createdAt, origin: { kind: "steer" } });
 const sent = (id: string, after: number, text = "go"): PendingSend => ({ id, threadId: "t", text, after, at: 1, origin: { kind: "steer" } });
@@ -98,4 +99,108 @@ it("keeps a finished start from taking over Home after another new session began
   usePendingSends.getState().abandon(second);
   expect(usePendingSends.getState().starting).toBeNull();
   expect(usePendingSends.getState().byThread[second]).toBeUndefined();
+});
+
+/** A persisted offline outbox row, as boot reads it back. */
+const outboxRow = (overrides: Partial<OutboxRow> = {}): OutboxRow => ({
+  commandId: "cmd-1",
+  hostId: "h1",
+  method: "message.send",
+  params: { threadId: "t1", text: "go", attachments: [], steer: false },
+  threadId: "t1",
+  provisionalKey: null,
+  doc: null,
+  files: [],
+  createdAt: 1,
+  attempts: 0,
+  lastError: null,
+  ...overrides,
+});
+
+const outboxCreate = (overrides: Partial<OutboxRow> = {}): OutboxRow =>
+  outboxRow({
+    commandId: "cmd-2",
+    method: "threads.create",
+    threadId: null,
+    provisionalKey: "new:1",
+    harness: "claude",
+    agentName: "Claude Code",
+    params: { prompt: "build it" },
+    ...overrides,
+  });
+
+it("hydrates persisted outbox rows into durable bubbles and a starting view, once each", () => {
+  usePendingSends.setState({ byThread: {}, starting: null });
+  const rows = [outboxRow(), outboxCreate()];
+  usePendingSends.getState().hydrate(rows);
+
+  const state = usePendingSends.getState();
+  expect(state.byThread.t1).toEqual([
+    expect.objectContaining({ text: "go", threadId: "t1", commandId: "cmd-1", hostId: "h1", durable: true }),
+  ]);
+  expect(state.byThread["new:1"]).toEqual([
+    expect.objectContaining({ text: "build it", commandId: "cmd-2", durable: true }),
+  ]);
+  expect(state.starting).toEqual(
+    expect.objectContaining({ key: "new:1", name: "Claude Code", commandId: "cmd-2", hostId: "h1", durable: true }),
+  );
+
+  // Boot reading the same rows again must not draw a second bubble.
+  usePendingSends.getState().hydrate(rows);
+  expect(usePendingSends.getState().byThread.t1).toHaveLength(1);
+  expect(usePendingSends.getState().byThread["new:1"]).toHaveLength(1);
+});
+
+it("markDispatched flips a durable send over to normal settlement and clears its error", () => {
+  usePendingSends.setState({ byThread: {}, starting: null });
+  usePendingSends.getState().hydrate([outboxRow(), outboxCreate()]);
+  usePendingSends.getState().markError("cmd-1", "Device disconnected.");
+  expect(usePendingSends.getState().byThread.t1?.[0]).toEqual(
+    expect.objectContaining({ durable: true, failed: "Device disconnected." }),
+  );
+
+  usePendingSends.getState().markDispatched("cmd-1", 3);
+  expect(usePendingSends.getState().byThread.t1?.[0]).toEqual(
+    expect.objectContaining({ durable: false, failed: null, after: 3 }),
+  );
+  // The starting view flips too, and a second dispatch changes nothing.
+  usePendingSends.getState().markDispatched("cmd-2");
+  expect(usePendingSends.getState().starting).toEqual(expect.objectContaining({ durable: false }));
+  const once = usePendingSends.getState().byThread.t1;
+  usePendingSends.getState().markDispatched("cmd-1", 9);
+  expect(usePendingSends.getState().byThread.t1).toBe(once);
+});
+
+it("markError records the last transient error, and removeByCommandId drops the send and its starting view", () => {
+  usePendingSends.setState({ byThread: {}, starting: null });
+  usePendingSends.getState().hydrate([outboxRow(), outboxCreate()]);
+
+  usePendingSends.getState().markError("cmd-1", "Device disconnected.");
+  expect(usePendingSends.getState().byThread.t1?.[0]?.failed).toBe("Device disconnected.");
+  // An error for a command nobody holds changes nothing.
+  const before = usePendingSends.getState().byThread;
+  usePendingSends.getState().markError("cmd-unknown", "x");
+  expect(usePendingSends.getState().byThread).toBe(before);
+
+  usePendingSends.getState().removeByCommandId("cmd-2");
+  expect(usePendingSends.getState().starting).toBeNull();
+  expect(usePendingSends.getState().byThread["new:1"]).toBeUndefined();
+  expect(usePendingSends.getState().byThread.t1).toHaveLength(1);
+
+  usePendingSends.getState().removeByCommandId("cmd-1");
+  expect(usePendingSends.getState().byThread.t1).toBeUndefined();
+});
+
+it("never settles a durable send against an older identical message until markDispatched runs", () => {
+  usePendingSends.setState({ byThread: {}, starting: null });
+  usePendingSends.getState().hydrate([outboxRow()]);
+  const durable = usePendingSends.getState().byThread.t1!;
+  // The conversation already holds an older message with the same words: the queued send must not claim it.
+  expect(settledSends(durable, [said("go")], []).settled.size).toBe(0);
+
+  usePendingSends.getState().markDispatched("cmd-1");
+  const dispatched = usePendingSends.getState().byThread.t1!;
+  expect(dispatched[0]?.durable).toBe(false);
+  const { settled } = settledSends(dispatched, [said("go")], []);
+  expect(settled.get(dispatched[0]!.id)).toBe(0);
 });

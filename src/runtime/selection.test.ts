@@ -94,6 +94,7 @@ beforeEach(() => {
     welcome: null,
     projects: [],
     threads: {},
+    threadHosts: {},
     harnesses: [],
     usage: [],
     settings: null,
@@ -246,5 +247,30 @@ describe("selection", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("waits for the host a launch named before restoring its session", async () => {
+    resetSelectionRestore();
+    restoreToThread("t1", "host-b");
+    // Another host lists a session with the same id first: not the one the notice named.
+    useAppStore.setState({ threads: { t1: detail("t1", []).summary }, threadHosts: { t1: "host-a" } });
+    tryRestoreSelection();
+    expect(useSelection.getState().threadId).toBeNull();
+
+    // The named host lists it: the restore goes through and routes to that host.
+    useAppStore.setState({ threadHosts: { t1: "host-b" } });
+    tryRestoreSelection();
+    await settle();
+    expect(useSelection.getState().threadId).toBe("t1");
+    expect(useAppStore.getState().activeSessionHostId).toBe("host-b");
+  });
+
+  it("restores a launched session from any host when the launch named none", async () => {
+    resetSelectionRestore();
+    restoreToThread("t1");
+    useAppStore.setState({ threads: { t1: detail("t1", []).summary }, threadHosts: { t1: "host-a" } });
+    tryRestoreSelection();
+    await settle();
+    expect(useSelection.getState().threadId).toBe("t1");
   });
 });

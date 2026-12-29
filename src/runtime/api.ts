@@ -164,12 +164,15 @@ export function call<T>(
   method: string,
   params: Record<string, unknown> = {},
   hostId?: string | null,
+  options?: { durable?: boolean },
 ): Promise<T> {
   const target = resolveTarget(hostId);
   if (!target) {
     return Promise.reject(new Error(`cannot call ${method}: the host is not connected`));
   }
-  return target.connection.request<T>(method, params);
+  // No options argument at all keeps the plain two-argument request, so existing calls are untouched.
+  if (options === undefined) return target.connection.request<T>(method, params);
+  return target.connection.request<T>(method, params, options);
 }
 
 /** Calls a method against the active session's owning host (or an explicit `hostId`). */
@@ -245,6 +248,17 @@ function updateParams(opts?: string | { hostId?: string; harness?: Harness; targ
   };
 }
 
+/** Options a durable outbox passes through to the connection: its command id, and owned retries on a drop. */
+export interface SendOptions {
+  commandId?: string;
+  durable?: boolean;
+}
+
+export interface SendMessageOptions extends SendOptions {
+  /** The host to send to, when it is not the thread's recorded owner (an outbox replay names its row's host). */
+  hostId?: string | null;
+}
+
 export const api = {
   hello: async (
     identity: ClientIdentity,
@@ -271,8 +285,13 @@ export const api = {
   /** Starts a closed session's agent ahead of the message being written to it. */
   warmThread: (id: string) => onThread<null>("threads.warm", id),
   unsubscribeThread: (id: string) => onThread<null>("threads.unsubscribe", id),
-  createThread: (thread: CreateThread, hostId?: string | null) =>
-    call<ThreadSummary>("threads.create", { ...thread }, hostId ?? activeSessionHostId()),
+  createThread: (thread: CreateThread, hostId?: string | null, options?: SendOptions) =>
+    call<ThreadSummary>(
+      "threads.create",
+      { ...thread, ...(options?.commandId !== undefined ? { commandId: options.commandId } : {}) },
+      hostId ?? activeSessionHostId(),
+      options?.durable !== undefined ? { durable: options.durable } : undefined,
+    ),
   renameThread: (id: string, title: string) => onThread<null>("threads.rename", id, { title }),
   regenerateThreadTitle: (id: string) => onThread<string>("threads.regenerateTitle", id),
   deleteThread: (id: string) => onThread<null>("threads.delete", id),
@@ -336,11 +355,12 @@ export const api = {
       if (error instanceof RpcError && error.code === "unsupported") return [];
       throw error;
     }),
-  sendMessage: (message: SendMessage) =>
+  sendMessage: (message: SendMessage, options?: SendMessageOptions) =>
     call<{ queued: boolean; outcome?: "sent" | "queued" | "steered" | "restarted" }>(
       "message.send",
-      { ...message },
-      hostForThread(message.threadId),
+      { ...message, ...(options?.commandId !== undefined ? { commandId: options.commandId } : {}) },
+      options?.hostId ?? hostForThread(message.threadId),
+      options?.durable !== undefined ? { durable: options.durable } : undefined,
     ),
   sendQueued: (threadId: string, id: string) =>
     call<null>("queue.sendNow", { threadId, id }, hostForThread(threadId)),

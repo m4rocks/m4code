@@ -10,7 +10,17 @@ import { isReplicaRow, migrateReplica } from "./sessionMigration";
 
 const DB_NAME = "m4code.replicas";
 const STORE = "replicas";
-const DB_VERSION = 1;
+const EVICTIONS_STORE = "evictions";
+const DB_VERSION = 2;
+
+/** A checkpoint the relay deliberately skipped, persisted so a cold start does not re-download it on every poll. */
+export interface PersistedEviction {
+  key: string;
+  hostId: string;
+  contentVersion: number;
+  kind: "evicted" | "failedCapture";
+  at: number;
+}
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -23,6 +33,9 @@ function open(): Promise<IDBDatabase> {
         if (!db.objectStoreNames.contains(STORE)) {
           // The compound key is the upsert identity; the index serves per-host deletes.
           db.createObjectStore(STORE, { keyPath: ["hostId", "id"] }).createIndex("hostId", "hostId");
+        }
+        if (!db.objectStoreNames.contains(EVICTIONS_STORE)) {
+          db.createObjectStore(EVICTIONS_STORE, { keyPath: "key" }).createIndex("hostId", "hostId");
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -37,15 +50,15 @@ function open(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
-/** Runs `run` in one transaction over the store, resolving when it commits and rejecting on any failure. */
-async function transact(mode: IDBTransactionMode, run: (store: IDBObjectStore) => void): Promise<void> {
+/** Runs `run` in one transaction over `stores`, resolving when it commits and rejecting on any failure. */
+async function transact(mode: IDBTransactionMode, stores: string[], run: (tx: IDBTransaction) => void): Promise<void> {
   const db = await open();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, mode);
+    const tx = db.transaction(stores, mode);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error ?? new Error("replica db transaction failed"));
     tx.onabort = () => reject(tx.error ?? new Error("replica db transaction aborted"));
-    run(tx.objectStore(STORE));
+    run(tx);
   });
 }
 
@@ -85,7 +98,8 @@ export async function writeReplicas(rows: Replica[]): Promise<void> {
     unique.set(key, prev === undefined ? row : (mergeReplica(prev, row) ?? prev));
   }
   if (unique.size === 0) return;
-  await transact("readwrite", (store) => {
+  await transact("readwrite", [STORE], (tx) => {
+    const store = tx.objectStore(STORE);
     for (const row of unique.values()) {
       const req = store.get([row.hostId, row.id]);
       req.onsuccess = () => {
@@ -99,10 +113,17 @@ export async function writeReplicas(rows: Replica[]): Promise<void> {
 }
 
 export async function deleteReplicas(hostId: string): Promise<void> {
-  await transact("readwrite", (store) => {
-    const req = store.index("hostId").openCursor(IDBKeyRange.only(hostId));
+  await transact("readwrite", [STORE, EVICTIONS_STORE], (tx) => {
+    const req = tx.objectStore(STORE).index("hostId").openCursor(IDBKeyRange.only(hostId));
     req.onsuccess = () => {
       const cursor = req.result;
+      if (cursor === null) return;
+      cursor.delete();
+      cursor.continue();
+    };
+    const evReq = tx.objectStore(EVICTIONS_STORE).index("hostId").openCursor(IDBKeyRange.only(hostId));
+    evReq.onsuccess = () => {
+      const cursor = evReq.result;
       if (cursor === null) return;
       cursor.delete();
       cursor.continue();
@@ -112,7 +133,8 @@ export async function deleteReplicas(hostId: string): Promise<void> {
 
 /** Only evict the version we measured. Another tab might already have replaced it. */
 export async function pruneCheckpoints(rows: Replica[]): Promise<void> {
-  await transact("readwrite", (store) => {
+  await transact("readwrite", [STORE], (tx) => {
+    const store = tx.objectStore(STORE);
     for (const row of rows) {
       const req = store.get([row.hostId, row.id]);
       req.onsuccess = () => {
@@ -122,5 +144,45 @@ export async function pruneCheckpoints(rows: Replica[]): Promise<void> {
         }
       };
     }
+  });
+}
+
+export async function readEvictions(): Promise<PersistedEviction[]> {
+  const db = await open();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(EVICTIONS_STORE, "readonly");
+    const req = tx.objectStore(EVICTIONS_STORE).getAll();
+    req.onsuccess = () => resolve(req.result as PersistedEviction[]);
+    req.onerror = () => reject(req.error ?? new Error("eviction db read failed"));
+    tx.onabort = () => reject(tx.error ?? new Error("eviction db read aborted"));
+  });
+}
+
+export async function writeEviction(row: PersistedEviction): Promise<void> {
+  await transact("readwrite", [EVICTIONS_STORE], (tx) => {
+    tx.objectStore(EVICTIONS_STORE).put(row);
+  });
+}
+
+export async function deleteEviction(key: string): Promise<void> {
+  await transact("readwrite", [EVICTIONS_STORE], (tx) => {
+    tx.objectStore(EVICTIONS_STORE).delete(key);
+  });
+}
+
+export async function clearEvictions(kind?: PersistedEviction["kind"]): Promise<void> {
+  await transact("readwrite", [EVICTIONS_STORE], (tx) => {
+    const store = tx.objectStore(EVICTIONS_STORE);
+    if (kind === undefined) {
+      store.clear();
+      return;
+    }
+    const req = store.openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (cursor === null) return;
+      if ((cursor.value as PersistedEviction).kind === kind) cursor.delete();
+      cursor.continue();
+    };
   });
 }

@@ -1,6 +1,7 @@
 import { createContext, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { create } from "zustand";
+import type { JSONContent } from "@tiptap/react";
 
 import { useEditor } from "@/editor/editorStore";
 import { NARROW_QUERY } from "@/hooks/useMediaQuery";
@@ -10,14 +11,16 @@ import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import type { Effort } from "@/protocol/Effort";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { activeSessionHostId, api } from "@/runtime/api";
 import { usePendingSends } from "@/runtime/pendingSends";
+import { listOutbox, removeOutbox, replayHost, type OutboxRow, type ReplayHandlers } from "@/runtime/sendOutbox";
 import { loadThread, releaseThread } from "@/runtime/details";
 import { useSelection } from "@/runtime/selection";
 import { patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 
-import { clipQuote, useComposerDraft } from "@/composer/composerDraft";
+import { clipQuote, NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
 import { withoutAttachments } from "@/composer/editor/references.logic";
 import { buildRetryPrompt, nextThinkingLevel } from "./message/retry.logic";
 import { checkpointForEntry } from "./timeline/timeline.logic";
@@ -178,15 +181,72 @@ export function quoteMessage(threadId: string, text: string): void {
 }
 
 /** Draws a message in the conversation before the host has it; the answer takes it back out when the send fails. */
-export function showPending(threadId: string, text: string, origin?: QueuedMessage["origin"]): () => void {
+export function showPending(
+  threadId: string,
+  text: string,
+  origin?: QueuedMessage["origin"],
+  durable?: { commandId?: string; hostId?: string; durable?: boolean },
+): () => void {
   if (text.trim().length === 0) return () => undefined;
   const id = usePendingSends.getState().add({
     threadId,
     text,
     origin,
     after: useAppStore.getState().details[threadId]?.entries.length ?? 0,
+    ...durable,
   });
   return () => usePendingSends.getState().remove(threadId, [id]);
+}
+
+/** Puts a queued outbox row's document back where its writer is: the thread's composer, or Home's for a create. */
+function restoreQueuedDoc(row: OutboxRow): void {
+  const doc = row.doc as JSONContent | null;
+  if (doc === null || typeof doc !== "object") return;
+  const key = row.method === "threads.create" ? NEW_SESSION_DRAFT : row.threadId;
+  if (key === null) return;
+  useComposerDraft.getState().insert(key, { kind: "message", doc });
+}
+
+/** The handlers a retry of a queued row runs with, none of them tied to one composer's in-flight state. */
+function queuedRowHandlers(): ReplayHandlers {
+  return {
+    onSent: (row, result) => {
+      usePendingSends.getState().markDispatched(row.commandId);
+      if (row.method !== "threads.create" || row.provisionalKey === null) return;
+      const created = result as ThreadSummary;
+      if (useAppStore.getState().threads[created.id] === undefined) {
+        useAppStore.getState().applyEnvironmentEvent(row.hostId, { type: "thread", seq: 0, thread: created });
+      }
+      const ownsHome = usePendingSends.getState().starting?.key === row.provisionalKey;
+      usePendingSends.getState().land(row.provisionalKey, created.id);
+      if (ownsHome && useSelection.getState().threadId === null) useSelection.getState().select(created.id);
+    },
+    onRefused: (row, error) => {
+      usePendingSends.getState().removeByCommandId(row.commandId);
+      restoreQueuedDoc(row);
+      notifyFailure(row.method === "threads.create" ? "Could not start the session" : "Could not send the message", error);
+    },
+    onDeferred: (row, error) => {
+      usePendingSends.getState().markError(row.commandId, messageOf(error));
+    },
+  };
+}
+
+/**
+ * Deletes a queued offline send and puts its document back in the composer it came from, so nothing the user wrote
+ * is lost by cancelling.
+ */
+export async function cancelQueuedSend(commandId: string): Promise<void> {
+  const row = await removeOutbox(commandId);
+  usePendingSends.getState().removeByCommandId(commandId);
+  if (row !== null) restoreQueuedDoc(row);
+}
+
+/** Sends a queued offline row now, draining its host's outbox in order. */
+export async function retryQueuedSend(commandId: string): Promise<void> {
+  const row = (await listOutbox()).find((candidate) => candidate.commandId === commandId);
+  if (row === undefined) return;
+  await replayHost(row.hostId, queuedRowHandlers());
 }
 
 /**
