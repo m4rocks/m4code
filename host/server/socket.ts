@@ -359,8 +359,14 @@ export class ClientSocket {
     }
     if (hold !== undefined) {
       for (const published of hold.events) {
-        // An event held behind several snapshots goes out once, after the first of them.
-        for (const other of this.#holds.values()) other.events = other.events.filter((held) => held !== published);
+        // An event held behind several snapshots goes out once, after the last snapshot still covering it.
+        // While another hold remains that covers this event, neither replay it nor strike it from that hold:
+        // replaying it here would land it ahead of that snapshot, whose older state would then publish after
+        // the newer event and overwrite it. That hold replays it when its own turn comes.
+        const stillHeld = [...this.#holds.values()].some(
+          (other) => heldFor(other, published) || other.events.includes(published),
+        );
+        if (stillHeld) continue;
         this.#onEvent(published, true);
       }
       if (hold.overflowed) this.#outbox.missed();

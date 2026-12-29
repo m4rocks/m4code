@@ -462,7 +462,12 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
         peerSender: (caller) => peers.peerSender(caller),
         isTrustedFull: (hostId) => peers.isTrustedFull(hostId),
         liveClientFor: (liveId, sourceHostId, scopes) => meshLive.liveClientFor(liveId, sourceHostId, scopes),
-        releaseClient: (connection) => host.presence.clearViewing(connection),
+        releaseClient: (connection) => {
+          host.presence.clearViewing(connection);
+          // Belt and braces beside the one-off terminal refusal in the proxy: whatever a one-off virtual
+          // client managed to open is detached, never left bound to a connection with no socket.
+          fork(opened.detachOf(connection));
+        },
         nonces: proofNonces,
       });
       const meshArea: Area = (client, method, params) =>
@@ -561,7 +566,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
           return peers.peer(path, caller, body);
         },
         peerProxy: (caller, tokenHash, body) => meshProxy.serve(caller, tokenHash, body),
-        peerLive: (socket, caller, tokenHash) => {
+        peerLive: (socket, caller, tokenHash, stillPaired) => {
           if (peers.refusal("/peer-live", caller) !== null) {
             socket.close();
             return;
@@ -572,9 +577,13 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
               close: () => socket.close(),
               onMessage: (callback) => socket.on("message", (data) => callback(data instanceof Buffer ? data.toString("utf8") : "")),
               onClose: (callback) => socket.on("close", () => callback()),
+              ...(socket.ping === undefined ? {} : { ping: () => socket.ping!() }),
+              ...(socket.onPong === undefined ? {} : { onPong: (callback: () => void) => socket.onPong!(callback) }),
+              ...(socket.terminate === undefined ? {} : { terminate: () => socket.terminate!() }),
             },
             caller,
             tokenHash,
+            stillPaired,
           );
         },
         image: (path) =>

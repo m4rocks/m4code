@@ -6,7 +6,7 @@ import { Deferred, Effect, Fiber } from "effect";
 import { expect, test } from "vite-plus/test";
 
 import type { Client } from "../server/client.ts";
-import { createTerminals, type TerminalEvent, type TerminalNeeds, type Terminals } from "./terminals.ts";
+import { createTerminals, ownerKeyOf, type TerminalEvent, type TerminalNeeds, type Terminals } from "./terminals.ts";
 
 const socket = (connection: string, scopes = ["terminal"], gone = false, device: string = connection): Client => ({
   connection,
@@ -693,6 +693,249 @@ test("the caps refuse openings past the host total and the owner's detached coun
           yield* terminals.area(socket("a2", ["terminal"], false, "a"), "terminal.attach", { id: first.id });
           const third = (yield* open(socket("a"))) as { id: string };
           expect(third.id).toBeTruthy();
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("owner key comes from Identity.device, not a stray deviceId field", () => {
+  const base = socket("conn", ["terminal"], false, "dev-1");
+  expect(ownerKeyOf(base)).toBe("direct:dev-1");
+  const stray = { ...base, identity: { ...base.identity, deviceId: "stale" } as Client["identity"] };
+  expect(ownerKeyOf(stray)).toBe("direct:dev-1");
+  expect(ownerKeyOf({ ...base, identity: { device: null, scopes: ["terminal"] } })).toBe("direct:local-window");
+});
+
+test("concurrent openings cannot slip past the terminal cap, and a failed opening frees its slot", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "terminal-"));
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const terminals = yield* createTerminals({
+            allows: () => true,
+            shell: () => process.execPath,
+            env: () => ({ HOME: dir, USERPROFILE: dir }),
+            maxTerminals: 2,
+            publish: () => Effect.void,
+          });
+          const failed = yield* terminals
+            .openCommand(socket("a"), { cwd: dir, program: "/definitely-not-a-program-m4code", args: [], cols: 80, rows: 24 })
+            .pipe(Effect.result);
+          expect(failed).toMatchObject({ _tag: "Failure", failure: { code: "failed" } });
+
+          const open = () =>
+            terminals.area(socket("a"), "terminal.open", { cwd: dir, cols: 80, rows: 24 }).pipe(Effect.result);
+          const results = yield* Effect.all([open(), open(), open(), open(), open(), open()], { concurrency: "unbounded" });
+          expect(results.filter((r) => r._tag === "Success")).toHaveLength(2);
+          const refusals = results.filter((r) => r._tag === "Failure");
+          expect(refusals).toHaveLength(4);
+          for (const refusal of refusals) expect(refusal).toMatchObject({ failure: { code: "too_large" } });
+
+          const listed = (yield* terminals.area(socket("a"), "terminal.list", {})) as { id: string }[];
+          expect(listed).toHaveLength(2);
+          for (const terminal of listed) yield* terminals.area(socket("a"), "terminal.close", { id: terminal.id });
+
+          const again = yield* open();
+          expect(again._tag).toBe("Success");
+          const after = (yield* terminals.area(socket("a"), "terminal.list", {})) as { id: string }[];
+          expect(after).toHaveLength(1);
+          yield* terminals.area(socket("a"), "terminal.close", { id: after[0]!.id });
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("concurrent retried openings for one clientTerminalId spawn one terminal, even after a failed attempt", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "terminal-"));
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const terminals = yield* createTerminals({
+            allows: () => true,
+            shell: () => process.execPath,
+            env: () => ({ HOME: dir, USERPROFILE: dir }),
+            publish: () => Effect.void,
+          });
+          const open = (cwd: string) =>
+            terminals
+              .area(socket("a"), "terminal.open", { cwd, cols: 80, rows: 24, clientTerminalId: "tab-concurrent" })
+              .pipe(Effect.result);
+          const idsOf = (results: readonly { _tag: string }[]) =>
+            results.map((r) => (r._tag === "Success" ? ((r as unknown as { success: { id: string } }).success.id as string) : null));
+
+          const results = yield* Effect.all([open(dir), open(dir), open(dir), open(dir)], { concurrency: "unbounded" });
+          const ids = idsOf(results);
+          expect(ids[0]).toBeTruthy();
+          expect(new Set(ids).size).toBe(1);
+          const listed = (yield* terminals.area(socket("a"), "terminal.list", {})) as { id: string }[];
+          expect(listed.map((t) => t.id)).toEqual([ids[0]]);
+          yield* terminals.area(socket("a"), "terminal.close", { id: listed[0]!.id });
+
+          const missingFolder = join(dir, "no-such-folder");
+          const failedResults = yield* Effect.all([open(missingFolder), open(missingFolder), open(missingFolder)], {
+            concurrency: "unbounded",
+          });
+          for (const failed of failedResults) expect(failed).toMatchObject({ _tag: "Failure", failure: { code: "not_found" } });
+          expect(yield* terminals.area(socket("a"), "terminal.list", {})).toEqual([]);
+
+          const retried = yield* Effect.all([open(dir), open(dir), open(dir)], { concurrency: "unbounded" });
+          const retriedIds = idsOf(retried);
+          expect(retriedIds[0]).toBeTruthy();
+          expect(retriedIds[0]).not.toBe(ids[0]);
+          expect(new Set(retriedIds).size).toBe(1);
+          const relisted = (yield* terminals.area(socket("a"), "terminal.list", {})) as { id: string }[];
+          expect(relisted.map((t) => t.id)).toEqual([retriedIds[0]]);
+          yield* terminals.area(socket("a"), "terminal.close", { id: relisted[0]!.id });
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("a detached terminal driven by input or resize outlives detach + ttl, then expires once idle", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "terminal-"));
+  const sleep = { program: process.execPath, args: ["-e", "process.stdin.resume();setInterval(()=>{},1000)"], cols: 80, rows: 24 };
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const terminals = yield* createTerminals({
+            allows: () => true,
+            shell: () => null,
+            env: () => ({ HOME: dir, USERPROFILE: dir }),
+            detachedTtlMs: 300,
+            publish: () => Effect.void,
+          });
+          const byInput = yield* terminals.openCommand(socket("a"), { cwd: dir, ...sleep });
+          const byResize = yield* terminals.openCommand(socket("a"), { cwd: dir, ...sleep });
+          yield* terminals.detachOf("a");
+          const driver = socket("a2", ["terminal"], false, "a");
+          for (let i = 0; i < 8; i++) {
+            yield* Effect.sleep(100);
+            yield* terminals.area(driver, "terminal.input", { id: byInput, data: "x" });
+            yield* terminals.area(driver, "terminal.resize", { id: byResize, cols: 81, rows: 24 });
+          }
+          const listed = (yield* terminals.area(driver, "terminal.list", {})) as { id: string; attached: boolean; exited: boolean }[];
+          expect(listed.map((t) => t.id).sort()).toEqual([byInput, byResize].sort());
+          expect(listed.every((t) => !t.attached && !t.exited)).toBe(true);
+          yield* waitFor(() => !terminals.hasSessions());
+          expect(yield* terminals.area(driver, "terminal.list", {})).toEqual([]);
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("closing a terminal during attach replay makes the attach answer not_found", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "terminal-"));
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const replayEntered = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          const seen: TerminalEvent[] = [];
+          const holder: { terminals: Terminals | null } = { terminals: null };
+          const terminals = yield* createTerminals({
+            allows: () => true,
+            shell: () => null,
+            env: () => ({ HOME: dir, USERPROFILE: dir }),
+            publish: withCursor(holder, (event) =>
+              Effect.gen(function* () {
+                if (event.type === "terminal" && event.replay === true) {
+                  yield* Deferred.succeed(replayEntered, undefined);
+                  yield* Deferred.await(release);
+                }
+                seen.push(event);
+              }),
+            ),
+          });
+          holder.terminals = terminals;
+          const id = yield* terminals.openCommand(socket("a"), {
+            cwd: dir,
+            program: process.execPath,
+            args: ["-e", "process.stdout.write('hello-replay');setInterval(()=>{},1000)"],
+            cols: 80,
+            rows: 24,
+          });
+          yield* waitFor(() =>
+            seen.some((e) => e.type === "terminal" && e.data.includes("hello-replay") && e.replay !== true),
+          );
+          const fiber = yield* terminals
+            .area(socket("a2", ["terminal"], false, "a"), "terminal.attach", { id, afterSeq: 0 })
+            .pipe(Effect.forkScoped);
+          yield* Deferred.await(replayEntered);
+          yield* terminals.area(socket("a"), "terminal.close", { id });
+          const result = yield* Fiber.join(fiber).pipe(Effect.result, Effect.timeoutOption("10 seconds"));
+          yield* Deferred.succeed(release, undefined);
+          expect(result).toMatchObject({ _tag: "Some" });
+          expect(result._tag === "Some" ? result.value : null).toMatchObject({
+            _tag: "Failure",
+            failure: { code: "not_found", message: "No such terminal." },
+          });
+          expect(yield* terminals.area(socket("a"), "terminal.list", {})).toEqual([]);
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("a defect while replaying ends the terminal and wakes the attach with not_found instead of hanging", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "terminal-"));
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const seen: TerminalEvent[] = [];
+          const holder: { terminals: Terminals | null } = { terminals: null };
+          const terminals = yield* createTerminals({
+            allows: () => true,
+            shell: () => null,
+            env: () => ({ HOME: dir, USERPROFILE: dir }),
+            publish: withCursor(holder, (event) =>
+              Effect.suspend(() => {
+                if (event.type === "terminal" && event.replay === true) return Effect.die(new Error("replay publish failed"));
+                seen.push(event);
+                return Effect.void;
+              }),
+            ),
+          });
+          holder.terminals = terminals;
+          const id = yield* terminals.openCommand(socket("a"), {
+            cwd: dir,
+            program: process.execPath,
+            args: ["-e", "process.stdout.write('hello-defect');setInterval(()=>{},1000)"],
+            cols: 80,
+            rows: 24,
+          });
+          yield* waitFor(() =>
+            seen.some((e) => e.type === "terminal" && e.data.includes("hello-defect") && e.replay !== true),
+          );
+          const fiber = yield* terminals
+            .area(socket("a2", ["terminal"], false, "a"), "terminal.attach", { id, afterSeq: 0 })
+            .pipe(Effect.forkScoped);
+          const result = yield* Fiber.join(fiber).pipe(Effect.result, Effect.timeoutOption("10 seconds"));
+          expect(result).toMatchObject({ _tag: "Some" });
+          expect(result._tag === "Some" ? result.value : null).toMatchObject({
+            _tag: "Failure",
+            failure: { code: "not_found", message: "No such terminal." },
+          });
+          yield* waitFor(() => !terminals.hasSessions());
+          expect(yield* terminals.area(socket("a"), "terminal.list", {})).toEqual([]);
         }),
       ),
     );

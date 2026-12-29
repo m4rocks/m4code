@@ -343,7 +343,8 @@ export const useHosts = create<HostsState>()((set, get) => {
     },
 
     renameHost: (id, alias) => {
-      const trimmed = (alias ?? "").trim();
+      // Capped like the device names pairing accepts, so an alias cannot overflow the rows that list it.
+      const trimmed = (alias ?? "").trim().slice(0, 60);
       const current = get().hosts.find((entry) => entry.id === id);
       if (current === undefined) return;
       const next = trimmed ? trimmed : undefined;

@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { Deferred, Effect, Exit, Fiber, Scope } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Scope } from "effect";
 import type { IPty } from "node-pty";
 
 import type { Event } from "@/protocol/Event";
@@ -145,10 +145,8 @@ const missing = () => refuse("not_found", "No such terminal.");
  * paired, else the window of this machine. A reconnect is a new socket of the same owner, so its
  * terminals are still its own; another device's are refused as though they were not there.
  */
-export const ownerKeyOf = (client: Client): string => {
-  const identity = client.identity as (typeof client.identity) & { readonly deviceId?: string | null };
-  return client.proxyOrigin ?? `direct:${identity.deviceId ?? identity.device ?? "local-window"}`;
-};
+export const ownerKeyOf = (client: Client): string =>
+  client.proxyOrigin ?? `direct:${client.identity.device ?? "local-window"}`;
 
 function folder(needs: TerminalNeeds, raw: string): Effect.Effect<string, RpcError> {
   return Effect.suspend(() => {
@@ -221,6 +219,10 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
   Effect.gen(function* () {
     const parent = yield* Scope.Scope;
     const sessions = new Map<string, Session>();
+    /** Openings claimed a slot but have not reached `sessions` yet: the caps count them with the live ones. */
+    let openingCount = 0;
+    /** `terminal.open` calls still spawning, by owner and clientTerminalId, so a concurrent retry joins the one opening. */
+    const openingByClient = new Map<string, Deferred.Deferred<Session, RpcError>>();
     const detachedTtlMs = needs.detachedTtlMs ?? DETACHED_TTL_MS;
     const exitedRetentionMs = needs.exitedRetentionMs ?? EXITED_RETENTION_MS;
     const maxScrollbackBytes = needs.maxScrollbackBytes ?? MAX_SCROLLBACK_BYTES;
@@ -289,6 +291,27 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
     const detachedCountOf = (ownerKey: string): number =>
       [...sessions.values()].filter((s) => s.ownerKey === ownerKey && !s.exited && s.attachedConnection === null).length;
 
+    /**
+     * Set (or reset) the reaper for a detached terminal. Driving it while detached pushes the deadline out, and the
+     * timer itself rechecks the last activity before ending anything, rescheduling for what is left of the ttl.
+     */
+    const armDetachTimer = (session: Session, ms: number = detachedTtlMs): void => {
+      if (session.detachTimer !== null) clearTimeout(session.detachTimer);
+      session.detachTimer = runLater(
+        ms,
+        Effect.suspend(() => {
+          session.detachTimer = null;
+          if (session.attachedConnection !== null || session.exited || session.closed) return Effect.void;
+          const elapsed = Date.now() - session.lastActivityAt;
+          if (elapsed < detachedTtlMs) {
+            armDetachTimer(session, detachedTtlMs - elapsed);
+            return Effect.void;
+          }
+          return end(session.id);
+        }),
+      );
+    };
+
     /** Let the terminal run on with nobody attached: output keeps flowing into its ring, and a reaper is set. */
     const detachNow = (session: Session): void => {
       if (session.attachedConnection === null) return;
@@ -297,7 +320,7 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
       cancelReplay(session);
       resumePty(session);
       notifyAttach(session);
-      if (!session.exited && session.detachTimer === null) session.detachTimer = runLater(detachedTtlMs, end(session.id));
+      if (!session.exited) armDetachTimer(session);
     };
 
     /** Take a socket's place on a terminal without replaying anything: it asks separately for what it missed. */
@@ -379,15 +402,14 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
       readonly clientTerminalId?: string | null;
     }
 
-    const spawnFor = (client: Client, opening: Opening, options: SpawnOptions = {}): Effect.Effect<Session, RpcError> =>
+    const spawnOpening = (
+      client: Client,
+      opening: Opening,
+      options: SpawnOptions,
+      releaseSlot: () => void,
+    ): Effect.Effect<Session, RpcError> =>
       Effect.gen(function* () {
-        if (!client.identity.scopes.includes("terminal"))
-          return yield* refuse("forbidden", "This device may not terminal.open (needs the terminal scope).");
-        if (client.isGone()) return yield* missing();
         const ownerKey = ownerKeyOf(client);
-        if (liveCount() >= maxTerminals) return yield* refuse("too_large", "Too many terminals are open.");
-        if (detachedCountOf(ownerKey) >= maxDetachedPerOwner)
-          return yield* refuse("too_large", "Too many detached terminals are open for this device.");
         const onExit = options.onExit;
         const detachable = options.detachable ?? true;
         const scope = yield* Scope.fork(parent);
@@ -457,6 +479,8 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
           fiber: null,
         };
         sessions.set(id, session);
+        // The slot is counted as a live session from here on, so the opening claim can be handed back.
+        releaseSlot();
         const cursor = session.cursor;
         // What the client has not taken yet. The program is held back while it is a lot, as a terminal that is not read
         // holds it back too — unless nobody is attached, when the ring buffer churns instead of wedging the program.
@@ -490,6 +514,8 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
             if (session.detachTimer !== null) clearTimeout(session.detachTimer);
             if (session.tombstoneTimer !== null) clearTimeout(session.tombstoneTimer);
             sessions.delete(id);
+            // Wake anyone still awaiting a replay: the deliver loop that would finish it is going away with the scope.
+            cancelReplay(session);
             if (!session.exited) {
               if (process.platform === "win32") yield* run("taskkill", ["/T", "/F", "/PID", String(pty.pid)]).pipe(Effect.ignore);
               else
@@ -626,6 +652,30 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
         return session;
       });
 
+    /**
+     * Claim a cap slot in the same synchronous step that checks the caps, before the first await inside the opening
+     * (the login PATH, loading node-pty) can let a concurrent opening past them. The claim is handed back once the
+     * session is in the map, or by `ensuring` when the opening fails or is interrupted before that.
+     */
+    const spawnFor = (client: Client, opening: Opening, options: SpawnOptions = {}): Effect.Effect<Session, RpcError> =>
+      Effect.suspend(() => {
+        if (!client.identity.scopes.includes("terminal"))
+          return refuse("forbidden", "This device may not terminal.open (needs the terminal scope).");
+        if (client.isGone()) return missing();
+        const ownerKey = ownerKeyOf(client);
+        if (liveCount() + openingCount >= maxTerminals) return refuse("too_large", "Too many terminals are open.");
+        if (detachedCountOf(ownerKey) >= maxDetachedPerOwner)
+          return refuse("too_large", "Too many detached terminals are open for this device.");
+        openingCount += 1;
+        let counted = true;
+        const releaseSlot = (): void => {
+          if (!counted) return;
+          counted = false;
+          openingCount -= 1;
+        };
+        return spawnOpening(client, opening, options, releaseSlot).pipe(Effect.ensuring(Effect.sync(releaseSlot)));
+      });
+
     const openCommand: Terminals["openCommand"] = (client, opening, onExit, options) =>
       Effect.map(spawnFor(client, opening, { onExit, detachable: options?.detachable }), (session) => session.id);
 
@@ -659,11 +709,9 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
           }));
           if (asked.clientTerminalId !== null) {
             const ownerKey = ownerKeyOf(client);
-            const existing = [...sessions.values()].find(
-              (s) => s.ownerKey === ownerKey && s.clientTerminalId === asked.clientTerminalId && !s.exited && !s.closed,
-            );
-            if (existing !== undefined) {
-              // A retried opening takes the same terminal over, at the size now asked for, instead of spawning another.
+            const key = `${ownerKey}\0${asked.clientTerminalId}`;
+            // A retried opening takes the same terminal over, at the size now asked for, instead of spawning another.
+            const takeOver = (existing: Session) => {
               attachQuiet(existing, client.connection);
               existing.cols = Math.max(1, asked.cols);
               existing.rows = Math.max(1, asked.rows);
@@ -673,7 +721,45 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
                 /* It may already have gone. */
               }
               return { id: existing.id, seq: existing.seq, cols: existing.cols, rows: existing.rows };
+            };
+            for (;;) {
+              const existing = [...sessions.values()].find(
+                (s) => s.ownerKey === ownerKey && s.clientTerminalId === asked.clientTerminalId && !s.exited && !s.closed,
+              );
+              if (existing !== undefined) return takeOver(existing);
+              const pending = openingByClient.get(key);
+              if (pending === undefined) break;
+              // Another opening for this id is still on its way: join it instead of spawning a second terminal.
+              const opened = yield* Deferred.await(pending);
+              if (sessions.get(opened.id) === opened && !opened.closed && !opened.exited) return takeOver(opened);
             }
+            const openingDeferred = Deferred.makeUnsafe<Session, RpcError>();
+            openingByClient.set(key, openingDeferred);
+            const spawned: { session: Session | null } = { session: null };
+            const opening = Effect.gen(function* () {
+              const cwd = yield* folder(needs, asked.cwd);
+              const custom = needs.shell()?.trim() || null;
+              const shell = custom === null ? yield* defaultShell(null) : { program: custom, args: [] };
+              const session = yield* spawnFor(
+                client,
+                { cwd, cols: asked.cols, rows: asked.rows, ...shell },
+                { detachable: true, clientTerminalId: asked.clientTerminalId },
+              );
+              spawned.session = session;
+              return { id: session.id, seq: session.seq, cols: session.cols, rows: session.rows };
+            });
+            return yield* opening.pipe(
+              Effect.onExit((exit) =>
+                Effect.suspend(() => {
+                  if (openingByClient.get(key) === openingDeferred) openingByClient.delete(key);
+                  if (spawned.session !== null) return Deferred.succeed(openingDeferred, spawned.session).pipe(Effect.ignore);
+                  const failure = Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : null;
+                  const error =
+                    failure !== null && failure._tag === "Some" ? failure.value : refuse("failed", "The terminal opening was interrupted.");
+                  return Deferred.fail(openingDeferred, error).pipe(Effect.ignore);
+                }),
+              ),
+            );
           }
           const cwd = yield* folder(needs, asked.cwd);
           const custom = needs.shell()?.trim() || null;
@@ -702,6 +788,7 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
           const fromSeq = truncated ? firstSeqOf(session) : after + 1;
           const done = attachWithReplay(session, client.connection, after);
           yield* Deferred.await(done);
+          if (sessions.get(session.id) !== session || session.closed) return yield* missing();
           const result: TerminalAttach = {
             id: session.id,
             seq: session.seq,
@@ -750,6 +837,7 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
           session.rows = Math.max(1, parsed.rows);
         }
         session.lastActivityAt = Date.now();
+        if (session.attachedConnection === null) armDetachTimer(session);
         yield* Effect.try({
           try: () =>
             method === "terminal.input"

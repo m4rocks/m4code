@@ -20,6 +20,8 @@ import { patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 
 import { clipQuote, NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
+import { localDrafts, readDraft, writeDraft } from "@/composer/composer.logic";
+import { addToDraft } from "@/composer/editor/draft.logic";
 import { withoutAttachments } from "@/composer/editor/references.logic";
 import { buildRetryPrompt, nextThinkingLevel } from "./message/retry.logic";
 import { checkpointForEntry } from "./timeline/timeline.logic";
@@ -203,11 +205,32 @@ function restoreQueuedDoc(row: OutboxRow): void {
   useComposerDraft.getState().insert(key, { kind: "message", doc });
 }
 
+/**
+ * Puts a refused outbox row's document back where its writer is, which may be a different thread than the composer
+ * whose send drained the row: the composer on screen for the row's own thread, or that thread's saved draft. A session
+ * start that never happened goes back to the box that starts a new session.
+ */
+export function restoreOutboxRowDoc(row: OutboxRow): void {
+  const doc = row.doc as JSONContent | null;
+  if (doc === null || typeof doc !== "object") return;
+  const key = row.method === "threads.create" ? NEW_SESSION_DRAFT : row.threadId;
+  if (key === null) return;
+  if (useSelection.getState().threadId === row.threadId) {
+    useComposerDraft.getState().insert(key, { kind: "message", doc });
+    return;
+  }
+  const drafts = localDrafts();
+  writeDraft(drafts, row.threadId, addToDraft(readDraft(drafts, row.threadId), doc.content ?? [], true));
+}
+
 /** The handlers a retry of a queued row runs with, none of them tied to one composer's in-flight state. */
 function queuedRowHandlers(): ReplayHandlers {
   return {
     onSent: (row, result) => {
-      usePendingSends.getState().markDispatched(row.commandId);
+      usePendingSends.getState().markDispatched(
+        row.commandId,
+        row.threadId === null ? 0 : (useAppStore.getState().details[row.threadId]?.entries.length ?? 0),
+      );
       if (row.method !== "threads.create" || row.provisionalKey === null) return;
       const created = result as ThreadSummary;
       if (useAppStore.getState().threads[created.id] === undefined) {

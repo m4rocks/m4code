@@ -131,7 +131,7 @@ export const isReachable = (peer: StoredPeer): boolean => peer.lastReachedAt !==
 
 /** The live-mesh capabilities this host advertises to linked peers in every sync. */
 export const LIVE_CAPABILITIES: readonly string[] = CAPABILITIES.filter((name) =>
-  ["peer-proxy-v1", "peer-live-v1", "warm-subscriptions-v1"].includes(name),
+  ["peer-proxy-v1", "peer-live-v1", "warm-subscriptions-v1", "terminal-reattach-v1"].includes(name),
 );
 
 /** Whether a peer advertising `caps` can take live proxy calls and the live event stream. */

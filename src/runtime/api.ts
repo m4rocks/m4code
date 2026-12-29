@@ -36,7 +36,7 @@ import type { WorktreeLeftovers } from "@/protocol/WorktreeLeftovers";
 import type { WorktreeList } from "@/protocol/WorktreeList";
 import type { WorktreeSwitch } from "@/protocol/WorktreeSwitch";
 
-import { PROTOCOL_VERSION, ProtocolMismatchError, RpcError, type Connection } from "./rpc";
+import { needsCommandId, PROTOCOL_VERSION, ProtocolMismatchError, RpcError, type Connection } from "./rpc";
 import { findLiveRelay, useAppStore } from "./store";
 import { downloadAttachment, downloadImageFile, uploadAttachment } from "./upload";
 
@@ -147,11 +147,10 @@ export function unregisterConnection(hostId: string): void {
   if (defaultHostId === hostId) {
     defaultHostId = connections.keys().next().value ?? null;
   }
-  for (const [termId, route] of terminalHosts.entries()) {
-    if (route.hostId === hostId) terminalHosts.delete(termId);
-  }
-  // A socket's subscriptions die with it; terminals latched to it as a relay keep their latch and fall
-  // back to a direct route until it returns.
+  // A terminal's latched route survives its socket: a detachable PTY outlives the connection that opened it,
+  // so only an explicit close or exit (closeTerminal, forgetTerminal) forgets the routing. A socket's
+  // subscriptions die with it; terminals latched to it as a relay keep their latch and fall back to a direct
+  // route until it returns.
   forgetLiveRelay(hostId);
   syncHot();
 }
@@ -262,9 +261,10 @@ const MESH_NO_REPLAY = new Set(["terminal.input", "terminal.resize", "terminal.a
 const streamsLive = (method: string): boolean => method.startsWith("terminal.") || method.startsWith("lsp.");
 
 /**
- * One call to `targetHostId` through the relay `viaHostId`. The inner params travel verbatim inside `params`:
- * a `commandId` among them is claimed on the target host, and the relay keeps no receipt of its own for
- * `mesh.call`, so nothing is wrapped twice.
+ * One call to `targetHostId` through the relay `viaHostId`. The inner params travel inside `params`: the relay
+ * keeps no receipt of its own for `mesh.call`, so the target host claims the inner call's receipt — a mutating
+ * call therefore carries its own `commandId` among them, and a drop-retry through the relay replays the first
+ * result instead of running the mutation twice on the target.
  */
 function meshCall<T>(
   viaHostId: string,
@@ -286,7 +286,11 @@ function meshCall<T>(
     : options?.durable !== undefined
       ? { durable: options.durable }
       : undefined;
-  const body = { targetHostId, method, params, ...(liveId !== undefined ? { liveId } : {}) };
+  const innerParams =
+    needsCommandId(method) && typeof params.commandId !== "string"
+      ? { ...params, commandId: crypto.randomUUID() }
+      : params;
+  const body = { targetHostId, method, params: innerParams, ...(liveId !== undefined ? { liveId } : {}) };
   return requestOptions === undefined
     ? via.connection.request<T>("mesh.call", body)
     : via.connection.request<T>("mesh.call", body, requestOptions);
@@ -327,11 +331,31 @@ export interface MeshSubscribeResult {
   liveId: string;
 }
 
+const sameIds = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((id, index) => id === b[index]);
+
+function sameSubscribeOptions(a: MeshSubscribeOptions, b: MeshSubscribeOptions): boolean {
+  return (
+    sameIds(a.threadIds ?? [], b.threadIds ?? []) &&
+    a.workspace === b.workspace &&
+    a.appends === b.appends &&
+    a.lazyImages === b.lazyImages
+  );
+}
+
+/** A `mesh.subscribe` on its way for one relay pair, and the options it was asked with. */
+const subscribing = new Map<string, { options: MeshSubscribeOptions; promise: Promise<MeshSubscribeResult> }>();
+
 /**
  * Subscribes this client, through the relay `viaHostId`, to the live events of `targetHostId`. Reusing the
  * subscription id the pair already holds replaces the old subscription, so updating the thread list is one
  * call. The answer's `liveId` binds terminal.* and lsp.* calls made through the relay to this virtual client,
  * so their output arrives as `mesh.event` notifications.
+ *
+ * Single-flight per relay pair: while a subscribe is in flight a concurrent call waits for the subscription id
+ * it establishes instead of minting a second one, then issues at most one follow-up update reusing that id if
+ * what it wants differs from what the in-flight call asked for. Two callers opening conversations at once thus
+ * never leak a subscription or deliver duplicate `mesh.event` frames.
  */
 export async function meshSubscribe(
   viaHostId: string,
@@ -341,23 +365,42 @@ export async function meshSubscribe(
   const via = connections.get(viaHostId);
   if (via === undefined) throw new Error("cannot subscribe: the relay host is not connected");
   const key = liveKey(viaHostId, targetHostId);
+  // Single-flight: while a subscribe for this pair is in flight, wait for the subscription id it establishes
+  // rather than minting a second one, then loop around — joining the follow-up now in flight, or issuing at
+  // most one ourselves reusing that id — until what we want matches what is on its way.
+  for (;;) {
+    const pending = subscribing.get(key);
+    if (pending === undefined) break;
+    const established = await pending.promise;
+    if (sameSubscribeOptions(pending.options, options)) return established;
+  }
   const subscriptionId = liveSubscriptions.get(key)?.subscriptionId ?? crypto.randomUUID();
-  const result = await via.connection.request<MeshSubscribeResult>("mesh.subscribe", {
-    targetHostId,
-    subscriptionId,
-    ...(options.threadIds !== undefined ? { threadIds: options.threadIds } : {}),
-    ...(options.workspace !== undefined ? { workspace: options.workspace } : {}),
-    ...(options.appends !== undefined ? { appends: options.appends } : {}),
-    ...(options.lazyImages !== undefined ? { lazyImages: options.lazyImages } : {}),
-  });
-  liveSubscriptions.set(key, {
-    viaHostId,
-    targetHostId,
-    subscriptionId: result.subscriptionId ?? subscriptionId,
-    liveId: result.liveId,
-  });
-  syncHot();
-  return result;
+  const entry = { options, promise: null as unknown as Promise<MeshSubscribeResult> };
+  entry.promise = via.connection
+    .request<MeshSubscribeResult>("mesh.subscribe", {
+      targetHostId,
+      subscriptionId,
+      ...(options.threadIds !== undefined ? { threadIds: options.threadIds } : {}),
+      ...(options.workspace !== undefined ? { workspace: options.workspace } : {}),
+      ...(options.appends !== undefined ? { appends: options.appends } : {}),
+      ...(options.lazyImages !== undefined ? { lazyImages: options.lazyImages } : {}),
+    })
+    .then((result) => {
+      liveSubscriptions.set(key, {
+        viaHostId,
+        targetHostId,
+        subscriptionId: result.subscriptionId ?? subscriptionId,
+        liveId: result.liveId,
+      });
+      syncHot();
+      return result;
+    });
+  subscribing.set(key, entry);
+  try {
+    return await entry.promise;
+  } finally {
+    if (subscribing.get(key) === entry) subscribing.delete(key);
+  }
 }
 
 /** Stops the live subscription the pair holds, if any; best-effort, since the relay may already be gone. */

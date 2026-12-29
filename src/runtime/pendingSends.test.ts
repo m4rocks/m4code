@@ -204,3 +204,22 @@ it("never settles a durable send against an older identical message until markDi
   const { settled } = settledSends(dispatched, [said("go")], []);
   expect(settled.get(dispatched[0]!.id)).toBe(0);
 });
+
+it("markDispatched with after moves a hydrated send past the entries the conversation held", () => {
+  usePendingSends.setState({ byThread: {}, starting: null });
+  usePendingSends.getState().hydrate([outboxRow()]);
+  // The conversation holds two older messages with the same words; the host accepted the send with them present.
+  usePendingSends.getState().markDispatched("cmd-1", 2);
+  const dispatched = usePendingSends.getState().byThread.t1!;
+  expect(dispatched[0]).toEqual(expect.objectContaining({ durable: false, after: 2 }));
+  // Settlement starts after those entries, so neither older identical message is claimed.
+  expect(settledSends(dispatched, [said("go"), said("go")], []).settled.size).toBe(0);
+});
+
+it("markDispatched never lowers a send's after to an earlier position", () => {
+  usePendingSends.setState({ byThread: {}, starting: null });
+  // A send made with the conversation already three entries long, still waiting on the host.
+  usePendingSends.getState().add({ threadId: "t1", text: "go", after: 3, commandId: "cmd-9", hostId: "h1", durable: true });
+  usePendingSends.getState().markDispatched("cmd-9", 1);
+  expect(usePendingSends.getState().byThread.t1?.[0]).toEqual(expect.objectContaining({ durable: false, after: 3 }));
+});

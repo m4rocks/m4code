@@ -23,6 +23,10 @@ function fakeConnection() {
 
 afterEach(() => {
   for (const id of connectedHostIds()) unregisterConnection(id);
+  // A terminal's latched route deliberately survives unregisterConnection now, so tests forget the terminals
+  // they opened rather than let a latch leak into the next test.
+  api.forgetTerminal("tty-1");
+  api.forgetTerminal("tty-latch");
   useAppStore.setState({ threadHosts: {}, primaryHostId: null, activeSessionHostId: null, environments: {} });
 });
 
@@ -212,6 +216,28 @@ describe("terminal routing", () => {
     expect(remote.request).toHaveBeenCalledWith("terminal.input", { id: "tty-1", data: "y" });
   });
 
+  it("keeps a terminal's latched host across a dropped and replaced connection", async () => {
+    const local = fakeConnection();
+    const remote = fakeConnection();
+    registerConnection("local", local.connection, { url: "", token: null, primary: true });
+    registerConnection("remote", remote.connection, { url: "", token: null });
+    useAppStore.setState({ primaryHostId: "local" });
+    remote.request.mockResolvedValue({ id: "tty-latch" });
+    await api.openTerminal("/work", 80, 24, "remote");
+
+    // The socket drops and a fresh one replaces it: the latch survives unregisterConnection, so input still
+    // reaches the host that owns the PTY instead of falling back to whichever host is active.
+    unregisterConnection("remote");
+    const reconnected = fakeConnection();
+    registerConnection("remote", reconnected.connection, { url: "", token: null });
+    reconnected.request.mockResolvedValue(null);
+
+    await api.terminalInput("tty-latch", "x");
+
+    expect(reconnected.request).toHaveBeenCalledWith("terminal.input", { id: "tty-latch", data: "x" });
+    expect(local.request).not.toHaveBeenCalled();
+  });
+
   it("lists the terminals of the asked host", async () => {
     const local = fakeConnection();
     registerConnection("local", local.connection, { url: "", token: null, primary: true });
@@ -321,10 +347,39 @@ describe("live mesh relay routing", () => {
 
     await expect(api.interruptThread("t1")).resolves.toEqual({ ok: true });
 
-    // The inner params travel verbatim inside mesh.call's params; nothing is wrapped at the top level.
+    // A mutating inner call carries its own commandId: the relay keeps no receipt for mesh.call, so the target
+    // host claims this one and a drop-retry replays the first result instead of interrupting twice.
     expect(relay.request).toHaveBeenCalledWith("mesh.call", {
       targetHostId: "target",
       method: "threads.interrupt",
+      params: { id: "t1", commandId: expect.any(String) },
+    });
+  });
+
+  it("carries an inner commandId on relayed mutations but not on read-only calls", async () => {
+    const relay = fakeConnection();
+    registerConnection("relay", relay.connection, { url: "", token: null, primary: true });
+    setEnvironments({
+      relay: { status: "open", capabilities: RELAY_CAPABILITIES, peers: [livePeer("target")] },
+      target: { status: "offline" },
+    });
+    useAppStore.setState({ threadHosts: { t1: "target" }, primaryHostId: "relay" });
+    relay.request.mockResolvedValue(null);
+
+    await api.respondQuestion("t1", "q-1", { answer: "yes" });
+    const mutating = relay.request.mock.calls.find((call) => (call[1] as { method?: string }).method === "question.respond");
+    expect(mutating?.[1]).toMatchObject({
+      targetHostId: "target",
+      method: "question.respond",
+      params: { threadId: "t1", requestId: "q-1", answers: { answer: "yes" }, commandId: expect.any(String) },
+    });
+
+    relay.request.mockClear();
+    await api.getThread("t1");
+    // threads.get only reads: no receipt to claim, so no inner commandId.
+    expect(relay.request).toHaveBeenCalledWith("mesh.call", {
+      targetHostId: "target",
+      method: "threads.get",
       params: { id: "t1" },
     });
   });
@@ -372,11 +427,12 @@ describe("live mesh relay routing", () => {
     const opened = await api.openTerminal("/work", 80, 24, "target");
 
     expect(opened.id).toBe("tty-1");
-    // The open bound to the subscription's liveId, so the terminal's output flows back over mesh.event.
+    // The open bound to the subscription's liveId, so the terminal's output flows back over mesh.event. The
+    // inner open is a mutation, so it carries its own commandId for the target host to claim.
     expect(relay.request).toHaveBeenCalledWith("mesh.call", {
       targetHostId: "target",
       method: "terminal.open",
-      params: { cwd: "/work", cols: 80, rows: 24 },
+      params: { cwd: "/work", cols: 80, rows: 24, commandId: expect.any(String) },
       liveId: "live-1",
     });
 
@@ -436,5 +492,66 @@ describe("live mesh relay routing", () => {
     unsubscribeLiveTarget("target");
     expect(liveSubscription("relay", "target")).not.toBeNull();
     expect(relay.request).not.toHaveBeenCalledWith("mesh.unsubscribe", expect.anything());
+  });
+
+  it("single-flights concurrent subscribes for one relay pair onto one subscriptionId", async () => {
+    const relay = fakeConnection();
+    registerConnection("relay", relay.connection, { url: "", token: null, primary: true });
+    // The first subscribe stays in flight while the second ask arrives, as when two conversations open at once.
+    let resolveFirst!: (value: unknown) => void;
+    relay.request.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+    // A host echoes back the subscriptionId it was given.
+    relay.request.mockImplementation((_method: string, body: unknown) =>
+      Promise.resolve({
+        subscriptionId: (body as { subscriptionId: string }).subscriptionId,
+        bootId: "b",
+        seq: 2,
+        liveId: "live-1",
+      }),
+    );
+
+    const first = meshSubscribe("relay", "target", { threadIds: ["t1"] });
+    const second = meshSubscribe("relay", "target", { threadIds: ["t1", "t2"] });
+
+    // No second request while the first is in flight: no second subscriptionId is minted alongside it.
+    expect(relay.request).toHaveBeenCalledTimes(1);
+    const firstBody = relay.request.mock.calls[0]![1] as { subscriptionId: string };
+    resolveFirst({ subscriptionId: firstBody.subscriptionId, bootId: "b", seq: 1, liveId: "live-1" });
+    await Promise.all([first, second]);
+
+    // At most one follow-up update, reusing the established subscriptionId rather than leaking a new one.
+    expect(relay.request).toHaveBeenCalledTimes(2);
+    const secondBody = relay.request.mock.calls[1]![1] as { subscriptionId: string; threadIds: string[] };
+    expect(secondBody.subscriptionId).toBe(firstBody.subscriptionId);
+    expect(secondBody.threadIds).toEqual(["t1", "t2"]);
+    expect(liveSubscription("relay", "target")).toMatchObject({ subscriptionId: firstBody.subscriptionId });
+  });
+
+  it("joins an in-flight subscribe when the desired state already matches", async () => {
+    const relay = fakeConnection();
+    registerConnection("relay", relay.connection, { url: "", token: null, primary: true });
+    let resolveFirst!: (value: unknown) => void;
+    relay.request.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+
+    const first = meshSubscribe("relay", "target", { threadIds: ["t1"], workspace: true });
+    const second = meshSubscribe("relay", "target", { threadIds: ["t1"], workspace: true });
+    expect(relay.request).toHaveBeenCalledTimes(1);
+    resolveFirst({ subscriptionId: "sub-1", bootId: "b", seq: 1, liveId: "live-1" });
+
+    const [a, b] = await Promise.all([first, second]);
+    // Same desired state: no follow-up request at all, and both callers get the established result.
+    expect(relay.request).toHaveBeenCalledTimes(1);
+    expect(a.subscriptionId).toBe("sub-1");
+    expect(b.subscriptionId).toBe("sub-1");
   });
 });

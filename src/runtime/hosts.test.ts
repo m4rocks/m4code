@@ -142,6 +142,15 @@ describe("hosts", () => {
     expect(useHosts.getState().hosts).toHaveLength(1);
   });
 
+  it("caps a saved alias at 60 characters, like the device names pairing accepts", () => {
+    useHosts.getState().addHost({ id: "mac", name: "MacBook", url: "wss://mac.ts.net/ws", token: "tok-1" });
+
+    useHosts.getState().renameHost("mac", `  ${"x".repeat(100)}  `);
+
+    expect(useHosts.getState().hosts[0]!.alias).toBe("x".repeat(60));
+    expect(useHosts.getState().hosts[0]!.alias).toHaveLength(60);
+  });
+
   it("keeps a saved alias when a welcome refreshes the host's row", () => {
     useHosts.getState().addHost({ id: "mac", name: "MacBook", url: "wss://mac.ts.net/ws", token: "tok-1" });
     useHosts.getState().renameHost("mac", "Work laptop");

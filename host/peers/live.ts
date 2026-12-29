@@ -40,6 +40,12 @@ import {
 
 export const LIVE_IDLE_MS = 60_000;
 export const LIVE_RETRY_MS = 1_000;
+/** How often B re-checks a `/peer-live` socket may still stand: peer paired, trusted Full, and this host Full. */
+export const LIVE_REVALIDATE_MS = 30_000;
+/** Pong-only heartbeat cadence for a `/peer-live` socket, either side. */
+export const LIVE_PING_MS = 15_000;
+/** Unanswered heartbeats after which a `/peer-live` socket is ended. */
+export const LIVE_MAX_MISSED_PINGS = 2;
 
 /** The slice of a WebSocket the A side drives, so tests can stand in for B (and a fake for a real socket). */
 export interface LiveSocketLike {
@@ -47,6 +53,9 @@ export interface LiveSocketLike {
   readonly close: () => void;
   readonly onMessage: (callback: (data: string) => void) => void;
   readonly onClose: (callback: () => void) => void;
+  readonly ping?: () => void;
+  readonly onPong?: (callback: () => void) => void;
+  readonly terminate?: () => void;
 }
 
 export interface MeshLiveNeeds {
@@ -75,6 +84,12 @@ export interface MeshLiveNeeds {
   readonly idleMs?: number;
   readonly retryMs?: number;
   readonly subscribeTimeoutMs?: number;
+  /** B-side revalidation cadence for an open socket; defaults to {@link LIVE_REVALIDATE_MS}. */
+  readonly revalidateMs?: number;
+  /** Pong-only heartbeat cadence on both sides; defaults to {@link LIVE_PING_MS}. */
+  readonly pingIntervalMs?: number;
+  /** Unanswered heartbeats tolerated before a socket is ended; defaults to {@link LIVE_MAX_MISSED_PINGS}. */
+  readonly maxMissedPings?: number;
 }
 
 export interface LiveSubscription {
@@ -94,7 +109,7 @@ export interface MeshLive {
   /** The liveId of this caller's subscription to this target: the explicit one when it is theirs, else their latest. */
   readonly liveIdFor: (client: Client, targetHostId: string, explicit?: string) => string | null;
   /** `GET /peer-live` on B: serve one authenticated peer socket's subscriptions. */
-  readonly handleSocket: (socket: LiveSocketLike, caller: Identity, tokenHash: string) => void;
+  readonly handleSocket: (socket: LiveSocketLike, caller: Identity, tokenHash: string, stillPaired?: () => boolean) => void;
   /** B's virtual client for a proxied call bound to `liveId`, wearing these scopes, or null. */
   readonly liveClientFor: (liveId: string, sourceHostId: string, scopes: readonly string[]) => Client | null;
   readonly openTargets: () => string[];
@@ -126,6 +141,8 @@ interface AConnection {
   idleTimer: unknown;
   retryTimer: unknown;
   closedByIdle: boolean;
+  retryAttempt: number;
+  heartbeatStop: (() => void) | null;
 }
 
 interface VirtualEntry {
@@ -146,6 +163,8 @@ const lighter = (event: Event): Event => (event.type === "entry" ? { ...event, e
 const defaultSocketFactory = (url: string, token: string): LiveSocketLike => {
   const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${token}` } });
   const queued: string[] = [];
+  // A refused or unreachable peer must never take the host down with an unhandled socket error.
+  ws.on("error", () => undefined);
   ws.on("open", () => {
     for (const data of queued.splice(0)) ws.send(data);
   });
@@ -163,6 +182,23 @@ const defaultSocketFactory = (url: string, token: string): LiveSocketLike => {
     },
     onMessage: (callback) => ws.on("message", (data) => callback((data as Buffer).toString("utf8"))),
     onClose: (callback) => ws.on("close", () => callback()),
+    ping: () => {
+      try {
+        ws.ping();
+      } catch {
+        // The close handler or the next heartbeat tick ends it.
+      }
+    },
+    onPong: (callback) => {
+      ws.on("pong", () => callback());
+    },
+    terminate: () => {
+      try {
+        ws.terminate();
+      } catch {
+        // Already gone.
+      }
+    },
   };
 };
 
@@ -175,6 +211,9 @@ export function createMeshLive(needs: MeshLiveNeeds): MeshLive {
   const idleMs = needs.idleMs ?? LIVE_IDLE_MS;
   const retryMs = needs.retryMs ?? LIVE_RETRY_MS;
   const subscribeTimeoutMs = needs.subscribeTimeoutMs ?? 30_000;
+  const revalidateMs = needs.revalidateMs ?? LIVE_REVALIDATE_MS;
+  const pingIntervalMs = needs.pingIntervalMs ?? LIVE_PING_MS;
+  const maxMissedPings = needs.maxMissedPings ?? LIVE_MAX_MISSED_PINGS;
   const setTimer =
     needs.setTimer ??
     ((fn: () => void, ms: number) => {
@@ -203,6 +242,57 @@ export function createMeshLive(needs: MeshLiveNeeds): MeshLive {
     conn.retryTimer = null;
   };
 
+  /** Pong-only heartbeat: a message proves a peer can send, only a pong proves it is still reading. */
+  const startHeartbeat = (socket: LiveSocketLike): (() => void) => {
+    if (socket.ping === undefined || socket.onPong === undefined) return () => undefined;
+    let missed = 0;
+    let stopped = false;
+    let timer: unknown = null;
+    const stop = (): void => {
+      if (stopped) return;
+      stopped = true;
+      if (timer !== null && timer !== undefined) clearTimer(timer);
+      timer = null;
+    };
+    const endSocket = (): void => {
+      try {
+        if (socket.terminate !== undefined) socket.terminate();
+        else socket.close();
+      } catch {
+        // Already gone.
+      }
+      stop();
+    };
+    function schedule(): void {
+      if (stopped) return;
+      timer = setTimer(tick, pingIntervalMs);
+    }
+    function tick(): void {
+      timer = null;
+      if (stopped) return;
+      if (missed >= maxMissedPings) return endSocket();
+      missed += 1;
+      try {
+        socket.ping!();
+      } catch {
+        return endSocket();
+      }
+      schedule();
+    }
+    socket.onPong(() => {
+      missed = 0;
+    });
+    missed += 1;
+    try {
+      socket.ping!();
+    } catch {
+      endSocket();
+      return stop;
+    }
+    schedule();
+    return stop;
+  };
+
   const scheduleIdle = (conn: AConnection): void => {
     clearIdle(conn);
     if (conn.subs.size > 0) return;
@@ -211,6 +301,8 @@ export function createMeshLive(needs: MeshLiveNeeds): MeshLive {
       if (conn.subs.size > 0) return;
       conn.closedByIdle = true;
       clearRetry(conn);
+      conn.heartbeatStop?.();
+      conn.heartbeatStop = null;
       const socket = conn.socket;
       conn.socket = null;
       if (aConnections.get(conn.targetHostId) === conn) aConnections.delete(conn.targetHostId);
@@ -255,6 +347,9 @@ export function createMeshLive(needs: MeshLiveNeeds): MeshLive {
     conn.subs.delete(sub.liveId);
     const key = keyOf(sub.connectionId, sub.subscriptionId);
     if (aByKey.get(key) === sub) aByKey.delete(key);
+    // A caller still waiting for B to confirm must not hang until the subscribe timeout.
+    if (!sub.acked)
+      Deferred.doneUnsafe(sub.ack, Exit.fail(refuse("failed", "The live subscription was replaced or cancelled.")));
     if (notifyB && conn.socket !== null) {
       try {
         conn.socket.send(JSON.stringify({ type: "unsubscribe", liveId: sub.liveId }));
@@ -263,6 +358,39 @@ export function createMeshLive(needs: MeshLiveNeeds): MeshLive {
       }
     }
     if (conn.subs.size === 0) scheduleIdle(conn);
+  };
+
+  /** This host may no longer reach the target at all: fail what B never confirmed, resync the rest, and let the
+   * connection go rather than redialling it with a stale peer or without Full access of our own. */
+  const teardownConnection = (conn: AConnection): void => {
+    clearRetry(conn);
+    conn.heartbeatStop?.();
+    conn.heartbeatStop = null;
+    const socket = conn.socket;
+    conn.socket = null;
+    for (const sub of Array.from(conn.subs.values())) {
+      const acked = sub.acked;
+      if (!acked)
+        Deferred.doneUnsafe(
+          sub.ack,
+          Exit.fail(refuse("failed", "That peer is no longer a trusted Full host linked from here.")),
+        );
+      removeSub(conn, sub, false);
+      if (acked)
+        sub.client.sendMesh?.({
+          method: "mesh.resync",
+          params: { hostId: conn.targetHostId, subscriptionId: sub.subscriptionId },
+        });
+    }
+    clearIdle(conn);
+    clearRetry(conn);
+    conn.closedByIdle = true;
+    if (aConnections.get(conn.targetHostId) === conn) aConnections.delete(conn.targetHostId);
+    try {
+      socket?.close();
+    } catch {
+      // Already gone.
+    }
   };
 
   const onAData = (conn: AConnection, raw: string): void => {
@@ -278,6 +406,7 @@ export function createMeshLive(needs: MeshLiveNeeds): MeshLive {
     const sub = conn.subs.get(liveId);
     if (sub === undefined) return;
     if (message["type"] === "subscribed") {
+      conn.retryAttempt = 0;
       sub.bootId = text(message["bootId"]) ?? sub.bootId;
       const seq = message["seq"];
       if (typeof seq === "number" && Number.isFinite(seq)) sub.seq = seq;
@@ -301,17 +430,28 @@ export function createMeshLive(needs: MeshLiveNeeds): MeshLive {
       });
       return;
     }
-    if (message["type"] === "error" && !sub.acked) {
-      Deferred.doneUnsafe(
-        sub.ack,
-        Exit.fail(refuse("failed", text(message["message"]) ?? "That host refused the live subscription.")),
-      );
+    if (message["type"] === "error") {
+      if (sub.acked) {
+        const subscriptionId = sub.subscriptionId;
+        removeSub(conn, sub, true);
+        sub.client.sendMesh?.({
+          method: "mesh.resync",
+          params: { hostId: conn.targetHostId, subscriptionId },
+        });
+      } else {
+        Deferred.doneUnsafe(
+          sub.ack,
+          Exit.fail(refuse("failed", text(message["message"]) ?? "That host refused the live subscription.")),
+        );
+      }
     }
   };
 
   const onASocketClose = (conn: AConnection, socket: LiveSocketLike): void => {
     if (conn.socket !== socket) return;
     conn.socket = null;
+    conn.heartbeatStop?.();
+    conn.heartbeatStop = null;
     if (conn.closedByIdle || aConnections.get(conn.targetHostId) !== conn) return;
     if (conn.subs.size === 0) {
       scheduleIdle(conn);
@@ -336,23 +476,36 @@ export function createMeshLive(needs: MeshLiveNeeds): MeshLive {
 
   const scheduleReconnect = (conn: AConnection): void => {
     clearRetry(conn);
+    if (conn.subs.size === 0 || aConnections.get(conn.targetHostId) !== conn) return;
+    const delay = Math.min(Math.max(retryMs, 15_000), retryMs * 2 ** conn.retryAttempt);
+    conn.retryAttempt += 1;
     conn.retryTimer = setTimer(() => {
       conn.retryTimer = null;
       if (conn.subs.size === 0 || aConnections.get(conn.targetHostId) !== conn) return;
       try {
+        // `ensureConnection` re-checks access and the peer before dialling, and tears the connection down
+        // (returning null) when either has gone away, so there is nothing left to retry then.
         ensureConnection(conn);
       } catch {
         scheduleReconnect(conn);
       }
-    }, retryMs);
+    }, delay);
   };
 
-  const ensureConnection = (conn: AConnection): LiveSocketLike => {
+  const ensureConnection = (conn: AConnection): LiveSocketLike | null => {
     if (conn.socket !== null) return conn.socket;
     clearRetry(conn);
+    // Never redial with a stale peer, or after this host stopped being Full: resolve the peer afresh.
+    const fresh = needs.peerFor(conn.targetHostId);
+    if (needs.ownAccess() !== "full" || fresh === null) {
+      teardownConnection(conn);
+      return null;
+    }
+    conn.peer = fresh;
     conn.closedByIdle = false;
     const socket = socketFactory(liveUrl(conn.peer.address), conn.peer.token);
     conn.socket = socket;
+    conn.heartbeatStop = startHeartbeat(socket);
     socket.onMessage((data) => onAData(conn, data));
     socket.onClose(() => onASocketClose(conn, socket));
     for (const sub of conn.subs.values()) sendSubscribe(conn, sub);
@@ -379,7 +532,17 @@ export function createMeshLive(needs: MeshLiveNeeds): MeshLive {
       }
       let conn = aConnections.get(targetHostId);
       if (conn === undefined) {
-        conn = { targetHostId, peer, socket: null, subs: new Map(), idleTimer: null, retryTimer: null, closedByIdle: false };
+        conn = {
+          targetHostId,
+          peer,
+          socket: null,
+          subs: new Map(),
+          idleTimer: null,
+          retryTimer: null,
+          closedByIdle: false,
+          retryAttempt: 0,
+          heartbeatStop: null,
+        };
         aConnections.set(targetHostId, conn);
       } else {
         conn.peer = peer;
@@ -540,6 +703,7 @@ export function createMeshLive(needs: MeshLiveNeeds): MeshLive {
     sender: string,
     caller: Identity,
     tokenHash: string,
+    stillPaired: (() => boolean) | undefined,
     message: Record<string, unknown>,
   ): void => {
     const liveId = text(message["liveId"]) ?? "";
@@ -554,7 +718,17 @@ export function createMeshLive(needs: MeshLiveNeeds): MeshLive {
     if (!check.ok) return refuseB(check.error.message);
     if (check.proof.sourceHostId !== sender) return refuseB("The live proof was made by another computer.");
     if (!check.scopes.includes("read")) return refuseB("That device may not mesh.subscribe (needs the read scope).");
-    removeVirtual(liveId);
+    const existing = virtuals.get(liveId);
+    // A liveId another computer owns is never replaced from under it.
+    if (existing !== undefined && existing.sourceHostId !== sender)
+      return refuseB("That live subscription belongs to another computer.");
+    const stillValid =
+      needs.ownAccess() === "full" &&
+      (needs.peerSender?.(caller) ?? null) === sender &&
+      needs.isTrustedFull?.(sender) !== false &&
+      stillPaired?.() !== false;
+    if (!stillValid) return refuseB("That live subscription is no longer available.");
+    if (existing !== undefined) removeVirtual(liveId);
     const threadIdsRaw = message["threadIds"];
     const threadIds = Array.isArray(threadIdsRaw) ? threadIdsRaw.filter((id): id is string => typeof id === "string") : [];
     const state = { gone: false };
@@ -585,7 +759,7 @@ export function createMeshLive(needs: MeshLiveNeeds): MeshLive {
     sendB(socket, { type: "subscribed", liveId, bootId: needs.events.bootId, seq: needs.events.seq });
   };
 
-  const handleSocket: MeshLive["handleSocket"] = (socket, caller, tokenHash) => {
+  const handleSocket: MeshLive["handleSocket"] = (socket, caller, tokenHash, stillPaired) => {
     const close = (): void => {
       try {
         socket.close();
@@ -597,7 +771,32 @@ export function createMeshLive(needs: MeshLiveNeeds): MeshLive {
     const sender = needs.peerSender?.(caller) ?? null;
     if (sender === null) return close();
     if (needs.isTrustedFull !== undefined && !needs.isTrustedFull(sender)) return close();
+    const stillValid = (): boolean =>
+      needs.ownAccess() === "full" &&
+      (needs.peerSender?.(caller) ?? null) === sender &&
+      needs.isTrustedFull?.(sender) !== false &&
+      stillPaired?.() !== false;
     const mine = new Set<string>();
+    let stopped = false;
+    let revalidateTimer: unknown = null;
+    const heartbeatStop = startHeartbeat(socket);
+    const stopTimers = (): void => {
+      stopped = true;
+      if (revalidateTimer !== null && revalidateTimer !== undefined) clearTimer(revalidateTimer);
+      revalidateTimer = null;
+      heartbeatStop();
+    };
+    const scheduleRevalidate = (): void => {
+      if (stopped) return;
+      revalidateTimer = setTimer(() => {
+        revalidateTimer = null;
+        if (stopped) return;
+        // Revocation, a lowered peer, or this host no longer Full ends the socket (and its virtual clients).
+        if (!stillValid()) return close();
+        scheduleRevalidate();
+      }, revalidateMs);
+    };
+    scheduleRevalidate();
     socket.onMessage((data) => {
       let message: unknown;
       try {
@@ -607,17 +806,17 @@ export function createMeshLive(needs: MeshLiveNeeds): MeshLive {
       }
       if (!isObject(message)) return;
       if (message["type"] === "subscribe") {
-        handleSubscribe(socket, mine, sender, caller, tokenHash, message);
+        handleSubscribe(socket, mine, sender, caller, tokenHash, stillPaired, message);
       } else if (message["type"] === "unsubscribe") {
         const liveId = text(message["liveId"]);
-        if (liveId !== null) {
-          mine.delete(liveId);
-          removeVirtual(liveId);
-        }
+        if (liveId !== null && mine.delete(liveId) && virtuals.get(liveId)?.socket === socket) removeVirtual(liveId);
       }
     });
     socket.onClose(() => {
-      for (const liveId of Array.from(mine)) removeVirtual(liveId);
+      stopTimers();
+      // Only virtual clients still bound to this socket go: a replacement on a newer socket must survive.
+      for (const liveId of Array.from(mine))
+        if (virtuals.get(liveId)?.socket === socket) removeVirtual(liveId);
       mine.clear();
     });
   };

@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { cn } from "@/lib/utils";
 import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
-import { useAppStore } from "@/runtime/store";
+import { findLiveRelay, useAppStore } from "@/runtime/store";
 import { useNewSessionTarget } from "@/sessions/newSession";
 import { Button } from "@/ui/button";
 
@@ -44,7 +44,13 @@ function TerminalView({
 }) {
   const { key, cwd, clientTerminalId, ownerHostId: owner } = tab;
   const surfaceKey = surfaceKeyOf(tab, scope);
-  const connected = useAppStore((s) => (owner ? s.environments[owner]?.status : s.status) === "open");
+  // A host reached only through a live relay counts as connected: its shell stays interactive and reattaches
+  // when the relay's link to it comes back.
+  const connected = useAppStore((s) =>
+    owner
+      ? s.environments[owner]?.status === "open" || findLiveRelay(owner, s.environments) !== null
+      : s.status === "open",
+  );
   return (
     <>
       <TerminalSurface

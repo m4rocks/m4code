@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { Project } from "@/protocol/Project";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore, type EnvironmentState } from "@/runtime/store";
 import { useNewSessionTarget } from "@/sessions/newSession";
@@ -23,6 +24,7 @@ const { mocks } = vi.hoisted(() => ({
     attachTerminal: vi.fn(() =>
       Promise.resolve({ id: "host-1", seq: 0, cols: 80, rows: 24, exited: false, truncated: false, fromSeq: 1 }),
     ),
+    dataCallbacks: [] as Array<(chunk: string) => void>,
   },
 }));
 
@@ -42,7 +44,8 @@ vi.mock("@xterm/xterm", () => ({
     }
     clearSelection() {}
     attachCustomKeyEventHandler() {}
-    onData() {
+    onData(cb: (chunk: string) => void) {
+      mocks.dataCallbacks.push(cb);
       return { dispose: () => {} };
     }
     onResize() {
@@ -119,6 +122,25 @@ function reattachEnvironment(id: string, projects: Project[]): EnvironmentState 
   } as unknown as EnvironmentState;
 }
 
+/** A live, linked, single-hop peer as a relay reports it, advertising `liveCapabilities`. */
+function livePeer(hostId: string, liveCapabilities: string[]) {
+  return {
+    hostId,
+    hostName: hostId,
+    address: "",
+    linked: true,
+    reachable: true,
+    lastReachedAt: null,
+    lastError: null,
+    viaHostId: null,
+    machine: null,
+    clients: [],
+    threads: [],
+    live: true,
+    liveCapabilities,
+  };
+}
+
 beforeAll(() => {
   vi.stubGlobal(
     "ResizeObserver",
@@ -153,6 +175,8 @@ beforeEach(() => {
   });
   mocks.closeTerminal.mockClear();
   mocks.detachTerminal.mockClear();
+  mocks.terminalInput.mockClear();
+  mocks.dataCallbacks.length = 0;
   useSelection.setState({ threadId: null });
   useNewSessionTarget.setState({
     hostId: null,
@@ -370,5 +394,65 @@ describe("TerminalPane", () => {
     expect(clientIds[0]).toBeTruthy();
     expect(clientIds[1]).toBeTruthy();
     expect(clientIds[1]).not.toBe(clientIds[0]);
+  });
+
+  it("keeps a relay-only terminal interactive and reattachable while a live relay reaches its host", async () => {
+    // The owner host has no socket of its own; only the local relay's peer list reaches it, live.
+    const relay = {
+      ...environment("local", []),
+      welcome: { host: { capabilities: ["peer-proxy-v1", "peer-live-v1"] } },
+      peers: [livePeer("remote", ["peer-proxy-v1", "peer-live-v1", "terminal-reattach-v1"])],
+    } as unknown as EnvironmentState;
+    const remote = { ...environment("remote", []), status: "offline" } as EnvironmentState;
+    useSelection.setState({ threadId: "t-remote" });
+    useTerminals.getState().setOpen("t-remote", true);
+    useAppStore.setState({
+      primaryHostId: "local",
+      activeSessionHostId: "remote",
+      threads: { "t-remote": { id: "t-remote", cwd: "/work/app", closedAt: null } as unknown as ThreadSummary },
+      threadHosts: { "t-remote": "remote" },
+      environments: { local: relay, remote },
+    });
+    render(<TerminalPane />);
+    await screen.findByRole("tab", { name: "Terminal 1" });
+
+    await waitFor(() =>
+      expect(mocks.openTerminal).toHaveBeenCalledWith("/work/app", 80, 24, "remote", expect.any(String)),
+    );
+    // The surface read the relay's peer capabilities as reattach support: it attached after opening.
+    await waitFor(() => expect(mocks.attachTerminal).toHaveBeenCalled());
+
+    // Connected through the relay: no Reconnecting pill, and typed input reaches the shell.
+    expect(screen.queryByText("Reconnecting…")).toBeNull();
+    mocks.dataCallbacks[0]?.("ls\r");
+    expect(mocks.terminalInput).toHaveBeenCalledWith("host-1", "ls\r");
+  });
+
+  it("ends a shell whose open answers after its host connection dropped", async () => {
+    let resolveOpen!: (value: { id: string }) => void;
+    mocks.openTerminal.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveOpen = resolve;
+        }),
+    );
+    useAppStore.setState({
+      primaryHostId: "local",
+      environments: { local: environment("local", [project("p-local", "/work/app")]) },
+    });
+    render(<TerminalPane />);
+    await screen.findByRole("tab", { name: "Terminal 1" });
+    await waitFor(() => expect(mocks.openTerminal).toHaveBeenCalledTimes(1));
+
+    // The host connection drops while the shell is still starting.
+    useAppStore.setState((state) => ({
+      environments: { ...state.environments, local: { ...state.environments.local!, status: "offline" } },
+    }));
+    await act(async () => {});
+    resolveOpen({ id: "host-1" });
+
+    // The surface ends instead of binding to the dead PTY, and the tab shows the shell was lost with its
+    // connection: the restart button waits for the device.
+    await screen.findByRole("button", { name: "Waiting for the device…" });
   });
 });

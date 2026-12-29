@@ -67,7 +67,7 @@ interface PendingSends {
   }) => string;
   /** Restores persisted offline outbox rows into optimistic bubbles / Home starting view on app boot. */
   hydrate: (rows: ReadonlyArray<OutboxRow>) => void;
-  /** Marks a durable outbox send as accepted by the host so normal entry/queue settlement can take over. */
+  /** Marks a durable outbox send as accepted by the host so normal entry/queue settlement can take over. `after` moves a hydrated send past the entries the conversation held when it was accepted, so it cannot settle against an identical older message. */
   markDispatched: (commandId: string, after?: number) => void;
   /** Updates the last transient error on a durable outbox send. */
   markError: (commandId: string, error: string | null) => void;
@@ -176,7 +176,7 @@ export const usePendingSends = create<PendingSends>((set) => ({
         const next = list.map((send) => {
           if (send.commandId !== commandId || !send.durable) return send;
           changed = true;
-          return { ...send, durable: false, failed: null, ...(after === undefined ? {} : { after }) };
+          return { ...send, durable: false, failed: null, ...(after === undefined ? {} : { after: Math.max(send.after, after) }) };
         });
         byThread[threadId] = next;
       }

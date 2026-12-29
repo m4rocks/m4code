@@ -46,6 +46,12 @@ const boot = vi.hoisted(() => ({
 
 vi.mock("@/runtime/boot", () => boot);
 
+const sonner = vi.hoisted(() => ({
+  toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), warning: vi.fn() }),
+}));
+
+vi.mock("sonner", () => ({ toast: sonner.toast }));
+
 function fetchUrl(input: RequestInfo | URL): string {
   if (typeof input === "string") return input;
   return input instanceof URL ? input.href : input.url;
@@ -211,6 +217,10 @@ beforeEach(() => {
   boot.disconnectHost.mockReset().mockResolvedValue(undefined);
   boot.reconnectHost.mockReset().mockReturnValue(true);
   boot.reconfigureHost.mockReset();
+  sonner.toast.mockClear();
+  sonner.toast.success.mockClear();
+  sonner.toast.error.mockClear();
+  sonner.toast.warning.mockClear();
   setHosts();
 
   vi.spyOn(api, "syncPeers").mockResolvedValue([]);
@@ -767,6 +777,16 @@ describe("DevicesSection device network", () => {
   });
 
   it("moves a saved host to a new Tailscale address and refuses one outside Tailscale", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = fetchUrl(input);
+        if (url.includes("bravo.tailnet.ts.net") && url.endsWith("/.well-known/m4code/host")) {
+          return jsonResponse({ capabilities: [], environmentId: "b", hostName: "Bravo" });
+        }
+        return jsonResponse({});
+      }),
+    );
     setHosts({ hosts: [{ id: "b", name: "Bravo", url: "ws://100.64.0.5:8734/ws", token: "t" }] });
     renderSection({
       envs: [env({ id: "a", name: "Alpha", isLocal: true }), env({ id: "b", name: "Bravo" })],
@@ -785,10 +805,112 @@ describe("DevicesSection device network", () => {
     expect(useHosts.getState().hosts[0]!.url).toBe("ws://100.64.0.5:8734/ws");
     expect(boot.reconfigureHost).not.toHaveBeenCalled();
 
-    // A Tailscale name normalizes, saves, and moves the live connection at once.
+    // A Tailscale name that answers as the same computer normalizes, saves, and moves the live connection at once.
     fireEvent.change(input, { target: { value: "bravo.tailnet.ts.net" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(useHosts.getState().hosts[0]!.url).toBe("wss://bravo.tailnet.ts.net:8734/ws"));
     expect(boot.reconfigureHost).toHaveBeenCalledWith("b");
+  });
+
+  it("leaves the saved address and the live connection untouched when the new address answers as another computer", async () => {
+    // The default fetch mock answers every host descriptor as environmentId "remote", not "b".
+    setHosts({ hosts: [{ id: "b", name: "Bravo", url: "ws://100.64.0.5:8734/ws", token: "t" }] });
+    renderSection({
+      envs: [env({ id: "a", name: "Alpha", isLocal: true }), env({ id: "b", name: "Bravo" })],
+      hostId: "a",
+      kind: "desktop",
+    });
+    await screen.findByText("Bravo");
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Bravo" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Edit address…" }));
+
+    fireEvent.change(await screen.findByLabelText("Host address"), { target: { value: "bravo.tailnet.ts.net" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText(/Could not verify this computer at that address/)).toBeTruthy();
+    expect(useHosts.getState().hosts[0]!.url).toBe("ws://100.64.0.5:8734/ws");
+    expect(boot.reconfigureHost).not.toHaveBeenCalled();
+  });
+
+  it("disables Save and shows Checking… while the new address is being verified", async () => {
+    let resolveFetch!: (response: Response) => void;
+    const gate = new Promise<Response>((done) => {
+      resolveFetch = done;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (fetchUrl(input).endsWith("/.well-known/m4code/host")) return gate;
+        return jsonResponse({});
+      }),
+    );
+    setHosts({ hosts: [{ id: "b", name: "Bravo", url: "ws://100.64.0.5:8734/ws", token: "t" }] });
+    renderSection({
+      envs: [env({ id: "a", name: "Alpha", isLocal: true }), env({ id: "b", name: "Bravo" })],
+      hostId: "a",
+      kind: "desktop",
+    });
+    await screen.findByText("Bravo");
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Bravo" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Edit address…" }));
+    fireEvent.change(await screen.findByLabelText("Host address"), { target: { value: "bravo.tailnet.ts.net" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    const checking = screen.getByRole("button", { name: "Checking…" }) as HTMLButtonElement;
+    expect(checking.disabled).toBe(true);
+
+    resolveFetch(jsonResponse({ capabilities: [], environmentId: "b", hostName: "Bravo" }));
+    await waitFor(() => expect(useHosts.getState().hosts[0]!.url).toBe("wss://bravo.tailnet.ts.net:8734/ws"));
+    expect(boot.reconfigureHost).toHaveBeenCalledWith("b");
+  });
+
+  it("toasts the live display name, alias included, when the address moves", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = fetchUrl(input);
+        if (url.includes("bravo.tailnet.ts.net") && url.endsWith("/.well-known/m4code/host")) {
+          return jsonResponse({ capabilities: [], environmentId: "b", hostName: "Bravo" });
+        }
+        return jsonResponse({});
+      }),
+    );
+    setHosts({ hosts: [{ id: "b", name: "Bravo", url: "ws://100.64.0.5:8734/ws", token: "t", alias: "Work Mac" }] });
+    renderSection({
+      envs: [env({ id: "a", name: "Alpha", isLocal: true }), env({ id: "b", name: "Bravo" })],
+      hostId: "a",
+      kind: "desktop",
+    });
+    await screen.findByText("Work Mac");
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Work Mac" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Edit address…" }));
+    fireEvent.change(await screen.findByLabelText("Host address"), { target: { value: "bravo.tailnet.ts.net" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(sonner.toast.success).toHaveBeenCalledWith("Connecting to Work Mac at the new address"),
+    );
+  });
+
+  it("shows a renamed host's new alias in the client rows without waiting for the next scan", async () => {
+    vi.spyOn(api, "devices").mockImplementation(async (hostId) =>
+      hostId === "b" ? [device("d1", "Safari on iPhone")] : [],
+    );
+    setHosts({ hosts: [{ id: "b", name: "Bravo", url: "ws://100.64.0.5:8734/ws", token: "t" }] });
+    renderSection({
+      envs: [env({ id: "a", name: "Alpha", isLocal: true }), env({ id: "b", name: "Bravo" })],
+      hostId: "a",
+      kind: "desktop",
+    });
+
+    expect(await screen.findByText("Safari on iPhone")).toBeTruthy();
+    expect(document.body.textContent).toContain("Paired on Bravo");
+
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Bravo" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename…" }));
+    fireEvent.change(await screen.findByLabelText("Display name"), { target: { value: "Work Mac" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(document.body.textContent).toContain("Paired on Work Mac"));
   });
 });

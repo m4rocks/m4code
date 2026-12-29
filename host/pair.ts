@@ -62,18 +62,55 @@ export async function connect(url: string, patienceMs: number = PATIENCE_MS): Pr
     socket.once("error", reject);
   });
   let last = 0;
+  // One dispatcher for the socket's whole life: each call registers its pending answer once and removes it on
+  // reply, timeout or close, so no number of calls can pile listeners up on the socket.
+  const pending = new Map<
+    number,
+    { readonly resolve: (value: never) => void; readonly reject: (error: Error) => void; readonly timer: ReturnType<typeof setTimeout> }
+  >();
+  const settleAll = (error: Error): void => {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(error);
+    }
+    pending.clear();
+  };
+  socket.on("message", (data) => {
+    let answer: { id?: unknown; result?: unknown; error?: { message: string } };
+    try {
+      answer = JSON.parse((data as Buffer).toString("utf8")) as { id?: unknown; result?: unknown; error?: { message: string } };
+    } catch {
+      return;
+    }
+    if (typeof answer.id !== "number") return;
+    const entry = pending.get(answer.id);
+    if (entry === undefined) return;
+    pending.delete(answer.id);
+    clearTimeout(entry.timer);
+    if (answer.error !== undefined) entry.reject(new Error(answer.error.message));
+    else entry.resolve(answer.result as never);
+  });
+  socket.on("close", () => settleAll(new Error("The host connection closed.")));
+  socket.on("error", () => undefined);
   const call = <T>(method: string): Promise<T> =>
     new Promise((resolve, reject) => {
+      if (socket.readyState !== WebSocket.OPEN) {
+        reject(new Error("The host connection closed."));
+        return;
+      }
       const id = ++last;
-      const late = setTimeout(() => reject(new Error(`The host did not answer ${method}.`)), patienceMs);
-      socket.on("message", (data) => {
-        const answer = JSON.parse((data as Buffer).toString("utf8")) as { id?: unknown; result?: T; error?: { message: string } };
-        if (answer.id !== id) return;
-        clearTimeout(late);
-        if (answer.error !== undefined) reject(new Error(answer.error.message));
-        else resolve(answer.result as T);
-      });
-      socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params: {} }));
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`The host did not answer ${method}.`));
+      }, patienceMs);
+      pending.set(id, { resolve: resolve as (value: never) => void, reject, timer });
+      try {
+        socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params: {} }));
+      } catch (error) {
+        pending.delete(id);
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
     });
   return { call, close: () => socket.close() };
 }

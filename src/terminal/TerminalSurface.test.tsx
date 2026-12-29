@@ -128,9 +128,41 @@ function emitEvent(event: unknown) {
   for (const listener of mocks.listeners) listener("event", event);
 }
 
+function emitMethod(method: string, params: unknown) {
+  for (const listener of mocks.listeners) listener(method, params);
+}
+
 /** An environment whose host advertises `terminal-reattach-v1`. */
 function reattachHost(id: string): EnvironmentState {
   return { id, welcome: { host: { capabilities: ["terminal-reattach-v1"] } } } as unknown as EnvironmentState;
+}
+
+/** A relay environment whose peer list reaches `peerHostId` live, advertising `liveCapabilities`. */
+function relayEnvironment(id: string, peerHostId: string, liveCapabilities: string[]): EnvironmentState {
+  return {
+    id,
+    name: id,
+    status: "open",
+    isLocal: true,
+    welcome: { host: { capabilities: ["peer-proxy-v1", "peer-live-v1"] } },
+    peers: [
+      {
+        hostId: peerHostId,
+        hostName: peerHostId,
+        address: "",
+        linked: true,
+        reachable: true,
+        lastReachedAt: null,
+        lastError: null,
+        viaHostId: null,
+        machine: null,
+        clients: [],
+        threads: [],
+        live: true,
+        liveCapabilities,
+      },
+    ],
+  } as unknown as EnvironmentState;
 }
 
 beforeAll(() => {
@@ -457,5 +489,84 @@ describe("TerminalSurface", () => {
     second.unmount();
     expect(mocks.closeTerminal).toHaveBeenCalledWith("pty-2");
     expect(mocks.detachTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("reattaches a relay-only terminal when the relay's peer advertises terminal-reattach-v1", async () => {
+    // The owner host has no environment of its own: only the relay's peer list reaches it.
+    useAppStore.setState({
+      environments: {
+        relay: relayEnvironment("relay", "beta", ["peer-proxy-v1", "peer-live-v1", "terminal-reattach-v1"]),
+      },
+    });
+    const onOpen = vi.fn();
+    const onExit = vi.fn();
+    const view = (connected: boolean) => (
+      <TerminalSurface
+        open={() => Promise.resolve("pty-r")}
+        onOpen={onOpen}
+        onExit={onExit}
+        ownerHostId="beta"
+        connected={connected}
+      />
+    );
+    const { rerender } = render(view(true));
+
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith("pty-r"));
+    // The post-open attach proves the surface read the relay's peer capabilities as reattach support.
+    await waitFor(() => expect(mocks.attachTerminal).toHaveBeenCalledWith("pty-r", 0));
+
+    rerender(view(false));
+    // The drop does not end the relayed terminal: a Reconnecting pill instead, and no exit.
+    expect(onExit).not.toHaveBeenCalled();
+    expect(screen.queryByText("Reconnecting…")).toBeTruthy();
+
+    rerender(view(true));
+    await waitFor(() => expect(mocks.attachTerminal).toHaveBeenCalledTimes(2));
+    expect(onExit).not.toHaveBeenCalled();
+  });
+
+  it("reattaches when a mesh.resync notice names its host", async () => {
+    useAppStore.setState({ environments: { local: reattachHost("local") } });
+    const onOpen = vi.fn();
+    render(<TerminalSurface open={() => Promise.resolve("pty-1")} onOpen={onOpen} ownerHostId="local" connected />);
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith("pty-1"));
+    await waitFor(() => expect(mocks.attachTerminal).toHaveBeenCalledWith("pty-1", 0));
+    mocks.attachTerminal.mockClear();
+
+    // A resync of another host leaves this terminal alone.
+    emitMethod("mesh.resync", { hostId: "other" });
+    expect(mocks.attachTerminal).not.toHaveBeenCalled();
+
+    // The relay remade its link to this terminal's host: the stream gapped, so reattach and recover.
+    emitMethod("mesh.resync", { hostId: "local" });
+    await waitFor(() => expect(mocks.attachTerminal).toHaveBeenCalledWith("pty-1", 0));
+  });
+
+  it("ends the terminal when the connection drops while its open is still in flight", async () => {
+    // No reattach capability: a dropped socket kills the PTY, so an open answering after the drop must not
+    // bind the surface to a dead shell.
+    let resolveOpen!: (id: string) => void;
+    const open = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveOpen = resolve;
+        }),
+    );
+    const onOpen = vi.fn();
+    const onExit = vi.fn();
+    const view = (connected: boolean) => (
+      <TerminalSurface open={open} onOpen={onOpen} onExit={onExit} connected={connected} />
+    );
+    const { rerender } = render(view(true));
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+
+    // The connection drops while the host is still starting the PTY: no host id yet, so nothing ends.
+    rerender(view(false));
+    expect(onExit).not.toHaveBeenCalled();
+
+    resolveOpen("pty-late");
+    await waitFor(() => expect(onExit).toHaveBeenCalledWith("disconnected", "pty-late"));
+    expect(mocks.forgetTerminal).toHaveBeenCalledWith("pty-late");
+    expect(mocks.instances[0].writes.join("")).toContain("the connection to the host dropped");
   });
 });

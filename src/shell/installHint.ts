@@ -72,7 +72,10 @@ export function offerInstall(): () => void {
         markSeen();
         toast("Add m4code to your Home Screen", {
           description: "Tap Share, then Add to Home Screen, for a full-screen app with notifications.",
-          duration: 15_000,
+          // Short, and dismissible with one tap, so it never sits over the connection banner or the top toolbar.
+          duration: 8_000,
+          closeButton: true,
+          action: { label: "Dismiss", onClick: () => undefined },
         });
       }
     }, 4000);

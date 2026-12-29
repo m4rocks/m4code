@@ -59,7 +59,7 @@ describe("live mesh to a linked Full host", () => {
       return found?.live === true ? found : undefined;
     });
     expect(peer).toMatchObject({ hostId: bId, linked: true, reachable: true, access: "full", live: true });
-    expect(peer.liveCapabilities).toEqual(expect.arrayContaining(["peer-proxy-v1", "peer-live-v1"]));
+    expect(peer.liveCapabilities).toEqual(expect.arrayContaining(["peer-proxy-v1", "peer-live-v1", "terminal-reattach-v1"]));
   });
 
   test("threads.create and threads.get run on B through mesh.call", async () => {
@@ -159,6 +159,16 @@ describe("live mesh to a linked Full host", () => {
     // Give any straggler a moment to (not) arrive, then the count must not have moved.
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(count()).toBe(before);
+  });
+
+  test("a terminal.open or lsp.start with no live subscription is refused instead of wedging on a phantom client", async () => {
+    // The subscription above is gone, so nothing binds these calls to a live virtual client on B any more.
+    await refuses(
+      callB("terminal.open", { cwd: b.work, cols: 80, rows: 24 }),
+      "bad_request",
+      /terminal\.open requires an active live mesh subscription/,
+    );
+    await refuses(callB("lsp.start", {}), "bad_request", /lsp\.start requires an active live mesh subscription/);
   });
 
   test("forbidden and mesh inner methods are refused with forbidden", async () => {

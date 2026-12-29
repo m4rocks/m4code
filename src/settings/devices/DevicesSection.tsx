@@ -29,7 +29,7 @@ import { ClientIcon, DeviceIcon } from "@/components/DeviceIcon";
 import { useNow } from "@/hooks/useNow";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
-import { deviceNameFromUserAgent, pairingLink } from "@/pairing/pairing";
+import { answersAs, deviceNameFromUserAgent, pairingLink } from "@/pairing/pairing";
 import { usePlatform } from "@/platform/usePlatform";
 import type { ClientKind } from "@/protocol/ClientKind";
 import type { NetworkAccess } from "@/protocol/NetworkMember";
@@ -384,6 +384,7 @@ function AccessEditDialog({
 /** Renames a saved host on this device only: an alias over the name the computer reports for itself. */
 function RenameHostDialog({ host, saved, onClose }: { host: ScannedHost; saved: SavedHost; onClose: () => void }) {
   const [value, setValue] = useState(saved.alias ?? "");
+  const queryClient = useQueryClient();
   return (
     <>
       <DialogHeader>
@@ -415,6 +416,8 @@ function RenameHostDialog({ host, saved, onClose }: { host: ScannedHost; saved: 
                 .getState()
                 .upsertEnvironment({ id: env.id, name: displayHostName({ name: env.welcome?.host.hostName || env.name, alias }) });
             }
+            // The map and the client rows name hosts from the last scan: rescan now rather than in 30 seconds.
+            void queryClient.invalidateQueries({ queryKey: ["network-device-map"] });
             onClose();
           }}
         >
@@ -429,6 +432,46 @@ function RenameHostDialog({ host, saved, onClose }: { host: ScannedHost; saved: 
 function EditAddressDialog({ host, saved, onClose }: { host: ScannedHost; saved: SavedHost; onClose: () => void }) {
   const [value, setValue] = useState(displayHostAddress(saved.url));
   const [error, setError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+
+  const save = async () => {
+    const normalized = normalizeHostUrl(value);
+    if (normalized === null) {
+      setError(`"${value.trim()}" is not a Tailscale address this app can reach.`);
+      return;
+    }
+    // Probe the address before moving anything: it must answer as the same computer, or the saved URL and the live
+    // connection stay exactly as they are.
+    setChecking(true);
+    setError(null);
+    let verified = false;
+    try {
+      verified = await answersAs(normalized.wsUrl, saved.id);
+    } catch {
+      verified = false;
+    }
+    setChecking(false);
+    if (!verified) {
+      setError("Could not verify this computer at that address. Check that it is reachable and is the same device.");
+      return;
+    }
+    try {
+      useHosts.getState().updateHostUrl(saved.id, value);
+    } catch (err) {
+      setError(messageOf(err));
+      return;
+    }
+    reconfigureHost(saved.id);
+    onClose();
+    // The live display name (alias included), not the name the dialog opened with.
+    const env = useAppStore.getState().environments[saved.id];
+    const liveName = displayHostName({
+      name: env?.welcome?.host.hostName || env?.name || host.name,
+      alias: useHosts.getState().hosts.find((entry) => entry.id === saved.id)?.alias,
+    });
+    toast.success(`Connecting to ${liveName} at the new address`);
+  };
+
   return (
     <>
       <DialogHeader>
@@ -452,21 +495,8 @@ function EditAddressDialog({ host, saved, onClose }: { host: ScannedHost; saved:
         <Button type="button" variant="ghost" onClick={onClose}>
           Cancel
         </Button>
-        <Button
-          type="button"
-          onClick={() => {
-            try {
-              useHosts.getState().updateHostUrl(saved.id, value);
-            } catch (err) {
-              setError(messageOf(err));
-              return;
-            }
-            reconfigureHost(saved.id);
-            onClose();
-            toast.success(`Connecting to ${host.name} at the new address`);
-          }}
-        >
-          Save
+        <Button type="button" disabled={checking} onClick={() => void save()}>
+          {checking ? "Checking…" : "Save"}
         </Button>
       </div>
     </>
@@ -491,7 +521,7 @@ export function DevicesSection(scope: DeviceScope) {
     () => envs.map((e) => tailnetOf(e.welcome?.host.address ?? e.address ?? e.url)).find(Boolean) ?? null,
     [envs],
   );
-  const envSignature = envs.map((e) => `${e.id}:${e.status}:${e.peers.map((p) => p.hostId).join(",")}`).join("|");
+  const envSignature = envs.map((e) => `${e.id}:${e.name}:${e.status}:${e.peers.map((p) => p.hostId).join(",")}`).join("|");
 
   const networkQuery = useQuery<NetworkScanSnapshot>({
     queryKey: ["network-device-map", envSignature],

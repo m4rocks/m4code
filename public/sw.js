@@ -238,7 +238,9 @@ self.addEventListener("notificationclick", (event) => {
 self.addEventListener("pushsubscriptionchange", (event) => {
   event.waitUntil(
     (async () => {
-      const applicationServerKey = await storedVapidPublic();
+      // The mirror first; the old subscription's own key is the fallback when the mirror cannot be read.
+      const applicationServerKey =
+        (await storedVapidPublic()) ?? event.oldSubscription?.options?.applicationServerKey ?? null;
       if (applicationServerKey === null) return;
       const subscription = await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
       const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
@@ -255,7 +257,9 @@ function storedVapidPublic() {
   return new Promise((resolve) => {
     let request;
     try {
-      request = indexedDB.open("m4code.push", 1);
+      // No pinned version: the page owns the schema and upgrades the database, and pinning an older version would
+      // fail once the page has upgraded past it.
+      request = indexedDB.open("m4code.push");
     } catch {
       resolve(null);
       return;
@@ -263,6 +267,12 @@ function storedVapidPublic() {
     request.onerror = () => resolve(null);
     request.onsuccess = () => {
       const db = request.result;
+      // A database this worker itself created empty (no "state" store) reads as no stored key.
+      if (!db.objectStoreNames.contains("state")) {
+        db.close();
+        resolve(null);
+        return;
+      }
       let get;
       try {
         get = db.transaction("state", "readonly").objectStore("state").get("current");

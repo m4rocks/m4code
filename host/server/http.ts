@@ -62,7 +62,10 @@ export type PeerPath =
 export interface PeerLiveSocket {
   readonly send: (data: string) => void;
   readonly close: () => void;
-  readonly on: (event: "message" | "close", listener: (data?: unknown) => void) => void;
+  readonly on: (event: "message" | "close" | "pong", listener: (data?: unknown) => void) => void;
+  readonly ping?: () => void;
+  readonly onPong?: (callback: () => void) => void;
+  readonly terminate?: () => void;
 }
 
 export interface PeerAnswer {
@@ -110,7 +113,7 @@ export interface ServerNeeds {
    */
   readonly peerProxy?: (caller: Identity, tokenHash: string, body: unknown) => Effect.Effect<PeerAnswer>;
   /** Takes over a bearer-authenticated `GET /peer-live` socket for a linked host. Optional like `peerProxy`. */
-  readonly peerLive?: (socket: PeerLiveSocket, caller: Identity, tokenHash: string) => void;
+  readonly peerLive?: (socket: PeerLiveSocket, caller: Identity, tokenHash: string, stillPaired: () => boolean) => void;
   /** The image file at a client's path, resolved and allowed. */
   readonly image: (path: string) => Effect.Effect<string, { readonly message: string }>;
   /** Ends the host for the installer once nothing runs in it. Null for a host that lives in a window. */
@@ -221,6 +224,7 @@ class HostServer {
           const peerLive = this.#needs.peerLive;
           if (peerLive === undefined) throw new Refused(404, "Not found");
           this.#sockets.handleUpgrade(request, socket, head, (opened) => {
+            const stillPaired = () => this.#needs.auth.check(token) !== null;
             peerLive(
               {
                 send: (data) => opened.send(data),
@@ -228,9 +232,15 @@ class HostServer {
                 on: (event, listener) => {
                   opened.on(event, listener as (data?: Buffer) => void);
                 },
+                ping: () => opened.ping(),
+                onPong: (callback) => {
+                  opened.on("pong", () => callback());
+                },
+                terminate: () => opened.terminate(),
               },
               identity,
               hashToken(token),
+              stillPaired,
             );
           });
           return;
@@ -497,6 +507,8 @@ class HostServer {
     const replaced = replaces === null ? null : (auth.check(replaces)?.device ?? null);
     const device = auth.redeem(code, name, replaces, { peer: isObject(peer), revokeReplaced: false });
     if (!("token" in device)) throw new Refused(403, device.message);
+    // A defect in answering the pairing is a refusal all the same, so the device just minted is revoked below
+    // rather than orphaned with a token nobody was ever given.
     const refusal = await Effect.runPromise(
       this.#needs.paired({
         deviceId: device.deviceId,
@@ -505,7 +517,7 @@ class HostServer {
         host: at(body, "host") ?? null,
         access: device.access,
         manual: device.manual,
-      }),
+      }).pipe(Effect.catchDefect(() => Effect.succeed("Something went wrong in m4code."))),
     );
     if (refusal !== null) {
       if (device.deviceId !== null) db.revokeDevice(device.deviceId);

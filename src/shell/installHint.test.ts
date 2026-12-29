@@ -47,6 +47,19 @@ it("offers once a host is connected", () => {
   expect(toast).toHaveBeenCalledWith("Add m4code to your Home Screen", expect.anything());
 });
 
+it("shows the iOS hint for 8 seconds with a one-tap Dismiss, so it never sits over the top banners", () => {
+  pair();
+  connect("open");
+  offerInstall();
+  vi.advanceTimersByTime(4000);
+  expect(toast).toHaveBeenCalledWith("Add m4code to your Home Screen", {
+    description: "Tap Share, then Add to Home Screen, for a full-screen app with notifications.",
+    duration: 8_000,
+    closeButton: true,
+    action: { label: "Dismiss", onClick: expect.any(Function) },
+  });
+});
+
 it("waits for a host to connect before offering", () => {
   pair();
   offerInstall();

@@ -99,23 +99,27 @@ afterEach(() => {
   localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  vi.useRealTimers();
   mocks.call.mockReset();
   useAppStore.setState({ environments: {} });
   delete (navigator as { serviceWorker?: unknown }).serviceWorker;
 });
 
 describe("enablePush", () => {
-  it("restores the old subscription when rotation fails and leaves localStorage untouched", async () => {
+  it("adopts the restored subscription when rotation fails, so every record tracks the live endpoint", async () => {
     const oldPublicRaw = new Uint8Array(65).map((_, index) => index + 1);
     const stored = storedRow({ vapidPublic: base64url(oldPublicRaw) });
     writeRow(stored);
     // The browser holds a different endpoint than the stored row, so enablePush rotates.
     const current = fakeSubscription("https://push.example/elsewhere");
     const registration = fakeRegistration(current);
+    const restored = fakeSubscription("https://push.example/restored", { p256dh: "restored-p256dh", auth: "restored-auth" });
     registration.pushManager.subscribe
       .mockRejectedValueOnce(new Error("subscribe failed"))
-      .mockResolvedValueOnce(fakeSubscription("https://push.example/restored"));
+      .mockResolvedValueOnce(restored);
     installServiceWorker(registration);
+    useAppStore.setState({ environments: { "env-alpha": env({ id: "env-alpha", name: "Alpha" }) } });
+    mocks.call.mockResolvedValue(null);
 
     await expect(enablePush()).rejects.toThrow("subscribe failed");
 
@@ -124,9 +128,53 @@ describe("enablePush", () => {
     expect(registration.pushManager.subscribe).toHaveBeenCalledTimes(2);
     const rollbackKey = registration.pushManager.subscribe.mock.calls[1][0].applicationServerKey as Uint8Array;
     expect(Array.from(rollbackKey)).toEqual(Array.from(oldPublicRaw));
-    // localStorage still describes the old subscription, byte for byte.
+    // The rolled-back subscription is the live one now: localStorage and the open hosts describe it, not the dead
+    // endpoint the failed rotation left behind.
+    expect(readRow()).toEqual({
+      ...stored,
+      endpoint: "https://push.example/restored",
+      p256dh: "restored-p256dh",
+      auth: "restored-auth",
+    });
+    expect(mocks.call).toHaveBeenCalledWith(
+      "push.subscribe",
+      expect.objectContaining({ endpoint: "https://push.example/restored", vapidPublic: stored.vapidPublic }),
+      "env-alpha",
+    );
+  });
+
+  it("leaves localStorage on the old row when the rollback itself fails", async () => {
+    const stored = storedRow();
+    writeRow(stored);
+    const current = fakeSubscription("https://push.example/elsewhere");
+    const registration = fakeRegistration(current);
+    registration.pushManager.subscribe
+      .mockRejectedValueOnce(new Error("subscribe failed"))
+      .mockRejectedValueOnce(new Error("rollback failed"));
+    installServiceWorker(registration);
+
+    await expect(enablePush()).rejects.toThrow("subscribe failed");
+
     expect(localStorage.getItem(STORAGE_KEY)).toBe(JSON.stringify(stored));
     expect(mocks.call).not.toHaveBeenCalled();
+  });
+
+  it("shares one rotation between concurrent calls, so a double tap cannot rotate the keys twice", async () => {
+    const registration = fakeRegistration(null);
+    let release!: (subscription: PushSubscription) => void;
+    const gate = new Promise<PushSubscription>((done) => {
+      release = done;
+    });
+    registration.pushManager.subscribe.mockReturnValue(gate);
+    installServiceWorker(registration);
+
+    const first = enablePush();
+    const second = enablePush();
+    release(fakeSubscription("https://push.example/new"));
+    await Promise.all([first, second]);
+
+    expect(registration.pushManager.subscribe).toHaveBeenCalledTimes(1);
+    expect(readRow()?.endpoint).toBe("https://push.example/new");
   });
 
   it("keeps localStorage truthful and names the failed hosts when host registration partly fails", async () => {
@@ -171,6 +219,20 @@ describe("enablePush", () => {
     await enablePush();
 
     expect(readRow()?.endpoint).toBe("https://push.example/new");
+  });
+
+  it("opens the IndexedDB mirror at version 2, so an empty v1 database gains the state store on upgrade", async () => {
+    const open = vi.fn(() => {
+      throw new Error("storage denied");
+    });
+    vi.stubGlobal("indexedDB", { open });
+    const registration = fakeRegistration(null);
+    registration.pushManager.subscribe.mockResolvedValue(fakeSubscription("https://push.example/new"));
+    installServiceWorker(registration);
+
+    await enablePush();
+
+    expect(open).toHaveBeenCalledWith("m4code.push", 2);
   });
 });
 
@@ -244,6 +306,51 @@ describe("registerPush", () => {
 
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
     expect(mocks.call).not.toHaveBeenCalled();
+  });
+
+  it("leaves localStorage alone when the service worker is mid-update and never becomes ready", async () => {
+    vi.useFakeTimers();
+    try {
+      writeRow(storedRow());
+      Object.defineProperty(navigator, "serviceWorker", {
+        value: {
+          ready: new Promise<ServiceWorkerRegistration>(() => {}),
+          getRegistration: () => Promise.resolve(undefined),
+        },
+        configurable: true,
+        writable: true,
+      });
+
+      const pending = registerPush("env-alpha");
+      // Flush the microtasks so getRegistration() answers and the ready-wait timeout gets scheduled.
+      for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await pending;
+
+      // A missing registration at startup is not an opt-out: the stored row survives for the next connect.
+      expect(localStorage.getItem(STORAGE_KEY)).not.toBeNull();
+      expect(mocks.call).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits out a mid-update service worker, then tells open hosts before clearing a dropped subscription", async () => {
+    const stored = storedRow();
+    writeRow(stored);
+    const registration = fakeRegistration(null);
+    Object.defineProperty(navigator, "serviceWorker", {
+      value: { ready: Promise.resolve(registration), getRegistration: () => Promise.resolve(undefined) },
+      configurable: true,
+      writable: true,
+    });
+    useAppStore.setState({ environments: { "env-alpha": env({ id: "env-alpha", name: "Alpha" }) } });
+    mocks.call.mockResolvedValue(null);
+
+    await registerPush("env-alpha");
+
+    expect(mocks.call).toHaveBeenCalledWith("push.unsubscribe", { endpoint: stored.endpoint }, "env-alpha");
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
   });
 });
 

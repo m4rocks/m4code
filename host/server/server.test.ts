@@ -24,7 +24,8 @@ import { Db } from "../store/db.ts";
 import { devicesEpoch } from "../store/devices.ts";
 import { ALL_SCOPES, Auth, CONTROLLED_NEEDS_PEER, hashToken, MAX_OPEN_CODES, type NewDevice } from "./auth.ts";
 import type { Client, Dispatch } from "./client.ts";
-import { identify, isSafeBind, type Paired, serve, type ServerNeeds, WINDOW_ORIGIN, windowOrigins } from "./http.ts";
+import { connect } from "../pair.ts";
+import { identify, isSafeBind, type Paired, type PeerLiveSocket, serve, type ServerNeeds, WINDOW_ORIGIN, windowOrigins } from "./http.ts";
 import { Outbox, OUTBOX_LIMIT, SentText } from "./outbox.ts";
 import { ClientSocket, laneOf, MAX_MISSED_PINGS, PING_MS, REVALIDATE_MS, type SocketNeeds } from "./socket.ts";
 import { locateIn, readStatus } from "./tailscale.ts";
@@ -334,6 +335,61 @@ describe("what waits for a socket", () => {
     expect(words(holding(state(1), state(1, { turns: [{ startedAt: 5 }] } as Partial<ThreadState>)))).toEqual(["turn 1", "turn 1"]);
   });
 
+  it("state coalescing skips the full stringify when the fast fields already differ", () => {
+    let stringified = 0;
+    const counted = (turnStartedAt: number, marker: string): Event =>
+      ({
+        type: "state",
+        threadId: "t",
+        state: {
+          turnStartedAt,
+          pending: [],
+          queued: [],
+          turns: [],
+          mode: null,
+          bomb: {
+            toJSON: () => {
+              stringified++;
+              return { marker };
+            },
+          },
+        },
+      }) as unknown as Event;
+    // The turn differs: the states cannot be equal, and neither is ever stringified.
+    expect(words(holding(counted(1, "same"), counted(2, "same")))).toEqual(["turn 1", "turn 2"]);
+    expect(stringified).toBe(0);
+    // The fast fields tie (same turn, lengths and mode): the full comparison still runs and still separates them.
+    expect(words(holding(counted(1, "a"), counted(1, "b")))).toEqual(["turn 1", "turn 1"]);
+    expect(stringified).toBeGreaterThan(0);
+  });
+
+  it("a dropped mesh event owes its subscription a mesh.resync once the queue empties", () => {
+    const outbox = new Outbox();
+    for (let n = 0; n < OUTBOX_LIMIT; n++) outbox.event(entry("t", n, `w${n}`), true);
+    const params = (subscriptionId: string) => ({ hostId: "host-b", subscriptionId, event: { type: "entry" } });
+    expect(outbox.mesh("mesh.event", params("s1"))).toBe(false);
+    // A repeat drop for the same subscription collapses into the one resync it is owed.
+    expect(outbox.mesh("mesh.event", params("s1"))).toBe(false);
+    expect(outbox.mesh("mesh.event", params("s2"))).toBe(false);
+    const drained: unknown[] = [];
+    for (let next = outbox.next(); next !== null; next = outbox.next()) drained.push(next);
+    expect(drained).toHaveLength(OUTBOX_LIMIT + 3);
+    expect(drained[OUTBOX_LIMIT]).toEqual({ kind: "resync" });
+    expect(drained.slice(OUTBOX_LIMIT + 1)).toEqual([
+      { kind: "mesh", method: "mesh.resync", params: { hostId: "host-b", subscriptionId: "s1" } },
+      { kind: "mesh", method: "mesh.resync", params: { hostId: "host-b", subscriptionId: "s2" } },
+    ]);
+    expect(outbox.isEmpty).toBe(true);
+    expect(outbox.next()).toBeNull();
+    // A mesh drop whose params name no subscription owes no mesh resync.
+    const bare = new Outbox();
+    for (let n = 0; n < OUTBOX_LIMIT; n++) bare.event(entry("t", n, `w${n}`), true);
+    expect(bare.mesh("mesh.event", { nope: true })).toBe(false);
+    const bareWords = words(bare);
+    expect(bareWords.at(-1)).toBe("resync");
+    expect(bareWords).toHaveLength(OUTBOX_LIMIT + 1);
+  });
+
   it("a growing message goes out as what was added, and anything else whole", () => {
     const sent = new SentText();
     expect(sent.append(entry("t", 3, "Hé 👋"))).toBeNull();
@@ -568,6 +624,21 @@ describe("pairing over HTTP", () => {
     expect(auth.check(old.token)).not.toBeNull();
   });
 
+  it("a pairing answer that blows up revokes the device it just made instead of orphaning it", async () => {
+    const { http, auth } = await host(undefined, { paired: () => Effect.die(new Error("boom")) });
+    const old = auth.redeem(auth.openPairing().code, "phone", null);
+    if (!("token" in old) || old.deviceId === null) throw new Error("not paired");
+    const answer = await pair(http, { code: auth.openPairing().code, name: "phone", replaces: old.token });
+    expect([answer.status, await answer.json(), answer.headers.get("set-cookie")]).toEqual([
+      403,
+      { error: "Something went wrong in m4code." },
+      null,
+    ]);
+    // Only the caller's old device remains: the just-minted one was revoked with the refusal.
+    expect(db.devices().map((device) => device.id)).toEqual([old.deviceId]);
+    expect(auth.check(old.token)).not.toBeNull();
+  });
+
   it("a controlled pairing that is refused keeps the caller's old device, and one that stands replaces it", async () => {
     const refused = await host(undefined, { paired: () => Effect.succeed("The backlink did not answer.") });
     const old = refused.auth.redeem(refused.auth.openPairing().code, "phone", null);
@@ -692,6 +763,36 @@ describe("linked hosts over HTTP", () => {
     expect((await post(`${http}/peer-code`, token, {})).status).toBe(200);
     const refused = await post(`${http}/peer-code`, "wrong", {});
     expect([refused.status, await refused.json()]).toEqual([401, { error: "This device is not paired, or its pairing was revoked." }]);
+  });
+
+  it("hands a /peer-live socket ping, pong and terminate, and a stillPaired that follows revocation", async () => {
+    let seen: { socket: PeerLiveSocket; caller: { device: string | null }; tokenHash: string; stillPaired: () => boolean } | null =
+      null;
+    const { http, pairDevice } = await host(undefined, {
+      peerLive: (socket, caller, tokenHash, stillPaired) => {
+        seen = { socket, caller, tokenHash, stillPaired };
+      },
+    });
+    const { token, deviceId } = pairDevice("peer");
+    const client = new WebSocket(`${http.replace("http", "ws")}/peer-live?protocol=2`, { headers: bearer(token) });
+    client.on("error", () => undefined);
+    await new Promise<void>((resolve, reject) => client.once("open", () => resolve()).once("error", reject));
+    await expect.poll(() => seen).not.toBeNull();
+    const captured = seen!;
+    expect(captured.caller.device).toBe(deviceId);
+    expect(captured.tokenHash).toBe(hashToken(token));
+    expect(typeof captured.socket.ping).toBe("function");
+    expect(typeof captured.socket.onPong).toBe("function");
+    expect(typeof captured.socket.terminate).toBe("function");
+    expect(captured.stillPaired()).toBe(true);
+    let pongs = 0;
+    captured.socket.onPong!(() => pongs++);
+    captured.socket.ping!();
+    await expect.poll(() => pongs).toBe(1);
+    db.revokeDevice(deviceId);
+    expect(captured.stillPaired()).toBe(false);
+    captured.socket.terminate!();
+    await expect.poll(() => client.readyState).toBe(WebSocket.CLOSED);
   });
 
   it("give a caller revoked while they run no answer, except those that may end its own access", async () => {
@@ -861,6 +962,28 @@ describe("a socket", () => {
     made.send(true);
     await expect.poll(() => talk.heard.length).toBe(2);
     expect(talk.heard).toMatchObject([{ id: 1, result: "snapshot" }, { params: { entry: { Agent: "newer" } } }]);
+  });
+
+  it("an event held behind two snapshots follows the later one, never landing between them", async () => {
+    const gate = new OneShot<true>();
+    const { open, events, calls } = await host((client, method, params) => {
+      if (method === "threads.get") {
+        client.subscriptions.add(String((params as { id: string }).id));
+        return Effect.as(gate.wait, "get-snapshot");
+      }
+      return Effect.succeed("hello-snapshot");
+    });
+    const talk = await open();
+    talk.say(1, "threads.get", { id: "t" });
+    talk.say(2, "host.hello");
+    // Both snapshots are in flight (the hello's already finished and waits at the publish gate behind the get).
+    await expect.poll(() => calls.includes("threads.get") && calls.includes("host.hello")).toBe(true);
+    events.publishThread(entry("t", 0, "newer"), "t");
+    gate.send(true);
+    await expect.poll(() => talk.heard.length).toBe(3);
+    const order = talk.heard.map((message) => (message["id"] !== undefined ? message["id"] : "event"));
+    expect(order).toEqual([1, 2, "event"]);
+    expect(talk.heard[2]).toMatchObject({ method: "event", params: { entry: { Agent: "newer" } } });
   });
 
   it("a slow one skips to the latest words", async () => {
@@ -1102,6 +1225,29 @@ describe("a socket with no room", () => {
       await expect.poll(() => closed).toHaveLength(1);
     } finally {
       fake.close();
+    }
+  });
+});
+
+describe("the --pair socket", () => {
+  it("answers many calls over one socket without piling up message listeners", async () => {
+    const { http, auth } = await host();
+    const warnings: string[] = [];
+    const onWarning = (warning: Error): void => {
+      if (warning.name === "MaxListenersExceededWarning") warnings.push(warning.message);
+    };
+    process.on("warning", onWarning);
+    try {
+      const conn = await connect(`${http.replace("http", "ws")}/ws?protocol=2&token=${auth.bootstrap}`, 1_000);
+      try {
+        for (let n = 0; n < 15; n++) expect(await conn.call("git.status")).toBe("ok");
+      } finally {
+        conn.close();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(warnings).toEqual([]);
+    } finally {
+      process.off("warning", onWarning);
     }
   });
 });

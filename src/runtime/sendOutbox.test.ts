@@ -13,10 +13,12 @@ import {
   hasQueued,
   injectIndexedDB,
   listOutbox,
+  readOfflineEntries,
   readOfflineFiles,
   removeOutbox,
   replayHost,
   sendNow,
+  stageOfflineEntries,
   stageOfflineFiles,
   type OutboxRow,
   type ReplayHandlers,
@@ -331,7 +333,7 @@ describe("replayHost", () => {
     expect(await listOutbox("h1")).toEqual([]);
   });
 
-  it("keeps the row, counts the attempt, and stops the drain on a transient error", async () => {
+  it("keeps the row, counts the attempt, and skips the rest of that thread on a transient error", async () => {
     const host = registerHost("h1");
     const row1 = await enqueueTestSend("h1", "t1", "one");
     const row2 = await enqueueTestSend("h1", "t1", "two");
@@ -353,7 +355,7 @@ describe("replayHost", () => {
   it("deletes the row and calls onRefused on a definitive RpcError", async () => {
     const host = registerHost("h1");
     const row = await enqueueTestSend("h1", "t1", "one");
-    host.request.mockRejectedValue(new RpcError("no such thread", "unknown"));
+    host.request.mockRejectedValue(new RpcError("no such thread", "not_found"));
     const { sent, refused, handlers } = collectHandlers();
 
     await replayHost("h1", handlers);
@@ -365,7 +367,57 @@ describe("replayHost", () => {
     expect(await listOutbox("h1")).toEqual([]);
   });
 
-  it("shares one drain between concurrent replayHost calls", async () => {
+  it("keeps the row queued on a transient RpcError code, counting the attempt", async () => {
+    const host = registerHost("h1");
+    const row = await enqueueTestSend("h1", "t1", "one");
+    host.request.mockRejectedValue(new RpcError("host busy", "failed"));
+    const { sent, refused, deferred, handlers } = collectHandlers();
+
+    await replayHost("h1", handlers);
+
+    expect(sent).toHaveLength(0);
+    expect(refused).toHaveLength(0);
+    expect(deferred.map((r) => r.commandId)).toEqual([row.commandId]);
+    const rows = await listOutbox("h1");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ attempts: 1, lastError: "host busy" });
+  });
+
+  it("keeps draining other threads when one thread's row fails transiently", async () => {
+    const host = registerHost("h1");
+    const row1 = await enqueueTestSend("h1", "t1", "one");
+    const row2 = await enqueueTestSend("h1", "t2", "two");
+    host.request.mockRejectedValueOnce(new Error("Device disconnected.")).mockResolvedValue({ queued: false });
+    const { sent, deferred, handlers } = collectHandlers();
+
+    await replayHost("h1", handlers);
+
+    expect(deferred.map((r) => r.commandId)).toEqual([row1.commandId]);
+    expect(sent.map((r) => r.commandId)).toEqual([row2.commandId]);
+    expect((await listOutbox("h1")).map((r) => r.commandId)).toEqual([row1.commandId]);
+  });
+
+  it("does not let a failed session create block rows of existing threads", async () => {
+    const host = registerHost("h1");
+    const create = await enqueueCreate({
+      hostId: "h1",
+      provisionalKey: "new",
+      harness: "vibe",
+      agentName: "Vibe",
+      params: createParams("p"),
+      doc: null,
+    });
+    const row = await enqueueTestSend("h1", "t1", "one");
+    host.request.mockRejectedValueOnce(new Error("Device disconnected.")).mockResolvedValue({ queued: false });
+    const { sent, deferred, handlers } = collectHandlers();
+
+    await replayHost("h1", handlers);
+
+    expect(deferred.map((r) => r.commandId)).toEqual([create.commandId]);
+    expect(sent.map((r) => r.commandId)).toEqual([row.commandId]);
+  });
+
+  it("serializes concurrent replayHost calls so every row is sent once", async () => {
     const host = registerHost("h1");
     const row = await enqueueTestSend("h1", "t1", "one");
     host.request.mockResolvedValue({ queued: false });
@@ -525,6 +577,29 @@ describe("sendNow", () => {
     expect(sent.map((r) => r.commandId)).toEqual([row2.commandId]);
     expect((await listOutbox("h1")).map((r) => r.commandId)).toEqual([row1.commandId]);
   });
+
+  it("sends every row when three sends race on one host, stranding none", async () => {
+    const host = registerHost("h1");
+    // Each request waits for the test to answer it, so the interleaving is fully controlled.
+    const resolvers: Array<(value: unknown) => void> = [];
+    host.request.mockImplementation(() => new Promise((resolve) => resolvers.push(resolve)));
+    const rowA = await enqueueTestSend("h1", "t1", "a");
+    const rowB = await enqueueTestSend("h1", "t1", "b");
+    const rowC = await enqueueTestSend("h1", "t1", "c");
+    const { sent, handlers } = collectHandlers();
+
+    const all = Promise.all([sendNow(rowA, handlers), sendNow(rowB, handlers), sendNow(rowC, handlers)]);
+    await vi.waitFor(() => expect(resolvers).toHaveLength(1));
+    resolvers[0]!({ queued: false });
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+    resolvers[1]!({ queued: false });
+    await vi.waitFor(() => expect(resolvers).toHaveLength(3));
+    resolvers[2]!({ queued: false });
+    await all;
+
+    expect(sent.map((r) => r.commandId)).toEqual([rowA.commandId, rowB.commandId, rowC.commandId]);
+    expect(await listOutbox("h1")).toEqual([]);
+  });
 });
 
 describe("outbox queries", () => {
@@ -588,6 +663,29 @@ describe("pendingFiles", () => {
     expect(await readOfflineFiles("new")).toEqual([]);
     expect((await readOfflineFiles("t1")).map((f) => f.name)).toEqual(["a.txt"]);
   });
+
+  it("stages entries keyed by offline chip id alongside the plain file list", async () => {
+    const files = [
+      new File(["a"], "a.txt", { type: "text/plain" }),
+      new File(["b"], "b.txt", { type: "text/plain" }),
+    ];
+    await stageOfflineEntries("t1", [
+      { id: "offline:1", file: files[0]! },
+      { id: "offline:2", file: files[1]! },
+    ]);
+
+    expect((await readOfflineEntries("t1")).map((entry) => entry.id)).toEqual(["offline:1", "offline:2"]);
+    expect((await readOfflineEntries("t1")).map((entry) => entry.file.name)).toEqual(["a.txt", "b.txt"]);
+    // The plain file list stays in sync for readers that never needed ids.
+    expect((await readOfflineFiles("t1")).map((f) => f.name)).toEqual(["a.txt", "b.txt"]);
+    // A row staged without ids reads back no entries.
+    await stageOfflineFiles("t2", [files[0]!]);
+    expect(await readOfflineEntries("t2")).toEqual([]);
+
+    await clearOfflineFiles("t1");
+    expect(await readOfflineEntries("t1")).toEqual([]);
+    expect(await readOfflineFiles("t1")).toEqual([]);
+  });
 });
 
 describe("cancellation race", () => {
@@ -613,5 +711,24 @@ describe("cancellation race", () => {
 
     expect(await listOutbox("h1")).toEqual([]);
     expect(deferred).toHaveLength(0);
+  });
+
+  it("does not fire onSent when the row was cancelled while its send was in flight", async () => {
+    const host = registerHost("h1");
+    const row = await enqueueTestSend("h1", "t1", "cancel me");
+    let succeed!: (value: unknown) => void;
+    host.request.mockImplementation(() => new Promise((resolve) => (succeed = resolve)));
+    const { sent, handlers } = collectHandlers();
+
+    const sending = sendNow(row, handlers);
+    await vi.waitFor(() => expect(host.request).toHaveBeenCalledTimes(1));
+
+    // User cancels while the attempt is still in flight; then the host accepts the send anyway.
+    expect((await removeOutbox(row.commandId))?.commandId).toBe(row.commandId);
+    succeed({ queued: false });
+    await sending;
+
+    expect(sent).toHaveLength(0);
+    expect(await listOutbox("h1")).toEqual([]);
   });
 });

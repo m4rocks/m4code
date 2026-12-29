@@ -70,6 +70,7 @@ export function clearCachedThreads(): void {
   snapshotCache.clear();
   warm.length = 0;
   liveThreads.clear();
+  subscribing.clear();
 }
 
 /** How many conversations stay live-subscribed at once: the one on screen plus the last ones parked behind it. */
@@ -161,6 +162,22 @@ export const useLoadFailures = create<Record<string, string>>()(() => ({}));
 /** What this client last subscribed to through a relay, per target host: the relay and the thread ids it named. */
 const liveThreads = new Map<string, { viaHostId: string; threadIds: string[] }>();
 
+/**
+ * A `meshSubscribe` on its way for a target host: the relay and thread ids it covers, and the latest state asked
+ * for while it was in flight. Single-flight per host, so two conversations opening at once never mint two
+ * subscription ids through the same relay.
+ */
+const subscribing = new Map<
+  string,
+  {
+    viaHostId: string;
+    covered: string[];
+    terminals: boolean;
+    desired: { viaHostId: string; threadIds: string[]; terminals: boolean };
+    promise: Promise<unknown>;
+  }
+>();
+
 const sameIds = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((id, index) => id === b[index]);
 
@@ -170,14 +187,26 @@ const sameIds = (a: readonly string[], b: readonly string[]): boolean =>
  * is released. A host with nothing open and no proxied terminals is unsubscribed; a host that gained a direct
  * connection loses its relay subscription unless live terminals still stream through it. Nothing here touches
  * the transport unless a relay actually reaches the host, so hosts without one cost no calls.
+ *
+ * While a subscribe is in flight for the host, a concurrent call only records the state it wants on the
+ * in-flight call; when that lands it issues at most one follow-up update reusing the established subscription
+ * if the desired threads changed meanwhile.
  */
 function syncLiveSubscription(hostId: string | undefined): void {
   if (hostId === undefined) return;
   const store = useAppStore.getState();
   const relay = findLiveRelay(hostId, store.environments);
   const current = liveThreads.get(hostId);
-  if (relay === null && current === undefined) return;
+  const pending = subscribing.get(hostId);
+  if (relay === null && current === undefined && pending === undefined) return;
   const terminals = hasProxiedTerminals(hostId);
+  const open = store.openThreads.filter((id) => store.threadHosts[id] === hostId).sort();
+  if (pending !== undefined) {
+    // A subscribe for this host is already on its way: record the desired state on it. Its settle handler
+    // issues at most one follow-up update if what is wanted now differs from what it covers.
+    pending.desired = { viaHostId: relay?.viaHostId ?? pending.viaHostId, threadIds: open, terminals };
+    return;
+  }
   if (relay === null) {
     if (current !== undefined && !terminals) {
       liveThreads.delete(hostId);
@@ -185,7 +214,6 @@ function syncLiveSubscription(hostId: string | undefined): void {
     }
     return;
   }
-  const open = store.openThreads.filter((id) => store.threadHosts[id] === hostId).sort();
   if (open.length === 0 && !terminals) {
     if (current !== undefined) {
       liveThreads.delete(hostId);
@@ -202,15 +230,40 @@ function syncLiveSubscription(hostId: string | undefined): void {
     return;
   }
   liveThreads.set(hostId, { viaHostId: relay.viaHostId, threadIds: open });
-  void meshSubscribe(relay.viaHostId, hostId, {
+  const entry = {
+    viaHostId: relay.viaHostId,
+    covered: open,
+    terminals,
+    desired: { viaHostId: relay.viaHostId, threadIds: open, terminals },
+    promise: null as unknown as Promise<unknown>,
+  };
+  entry.promise = meshSubscribe(relay.viaHostId, hostId, {
     threadIds: open,
     workspace: true,
     appends: true,
     lazyImages: true,
-  }).catch(() => {
-    // Leave no record of a subscription that never happened, so the next sync tries again.
-    if (liveThreads.get(hostId)?.threadIds === open) liveThreads.delete(hostId);
   });
+  subscribing.set(hostId, entry);
+  void entry.promise.then(
+    () => {
+      if (subscribing.get(hostId) === entry) subscribing.delete(hostId);
+      // What was asked for while this subscribe was in flight may differ from what it covers: one follow-up
+      // update, reusing the established subscription, brings it in line.
+      const desired = entry.desired;
+      if (
+        desired.viaHostId !== entry.viaHostId ||
+        !sameIds(desired.threadIds, entry.covered) ||
+        desired.terminals !== entry.terminals
+      ) {
+        syncLiveSubscription(hostId);
+      }
+    },
+    () => {
+      if (subscribing.get(hostId) === entry) subscribing.delete(hostId);
+      // Leave no record of a subscription that never happened, so the next sync tries again.
+      if (liveThreads.get(hostId)?.threadIds === entry.covered) liveThreads.delete(hostId);
+    },
+  );
 }
 
 function setLoadFailure(id: string, why: string | null): void {

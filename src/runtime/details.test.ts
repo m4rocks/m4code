@@ -666,7 +666,9 @@ describe("a session whose host is reachable through a live relay", () => {
     expect(mocks.meshUnsubscribe).not.toHaveBeenCalled();
 
     releaseThread("t2");
-    expect(mocks.meshUnsubscribe).toHaveBeenCalledWith("env-a", "env-b");
+    // The unsubscribe for the last conversation waits for the subscribe still in flight to settle, then goes
+    // out as the one follow-up: there is no subscription to kill before it exists.
+    await vi.waitFor(() => expect(mocks.meshUnsubscribe).toHaveBeenCalledWith("env-a", "env-b"));
   });
 
   it("subscribes nothing when the host is directly open", async () => {
@@ -678,5 +680,42 @@ describe("a session whose host is reachable through a live relay", () => {
 
     expect(mocks.getThread).toHaveBeenCalled();
     expect(mocks.meshSubscribe).not.toHaveBeenCalled();
+  });
+
+  it("coalesces two conversations opened at once into one subscribe plus at most one update", async () => {
+    relayReachesBeta();
+    useAppStore.setState({ threadHosts: { t1: "env-b", t2: "env-b" } });
+    mocks.getThread.mockImplementation((id: string) => Promise.resolve(detailFor(id)));
+    // The first subscribe stays in flight while the second conversation opens, as boot's parallel loadThread
+    // calls do.
+    let resolveSubscribe!: (value: unknown) => void;
+    mocks.meshSubscribe.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSubscribe = resolve;
+        }),
+    );
+
+    const first = loadThread("t1");
+    const second = loadThread("t2");
+
+    // One subscribe on its way, not two minted side by side.
+    expect(mocks.meshSubscribe).toHaveBeenCalledTimes(1);
+    expect(mocks.meshSubscribe).toHaveBeenLastCalledWith(
+      "env-a",
+      "env-b",
+      expect.objectContaining({ threadIds: ["t1"] }),
+    );
+
+    resolveSubscribe({ subscriptionId: "sub-1", bootId: "b", seq: 1, liveId: "live-1" });
+    await Promise.all([first, second]);
+
+    // Exactly one follow-up update covers both conversations, reusing the established subscription.
+    expect(mocks.meshSubscribe).toHaveBeenCalledTimes(2);
+    expect(mocks.meshSubscribe).toHaveBeenLastCalledWith(
+      "env-a",
+      "env-b",
+      expect.objectContaining({ threadIds: ["t1", "t2"] }),
+    );
   });
 });

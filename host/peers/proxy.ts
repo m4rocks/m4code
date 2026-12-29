@@ -396,6 +396,13 @@ export function createMeshProxy(needs: ProxyNeeds): MeshProxy {
       const proxyOrigin = proxyOriginFor(check.proof.sourceHostId, check.proof.clientDeviceId, check.proof.clientId);
       const explicitLive = text(at(body, "liveId"));
       const liveClient = explicitLive === null ? null : (needs.liveClientFor?.(explicitLive, sender, check.scopes) ?? null);
+      // A terminal or language server opened one-off would bind to a phantom virtual client with no socket
+      // behind it, wedging output nobody can read and a server nobody owns: they need a live subscription.
+      if (
+        liveClient === null &&
+        (method === "terminal.open" || method === "terminal.attach" || method === "lsp.start")
+      )
+        return envelopeError("bad_request", `${method} requires an active live mesh subscription.`);
       const client: Client = liveClient ?? {
         // Stable per remote client: language servers started by one-off calls are owned by connection, so the
         // owner's next call must arrive on the same name. Presence tidy-up below keeps it from lingering as a viewer.

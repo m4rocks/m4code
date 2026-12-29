@@ -386,6 +386,54 @@ test("B refuses a Controlled sender, a Controlled self, and preserves dispatch r
   });
 });
 
+test("B refuses one-off terminal.open, terminal.attach and lsp.start: they need a live subscription", async () => {
+  const { proxy, dispatched, released } = bSide();
+  for (const method of ["terminal.open", "terminal.attach", "lsp.start"]) {
+    const answer = await served(
+      proxy,
+      bBody({ method, scopes: ["read", "write", "terminal"] }),
+      { device: "peer-device", scopes: ["read", "write", "terminal", "orchestrate"] },
+    );
+    expect(answer, method).toEqual({
+      status: 200,
+      body: { ok: false, error: { code: "bad_request", message: `${method} requires an active live mesh subscription.` } },
+    });
+  }
+  // An explicit liveId B does not hold is still one-off: the phantom virtual client must never be created.
+  const ghost = await served(
+    proxy,
+    bBody({ method: "terminal.open", scopes: ["read", "write", "terminal"], liveId: "live-ghost" }),
+    { device: "peer-device", scopes: ["read", "write", "terminal", "orchestrate"] },
+  );
+  expect(ghost).toMatchObject({ body: { ok: false, error: { code: "bad_request" } } });
+  expect(dispatched).toEqual([]);
+  expect(released).toEqual([]);
+  // Ordinary one-off calls are unaffected.
+  expect((await served(proxy, bBody())).body).toMatchObject({ ok: true });
+
+  // The same methods bound to a held live subscription go through on the live client.
+  const live: Client = {
+    connection: "mesh-live:live-1",
+    identity: { device: "peer-device", scopes: ["read"] },
+    subscriptions: new Set(["t1"]),
+    appends: false,
+    lazyImages: false,
+    isGone: () => false,
+    proxyOrigin: "proxy:host-a:device-1",
+  };
+  const bound = bSide({ liveClientFor: (liveId, source) => (liveId === "live-1" && source === "host-a" ? live : null) });
+  for (const method of ["terminal.open", "lsp.start"]) {
+    const answer = await served(
+      bound.proxy,
+      bBody({ method, scopes: ["read", "write", "terminal"], liveId: "live-1" }),
+      { device: "peer-device", scopes: ["read", "write", "terminal", "orchestrate"] },
+    );
+    expect(answer.body, method).toMatchObject({ ok: true });
+  }
+  expect(bound.dispatched.map((call) => call.client.connection)).toEqual(["mesh-live:live-1", "mesh-live:live-1"]);
+  expect(bound.released).toEqual([]);
+});
+
 test("B binds a live call to the live virtual client, and only for its own source host", async () => {
   const liveClient: Client = {
     connection: "mesh-live:live-1",

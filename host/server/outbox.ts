@@ -41,8 +41,17 @@ function placeOf(held: Event, next: Event): Place {
     // A turn that started, ended or asks something is news of its own, and stays behind the words before it. So is a
     // message leaving the queue: ahead of its own entry, it would be nowhere for a moment.
     const [a, b] = [held.state, next.state];
+    if (a === b) return "same";
+    // Cheap first pass: when the fields that move every update differ, the states cannot be equal, so the
+    // whole-object stringify below is skipped. Anything still tied fast is compared in full.
+    const tied =
+      a.turnStartedAt === b.turnStartedAt &&
+      a.pending?.length === b.pending?.length &&
+      a.queued?.length === b.queued?.length &&
+      a.turns?.length === b.turns?.length &&
+      a.mode === b.mode;
     // Full equality: anything in ThreadState changing (plan, mode, cache, checkpoints, ...) is news of its own.
-    return sameWhen(a === b || JSON.stringify(a) === JSON.stringify(b));
+    return sameWhen(tied && JSON.stringify(a) === JSON.stringify(b));
   }
   if (next.type === "thread") {
     if (held.type === "thread" && held.thread.id === next.thread.id) {
@@ -58,6 +67,9 @@ export class Outbox {
   #waiting: Outgoing[] = [];
   /** Something was dropped, so a resync is owed. */
   #behind = false;
+  /** Relayed mesh subscriptions whose events were dropped here: each is owed its own `mesh.resync` once the
+   * waiting queue has emptied, keyed by host and subscription so repeats collapse to one. */
+  readonly #meshBehind = new Map<string, { readonly hostId: string; readonly subscriptionId: string }>();
   readonly #onOverflow: (() => void) | undefined;
 
   /** `onOverflow` fires when a snapshot cannot be kept even after evicting every waiting event, because the queue
@@ -67,7 +79,19 @@ export class Outbox {
   }
 
   get isEmpty(): boolean {
-    return this.#waiting.length === 0 && !this.#behind;
+    return this.#waiting.length === 0 && !this.#behind && this.#meshBehind.size === 0;
+  }
+
+  #meshKey(params: unknown): { readonly key: string; readonly hostId: string; readonly subscriptionId: string } | null {
+    if (params === null || typeof params !== "object") return null;
+    const { hostId, subscriptionId } = params as { hostId?: unknown; subscriptionId?: unknown };
+    if (typeof hostId !== "string" || typeof subscriptionId !== "string") return null;
+    return { key: `${hostId}\0${subscriptionId}`, hostId, subscriptionId };
+  }
+
+  #noteMeshBehind(params: unknown): void {
+    const found = this.#meshKey(params);
+    if (found !== null) this.#meshBehind.set(found.key, { hostId: found.hostId, subscriptionId: found.subscriptionId });
   }
 
   event(event: Event, appends: boolean, sent?: () => void): void {
@@ -126,6 +150,11 @@ export class Outbox {
   #push(message: Outgoing): boolean {
     if (this.#waiting.length < OUTBOX_LIMIT) {
       this.#waiting.push(message);
+      // A resync that did get queued settles what the drops owed that subscription.
+      if (message.kind === "mesh" && message.method === "mesh.resync") {
+        const found = this.#meshKey(message.params);
+        if (found !== null) this.#meshBehind.delete(found.key);
+      }
       return true;
     }
     if (message.kind === "snapshot") {
@@ -136,12 +165,14 @@ export class Outbox {
       }
       const [evicted] = this.#waiting.splice(at, 1);
       if (evicted?.kind === "event") evicted.sent?.();
+      else if (evicted?.kind === "mesh") this.#noteMeshBehind(evicted.params);
       this.#behind = true;
       this.#waiting.push(message);
       return true;
     }
     this.#behind = true;
     if (message.kind === "event") message.sent?.();
+    else if (message.kind === "mesh") this.#noteMeshBehind(message.params);
     return false;
   }
 
@@ -167,9 +198,16 @@ export class Outbox {
   next(): Outgoing | null {
     const next = this.#waiting.shift();
     if (next !== undefined) return next;
-    if (!this.#behind) return null;
-    this.#behind = false;
-    return { kind: "resync" };
+    if (this.#behind) {
+      this.#behind = false;
+      return { kind: "resync" };
+    }
+    const [key, behind] = this.#meshBehind.entries().next().value ?? [];
+    if (behind !== undefined) {
+      this.#meshBehind.delete(key as string);
+      return { kind: "mesh", method: "mesh.resync", params: { hostId: behind.hostId, subscriptionId: behind.subscriptionId } };
+    }
+    return null;
   }
 }
 

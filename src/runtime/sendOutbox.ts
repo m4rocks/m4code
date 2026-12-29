@@ -45,7 +45,7 @@ export interface ReplayHandlers {
   onSent: (row: OutboxRow, result: unknown) => void;
   /** The host definitively refused the row (an RpcError); the caller restores the doc to a draft. */
   onRefused: (row: OutboxRow, error: RpcError) => void;
-  /** A transient failure kept the row queued; the drain of this host has stopped here. */
+  /** A transient failure kept the row queued; the row's own thread waits for it before sending more. */
   onDeferred?: (row: OutboxRow, error: unknown) => void;
 }
 
@@ -263,15 +263,31 @@ export async function clearHostOutbox(hostId: string): Promise<void> {
   });
 }
 
+/** A file staged while offline, keyed by the `offline:` chip id it was attached under. */
+export interface StagedOfflineFile {
+  id: string;
+  file: File;
+}
+
 interface PendingFilesRow {
   draftKey: string;
   files: File[];
+  /** The files keyed by their chip ids, so a removed chip never attaches its file; absent on rows staged before ids were kept. */
+  entries?: StagedOfflineFile[];
   stagedAt: number;
 }
 
 /** Stages offline attachments under a draft key (the thread id, or "new" for an unsent create). */
 export async function stageOfflineFiles(draftKey: string, files: File[]): Promise<void> {
   const row: PendingFilesRow = { draftKey, files, stagedAt: Date.now() };
+  await transact("readwrite", [FILES], (tx) => {
+    tx.objectStore(FILES).put(row);
+  });
+}
+
+/** Stages offline attachments keyed by their `offline:` chip ids, so each chip keeps its own file. */
+export async function stageOfflineEntries(draftKey: string, entries: StagedOfflineFile[]): Promise<void> {
+  const row: PendingFilesRow = { draftKey, files: entries.map((entry) => entry.file), entries, stagedAt: Date.now() };
   await transact("readwrite", [FILES], (tx) => {
     tx.objectStore(FILES).put(row);
   });
@@ -288,22 +304,40 @@ export async function readOfflineFiles(draftKey: string): Promise<File[]> {
   });
 }
 
+/** The staged files keyed by chip id; empty for rows staged before ids were kept. */
+export async function readOfflineEntries(draftKey: string): Promise<StagedOfflineFile[]> {
+  const db = await open();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(FILES, "readonly");
+    const req = tx.objectStore(FILES).get(draftKey);
+    req.onsuccess = () => resolve((req.result as PendingFilesRow | undefined)?.entries ?? []);
+    req.onerror = () => reject(req.error ?? new Error("outbox db read failed"));
+    tx.onabort = () => reject(tx.error ?? new Error("outbox db read aborted"));
+  });
+}
+
 export async function clearOfflineFiles(draftKey: string): Promise<void> {
   await transact("readwrite", [FILES], (tx) => {
     tx.objectStore(FILES).delete(draftKey);
   });
 }
 
-/** The one active drain or immediate send per host; a concurrent caller shares it rather than interleaving sends. */
+/**
+ * The tail of the work running per host. Tasks chain onto the previous tail instead of sharing it, so a caller that
+ * arrives while another run is in flight still gets its own turn afterwards — a shared-and-dropped task would strand
+ * the rows it was meant to send.
+ */
 const activeRuns = new Map<string, Promise<void>>();
 
 function runExclusive(hostId: string, task: () => Promise<void>): Promise<void> {
-  const running = activeRuns.get(hostId);
-  if (running) return running;
-  const promise = task().finally(() => {
-    if (activeRuns.get(hostId) === promise) activeRuns.delete(hostId);
+  const previous = activeRuns.get(hostId);
+  const promise = (previous ?? Promise.resolve()).catch(() => undefined).then(task);
+  const settled = promise.finally(() => {
+    if (activeRuns.get(hostId) === settled) activeRuns.delete(hostId);
   });
-  activeRuns.set(hostId, promise);
+  // Callers await `promise`; the cleanup chain is marked handled so a failed task never surfaces unhandled.
+  void settled.catch(() => undefined);
+  activeRuns.set(hostId, settled);
   return promise;
 }
 
@@ -340,33 +374,42 @@ async function attemptRow(row: OutboxRow, handlers: ReplayHandlers): Promise<boo
           })
         : await api.createThread(row.params as CreateThread, row.hostId, { commandId: row.commandId, durable: true });
   } catch (error) {
-    if (error instanceof RpcError) {
+    if (error instanceof RpcError && DEFINITIVE_CODES.has(error.code)) {
       // A definitive refusal: the row will never succeed, so it leaves the outbox and the caller gets the doc back.
       const removed = await removeOutbox(row.commandId);
       if (removed !== null) handlers.onRefused(row, error);
       return false;
     }
+    // Anything else — a network failure or an RpcError that a retry can clear — keeps the row queued.
     row.attempts += 1;
     row.lastError = error instanceof Error ? error.message : String(error);
     const stillPresent = await updateRowIfPresent(row);
     if (stillPresent) handlers.onDeferred?.(row, error);
     return stillPresent;
   }
-  await removeOutbox(row.commandId);
+  // The row may have been cancelled while the send was in flight; only a row still in the outbox was really sent.
+  const removed = await removeOutbox(row.commandId).catch(() => null);
+  if (removed === null) return false;
   handlers.onSent(row, result);
   return false;
 }
 
+/** RpcError codes that no retry will clear; anything else (including "failed" and "conflict") stays queued. */
+const DEFINITIVE_CODES = new Set(["bad_request", "unauthorized", "forbidden", "not_found", "unsupported", "too_large"]);
+
 async function drain(hostId: string, handlers: ReplayHandlers): Promise<void> {
+  // A transient failure blocks only its own thread: rows of other threads still go out, and the blocked thread's
+  // later rows wait so they never overtake the failed one. Creates carry no thread id, so they block each other.
+  const blockedThreads = new Set<string | null>();
   for (const row of await listOutbox(hostId)) {
-    // A transient failure stops the drain here: the next row must not overtake this one on its thread.
-    if (await attemptRow(row, handlers)) return;
+    if (blockedThreads.has(row.threadId)) continue;
+    if (await attemptRow(row, handlers)) blockedThreads.add(row.threadId);
   }
 }
 
 /**
- * Drains the host's queued rows in createdAt order. Only one drain runs per host at a time; a concurrent call
- * shares the running one, and rows enqueued mid-drain are picked up by the next call or by `sendNow`.
+ * Drains the host's queued rows in createdAt order. Drains serialize per host: a call that arrives while another run
+ * is in flight queues its own drain behind it, so no caller's rows are dropped.
  */
 export function replayHost(hostId: string, handlers: ReplayHandlers): Promise<void> {
   return runExclusive(hostId, () => drain(hostId, handlers));

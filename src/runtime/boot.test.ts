@@ -20,6 +20,7 @@ import { useHosts } from "./hosts";
 import { usePendingSends } from "./pendingSends";
 import { Connection, ProtocolMismatchError, RpcError, type SocketLike } from "./rpc";
 import type { OutboxRow } from "./sendOutbox";
+import { forgetHost, rememberedHosts, rememberHost } from "./sessionCache";
 import { useSelection } from "./selection";
 import { useAppStore } from "./store";
 
@@ -680,6 +681,42 @@ describe("runtime wiring", () => {
     stop();
   });
 
+  it("forwards a relay's mesh.resync to host event listeners as a notice of the target host", async () => {
+    const { socket, stop } = await attach("browser");
+    socket.open();
+    await settle();
+    const heard: Array<[string, unknown, string]> = [];
+    const unsubscribe = subscribeHostEvents((method, params, hostId) => heard.push([method, params, hostId]));
+
+    socket.receive({ jsonrpc: "2.0", method: "mesh.resync", params: { hostId: "env-9", subscriptionId: "sub-1" } });
+    await settle();
+
+    // Terminal surfaces holding a relayed PTY of that host hear it and reattach to recover missed scrollback.
+    expect(heard).toContainEqual(["mesh.resync", { hostId: "env-9", subscriptionId: "sub-1" }, "env-9"]);
+    unsubscribe();
+    stop();
+  });
+
+  it("starts again after a failed start instead of replaying the cached rejection", async () => {
+    vi.stubGlobal("WebSocket", function () {
+      return new FakeSocket();
+    });
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+    mocks.getPlatform.mockReset();
+    mocks.getPlatform.mockRejectedValueOnce(new Error("no platform")).mockResolvedValue(fakePlatform("browser"));
+    useHosts.setState({ hosts: [] });
+    try {
+      await expect(startRuntime()).rejects.toThrow("no platform");
+      // A transient boot failure must not poison every later call: the next start runs fresh.
+      const runtime = await startRuntime();
+      expect(runtime.platform.kind).toBe("browser");
+      runtime.stop();
+    } finally {
+      vi.unstubAllGlobals();
+      useHosts.setState({ hosts: [] });
+    }
+  });
+
   it("drops relay subscriptions for a host once its direct connection welcomes us", async () => {
     const { socket, stop } = await attach("browser");
     socket.open();
@@ -1088,5 +1125,47 @@ describe("createAwayClock", () => {
     now += RESUME_RELOAD_AFTER_MS - 1_000;
     expect(away.visible(true)).toBe(true);
     expect(away.visible(true)).toBe(false);
+  });
+});
+
+describe("session cache pruning", () => {
+  it("prunes a forgotten host's cached sessions without wiping its durable outbox", async () => {
+    vi.useFakeTimers();
+    try {
+      const sockets: FakeSocket[] = [];
+      vi.stubGlobal("WebSocket", function () {
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        return socket;
+      });
+      vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+      mocks.getPlatform.mockReset().mockResolvedValue(fakePlatform("browser"));
+      useHosts.setState({ hosts: [{ id: "env-1", name: "studio", url: "ws://studio:8734/ws", token: "t" }] });
+      const runtime = await startRuntime();
+      sockets[0]!.open();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(useAppStore.getState().environments["env-1"]?.welcome).not.toBeNull();
+
+      // The first save (2s after the welcome settled the environment list) remembers env-1.
+      await vi.advanceTimersByTimeAsync(2_100);
+      // A host this client remembers from an earlier session, now named by no host list and no peer list.
+      rememberHost("env-prune", "buzzard", []);
+      expect(rememberedHosts()["env-prune"]).toBeDefined();
+
+      // Any environments change schedules the next save, which prunes the forgotten host from the cache...
+      useAppStore.getState().upsertEnvironment({ id: "env-1", status: "open" });
+      mocks.clearHostOutbox.mockClear();
+      await vi.advanceTimersByTimeAsync(2_100);
+
+      expect(rememberedHosts()["env-prune"]).toBeUndefined();
+      // ...but its unsent messages survive a flickering peer list: only an explicit disconnect wipes them.
+      expect(mocks.clearHostOutbox).not.toHaveBeenCalledWith("env-prune");
+      forgetHost("env-prune");
+      runtime.stop();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      useHosts.setState({ hosts: [] });
+    }
   });
 });

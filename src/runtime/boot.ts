@@ -368,7 +368,10 @@ function restoreRefusedDoc(row: OutboxRow): void {
 export function outboxReplayHandlers(): ReplayHandlers {
   return {
     onSent: (row, result) => {
-      usePendingSends.getState().markDispatched(row.commandId);
+      usePendingSends.getState().markDispatched(
+        row.commandId,
+        row.threadId === null ? 0 : (useAppStore.getState().details[row.threadId]?.entries.length ?? 0),
+      );
       if (row.method !== "threads.create" || row.provisionalKey === null) return;
       const id = (result as { id?: unknown } | null)?.id;
       if (typeof id !== "string") return;
@@ -642,7 +645,12 @@ function mountHost(
     if (method === "mesh.resync") {
       // The relay's link to the target dropped and was remade: reload what this client shows of that host.
       const mesh = params as { hostId?: unknown };
-      if (typeof mesh.hostId === "string") resyncProxiedHost(mesh.hostId);
+      if (typeof mesh.hostId === "string") {
+        resyncProxiedHost(mesh.hostId);
+        // Surfaces holding a live window into that host (a relayed terminal, say) hear the resync as a
+        // notification of the target host, so a stream that gapped reattaches and recovers what it missed.
+        for (const listener of eventListeners) listener(method, params, mesh.hostId);
+      }
       return;
     }
     for (const listener of eventListeners) {
@@ -785,7 +793,8 @@ function rememberSessions(): () => void {
     for (const id of cachedHosts) if (!known.has(id)) {
       forgetHost(id);
       clearRemoteCheckpoints(id);
-      void clearHostOutbox(id).catch(() => undefined);
+      // The durable outbox is NOT cleared here: a peer list that flickers must not silently destroy unsent
+      // messages. Only an explicit disconnectHost wipes a host's outbox.
       void deleteReplicas(id).catch(() => undefined);
     }
   };
@@ -835,7 +844,11 @@ export function createAwayClock(now: () => number): { visible: (visible: boolean
 /** Starts the multi-host runtime once; later calls (React StrictMode mounts twice) return the same instance. */
 export async function startRuntime(): Promise<Runtime> {
   if (running) return running;
-  starting ??= start();
+  // A rejected start is not cached: a transient boot failure must not poison every later call.
+  starting ??= start().catch((error: unknown) => {
+    starting = null;
+    throw error;
+  });
   return starting;
 }
 

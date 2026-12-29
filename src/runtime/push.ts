@@ -42,13 +42,18 @@ function base64urlDecode(text: string): Uint8Array<ArrayBuffer> {
 const MIRROR_DB = "m4code.push";
 const MIRROR_STORE = "state";
 const MIRROR_KEY = "current";
+/**
+ * Version 2: `sw.js` may have created this database at version 1 without the `"state"` store, so the page always
+ * upgrades and creates the store itself rather than trusting what is already there.
+ */
+const IDB_VERSION = 2;
 
 let mirrorDbPromise: Promise<IDBDatabase> | null = null;
 
 function openMirrorDb(): Promise<IDBDatabase> {
   if (mirrorDbPromise === null) {
     mirrorDbPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open(MIRROR_DB, 1);
+      const req = indexedDB.open(MIRROR_DB, IDB_VERSION);
       req.onupgradeneeded = () => {
         if (!req.result.objectStoreNames.contains(MIRROR_STORE)) req.result.createObjectStore(MIRROR_STORE);
       };
@@ -125,8 +130,20 @@ async function registerHosts(stored: StoredPush): Promise<void> {
   }
 }
 
-/** Asks for permission (call it from a tap: iOS refuses otherwise), subscribes, and tells every connected host. */
-export async function enablePush(): Promise<void> {
+let inFlightEnable: Promise<void> | null = null;
+
+/**
+ * Asks for permission (call it from a tap: iOS refuses otherwise), subscribes, and tells every connected host.
+ * Concurrent calls share one run: a double tap must not rotate the VAPID keys twice.
+ */
+export function enablePush(): Promise<void> {
+  inFlightEnable ??= runEnablePush().finally(() => {
+    inFlightEnable = null;
+  });
+  return inFlightEnable;
+}
+
+async function runEnablePush(): Promise<void> {
   if ((await Notification.requestPermission()) !== "granted") throw new Error("Notifications are not allowed.");
   const registration = await navigator.serviceWorker.ready;
   const stored = read();
@@ -148,13 +165,18 @@ export async function enablePush(): Promise<void> {
       applicationServerKey: publicRaw,
     });
   } catch (error) {
-    // Roll back to the old key so push keeps working; localStorage still describes the old subscription.
+    // Roll back to the old key so push keeps working, and adopt the restored subscription so localStorage, the
+    // IndexedDB mirror and the open hosts all track the live rolled-back endpoint instead of the dead one.
     if (stored !== null) {
       try {
-        await registration.pushManager.subscribe({
+        const restored = await registration.pushManager.subscribe({
           userVisibleOnly: true,
           applicationServerKey: base64urlDecode(stored.vapidPublic),
         });
+        const restoredKeys = restored.toJSON().keys;
+        if (restoredKeys?.p256dh && restoredKeys.auth) {
+          await adoptPushSubscription(restored, { notifyHosts: true }).catch(() => undefined);
+        }
       } catch {
         // Best-effort restore; the caller sees the original failure.
       }
@@ -211,6 +233,9 @@ export async function adoptPushSubscription(
   return next;
 }
 
+/** How long `registerPush` waits for a service worker that is mid-update before leaving the stored row for the next connect. */
+const SW_READY_TIMEOUT_MS = 2_000;
+
 /**
  * Gives a host that just connected this browser's subscription, so a host paired after push was turned on, or one that
  * lost the row, reaches it too. A subscription the browser rotated is adopted rather than turning push off; only one
@@ -219,8 +244,22 @@ export async function adoptPushSubscription(
 export async function registerPush(hostId: string): Promise<void> {
   const stored = read();
   if (stored === null || !pushSupported()) return;
-  const current = await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
+  let registration = await navigator.serviceWorker.getRegistration();
+  if (registration === undefined) {
+    // No registration can mean the service worker is mid-update at startup, not that push was turned off: wait
+    // briefly for it rather than wiping a live subscription. Still nothing after the wait: leave localStorage alone.
+    registration = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), SW_READY_TIMEOUT_MS)),
+    ]);
+    if (registration === undefined) return;
+  }
+  const current = await registration.pushManager.getSubscription();
   if (!current) {
+    // A ready registration with no subscription means the browser dropped it: tell the open hosts before clearing.
+    await Promise.allSettled(
+      openHosts().map((openHostId) => call("push.unsubscribe", { endpoint: stored.endpoint }, openHostId)),
+    );
     localStorage.removeItem(STORAGE_KEY);
     await clearIdbMirror();
     return;
