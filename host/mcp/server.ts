@@ -15,7 +15,7 @@ import { isAvailable } from "./features.ts";
 import { type Answer, askHost, writeAttachment } from "./files.ts";
 import { sessionInstructions } from "./instructions.ts";
 import { CHECK_TOOLS, OWN_TOOLS, UNASKED_TOOLS, WORKSPACE_TOOL } from "./tool-names.ts";
-import { allTools, WORKSPACE } from "./tools.ts";
+import { allTools, type Tool, WORKSPACE } from "./tools.ts";
 import { workspace } from "./workspace.ts";
 
 export const MCP_FLAG = "--mcp-title";
@@ -81,6 +81,12 @@ function here(context: string) {
   return reply(JSON.stringify(workspace(cwd, text(at(value, "project_root")))), false);
 }
 
+/** The tools a session's server lists. */
+export function listedTools(off: readonly string[], profile: McpProfile, targets: readonly string[], hasWorkspace: boolean): Tool[] {
+  const listed = allTools(targets).filter((tool) => isAvailable(off, profile, tool.name, targets.length > 0));
+  return hasWorkspace ? [...listed, WORKSPACE] : listed;
+}
+
 /** Answers `lines` until they end, then waits for the calls still out. */
 export async function serve(lines: AsyncIterable<string>, write: (line: string) => void, launch: Launch): Promise<void> {
   const { profile } = launch;
@@ -89,9 +95,7 @@ export async function serve(lines: AsyncIterable<string>, write: (line: string) 
   let off = launch.off;
   const computeTools = () => {
     const available = (tool: string) => isAvailable(off, profile, tool, targets.length > 0);
-    const listed = allTools(targets).filter((tool) => available(tool.name));
-    if (launch.workspace !== null) listed.push(WORKSPACE);
-    return { available, listed };
+    return { available, listed: listedTools(off, profile, targets, launch.workspace !== null) };
   };
   let { available, listed: tools } = computeTools();
   const instructions = sessionInstructions(off, profile, targets.length > 0, launch.workspace);

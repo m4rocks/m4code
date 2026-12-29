@@ -37,7 +37,7 @@ export function throwawayHome(home: () => string, extra: () => Record<string, st
       M4CODE_DATA_DIR: join(folder, "data"),
       ...extra(),
     });
-    for (const name of ["CODEX_CONFIG", "OPENCODE_CONFIG_CONTENT", "CLAUDE_CODE_THINKING_DISPLAY", "M4CODE_ACP_SERVER"]) {
+    for (const name of ["CODEX_CONFIG", "OPENCODE_CONFIG_CONTENT", "CLAUDE_CODE_THINKING_DISPLAY", "M4CODE_ACP_SERVER", "VIBE_AGENT_PATHS"]) {
       delete process.env[name];
     }
   });

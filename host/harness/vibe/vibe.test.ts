@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { Effect } from "effect";
@@ -7,7 +7,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { launch } from "../acp/connection.ts";
 import { initializeParams } from "../acp/messages.ts";
-import { AUTH_UNKNOWN, type Provider } from "../adapter.ts";
+import { AUTH_UNKNOWN, EMPTY_PLAN, type Provider } from "../adapter.ts";
 import { defaultSettings } from "../../store/settings.ts";
 import { installCommand } from "../maintenance.ts";
 import { availableMode, nativeMode } from "../permission.ts";
@@ -21,6 +21,8 @@ import { parseVibeAccount, vibeLimits } from "./usage.ts";
 const folder = scratch("vibe");
 throwawayHome(() => folder("home"));
 const run = Effect.runPromise;
+const tools = { command: "m4code", args: ["--mcp"], env: [["A", "b"]] as const, revision: "r1" };
+const configure = (instructions: string, cwd: string, plan = EMPTY_PLAN) => run(vibe.configureMcp(tools, plan, { instructions, cwd }));
 const READ_ONLY = "Vibe's Ask policy can allow writes. Vibe has no read-only ACP mode.";
 
 describe("Vibe", () => {
@@ -86,8 +88,7 @@ describe("Vibe", () => {
     );
     expect(plan.env).toEqual(LAUNCH_ENV);
     // The plan keeps its env once m4code's MCP server is added, and the model probe gets the same overrides.
-    const withMcp = await run(vibe.configureMcp({ command: "m4code", args: [], env: [] }, plan));
-    expect(withMcp.env).toEqual(LAUNCH_ENV);
+    expect((await configure("Guide.", folder(), plan)).env.slice(0, LAUNCH_ENV.length)).toEqual(LAUNCH_ENV);
     expect(await run(vibe.probeEnv(null))).toEqual(LAUNCH_ENV);
   });
 
@@ -109,9 +110,57 @@ describe("Vibe", () => {
   });
 
   it("takes m4code's tools over stdio", async () => {
-    const tools = { command: "m4code", args: [], env: [["A", "b"]] as const };
-    const plan = await run(vibe.configureMcp(tools, { permission: null, options: [], env: [], args: [], meta: null, mcpServers: [] }));
-    expect(plan.mcpServers).toEqual([{ name: "m4code", command: "m4code", args: [], env: [{ name: "A", value: "b" }] }]);
+    const plan = await configure("Guide.", folder());
+    // Vibe reuses the tool list it kept for the same arguments, so they change with the list.
+    expect(plan.mcpServers).toEqual([{ name: "m4code", command: "m4code", args: ["--mcp", "tools-r1"], env: [{ name: "A", value: "b" }] }]);
+  });
+
+  it("offers an agent whose instructions are m4code's", async () => {
+    const words = 'Say "hi" \\ then\nupdate each step — always.';
+    const started = async (text: string) => {
+      const env = Object.fromEntries((await configure(text, folder())).env);
+      const [agents] = JSON.parse(env["VIBE_AGENT_PATHS"]!) as string[];
+      expect(agents!.startsWith(process.env["M4CODE_DATA_DIR"]!)).toBe(true);
+      return join(agents!, "m4code.toml");
+    };
+    const file = await started(words);
+    expect(readFileSync(file, "utf8")).toBe(`display_name = "m4code"\ninstructions = ${JSON.stringify(words)}\n`);
+    // Sessions with other tools get other text, and leave this one's file alone.
+    expect(await started("Other.")).not.toBe(file);
+    expect(await started(words)).toBe(file);
+  });
+
+  it("keeps the agent folders the user names, and a default agent they rewrote", async () => {
+    const paths = async (cwd: string) => {
+      const value = Object.fromEntries((await configure("Guide.", cwd)).env)["VIBE_AGENT_PATHS"];
+      return value === undefined ? null : (JSON.parse(value) as string[]);
+    };
+    process.env["VIBE_AGENT_PATHS"] = '["/mine", 1]';
+    expect(await paths(folder())).toEqual([expect.stringContaining("vibe-agents"), "/mine"]);
+    process.env["VIBE_AGENT_PATHS"] = "/mine";
+    expect(await paths(folder())).toEqual([expect.stringContaining("vibe-agents")]);
+    const rewrite = (root: string) => {
+      mkdirSync(join(root, "agents"), { recursive: true });
+      writeFileSync(join(root, "agents", "default.toml"), 'disabled_tools = ["bash"]\n');
+    };
+    const project = folder("project");
+    rewrite(join(project, ".vibe"));
+    expect(await paths(project)).toBeNull();
+    rewrite(process.env["VIBE_HOME"]!);
+    expect(await paths(folder())).toBeNull();
+  });
+
+  it("moves a session to m4code's agent only from Vibe's default, and only where Vibe offers it", () => {
+    const start = (current: string, ...others: string[]) => {
+      const choices = ["default", ...others].map((value): [string, string] => [value, value]);
+      return vibe.protocol.startOption([{ id: "agent", name: "Agent", category: "", current, choices }]);
+    };
+    expect(start("default", "m4code")).toEqual({ id: "agent", value: "m4code" });
+    expect(start("m4code", "m4code")).toBeNull();
+    expect(start("reviewer", "reviewer", "m4code")).toBeNull();
+    // `enabled_agents` leaves ours out.
+    expect(start("default", "reviewer")).toBeNull();
+    expect(vibe.protocol.startOption([])).toBeNull();
   });
 
   it("reports its options and updates in ACP's own words", () => {

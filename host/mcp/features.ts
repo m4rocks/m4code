@@ -24,7 +24,7 @@ import {
 export const PREFER_OWN_TOOLS = "prefer_own_tools";
 /** Also an entry rather than a tool: the agent cancels a call it waits on too long, so it is not given `ask_user`. */
 export const SHORT_WAIT = "short_tool_wait";
-/** The agent reads compact instructions from the MCP tool group instead of an extra user text block. */
+/** The agent gets compact instructions in its system prompt instead of an extra user text block. */
 export const MCP_ONLY = "first_prompt_guidance";
 
 const GROUPS: readonly (readonly [group: string, tools: readonly string[]])[] = [

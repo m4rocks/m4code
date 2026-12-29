@@ -4,14 +4,17 @@ import { join, resolve } from "node:path";
 
 import { Effect } from "effect";
 
-import { failure } from "../../base/errors.ts";
+import { failure, messageOf } from "../../base/errors.ts";
 import { at, isObject, text } from "../../base/json.ts";
-import { type Adapter, DEFAULT_PROTOCOL, EMPTY_PLAN, type Provider } from "../adapter.ts";
+import { dataDir } from "../../datadir.ts";
+import type { SessionTools } from "../../mcp/session.ts";
+import { type Adapter, DEFAULT_PROTOCOL, EMPTY_PLAN, type Provider, type SessionPlan } from "../adapter.ts";
 import { sharedCapabilities, supported, type Terms } from "../capabilities.ts";
 import { callNews, compactionUpdate } from "../compaction.ts";
 import { find, locate, noLaunchArgs, stdioMcp, subagentServer } from "../subagents.ts";
 import { vibeSignIn } from "./auth.ts";
 import { LAUNCH_ENV, sessionEnv, TEXT_ENV } from "./env.ts";
+import { guidanceEnv, guidedAgent } from "./guidance.ts";
 import { vibeLimits } from "./usage.ts";
 
 const PROGRAM = "vibe-acp";
@@ -23,6 +26,18 @@ function configRoot(home: string = homedir()): string {
   const relative = /^~(?:[\\/](.*))?$/.exec(root);
   return relative === null ? resolve(root) : join(home, relative[1] ?? "");
 }
+
+const configureMcp = (tools: SessionTools, plan: SessionPlan, { instructions, cwd }: { instructions: string; cwd: string }) =>
+  Effect.gen(function* () {
+    // Vibe keeps a server's tool list on disk under its name, command and arguments, so a changed list has to start with
+    // other arguments to be read. The server ignores this one.
+    const withMcp = yield* stdioMcp({ ...tools, args: [...tools.args, `tools-${tools.revision}`] }, plan);
+    const guidance = yield* Effect.try({
+      try: () => guidanceEnv(instructions, dataDir(), configRoot(), cwd),
+      catch: (error) => failure(`m4code couldn't write its instructions for Vibe (${messageOf(error)})`, error),
+    });
+    return { ...withMcp, env: [...withMcp.env, ...guidance] };
+  });
 
 export function rewriteUpdate(update: unknown): unknown {
   const kind = at(update, "sessionUpdate");
@@ -66,7 +81,7 @@ export const vibe: Adapter = {
     input.childEdits === false
       ? Effect.fail(failure(READ_ONLY))
       : Effect.succeed({ ...EMPTY_PLAN, env: sessionEnv(input.settings.disable_agent_attribution) }),
-  configureMcp: stdioMcp,
+  configureMcp,
   launchArgs: noLaunchArgs,
   // Vibe 3.2 separates approval policies from agent profiles. Explore is a subagent only.
   modes: { "read-only": { unavailable: READ_ONLY }, auto: { native: "ask" }, "full-access": { native: "auto-approve" }, aliases: {} },
@@ -81,6 +96,7 @@ export const vibe: Adapter = {
   protocol: {
     ...DEFAULT_PROTOCOL,
     rewriteUpdate,
+    startOption: guidedAgent,
     compactRefusals: ["No conversation history to compact yet."],
     // A manual command also emits an unfinished checkpoint with a different id. Only the outer call receives the
     // result and the summary.

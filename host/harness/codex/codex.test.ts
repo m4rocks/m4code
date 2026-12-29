@@ -16,7 +16,7 @@ const folder = scratch("codex");
 throwawayHome(() => folder("home"));
 
 const run = Effect.runPromise;
-const tools = { command: "/bin/m4code", args: ["--mcp-title"], env: [["M4CODE_RECORD", "r1"]] as const };
+const tools = { command: "/bin/m4code", args: ["--mcp-title"], env: [["M4CODE_RECORD", "r1"]] as const, revision: "1" };
 const chunk = (text: string) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
 const input = (childEdits: boolean | null) => ({
   cwd: ".",
@@ -114,7 +114,7 @@ describe("a Codex launch", () => {
     for (const bad of ["[]", "{nope"]) await expect(run(mcpConfig(bad, tools))).rejects.toThrow("CODEX_CONFIG must be a JSON object.");
     await expect(run(mcpConfig('{"mcp_servers":1}', tools))).rejects.toThrow("CODEX_CONFIG mcp_servers must be a JSON object.");
     process.env["CODEX_CONFIG"] = '{"a":1}';
-    const plan = await run(codex.configureMcp(tools, await run(codex.prepare(input(false)))));
+    const plan = await run(codex.configureMcp(tools, await run(codex.prepare(input(false))), { instructions: "", cwd: "." }));
     expect(plan.env.map(([name]) => name)).toEqual(["INITIAL_AGENT_MODE", "CODEX_CONFIG"]);
     expect(plan.mcpServers).toEqual([]);
   });

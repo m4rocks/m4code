@@ -123,7 +123,7 @@ describe("the agent a test host runs instead", () => {
   });
 
   it("is given an MCP server's environment by name", () => {
-    expect(stdioServer("m4code", { command: "/bin/m4code", args: ["--mcp-title"], env: [["M4CODE_RECORD", "r1"]] })).toEqual({
+    expect(stdioServer("m4code", { command: "/bin/m4code", args: ["--mcp-title"], env: [["M4CODE_RECORD", "r1"]], revision: "1" })).toEqual({
       name: "m4code",
       command: "/bin/m4code",
       args: ["--mcp-title"],

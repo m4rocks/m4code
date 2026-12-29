@@ -90,7 +90,7 @@ async function started(mode: "start" | "option" | "cancel" | "ended" | "stubborn
         environment: () => Effect.succeed({ ...process.env, M4CODE_TEST_DIR: folder }),
         syncSkills: () => undefined,
         toolsOff: () => Effect.succeed([]),
-        tools: () => Effect.succeed({ server: { command: "m4code", args: [], env: [] }, instructions: "" }),
+        tools: () => Effect.succeed({ server: { command: "m4code", args: [], env: [], revision: "1" }, instructions: "" }),
         promptGuidance: () => "",
         subagentTargets: () => [],
       },

@@ -1,5 +1,6 @@
 import type { Effect } from "effect";
 
+import type { ConfigOption } from "@/protocol/ConfigOption";
 import type { Harness } from "@/protocol/Harness";
 import type { Permission } from "@/protocol/Permission";
 import type { SteeringMode } from "@/protocol/SteeringMode";
@@ -35,8 +36,12 @@ export interface Adapter {
   readonly deleteModelSession: boolean;
   /** What a session of this harness starts with, besides m4code's own tools. */
   readonly prepare: (input: SessionInput) => Effect.Effect<SessionPlan, Failure>;
-  /** The plan with m4code's MCP server in it. */
-  readonly configureMcp: (tools: SessionTools, plan: SessionPlan) => Effect.Effect<SessionPlan, Failure>;
+  /** The plan with m4code's MCP server in it. `instructions` are the server's own, for an agent that needs them elsewhere. */
+  readonly configureMcp: (
+    tools: SessionTools,
+    plan: SessionPlan,
+    session: { readonly instructions: string; readonly cwd: string },
+  ) => Effect.Effect<SessionPlan, Failure>;
   readonly launchArgs: (model: string | null) => readonly string[];
   readonly modes: Modes;
   /** Finds the agent's executable, given the path set in Settings for an adapter with `customPath`. */
@@ -212,6 +217,8 @@ export interface ProtocolHooks {
   /** Fields for a session setup's `_meta`, given the agent's `initialize` reply and m4code's instructions: for an agent
    * that leaves MCP server instructions out of the model's context but takes text for its system prompt itself. */
   readonly sessionMeta: (initialized: unknown, instructions: string) => object | null;
+  /** One of the options a new or reopened session reported to set before any other, or null. A refusal is only logged. */
+  readonly startOption: (config: readonly ConfigOption[]) => { readonly id: string; readonly value: string } | null;
   /** How an active-steering session executes mid-turn steering, given the agent's `initialize` reply. */
   readonly liveSteering: (initialized: unknown) => LiveSteering;
   /** Whether the agent may start work with no prompt asking: agy resumes once a command it moved to the background is
@@ -237,6 +244,7 @@ export const DEFAULT_PROTOCOL: ProtocolHooks = {
   extension: () => [],
   elicitationNote: () => null,
   sessionMeta: () => null,
+  startOption: () => null,
   liveSteering: () => "followUp",
   worksUnprompted: false,
   closesStep: (update) => at(update, "sessionUpdate") === "usage_update",

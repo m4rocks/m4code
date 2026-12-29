@@ -416,6 +416,23 @@ describe("the user", () => {
     });
   });
 
+  it.each([["sets", {}], ["still starts when the agent refuses", new Error("no such agent")]])(
+    "%s an adapter's start option, before the first prompt and with nothing said about it",
+    async (_what, reply) => {
+      const b = bench(testAdapter("vibe", {}, { startOption: () => ({ id: "agent", value: "m4code" }) }));
+      b.onConnect = (agent) => void (agent.replies["session/set_config_option"] = reply);
+      const thread = b.add({ harness: "vibe" });
+      b.send(thread.id, "hello");
+      await b.settle();
+      expect(b.agent.others.at(-1)).toMatchObject({
+        method: "session/set_config_option",
+        params: { sessionId: "s1", configId: "agent", value: "m4code" },
+      });
+      expect(b.agent.prompts).toHaveLength(1);
+      expect(JSON.stringify(b.entries(thread.id))).not.toContain("Notice");
+    },
+  );
+
   it("does not hold the next message behind an unanswered model change for long", async () => {
     const b = bench(testAdapter("opencode"));
     b.onConnect = (agent) => {

@@ -51,7 +51,7 @@ test("what could do nothing in a session is left out of it", async () => {
   expect(await off("auto", project, true)).toEqual(["sessions", "lsp"]);
 });
 
-test("Vibe gets the guidance through its MCP tool group, outside the user's message", async () => {
+test("Vibe gets the guidance in its system prompt, outside the user's message", async () => {
   const h = await testHost({ adapters: { vibe: { mcpOff: vibe.mcpOff } } });
   const mcp = support(h);
   const thread = h.add({ harness: "vibe" });
@@ -65,8 +65,15 @@ test("Vibe gets the guidance through its MCP tool group, outside the user's mess
     prompting.forgot();
   }
   expect(mcp.promptGuidance(off, "subagent", false)).toBeNull();
-  const { instructions } = await Effect.runPromise(mcp.tools({ ...request, off }));
-  expect(instructions.length).toBeLessThanOrEqual(4000);
+  const { instructions, server } = await Effect.runPromise(mcp.tools({ ...request, off }));
+  // Kept in one file per text, so nothing of this session is in it.
+  expect(instructions).not.toContain("workspace at session start");
+  const worker = await Effect.runPromise(mcp.tools({ ...request, profile: "subagent", targets: [], off }));
+  expect(worker.instructions).toContain("search_tool_functions");
+  // Another tool list is another revision; the same one is not.
+  const revision = async (more: string[]) => (await Effect.runPromise(mcp.tools({ ...request, off: [...off, ...more] }))).server.revision;
+  expect(await revision([])).toBe(server.revision);
+  expect(await revision(["update_progress"])).not.toBe(server.revision);
   expect(instructions).toContain("search_tool_functions");
   expect(instructions).toContain("vibe:worktree");
   expect(instructions).toContain("update_progress");

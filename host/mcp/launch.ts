@@ -1,4 +1,5 @@
 /** How a session's agent gets m4code's MCP server: which tools it has, its environment and its instructions. */
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 
 import { Effect } from "effect";
@@ -13,7 +14,7 @@ import type { LaunchSupport } from "../session/ports.ts";
 import { MCP_ONLY, SHORT_WAIT, toolsOff } from "./features.ts";
 import { configPath, CONFIG_ENV, removeConfig } from "./config.ts";
 import { promptGuidance, sessionInstructions } from "./instructions.ts";
-import { MCP_FLAG, PROFILE_ENV, RECORD_ENV, TARGETS_ENV, TOOLS_OFF_ENV, WORKSPACE_ENV } from "./server.ts";
+import { listedTools, MCP_FLAG, PROFILE_ENV, RECORD_ENV, TARGETS_ENV, TOOLS_OFF_ENV, WORKSPACE_ENV } from "./server.ts";
 import { workspace } from "./workspace.ts";
 
 /** Thread metadata key holding the session-specific off flags a settings push must preserve. */
@@ -67,8 +68,10 @@ export const createMcp = (host: Host, needs: McpNeeds): McpSupport => ({
         [PROFILE_ENV, profile],
         [WORKSPACE_ENV, context],
       ];
+      const listed = JSON.stringify(listedTools(off, profile, targets, true));
+      const revision = createHash("sha256").update(listed).digest("hex").slice(0, 12);
       return {
-        server: { command: own.program, args: [...own.args, MCP_FLAG], env },
+        server: { command: own.program, args: [...own.args, MCP_FLAG], env, revision },
         instructions: sessionInstructions(off, profile, targets.length > 0, context),
       };
     }),

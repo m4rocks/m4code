@@ -121,7 +121,7 @@ export async function testHost(options: TestHostOptions = {}): Promise<TestHost>
       environment: () => Effect.succeed({}),
       syncSkills: () => undefined,
       toolsOff: () => Effect.succeed([]),
-      tools: () => Effect.succeed({ server: { command: "m4code", args: [], env: [] }, instructions: "" }),
+      tools: () => Effect.succeed({ server: { command: "m4code", args: [], env: [], revision: "1" }, instructions: "" }),
       promptGuidance: () => "",
       subagentTargets: () => [],
     },

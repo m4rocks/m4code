@@ -3,6 +3,8 @@ export interface SessionTools {
   readonly command: string;
   readonly args: readonly string[];
   readonly env: readonly (readonly [name: string, value: string])[];
+  /** Changes with the tools the server lists, for an agent that keeps an old list. */
+  readonly revision: string;
 }
 
 /** One MCP server for `session/new` and `session/load`, in ACP's stdio form. */

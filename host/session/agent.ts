@@ -189,6 +189,7 @@ export class Agent {
       if (adapter.protocol.renameFromPrompt && summary.title !== UNNAMED) yield* this.rename(summary.title, true);
       this.#recordCatalog();
       if (thread.commands.length > 0) this.recordCommands();
+      yield* this.#applyStartOption();
       // The model first: another one can bring other efforts.
       options.sort(([a], [b]) => Number(a !== "model") - Number(b !== "model"));
       for (const [category, value] of options) yield* this.applyOption(category, value);
@@ -225,7 +226,8 @@ export class Agent {
       const known = Option.isSome(tools);
       this.guidance = host.launch.promptGuidance(known ? off : [...off, "sessions", "update_progress"], profile, targets.length > 0);
       if (!known) return { plan: prepared, instructions: null };
-      return { plan: yield* adapter.configureMcp(tools.value.server, prepared), instructions: tools.value.instructions };
+      const { server, instructions } = tools.value;
+      return { plan: yield* adapter.configureMcp(server, prepared, { instructions, cwd: folder() }), instructions };
     });
 
   readonly #connect = (how: { program: string; args: readonly string[]; env: NodeJS.ProcessEnv }) =>
@@ -336,6 +338,17 @@ export class Agent {
     const why = this.#owner.host.editSettings(change);
     if (why !== null) this.#owner.host.fork(Effect.logWarning(`the ${what} ${this.#owner.adapter.name} reported were not saved`, why.message));
   }
+
+  readonly #applyStartOption = () =>
+    Effect.gen({ self: this }, function* () {
+      const { thread, adapter, id } = this.#owner;
+      const option = adapter.protocol.startOption(thread.config);
+      if (option === null) return;
+      const params = { sessionId: this.sessionId, configId: option.id, value: option.value };
+      const set = yield* Effect.result(this.#request("applying session options", "session/set_config_option", params, OPTION_LIMIT));
+      if (set._tag === "Success") thread.applySession(set.success);
+      else yield* Effect.logWarning("the agent refused its start option", { thread: id, option: option.id, why: set.failure.message });
+    });
 
   /** Apply one session option. Answers the failure sentence when the agent refused or did not answer. */
   readonly applyOption = (category: string, value: string): Effect.Effect<string | null> =>

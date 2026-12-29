@@ -259,7 +259,7 @@ export function makeBench(adapter: Adapter, override: Partial<SessionHost> = {})
       environment: () => Effect.succeed({}),
       syncSkills: () => undefined,
       toolsOff: () => Effect.succeed([]),
-      tools: () => Effect.succeed({ server: { command: "m4code", args: [], env: [] }, instructions: "Use the tools." }),
+      tools: () => Effect.succeed({ server: { command: "m4code", args: [], env: [], revision: "1" }, instructions: "Use the tools." }),
       promptGuidance: () => "guidance",
       subagentTargets: () => [],
     },

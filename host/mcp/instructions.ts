@@ -73,11 +73,13 @@ export function sessionInstructions(
   hasTargets: boolean,
   workspace: string | null,
 ): string {
-  // Vibe 3.2.9 caps a tool group's instructions at 4,000 characters. Keep the guidance intact and
-  // let the agent get the workspace and individual tool details from the server on demand.
-  if (off.includes(MCP_ONLY) && profile === "main") {
+  // These stand in Vibe's system prompt, in a file kept per text: only the guidance, and nothing about this one session.
+  // The agent gets the workspace and individual tool details from the server on demand.
+  if (off.includes(MCP_ONLY)) {
+    const find = "First find mcp_m4code tools with search_tool_functions.";
+    if (profile !== "main") return `${find} ${instructions(off, profile, hasTargets)}`;
     const worktree = isOff(off, "switch_worktree") ? "" : " Skip vibe:worktree.";
-    return `First find mcp_m4code tools with search_tool_functions.${worktree} ${promptGuidance(off, profile, hasTargets)}`;
+    return `${find}${worktree} ${promptGuidance(off, profile, hasTargets)}`;
   }
   const text = instructions(off, profile, hasTargets);
   if (workspace === null) return text;
