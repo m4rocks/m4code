@@ -164,7 +164,7 @@ function GenerativeUiBlock({ spec, streaming, fallback }: { spec: Spec; streamin
     <GenerativeUiBoundary fallback={fallback}>
       <div
         data-generative-ui
-        className="@container my-4 w-full min-w-0 max-w-full text-[14px] leading-normal text-foreground [&_[data-slot=card]]:min-w-0 [&_[data-slot=card-content]]:min-w-0 [&_[data-slot=table-container]]:w-full [&_[data-slot=table-container]]:max-w-full [&_[data-slot=table-container]]:overflow-x-auto [&_[data-slot=tabs-list]]:max-w-full [&_[data-slot=tabs-list]]:overflow-x-auto"
+        className="@container my-4 w-full min-w-0 max-w-full text-sm leading-normal text-foreground [&_[data-slot=card]]:min-w-0 [&_[data-slot=card-content]]:min-w-0 [&_[data-slot=table-container]]:w-full [&_[data-slot=table-container]]:max-w-full [&_[data-slot=table-container]]:overflow-x-auto [&_[data-slot=tabs-list]]:max-w-full [&_[data-slot=tabs-list]]:overflow-x-auto"
       >
         <JSONUIProvider registry={registry} initialState={initialState} handlers={handlers}>
           <Renderer spec={spec} registry={registry} loading={streaming} />

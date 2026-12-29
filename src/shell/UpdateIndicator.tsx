@@ -74,15 +74,15 @@ export function UpdateIndicator({ narrow }: { narrow: boolean }) {
     <Button
       type="button"
       variant="ghost"
-      size={narrow ? "icon-xs" : "sm"}
-      className={cn("no-drag relative", iconClass, "hover:opacity-80", narrow ? "size-7" : "h-7 gap-1 px-2 text-xs")}
+      size={narrow ? "icon-compact" : "compact"}
+      className={cn("no-drag relative", iconClass, "hover:opacity-80", !narrow && "gap-1 px-2 text-xs")}
       aria-label={ariaLabel}
       title={ariaLabel}
     >
-      <Icon className={cn(narrow ? "size-[17px]" : "size-[14px]", hasInstalling && !hasReady && "animate-spin")} />
+      <Icon className={cn(narrow ? "size-4" : "size-3.5", hasInstalling && !hasReady && "animate-spin")} />
       {narrow ? (
         hasReady ? (
-          <span className="absolute -right-0.5 -top-0.5 grid min-w-3.5 place-items-center rounded-full bg-info px-0.5 text-[9px] font-semibold leading-3.5 text-info-foreground">
+          <span className="absolute -right-0.5 -top-0.5 grid min-w-3.5 place-items-center rounded-full bg-info px-0.5 text-2xs font-semibold leading-3.5 text-info-foreground">
             {counts.readyCount}
           </span>
         ) : (
@@ -102,8 +102,8 @@ export function UpdateIndicator({ narrow }: { narrow: boolean }) {
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       <PopoverContent align="end" className="w-[340px] p-0">
-        <div className="flex items-center justify-between gap-2 border-b px-3.5 py-2.5">
-          <span className="text-[13px] font-medium text-foreground">Updates</span>
+        <div className="flex items-center justify-between gap-2 border-b px-3 py-2.5">
+          <span className="text-2sm font-medium text-foreground">Updates</span>
           {counts.readyCount >= 2 ? (
             <Button
               type="button"
@@ -111,7 +111,7 @@ export function UpdateIndicator({ narrow }: { narrow: boolean }) {
               variant="ghost"
               disabled={isBusy("install-all")}
               onClick={() => void run("install-all", () => installAllFleetUpdates(devices, environments, primaryHostId))}
-              className="h-6 gap-1 px-1.5 text-xs text-info"
+              className="text-info"
             >
               {isBusy("install-all") ? <Spinner className="size-3" /> : <Download className="size-3" />}
               Update all ({counts.readyCount})
@@ -130,12 +130,12 @@ export function UpdateIndicator({ narrow }: { narrow: boolean }) {
             />
           ))}
         </div>
-        <div className="border-t px-3.5 py-2">
+        <div className="border-t px-3 py-2">
           <Button
             type="button"
             size="xs"
             variant="ghost"
-            className="h-6 w-full justify-center text-xs text-muted-foreground hover:text-foreground"
+            className="w-full text-muted-foreground hover:text-foreground"
             onClick={() => {
               setOpen(false);
               runCommand("settings.updates");
@@ -163,15 +163,15 @@ function ActiveDeviceRow({
   const version = device.update.version;
 
   return (
-    <div className="px-3.5 py-2.5">
+    <div className="px-3 py-2.5">
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="truncate text-[13px] font-medium text-foreground">{device.hostName}</span>
-            {appActive && version && <span className="shrink-0 text-[11px] text-subtle-foreground">v{version}</span>}
+            <span className="truncate text-2sm font-medium text-foreground">{device.hostName}</span>
+            {appActive && version && <span className="shrink-0 text-2xs text-subtle-foreground">v{version}</span>}
           </div>
           {summary && (
-            <div className={cn("mt-0.5 break-words text-[12px]", UPDATE_TONE_CLASS[summary.tone])} title={summary.label}>
+            <div className={cn("mt-0.5 break-words text-xs", UPDATE_TONE_CLASS[summary.tone])} title={summary.label}>
               {summary.label}
             </div>
           )}

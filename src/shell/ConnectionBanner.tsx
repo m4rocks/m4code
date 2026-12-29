@@ -30,7 +30,7 @@ export function ConnectionBanner() {
       role="status"
       className="flex shrink-0 items-center justify-center gap-2 bg-notice px-3 py-1 text-xs text-warning"
     >
-      <Spinner className="size-[13px]" />
+      <Spinner className="size-3.5" />
       {offline ? "Offline. Still trying to reach the host…" : "Reconnecting to the host…"}
     </div>
   );

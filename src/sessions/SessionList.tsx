@@ -321,12 +321,12 @@ export function SessionList({
             <ScrollArea aria-label="Sessions" className="min-h-0 flex-1" viewportClassName="px-2 pb-2">
               {live.length === 0 && shelves.length === 0 ? (
                 loaded ? (
-                  <p className="px-2 py-3 text-[13px] text-subtle-foreground">
+                  <p className="px-2 py-3 text-2sm text-subtle-foreground">
                     No sessions yet.
                   </p>
                 ) : null
               ) : visible.length === 0 && folded.length === 0 && query !== "" ? (
-                <p className="px-2 py-3 text-[13px] text-subtle-foreground">Nothing matches “{query}”.</p>
+                <p className="px-2 py-3 text-2sm text-subtle-foreground">Nothing matches “{query}”.</p>
               ) : (
                 <DndContext
                   sensors={sensors}

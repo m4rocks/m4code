@@ -53,20 +53,20 @@ export function SplitPaneHeader({
   closeLabel?: string;
 }) {
   return (
-    <div className="flex min-h-9 shrink-0 items-center gap-2 bg-card-header px-2.5 py-1">
+    <div className="@container flex min-h-9 shrink-0 items-center gap-2 bg-card-header px-2.5 py-1">
       {icon ? <span className="flex shrink-0 items-center text-muted-foreground">{icon}</span> : null}
       <div className="flex min-w-0 flex-1 items-center gap-2">
-        <span className="min-w-0 truncate text-[13.5px] font-medium text-foreground">{title}</span>
-        {subtitle ? <span className="min-w-0 truncate text-[12.5px] text-subtle-foreground">{subtitle}</span> : null}
+        <span className="min-w-0 truncate text-sm font-medium text-foreground">{title}</span>
+        {subtitle ? <span className="max-w-2/3 shrink-0 truncate text-xs text-subtle-foreground">{subtitle}</span> : null}
         {badge ? <span className="shrink-0">{badge}</span> : null}
       </div>
       {actions ? <div className="flex shrink-0 items-center gap-1">{actions}</div> : null}
       <IconButton
         label={closeLabel}
         onClick={() => useShellLayout.getState().closeSplit()}
-        className="size-6 shrink-0 rounded-[5px] max-md:hidden"
+        className="size-6 shrink-0 rounded-sm max-md:hidden"
       >
-        <X aria-hidden className="size-[14px]" />
+        <X aria-hidden className="size-3.5" />
       </IconButton>
     </div>
   );

@@ -227,7 +227,7 @@ export function resolveSubagentNotices(
       subtitle =
         reportPreview ??
         lastAgentPreview(detail) ??
-        (phase !== "done" ? subagentCurrentStep(child!, detail) : child?.model || (parsed?.harnessName ?? "Completed"));
+        (phase !== "done" ? subagentCurrentStep(child!, detail) : (parsed?.harnessName ?? "Completed"));
     }
 
     const startedAt = child?.createdAt ?? notice.timestamp ?? null;

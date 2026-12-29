@@ -47,7 +47,7 @@ function QueueImage({ threadId, id, name, compact = false }: {
   ) : (
     <ImageIcon className="size-4" aria-label={name} />
   );
-  if (compact) return <span className="grid size-5 shrink-0 place-items-center rounded">{image}</span>;
+  if (compact) return <span className="grid size-5 shrink-0 place-items-center rounded-xs">{image}</span>;
   return (
     <>
       <button
@@ -66,7 +66,7 @@ function QueueImage({ threadId, id, name, compact = false }: {
           src={src}
           alt={name}
           className="w-auto max-w-[90vw] p-2 sm:max-w-[90vw]"
-          imageClassName="max-h-[85vh] max-w-full rounded-[6px] object-contain"
+          imageClassName="max-h-[85vh] max-w-full rounded-sm object-contain"
         />
       ) : null}
     </>
@@ -107,14 +107,14 @@ function QueueRow({
 
   return (
     <div className="flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-row-hover/70 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1">
-      <span className="flex size-5 rounded-md bg-secondary shrink-0 items-center justify-center text-[12px] font-medium text-subtle-foreground tabular-nums">
+      <span className="flex size-5 rounded-md bg-secondary shrink-0 items-center justify-center text-xs font-medium text-subtle-foreground tabular-nums">
         {order}
       </span>
 
       {images.length === 1 ? <QueueImage threadId={threadId} {...images[0]!} /> : null}
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         {text ? (
-          <span className="line-clamp-3 whitespace-pre-wrap break-words text-[13.5px] leading-snug text-foreground/90">
+          <span className="line-clamp-3 whitespace-pre-wrap break-words text-sm leading-snug text-foreground/90">
             {text}
           </span>
         ) : null}
@@ -126,7 +126,7 @@ function QueueRow({
         {attachmentCount > 0 ? (
           <Badge
             variant="secondary"
-            className="h-5 w-fit gap-1 rounded-md bg-secondary px-1.5 text-[12px] font-normal text-muted-foreground"
+            className="h-5 w-fit gap-1 rounded-md bg-secondary px-1.5 text-xs font-normal text-muted-foreground"
           >
             <Paperclip className="size-2.5" aria-hidden />
             {plural(attachmentCount, "attachment")}
@@ -135,7 +135,7 @@ function QueueRow({
         {targetName !== undefined ? (
           <Badge
             variant="secondary"
-            className="h-5 w-fit gap-1 rounded-md bg-secondary px-1.5 text-[12px] font-normal text-muted-foreground"
+            className="h-5 w-fit gap-1 rounded-md bg-secondary px-1.5 text-xs font-normal text-muted-foreground"
           >
             <ArrowLeftRight className="size-2.5" aria-hidden />
             Hands off to {targetName}
@@ -150,7 +150,7 @@ function QueueRow({
           title={canSend ? "Send now" : (steeringReason ?? "Steering is unavailable for this agent")}
           disabled={busy || !canSend}
           onClick={() => void sendQueuedNow(threadId, message)}
-          className={cn(iconAction, "w-auto gap-1 bg-secondary px-2 text-[12.5px] text-muted-foreground")}
+          className={cn(iconAction, "w-auto gap-1 bg-secondary px-2 text-xs text-muted-foreground")}
         >
           <Send className="size-3.5" aria-hidden />
           <span className="hidden sm:inline">Send now</span>
@@ -214,7 +214,7 @@ export function QueueDock({
       <CollapsibleTrigger asChild>
         <button
           type="button"
-          className="flex h-9 w-full min-w-0 cursor-pointer items-center gap-2 px-3 text-left text-[13px] text-muted-foreground transition-colors hover:bg-row-hover/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="flex h-9 w-full min-w-0 cursor-pointer items-center gap-2 px-3 text-left text-2sm text-muted-foreground transition-colors hover:bg-row-hover/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
           <ListOrdered className="size-3.5 shrink-0 text-subtle-foreground" aria-hidden />
           <span className="shrink-0 font-medium text-foreground/90 tabular-nums">Up next</span>
@@ -232,7 +232,7 @@ export function QueueDock({
         </button>
       </CollapsibleTrigger>
       <CollapsibleContent className="overflow-hidden duration-200 data-open:animate-accordion-down data-closed:animate-accordion-up">
-        <div className="scroll-thin mx-1 max-h-[min(24dvh,210px)] overflow-y-auto border-t border-border/50 py-1">
+        <div className="scroll-thumb mx-1 max-h-[min(24dvh,210px)] overflow-y-auto border-t border-border/50 py-1">
           {queued.map((message, index) => (
             <QueueRow
               key={message.id}

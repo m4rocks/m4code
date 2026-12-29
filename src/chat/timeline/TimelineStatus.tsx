@@ -6,6 +6,7 @@ import { harnessColorClass } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
+import { useModelName } from "@/runtime/modelName";
 import { useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 import { subagentCurrentStep } from "@/subagent/subagent.logic";
@@ -31,7 +32,7 @@ import { ToolGlyph } from "./ToolCard";
 /** One row of the live tail; its height is the 1.5rem the tail scrolls by (`trace-tail-scroll` in theme.css). */
 function TailRow({ icon, running, children }: { icon: ReactNode; running: boolean; children: string }) {
   return (
-    <div className="flex h-6 min-w-0 items-center gap-2 text-[13px] text-muted-foreground">
+    <div className="flex h-6 min-w-0 items-center gap-2 text-2sm text-muted-foreground">
       <span aria-hidden className="flex size-4 shrink-0 items-center justify-center text-subtle-foreground [&_svg]:size-3.5">
         {icon}
       </span>
@@ -88,14 +89,16 @@ const TITLES = { working: "Working", thinking: "Thinking", permission: "Waiting 
 
 function SubagentStepRow({ agent, readOnly }: { agent: ThreadSummary; readOnly: boolean }) {
   const detail = useAppStore((state) => state.details[agent.id]);
+  const model = useModelName(agent.id, agent.harness, agent.model);
   const content = (
     <>
       <HarnessLogo harness={agent.harness} size={14} className={harnessColorClass(agent.harness)} />
-      <span className="max-w-[55%] shrink-0 truncate text-foreground">{agent.title}</span>
+      <span className="max-w-[55%] min-w-0 truncate text-foreground">{agent.title}</span>
+      {model === null ? null : <span className="max-w-1/2 shrink-0 truncate text-subtle-foreground">{model}</span>}
       <span className="min-w-0 flex-1 truncate text-subtle-foreground">{subagentCurrentStep(agent, detail)}</span>
     </>
   );
-  const row = "flex min-h-7 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-left text-[13px]";
+  const row = "flex min-h-7 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-left text-2sm";
   return readOnly ? (
     <div className={row}>{content}</div>
   ) : (

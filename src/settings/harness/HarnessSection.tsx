@@ -50,7 +50,9 @@ import { agentUpdate, CheckUpdatesButton, checkUpdates, useUpdateReport } from "
 function HarnessName({ harness, name, enabled }: { harness: Harness; name: string; enabled: boolean }) {
   return (
     <span className="flex items-center gap-2">
-      <HarnessLogo harness={harness} size={14} mono={!enabled} className={enabled ? "text-primary" : "text-subtle-foreground"} />
+      <span className="flex w-5 shrink-0 justify-center">
+        <HarnessLogo harness={harness} size={14} mono={!enabled} className={enabled ? "text-primary" : "text-subtle-foreground"} />
+      </span>
       <span className={enabled ? "text-foreground" : "text-muted-foreground"}>{name}</span>
     </span>
   );
@@ -122,7 +124,7 @@ function HarnessRow({
         }
         control={
           <>
-            <Button variant="outline" size="xs" disabled>
+            <Button variant="secondary" size="compact" disabled>
               Configure
             </Button>
             <Switch aria-label={`Enable ${name}`} checked={false} disabled />
@@ -173,11 +175,11 @@ function HarnessRow({
             <HarnessActionButton {...action} kind="update" title={`Runs ${version.update.command}`} disabled={version.checking} />
           ) : null}
           {(config.modelsError ?? null) !== null || config.problem !== null ? (
-            <Button variant="ghost" size="xs" aria-label={`Try again for ${name}`} onClick={onRetry}>
+            <Button variant="ghost" size="compact" aria-label={`Try again for ${name}`} onClick={onRetry}>
               Try again
             </Button>
           ) : null}
-          <Button variant="outline" size="xs" aria-label={`Configure ${name}`} onClick={onOpen}>
+          <Button variant="secondary" size="compact" aria-label={`Configure ${name}`} onClick={onOpen}>
             Configure
           </Button>
           <Switch
@@ -236,14 +238,14 @@ function ModelsRow({
       control={
         <>
           {modelsError !== null || config.problem !== null ? (
-            <Button variant="ghost" size="xs" aria-label={`Try again for ${name}`} onClick={onRetry}>
+            <Button variant="ghost" size="compact" aria-label={`Try again for ${name}`} onClick={onRetry}>
               Try again
             </Button>
           ) : null}
           <Popover open={!unavailable && open} onOpenChange={setOpen}>
             <PopoverTrigger asChild>
               <Button
-                variant="outline"
+                variant="secondary"
                 size="sm"
                 disabled={unavailable}
                 aria-label={`Choose ${name}'s models`}
@@ -278,9 +280,9 @@ function FeatureRow({ feature }: { feature: HarnessConfig["features"][number] })
       label={
         <span className="flex items-center gap-2">
           {feature.available ? (
-            <Check aria-hidden className="size-[15px] shrink-0 text-muted-foreground" />
+            <Check aria-hidden className="size-4 shrink-0 text-muted-foreground" />
           ) : (
-            <X aria-hidden className="size-[15px] shrink-0 text-subtle-foreground" />
+            <X aria-hidden className="size-4 shrink-0 text-subtle-foreground" />
           )}
           {feature.label}
         </span>
@@ -302,7 +304,7 @@ function FeatureRow({ feature }: { feature: HarnessConfig["features"][number] })
           </>
         ) : undefined
       }
-      control={<span className="text-[13px] text-subtle-foreground">{feature.status}</span>}
+      control={<span className="text-2sm text-subtle-foreground">{feature.status}</span>}
     />
   );
 }
@@ -389,15 +391,15 @@ function HarnessDetail({
   const liveActive = fleetDevice !== undefined && live != null && isActiveHarnessUpdate(live);
 
   return (
-    <div className="mt-1">
+    <div>
       <header className="flex flex-col gap-1.5 px-4 md:px-6">
-        <div className="-ml-2 flex items-center gap-1 text-[13px] text-subtle-foreground">
+        <div className="-ml-2.5 flex">
           <Button
             variant="ghost"
-            size="xs"
+            size="compact"
             aria-label="Back to Agents"
             onClick={onBack}
-            className="gap-1 px-2 text-[13px] font-medium text-subtle-foreground"
+            className="text-subtle-foreground"
           >
             <ArrowLeft aria-hidden />
             Back to agents
@@ -405,7 +407,7 @@ function HarnessDetail({
         </div>
         <div className="flex items-center gap-2">
           <HarnessLogo harness={harness} size={16} className="text-primary" />
-          <h2 className="text-[16px] font-semibold text-foreground">{name}</h2>
+          <h2 className="text-lg font-semibold text-foreground">{name}</h2>
         </div>
       </header>
 
@@ -432,7 +434,7 @@ function HarnessDetail({
               <>
                 <span className="block">Not installed globally on this machine.</span>
                 {setup.installCommand !== null ? (
-                  <span className="block truncate font-mono text-[12px]">{setup.installCommand}</span>
+                  <span className="block truncate font-mono text-xs">{setup.installCommand}</span>
                 ) : null}
               </>
             )
@@ -466,13 +468,13 @@ function HarnessDetail({
                   {setup.canSignOut ? (
                     <Button
                       variant="ghost"
-                      size="xs"
+                      size="compact"
                       aria-label={`Sign out of ${name}`}
                       disabled={signingOut}
                       onClick={handleSignOut}
-                      className="gap-1 text-muted-foreground hover:text-destructive"
+                      className="text-muted-foreground hover:text-destructive"
                     >
-                      {signingOut ? <Spinner className="size-3" /> : <LogOut aria-hidden className="size-3" />}
+                      {signingOut ? <Spinner className="size-3.5" /> : <LogOut aria-hidden />}
                       Sign out
                     </Button>
                   ) : null}
@@ -744,11 +746,11 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
             ))}
           </SettingsSection>
           {!targetReady ? (
-            <p className="mt-1.5 px-6 text-[13px] text-warning">
+            <p className="mt-2 px-4 md:px-6 text-2sm text-warning">
               {env?.name ?? "This device"} is currently {env?.status === "offline" ? "offline" : "connecting"}. Connect to it to configure its harnesses.
             </p>
           ) : failure === null ? null : (
-            <p className="mt-1.5 px-6 text-[13px] text-warning">Couldn't read the harness settings: {String(failure)}</p>
+            <p className="mt-2 px-4 md:px-6 text-2sm text-warning">Couldn't read the harness settings: {String(failure)}</p>
           )}
         </div>
       )}

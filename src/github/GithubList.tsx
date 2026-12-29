@@ -75,7 +75,7 @@ export function GithubList({
   const filtered = hasFilters(query);
   return (
     <div className="scroll-thumb h-full min-h-0 overflow-y-auto">
-      <div className="flex flex-col gap-1 px-2 pt-2 pb-1">
+      <div className="flex flex-col gap-2 px-2 pt-2 pb-1">
         <div className="flex items-center gap-1">
           <div className="min-w-0 flex-1">
             <SearchBox key={formatQuery(query)} query={query} onAction={onAction} />
@@ -90,7 +90,7 @@ export function GithubList({
               <ChipButton key={chip.id} chip={chip} query={query} page={page} choices={choices} onAction={onAction} />
             ))}
             {filtered && (
-              <Button variant="ghost" size="xs" onClick={() => onAction({ type: "clear" })} className="h-7 text-[13px] font-normal text-muted-foreground">
+              <Button variant="ghost" size="compact" onClick={() => onAction({ type: "clear" })} className="font-normal text-muted-foreground">
                 Clear
               </Button>
             )}
@@ -108,7 +108,7 @@ export function GithubList({
         error || loading ? null : <EmptyList query={query} issuesEnabled={issuesEnabled} />
       ) : (
         // A failed refresh keeps the rows it already had, with the reason above them.
-        <div className="px-1 pb-2">
+        <div className="px-2 pb-2">
           {items.map((item) => (
             <ItemRow key={`${item.kind}-${item.number}`} item={item} now={now} selected={item.number === selected} onOpen={() => onOpen(item)} />
           ))}
@@ -116,7 +116,7 @@ export function GithubList({
             <div className="flex items-center justify-between gap-2 px-2 pt-2 text-xs text-subtle-foreground">
               {page.next === null ? plural(page.total, "result") : `Showing ${items.length} of ${page.total}`}
               {page.next && onLoadMore ? (
-                <Button size="sm" variant="ghost" className="h-7 text-[13px]" disabled={loadingMore} onClick={onLoadMore}>
+                <Button size="compact" variant="ghost" disabled={loadingMore} onClick={onLoadMore}>
                   {loadingMore ? "Loading…" : error ? "Retry loading more" : "Load more"}
                 </Button>
               ) : null}
@@ -153,7 +153,7 @@ function SearchBox({ query, onAction }: { query: ListQuery; onAction: (action: Q
             event.currentTarget.blur();
           }
         }}
-        className="h-8 pl-8 text-[13px] shadow-none placeholder:text-subtle-foreground focus-visible:ring-2 md:text-[13px]"
+        className="h-8 pl-8 text-2sm shadow-none placeholder:text-subtle-foreground focus-visible:ring-2 md:text-2sm"
       />
     </div>
   );
@@ -224,9 +224,9 @@ function ChipButton({ chip, query, page, choices, onAction }: {
     >
       <Button
         variant="ghost"
-        size="xs"
+        size="compact"
         className={cn(
-          "h-7 max-w-full min-w-0 shrink gap-1 px-2 text-[13px] font-normal text-muted-foreground",
+          "max-w-full min-w-0 shrink gap-1 px-2 font-normal text-muted-foreground",
           chip.id !== "sort" && (chip.active ? "bg-row-active text-foreground" : "bg-row-hover"),
         )}
       >
@@ -251,8 +251,8 @@ function ItemRow({ item, now, selected, onOpen }: { item: GithubItem; now: numbe
         selected ? "bg-row-active" : "hover:bg-row-hover",
       )}
     >
-      <span className="pt-[3px]">
-        <StateGlyph icon={style.icon} tone={style.tone} size={15} />
+      <span className="pt-0.5">
+        <StateGlyph icon={style.icon} tone={style.tone} size={16} />
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-start gap-2">
@@ -288,11 +288,11 @@ function ListSkeleton() {
   return (
     <div aria-hidden className="animate-pulse">
       {Array.from({ length: 7 }, (_, index) => (
-        <div key={index} className="flex items-start gap-2.5 px-3 py-[11px]">
+        <div key={index} className="flex items-start gap-2.5 px-3 py-2.5">
           <div className="size-3.5 shrink-0 rounded-full bg-muted" />
-          <div className="flex min-w-0 flex-1 flex-col gap-[7px]">
-            <div className="h-2.5 rounded-[4px] bg-muted" style={{ width: `${55 + (index % 3) * 12}%` }} />
-            <div className="h-2 rounded-[4px] bg-muted" style={{ width: "35%" }} />
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <div className="h-2.5 rounded-xs bg-muted" style={{ width: `${55 + (index % 3) * 12}%` }} />
+            <div className="h-2 rounded-xs bg-muted" style={{ width: "35%" }} />
           </div>
         </div>
       ))}
@@ -305,7 +305,7 @@ function EmptyList({ query, issuesEnabled }: { query: ListQuery; issuesEnabled: 
   return (
     <div className="py-10">
     <EmptyState
-      lead={<Search size={17} />}
+      lead={<Search size={16} />}
       title={off ? "Issues are turned off for this repository." : query.kind === "issues" ? "No issues match this search." : "No pull requests match this search."}
       text="Search with GitHub syntax, e.g. is:open label:bug author:@me"
     />
@@ -317,7 +317,7 @@ function EmptyList({ query, issuesEnabled }: { query: ListQuery; issuesEnabled: 
 export function ListError({ error }: { error: unknown }) {
   return (
     <div className="px-3 py-2">
-      <div className="flex flex-wrap items-center gap-x-2 rounded-md bg-destructive-subtle px-2.5 py-1.5 text-[13px] text-destructive">
+      <div className="flex flex-wrap items-center gap-x-2 rounded-md bg-destructive-subtle px-2.5 py-1.5 text-2sm text-destructive">
         <span className="font-semibold">Could not load</span>
         <span className="min-w-0 break-words">{messageOf(error)}</span>
       </div>

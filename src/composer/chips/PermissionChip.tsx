@@ -56,15 +56,15 @@ export function PermissionChip({
           <Icon
             aria-hidden
             className={cn(
-              "size-[15px] shrink-0 tight:size-[18px]",
+              "size-4 shrink-0 tight:size-5",
               value === null ? "text-muted-foreground" : TONES[value],
             )}
           />
           <span className="truncate tight:sr-only">{mode}</span>
-          <ChevronDown aria-hidden className="size-[13px] text-subtle-foreground tight:hidden" />
+          <ChevronDown aria-hidden className="size-3.5 text-subtle-foreground tight:hidden" />
         </ComposerChip>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side="top" sideOffset={6} className="w-[300px] rounded-[14px] p-2">
+      <DropdownMenuContent align="start" side="top" sideOffset={6} className="w-[300px] rounded-xl p-2">
         {PERMISSIONS.map((permission) => {
           const ModeIcon = ICONS[permission];
           const refused = allowed !== undefined && !allowed.includes(permission);

@@ -17,6 +17,7 @@ import { Button } from "@/ui/button";
 
 import { takesTyping } from "@/lib/typing";
 import { focusComposer, InThread, interruptThread } from "../actions";
+import { COLUMN, GUTTER, SCROLLED_GUTTER, TEXT_GUTTER } from "../column";
 import { matchesForFolded } from "../find/find.logic";
 import { useFind } from "../find/useFind";
 import { FindBar } from "../find/FindBar";
@@ -45,7 +46,6 @@ import { TimelineStatus, TimelineStatusLine } from "./TimelineStatus";
 const TOP_INSET = 16;
 /** How far under the message it answers an unread reply may start for the two to be shown together. */
 const WITH_QUESTION = 240;
-const COLUMN = "mx-auto w-full max-w-3xl";
 /** How long the scrollbar stays visible after the last scroll event. */
 const SCROLLBAR_VISIBLE_MS = 600;
 
@@ -514,10 +514,10 @@ export function ChatTimeline({
 
   const jump = (
     // The composer's own column and gutter, so the pill lines up with the box's end rather than the pane's.
-    <div className="pointer-events-none flex px-4">
+    <div className={cn("pointer-events-none flex", GUTTER)}>
       <div className="mx-auto flex w-full max-w-3xl justify-end [&>*]:pointer-events-auto">
         <DockChip
-          lead={<ArrowDownToLine className="size-[13px]" aria-hidden />}
+          lead={<ArrowDownToLine className="size-3.5" aria-hidden />}
           onClick={jumpToLatest}
         >
           Jump to latest
@@ -594,7 +594,7 @@ export function ChatTimeline({
           }
           // The virtualizer places the rows and keeps the view still when one above it changes size; the browser's own
           // scroll anchoring would correct the same change a second time.
-          className="scroll-thin scroll-auto-hide h-full overflow-y-auto [overflow-anchor:none]"
+          className="scroll-thin scroll-auto-hide h-full md:[scrollbar-gutter:stable_both-edges]! overflow-y-auto [overflow-anchor:none]"
         >
           <div
             ref={contentRef}
@@ -622,9 +622,9 @@ export function ChatTimeline({
                   onAnimationEnd={virtual.index === latestUserIndex ? (event) => {
                     if (event.animationName === "sent-message") setAnimated(turn.count);
                   } : undefined}
-                  className={`px-6 ${lastEntryRow ? "pb-8" : item.kind === "row" && item.row.kind === "user" ? "pb-0" : "pb-2"}`}
+                  className={`${SCROLLED_GUTTER} ${lastEntryRow ? "pb-8" : item.kind === "row" && item.row.kind === "user" ? "pb-0" : "pb-2"}`}
                 >
-                  <div className={matchedRows.includes(virtual.index) ? `${COLUMN} rounded-[5px] bg-card` : COLUMN}>
+                  <div className={matchedRows.includes(virtual.index) ? `${COLUMN} rounded-sm bg-card` : COLUMN}>
                     {item.kind === "activity" ? (
                       <ActivityBlock
                         block={item.block}
@@ -654,7 +654,7 @@ export function ChatTimeline({
             })}
           </div>
           {status === null ? null : (
-            <div className="relative shrink-0 px-6 pb-5">
+            <div className={cn("relative shrink-0 pb-5", SCROLLED_GUTTER)}>
               <div ref={statusPlace} className={COLUMN}>
                 <TimelineStatus status={status} cwd={cwd} threadId={threadId} harness={thread?.harness ?? starting?.harness} starting={startingAgent} readOnly={readOnly} stepOpen={isStepOpen} onToggle={onToggle} />
               </div>
@@ -670,28 +670,28 @@ export function ChatTimeline({
         {atStart ? null : (
           <div
             aria-hidden
-            className="pointer-events-none absolute inset-x-0 top-0 h-[18px]"
+            className="pointer-events-none absolute inset-x-0 top-0 h-4"
             style={{ backgroundImage: "linear-gradient(to top, transparent, var(--background))" }}
           />
         )}
 
-        {/* The old app's 18px fade: content dissolves into the strip above the message box. */}
+        {/* The old app's fade: content dissolves into the strip above the message box. */}
         <div
           aria-hidden
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-[18px]"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-4"
           style={{ backgroundImage: "linear-gradient(to bottom, transparent, var(--background))" }}
         />
 
         {/* Over the text, so nothing moves as it comes and goes; the reader can scroll any line clear of it. */}
         {pinned ? (
-          <div className="absolute inset-x-0 bottom-0 bg-background px-6 pb-0.5 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-3 before:bg-linear-to-t before:from-background">
+          <div className={cn("absolute inset-x-0 bottom-0 bg-background pb-0.5 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-3 before:bg-linear-to-t before:from-background", TEXT_GUTTER)}>
             <div className={COLUMN}>
               <TimelineStatusLine status={status} cwd={cwd} starting={startingAgent} onClick={jumpToLatest} />
             </div>
           </div>
         ) : null}
 
-        {atEnd ? null : <div className={cn("absolute inset-x-0", pinned ? "bottom-10" : "bottom-[10px]")}>{jump}</div>}
+        {atEnd ? null : <div className={cn("absolute inset-x-0", pinned ? "bottom-10" : "bottom-2.5")}>{jump}</div>}
       </div>
     </div>
     </InThread.Provider>
@@ -709,7 +709,7 @@ function LoadState({ threadId, sending }: { threadId: string; sending: boolean }
   if (failure === undefined) {
     return (
       // Where the conversation's end will be: a message, its turn and the reply, in the timeline's own column.
-      <div role="status" className="pointer-events-none absolute inset-0 overflow-hidden px-6 pt-4 motion-safe:animate-in motion-safe:fade-in motion-safe:delay-150 motion-safe:fill-mode-backwards">
+      <div role="status" className={cn("pointer-events-none absolute inset-0 overflow-hidden pt-4 motion-safe:animate-in motion-safe:fade-in motion-safe:delay-150 motion-safe:fill-mode-backwards", TEXT_GUTTER)}>
         <span className="sr-only">Loading the conversation…</span>
         <div aria-hidden className={`${COLUMN} flex flex-col gap-4 [&_*]:shrink-0 motion-safe:[&_[data-bone]]:animate-pulse`}>
           <div data-bone className="h-11 w-3/5 self-end rounded-2xl bg-muted" />

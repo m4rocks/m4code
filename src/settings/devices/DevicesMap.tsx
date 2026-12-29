@@ -54,7 +54,7 @@ const ROW_GAP = 76;
 type DeviceBadgeFlowNode = Node<BadgeNodeData, "deviceBadge">;
 
 function NodeGlyph({ iconKind, label, target }: Pick<BadgeNodeData, "iconKind" | "label" | "target">) {
-  const className = "size-[15px] shrink-0";
+  const className = "size-4 shrink-0";
   if (iconKind !== "host") return <ClientIcon kind={iconKind} className={className} />;
   return <DeviceIcon hostId={target.kind === "host" ? target.hostId : null} name={label} className={className} />;
 }
@@ -107,8 +107,8 @@ function DeviceBadgeNode({ data }: NodeProps<DeviceBadgeFlowNode>) {
       </span>
 
       <div className="min-w-0 leading-tight">
-        <span className="block truncate text-[13px] font-medium">{data.label}</span>
-        <span className="block truncate text-[12px] text-subtle-foreground">{data.subtitle}</span>
+        <span className="block truncate text-2sm font-medium">{data.label}</span>
+        <span className="block truncate text-xs text-subtle-foreground">{data.subtitle}</span>
       </div>
     </div>
   );
@@ -349,7 +349,7 @@ export function DevicesMap({ snapshot, platformKind, selfLabel, selected, onSele
           collisionPadding={12}
           // Opened by a click on the map: focus stays put rather than ringing the first button inside.
           onOpenAutoFocus={(event) => event.preventDefault()}
-          className="w-[340px] max-w-[calc(100vw-1.5rem)] p-3.5"
+          className="w-[340px] max-w-[calc(100vw-1.5rem)] p-4"
         >
           {details}
         </PopoverContent>

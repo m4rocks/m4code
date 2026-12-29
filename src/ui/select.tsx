@@ -155,7 +155,7 @@ function SelectTrigger({
           {...(props as React.ComponentProps<"button">)}
         >
           {children}
-          <ChevronDownIcon className="size-[17px] opacity-50" aria-hidden />
+          <ChevronDownIcon className="size-4 opacity-50" aria-hidden />
         </button>
       </DrawerTrigger>
     )
@@ -171,7 +171,7 @@ function SelectTrigger({
     >
       {children}
       <SelectPrimitive.Icon asChild>
-        <ChevronDownIcon className="size-[17px] opacity-50" />
+        <ChevronDownIcon className="size-4 opacity-50" />
       </SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
   )
@@ -211,7 +211,7 @@ function SelectContent({
           data-slot="select-scroll-up-button"
           className="flex cursor-default items-center justify-center py-1"
         >
-          <ChevronUpIcon className="size-[17px]" />
+          <ChevronUpIcon className="size-4" />
         </SelectPrimitive.ScrollUpButton>
         <SelectPrimitive.Viewport
           className={cn(
@@ -226,7 +226,7 @@ function SelectContent({
           data-slot="select-scroll-down-button"
           className="flex cursor-default items-center justify-center py-1"
         >
-          <ChevronDownIcon className="size-[17px]" />
+          <ChevronDownIcon className="size-4" />
         </SelectPrimitive.ScrollDownButton>
       </SelectPrimitive.Content>
     </SelectPrimitive.Portal>
@@ -271,7 +271,7 @@ function SelectItem({
             data-slot="select-item-indicator"
             className="absolute right-3 flex size-4 items-center justify-center"
           >
-            <CheckIcon className="size-[17px]" aria-hidden />
+            <CheckIcon className="size-4" aria-hidden />
           </span>
         )}
       </button>
@@ -284,7 +284,7 @@ function SelectItem({
       disabled={unavailable}
       textValue={textValue}
       className={cn(
-        "relative flex w-full cursor-default items-center gap-2 rounded-md py-2 pr-8 pl-2.5 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
+        "relative flex w-full cursor-default items-center gap-2 rounded-sm py-1.5 pr-8 pl-2 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
         className
       )}
       {...props}
@@ -294,7 +294,7 @@ function SelectItem({
         className="absolute right-2 flex size-3.5 items-center justify-center"
       >
         <SelectPrimitive.ItemIndicator>
-          <CheckIcon className="size-[17px]" />
+          <CheckIcon className="size-4" />
         </SelectPrimitive.ItemIndicator>
       </span>
       <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>

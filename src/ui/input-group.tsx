@@ -33,7 +33,7 @@ function InputGroup({ className, ...props }: React.ComponentProps<"div">) {
 }
 
 const inputGroupAddonVariants = cva(
-  "flex h-auto cursor-text items-center justify-center gap-2 py-1.5 text-sm font-medium text-muted-foreground select-none group-data-[disabled=true]/input-group:opacity-50 [&>kbd]:rounded-[calc(var(--radius)-5px)] [&>svg:not([class*='size-'])]:size-4",
+  "flex h-auto cursor-text items-center justify-center gap-2 py-1.5 text-sm font-medium text-muted-foreground select-none group-data-[disabled=true]/input-group:opacity-50 [&>kbd]:rounded-sm [&>svg:not([class*='size-'])]:size-4",
   {
     variants: {
       align: {
@@ -81,7 +81,7 @@ function InputGroupButton({
       data-size="icon-xs"
       variant="ghost"
       className={cn(
-        "flex size-6 items-center gap-2 rounded-[calc(var(--radius)-5px)] p-0 text-sm shadow-none has-[>svg]:p-0",
+        "flex size-6 items-center gap-2 rounded-sm p-0 text-sm shadow-none has-[>svg]:p-0",
         className
       )}
       {...props}

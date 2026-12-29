@@ -51,7 +51,7 @@ export function ComposerNotice({
       role="status"
       className={cn(
         // Stacked notices are one block along the box's top edge: only the first of them is rounded with it.
-        "grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-2.5 gap-y-2 bg-card-header/70 px-3.5 py-2 text-[13px] text-muted-foreground first:rounded-t-[14px] [[role=status]+&]:border-t [[role=status]+&]:border-foreground/6",
+        "grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-2.5 gap-y-2 bg-card-header/70 px-3 py-2 md:px-4 text-2sm text-muted-foreground first:rounded-t-xl [[role=status]+&]:border-t [[role=status]+&]:border-foreground/6",
         // Where the box is tight the words get its whole width, and what to do about them goes on a line of its own.
         "tight:grid-cols-[auto_minmax(0,1fr)_auto] tight:items-start tight:py-3",
       )}
@@ -59,10 +59,10 @@ export function ComposerNotice({
       <span aria-hidden className={cn("flex h-5 shrink-0 items-center [&_svg]:size-3.5 tight:[&_svg]:size-4", TONE_ICON[tone])}>
         {icon}
       </span>
-      <span className="col-start-2 min-w-0 leading-5 text-pretty break-words tight:text-[13.5px]" title={title}>
+      <span className="col-start-2 min-w-0 leading-5 text-pretty break-words tight:text-sm" title={title}>
         {children}
       </span>
-      {action ? <span className="col-start-3 flex flex-wrap items-center gap-2 tight:col-span-full tight:col-start-2 tight:row-start-2 tight:[&_[data-slot=button]]:px-3 tight:[&_[data-slot=button]]:text-[13px]">{action}</span> : null}
+      {action ? <span className={cn("col-start-3 flex flex-wrap items-center gap-2 tight:col-span-full tight:col-start-2 tight:row-start-2 tight:[&_[data-slot=button]]:px-3", onDismiss === undefined && "col-end-5")}>{action}</span> : null}
       {onDismiss ? (
         <button
           type="button"
@@ -71,7 +71,7 @@ export function ComposerNotice({
           title={dismissLabel}
           onClick={onDismiss}
           // Drawn small so a one-line notice stays one line tall; pressed anywhere in a finger's reach of it.
-          className="relative col-start-4 flex size-5 shrink-0 items-center justify-center rounded-md text-subtle-foreground transition-colors after:absolute after:-inset-2.5 hover:bg-row-hover hover:text-foreground tight:col-start-3 tight:row-start-1"
+          className="relative col-start-4 flex size-5 shrink-0 items-center justify-center rounded-sm text-subtle-foreground transition-colors after:absolute after:-inset-2.5 hover:bg-row-hover hover:text-foreground tight:col-start-3 tight:row-start-1"
         >
           <X className="size-3.5 tight:size-4" aria-hidden />
         </button>
@@ -104,7 +104,7 @@ export function CacheExpiredNotice({
         <Button
           type="button"
           variant="secondary"
-          size="xs"
+          size="compact"
           disabled={continuing}
           onClick={() => {
             setContinuing(true);
@@ -148,7 +148,7 @@ export function SessionStatusNotice({ thread, offer = null, others = [] }: {
   const prompt = entries && entries.length > 0 ? userPrompt(entries, entries.length - 1) : null;
   const retry =
     prompt !== null ? (
-      <Button type="button" size="xs" variant="secondary" onClick={() => void retryTurn(thread.id, prompt.index, prompt.text)}>
+      <Button type="button" size="compact" variant="secondary" onClick={() => void retryTurn(thread.id, prompt.index, prompt.text)}>
         <RefreshCw aria-hidden />
         Retry
       </Button>
@@ -162,17 +162,17 @@ export function SessionStatusNotice({ thread, offer = null, others = [] }: {
         action={
           <>
             {thread.limitResetsAt !== undefined && policy.kind !== "autoResume" && (
-              <Button type="button" size="xs" variant="secondary" onClick={() => {
+              <Button type="button" size="compact" variant="secondary" onClick={() => {
                 void api.resumeAtReset(thread.id, !thread.resumes).catch((cause: unknown) => toast.error("Could not change that", { description: messageOf(cause) }));
               }}>
                 {thread.resumes ? "Don't carry on" : `Carry on at ${wakeTimeLabel(thread.limitResetsAt, now)}`}
               </Button>
             )}
-            {offer !== null && <Button type="button" size="xs" onClick={offer.onSwitch}>Switch to {offer.name}</Button>}
+            {offer !== null && <Button type="button" size="compact" onClick={offer.onSwitch}>Switch to {offer.name}</Button>}
             {(others.length > 0 || prompt !== null) && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button type="button" size="xs" variant="secondary" aria-label="More ways to continue">
+                  <Button type="button" size="compact" variant="secondary" aria-label="More ways to continue">
                     More
                     <ChevronDown aria-hidden />
                   </Button>
@@ -184,11 +184,11 @@ export function SessionStatusNotice({ thread, offer = null, others = [] }: {
                       Retry now
                     </DropdownMenuItem>
                   )}
-                  {others.length > 0 && <p className="px-2 pt-1.5 pb-1 text-[12.5px] text-subtle-foreground">Switch to</p>}
+                  {others.length > 0 && <p className="px-2 pt-1.5 pb-1 text-xs text-subtle-foreground">Switch to</p>}
                   {others.map((other) => (
                     <DropdownMenuItem key={other.name} onSelect={other.onSwitch}>
                       <span className="flex-1">{other.name}</span>
-                      {other.room !== null && <span className="text-[12.5px] text-subtle-foreground tabular-nums">{other.room}</span>}
+                      {other.room !== null && <span className="text-xs text-subtle-foreground tabular-nums">{other.room}</span>}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>

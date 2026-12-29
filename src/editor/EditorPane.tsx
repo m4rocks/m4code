@@ -78,20 +78,20 @@ export function EditorPane() {
               aria-pressed={tree}
               title={tree ? "Hide files" : "Show files"}
               onClick={() => useEditor.getState().toggleTree()}
-              className="size-6 rounded-[5px]"
+              className="size-6 rounded-sm"
             >
-              <PanelLeft aria-hidden className="size-[14px]" />
+              <PanelLeft aria-hidden className="size-3.5" />
             </IconButton>
           </div>
           <EditorTabs />
-          <div className="flex shrink-0 items-center px-1.5">
+          <div className="flex shrink-0 items-center pr-2.5 pl-1.5">
             <IconButton
               data-touch="off"
               label="Close editor pane"
               onClick={() => useShellLayout.getState().closeSplit()}
-              className="size-6 rounded-[5px]"
+              className="size-6 rounded-sm"
             >
-              <X aria-hidden className="size-[14px]" />
+              <X aria-hidden className="size-3.5" />
             </IconButton>
           </div>
         </div>

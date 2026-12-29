@@ -80,7 +80,7 @@ export function ProjectMenu({
           <Command defaultValue={value ?? "no-project"} className="min-h-0 flex-1">
             <PickerSearch placeholder="Search projects" />
             <CommandList className="min-h-0 flex-1">
-              <CommandEmpty className="py-4 text-center text-[13px] text-subtle-foreground">
+              <CommandEmpty className="py-4 text-center text-2sm text-subtle-foreground">
                 {projects.length === 0 ? "No projects yet." : "No projects match."}
               </CommandEmpty>
               <PickerGroup>

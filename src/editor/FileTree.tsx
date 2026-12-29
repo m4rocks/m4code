@@ -55,7 +55,7 @@ export function FileTree({ root }: { root: string }) {
 
   return (
     <nav aria-label="Files" className="flex h-full min-h-0 flex-col">
-      <div className="flex h-9 shrink-0 items-center px-3 text-[13px] font-medium text-foreground">
+      <div className="flex h-9 shrink-0 items-center px-3 text-2sm font-medium text-foreground">
         <span className="truncate" title={root}>
           {lastPathSegment(root)}
         </span>
@@ -103,7 +103,7 @@ function indent(depth: number) {
 }
 
 const row =
-  "flex h-[24px] w-full min-w-0 items-center gap-1.5 rounded-sm pr-2 text-left text-[13.5px] outline-none hover:bg-row-hover focus-visible:bg-row-hover";
+  "flex h-6 w-full min-w-0 items-center gap-1.5 rounded-sm pr-2 text-left text-sm outline-none hover:bg-row-hover focus-visible:bg-row-hover";
 
 function Entry({ icon: Icon, children, ...props }: ComponentProps<typeof ContextMenuItem> & { icon: LucideIcon }) {
   return (
@@ -207,12 +207,12 @@ function FolderNode({ root, entry, depth }: { root: string; entry: DirEntry; dep
         <button type="button" onClick={() => setOpen((was) => !was)} className={row} style={indent(depth)}>
           <ChevronRight
             aria-hidden
-            className={cn("size-[13px] shrink-0 text-subtle-foreground transition-transform", open && "rotate-90")}
+            className={cn("size-3.5 shrink-0 text-subtle-foreground transition-transform", open && "rotate-90")}
           />
           {open ? (
-            <FolderOpen aria-hidden className="size-[15px] shrink-0 text-muted-foreground" />
+            <FolderOpen aria-hidden className="size-4 shrink-0 text-muted-foreground" />
           ) : (
-            <Folder aria-hidden className="size-[15px] shrink-0 text-muted-foreground" />
+            <Folder aria-hidden className="size-4 shrink-0 text-muted-foreground" />
           )}
           <span className={cn("truncate", entry.ignored ? "text-subtle-foreground" : "text-foreground")}>{entry.name}</span>
         </button>
@@ -239,10 +239,10 @@ function FileNode({ root, entry, depth }: { root: string; entry: DirEntry; depth
         aria-selected={active}
         onClick={() => useEditor.getState().open({ kind: "file", path: entry.path })}
         className={cn(row, active && "bg-row-active text-foreground")}
-        // The chevron's 12px plus its gap, so a file lines up with its folder's name.
-        style={{ paddingLeft: 8 + depth * 12 + 18 }}
+        // The chevron's 14px plus its gap, so a file lines up with its folder's name.
+        style={{ paddingLeft: 8 + depth * 12 + 20 }}
       >
-        <File aria-hidden className="size-[15px] shrink-0 text-subtle-foreground" />
+        <File aria-hidden className="size-4 shrink-0 text-subtle-foreground" />
         <span className={cn("truncate", entry.ignored ? "text-subtle-foreground" : "text-foreground/90")}>{entry.name}</span>
       </button>
     </EntryMenu>

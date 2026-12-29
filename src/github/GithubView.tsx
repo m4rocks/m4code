@@ -340,7 +340,7 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
     >
       {!reading && (
         <header className="@container shrink-0 bg-card-header">
-          <div className="flex min-h-11 items-center gap-0.5 px-2">
+          <div className="flex min-h-9 items-center gap-0.5 px-2">
             <div role="group" aria-label="Repository" className="flex min-w-0 items-center gap-0.5">
               <PaneTab active={kind === "issues"} count={openCount("issues")} onClick={() => showKind("issues")}>Issues</PaneTab>
               <PaneTab active={kind === "pulls"} count={openCount("pulls")} onClick={() => showKind("pulls")}>Pull requests</PaneTab>
@@ -348,7 +348,7 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
             <div className="flex min-w-0 flex-1 justify-end">
               {repo && (
                 <Button variant="ghost" size="xs" onClick={() => openUrl(repo.repo.url)} title={`Open ${repo.repo.owner}/${repo.repo.name} on GitHub`}
-                  className="min-w-0 shrink text-[13px] font-normal text-subtle-foreground @max-[440px]:hidden">
+                  className="min-w-0 shrink text-2sm font-normal text-subtle-foreground @max-[440px]:hidden">
                   {repo.info.private && <Lock aria-hidden />}
                   <span className="truncate">{repo.repo.name}</span>
                 </Button>
@@ -359,20 +359,20 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
             </IconButton>
             {controls}
           </div>
-          {requestedRepo && <p className="truncate px-4 pb-2 text-[13px] text-subtle-foreground">{requestedRepo}</p>}
+          {requestedRepo && <p className="truncate px-4 pb-2 text-2sm text-subtle-foreground">{requestedRepo}</p>}
         </header>
       )}
 
       <div className="flex min-h-0 flex-1 flex-col">
         {cwd === null ? (
           <EmptyState
-            lead={<FolderGit2 size={17} />}
+            lead={<FolderGit2 size={16} />}
             title="No folder yet"
             text="Pick a session to see the issues and pull requests of its repository."
           />
         ) : repoQuery.isPending ? (
           <EmptyState
-            lead={<Spinner className="size-[17px]" />}
+            lead={<Spinner className="size-4" />}
             title="Connecting to GitHub…"
             text={`Looking up the repository of ${projectName}.`}
           />
@@ -436,13 +436,13 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
               <div className="flex min-w-0 flex-1 items-center justify-center">
                 {activeNumber === null ? (
                   <EmptyState
-                    lead={kind === "issues" ? <CircleDot size={17} /> : <GitPullRequest size={17} />}
+                    lead={kind === "issues" ? <CircleDot size={16} /> : <GitPullRequest size={16} />}
                     title="Select an issue or pull request"
                     text="Search with GitHub syntax, e.g. is:open label:bug author:@me"
                   />
                 ) : detailQuery.isError ? (
                   <EmptyState
-                    lead={<CircleDot size={17} />}
+                    lead={<CircleDot size={16} />}
                     title={`Could not load #${activeNumber}`}
                     text={messageOf(detailQuery.error)}
                     actions={
@@ -458,7 +458,7 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
                   />
                 ) : (
                   <EmptyState
-                    lead={<Spinner className="size-[17px]" />}
+                    lead={<Spinner className="size-4" />}
                     title={`Loading #${activeNumber}…`}
                     text="Fetching item details from GitHub."
                   />
@@ -495,25 +495,25 @@ function PhaseState({
   const phase = ghPhase(error);
   const configs = {
     "no-cli": {
-      lead: <Terminal size={17} />,
+      lead: <Terminal size={16} />,
       title: "GitHub CLI not found",
       text: "m4code talks to GitHub through the gh command-line tool, so it never handles your credentials. Install it from cli.github.com, then try again.",
       primary: { label: "Get GitHub CLI", onClick: () => onOpenUrl("https://cli.github.com") },
     },
     "signed-out": {
-      lead: <Lock size={17} />,
+      lead: <Lock size={16} />,
       title: "Sign in to GitHub",
       text: "The GitHub CLI is installed but not signed in. Run gh auth login in a terminal tab, then come back and press Try again.",
       primary: { label: "Open a terminal", onClick: onTerminal },
     },
     "not-github": {
-      lead: <FolderGit2 size={17} />,
+      lead: <FolderGit2 size={16} />,
       title: "No GitHub repository here",
       text: `${project} has no remote that points to GitHub.`,
       primary: null,
     },
     failed: {
-      lead: <CircleAlert size={17} />,
+      lead: <CircleAlert size={16} />,
       title: "Could not load GitHub",
       text: messageOf(error),
       primary: null,

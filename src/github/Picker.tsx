@@ -56,12 +56,12 @@ export function Picker({ label, options, children, ...choosing }: {
         <Command>
           <CommandInput aria-label={label} placeholder={label} />
           <CommandList className="max-h-[280px]">
-            <CommandEmpty className="py-3 text-center text-[13px] text-subtle-foreground">Nothing matches</CommandEmpty>
+            <CommandEmpty className="py-3 text-center text-2sm text-subtle-foreground">Nothing matches</CommandEmpty>
             {rows.map((option) => (
-              <CommandItem key={option.value} value={option.value || option.label} keywords={[option.label]} onSelect={() => pick(option.value)} className="text-[13.5px]">
+              <CommandItem key={option.value} value={option.value || option.label} keywords={[option.label]} onSelect={() => pick(option.value)} className="text-sm">
                 {option.color === undefined ? null : <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ backgroundColor: option.color }} />}
                 <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                {chosen.includes(option.value) ? <Check aria-label="Chosen" className="size-[15px]" /> : null}
+                {chosen.includes(option.value) ? <Check aria-label="Chosen" className="size-4" /> : null}
               </CommandItem>
             ))}
           </CommandList>

@@ -45,7 +45,7 @@ export function AccessRadioGroup({
   const name = useId();
   return (
     <fieldset className="flex min-w-0 flex-col gap-2" disabled={disabled}>
-      <legend className={hideLegend ? "sr-only" : "mb-2 text-[13px] font-medium text-foreground"}>{legend}</legend>
+      <legend className={hideLegend ? "sr-only" : "mb-2 text-2sm font-medium text-foreground"}>{legend}</legend>
       <div className="flex flex-col gap-1.5">
         {options.map((option) => {
           const active = option.value === value;
@@ -73,9 +73,9 @@ export function AccessRadioGroup({
                 className="mt-0.5 size-4 shrink-0 accent-primary"
               />
               <span className="min-w-0">
-                <span className="block text-[13px] font-medium text-foreground">{option.label}</span>
+                <span className="block text-2sm font-medium text-foreground">{option.label}</span>
                 {option.description !== undefined && (
-                  <span id={`${name}-${option.value}`} className="mt-0.5 block text-[12.5px] leading-relaxed text-muted-foreground">
+                  <span id={`${name}-${option.value}`} className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
                     {option.description}
                   </span>
                 )}
@@ -159,7 +159,7 @@ export function HostAccessBadge({ hostId }: { hostId: string }) {
   const access = useAccessOf(hostId);
   if (access !== "controlled") return null;
   return (
-    <Badge variant="secondary" className="h-4 px-1.5 text-[12px]">
+    <Badge variant="secondary" className="h-4 px-1.5 text-xs">
       {ACCESS_LABELS.controlled}
     </Badge>
   );

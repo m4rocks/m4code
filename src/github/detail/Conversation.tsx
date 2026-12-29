@@ -22,7 +22,7 @@ import { WriteBox } from "./WriteBox";
 
 /** How many events in a row are shown before they fold into one line. */
 const QUIET_SHOWN = 3;
-const PROSE = "text-[14.5px]";
+const PROSE = "text-base";
 
 export function Conversation({ onQuote, onLoadMore, loadingMore }: {
   /** Puts a quote of this text in the comment box. */
@@ -37,7 +37,7 @@ export function Conversation({ onQuote, onLoadMore, loadingMore }: {
       <Post author={item.author} assoc={detail.assoc} when={`${ago(item.created, now)}${detail.edited ? ", edited" : ""}`}
         menu={<PostMenu body={detail.body} onQuote={onQuote} />}>
         {detail.body.trim() === "" ? (
-          <p className="text-[13px] text-subtle-foreground">No description.</p>
+          <p className="text-2sm text-subtle-foreground">No description.</p>
         ) : (
           <ChatMarkdown text={detail.body} className={PROSE} />
         )}
@@ -88,7 +88,7 @@ function Post({ author, assoc, said, when, menu, children }: {
     <article className="flex min-w-0 flex-col gap-2">
       <header className="flex min-h-6 items-center gap-2">
         <Avatar login={author} size={20} />
-        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 text-[13px] text-subtle-foreground">
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 text-2sm text-subtle-foreground">
           <span className="font-medium text-foreground">{author}</span>
           {said}
           <span>{when}</span>
@@ -196,7 +196,7 @@ function Review({ review, threads, onQuote }: { review: GithubReview; threads: R
     <Post author={review.author} when={ago(review.created, now)} menu={<PostMenu body={review.body} onQuote={onQuote} />}
       said={
         <span className={cn("flex items-center gap-1", TONE_TEXT[verdict.tone])}>
-          {verdict.tone === "neutral" ? null : <StateGlyph icon={verdict.icon} tone={verdict.tone} size={13} />}
+          {verdict.tone === "neutral" ? null : <StateGlyph icon={verdict.icon} tone={verdict.tone} size={14} />}
           {verdict.verb}
         </span>
       }>
@@ -217,8 +217,8 @@ function Thread({ thread: { root, replies } }: { thread: ReviewThread }) {
   return (
     <section className="flex min-w-0 flex-col overflow-hidden rounded-md bg-background">
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
-        className="flex min-h-8 items-center gap-1.5 px-2.5 text-left text-[12.5px] hover:bg-row-hover">
-        <Chevron aria-hidden size={13} className="shrink-0 text-subtle-foreground" />
+        className="flex min-h-8 items-center gap-1.5 px-2.5 text-left text-xs hover:bg-row-hover">
+        <Chevron aria-hidden size={14} className="shrink-0 text-subtle-foreground" />
         <PathName path={root.path} suffix={root.line === null ? "" : `:${root.line}`} />
         {root.outdated && <Tag>Outdated</Tag>}
         {state?.resolved && <Tag>Resolved</Tag>}
@@ -261,7 +261,7 @@ function ThreadComment({ comment }: { comment: GithubReviewComment }) {
 export function PathName({ path, suffix = "" }: { path: string; suffix?: string }) {
   const cut = path.lastIndexOf("/") + 1;
   return (
-    <span title={path} className="flex min-w-0 flex-1 font-mono text-[12.5px]">
+    <span title={path} className="flex min-w-0 flex-1 font-mono text-2sm">
       <span className="min-w-0 truncate text-subtle-foreground">{path.slice(0, cut)}</span>
       <span className="max-w-full shrink-0 truncate text-foreground">{path.slice(cut)}{suffix}</span>
     </span>
@@ -272,7 +272,7 @@ function Hunk({ hunk }: { hunk: string }) {
   const lines = hunk.split("\n").slice(-6).filter(Boolean);
   if (lines.length === 0) return null;
   return (
-    <div className="scroll-thumb overflow-x-auto font-mono text-[12.5px] leading-5">
+    <div className="scroll-thumb overflow-x-auto font-mono text-2sm leading-5">
       <div className="w-max min-w-full">
         {lines.map((line, i) => (
           <div key={i} className={cn("px-2.5 whitespace-pre", line.startsWith("+") ? "bg-diff-added" : line.startsWith("-") ? "bg-diff-removed" : "")}>
@@ -292,7 +292,7 @@ function Quiet({ entries }: { entries: Extract<ConversationRow, { type: "quiet" 
   return (
     <div className="flex flex-col gap-1.5">
       {hidden > 0 && (
-        <button type="button" onClick={() => setAll(true)} className="self-start rounded text-[13px] text-subtle-foreground hover:text-foreground">
+        <button type="button" onClick={() => setAll(true)} className="self-start rounded-xs text-2sm text-subtle-foreground hover:text-foreground">
           Show {hidden} earlier events
         </button>
       )}
@@ -300,7 +300,7 @@ function Quiet({ entries }: { entries: Extract<ConversationRow, { type: "quiet" 
         entry.type === "commit" ? (
           <CommitRow key={`${entry.commit.short}-${index}`} commit={entry.commit} />
         ) : (
-          <p key={index} className="flex flex-wrap items-center gap-x-1.5 text-[13px] text-subtle-foreground wrap-anywhere">
+          <p key={index} className="flex flex-wrap items-center gap-x-1.5 text-2sm text-subtle-foreground wrap-anywhere">
             <span className="text-muted-foreground">{entry.event.actor}</span>
             <span className="min-w-0">{entry.event.what}</span>
             {entry.event.label && <LabelDot label={entry.event.label} />}
@@ -317,7 +317,7 @@ export function CommitRow({ commit, detailed = false }: { commit: GithubCommit; 
   const { repo, now, openUrl } = useOpenItem();
   return (
     <button type="button" onClick={() => openUrl(`${repo.repo.url}/commit/${commit.short}`)} title={`Open ${commit.short} on GitHub`}
-      className="group flex min-w-0 items-center gap-1.5 rounded text-left text-[13px] text-subtle-foreground">
+      className="group flex min-w-0 items-center gap-1.5 rounded-xs text-left text-2sm text-subtle-foreground">
       <GitCommitHorizontal aria-hidden size={14} className="shrink-0" />
       <span className={cn("min-w-0 truncate group-hover:underline", detailed ? "text-foreground" : "text-muted-foreground")}>{commit.headline}</span>
       <span className="ml-auto shrink-0 pl-2">{detailed ? `${commit.author}, ${ago(commit.created, now)}` : <span className="font-mono text-xs">{commit.short}</span>}</span>

@@ -65,7 +65,7 @@ export function Properties() {
     label: "Reviewers",
     value: reviewers.length > 0 ? reviewers.map((reviewer) => {
       const { icon, tone } = reviewStyle(reviewer.state);
-      return <span key={reviewer.who} className="flex items-center gap-1.5"><StateGlyph icon={icon} tone={tone} size={13} />{reviewer.who}</span>;
+      return <span key={reviewer.who} className="flex items-center gap-1.5"><StateGlyph icon={icon} tone={tone} size={14} />{reviewer.who}</span>;
     }) : null,
     pick: item.state !== "open" ? null : (trigger) => (
       <Picker
@@ -107,7 +107,7 @@ export function Properties() {
           {empty.map(({ label, pick }) => (
             <Fragment key={label}>
               {pick!(
-                <Button variant="ghost" size="xs" aria-label={`Add ${label.toLowerCase()}`} className="h-7 px-2 text-[13px] font-normal text-subtle-foreground">
+                <Button variant="ghost" size="compact" aria-label={`Add ${label.toLowerCase()}`} className="px-2 font-normal text-subtle-foreground">
                   <Plus aria-hidden />
                   {label}
                 </Button>,
@@ -127,7 +127,7 @@ function Line({ label, value, pick }: Property) {
       <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 wrap-anywhere">{value}</span>
     </>
   );
-  const look = "flex w-full items-start justify-start gap-2 px-2 py-1 text-left text-[13px] leading-5 font-normal whitespace-normal text-foreground max-md:items-center";
+  const look = "flex w-full items-start justify-start gap-2 px-2 py-1 text-left text-2sm leading-5 font-normal whitespace-normal text-foreground max-md:items-center";
   if (!pick) return <div className={look}>{content}</div>;
   return pick(<Button variant="ghost" aria-label={`Change ${label.toLowerCase()}`} className={`${look} h-auto`}>{content}</Button>);
 }

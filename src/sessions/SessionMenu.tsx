@@ -46,11 +46,10 @@ function Action({ entry, onAction }: { entry: SessionMenuAction; onAction: (entr
       variant={entry.destructive ? "destructive" : "default"}
       disabled={entry.disabled}
       onSelect={() => onAction(entry.id)}
-      className="gap-2 text-xs"
     >
-      <Icon className="size-[15px]" />
+      <Icon />
       <span className="truncate">{entry.label}</span>
-      {entry.hint && <span className="ml-auto shrink-0 text-subtle-foreground tabular-nums">{entry.hint}</span>}
+      {entry.hint && <span className="ml-auto shrink-0 text-xs text-subtle-foreground tabular-nums">{entry.hint}</span>}
     </ContextMenuItem>
   );
 }
@@ -63,8 +62,8 @@ export function SessionMenuEntries({ entries, onAction }: { entries: readonly Se
     const Icon = ICONS[entry.icon];
     return (
       <ContextMenuSub key={entry.id}>
-        <ContextMenuSubTrigger disabled={entry.disabled} className="gap-2 text-xs">
-          <Icon className="size-[15px]" />
+        <ContextMenuSubTrigger disabled={entry.disabled}>
+          <Icon />
           {entry.label}
         </ContextMenuSubTrigger>
         <ContextMenuSubContent>

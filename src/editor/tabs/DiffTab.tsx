@@ -15,6 +15,7 @@ import { api, hostForThread } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
+import { Segmented } from "@/ui/segmented";
 import { Textarea } from "@/ui/textarea";
 
 import { useEditor, type EditorTab } from "../editorStore";
@@ -140,7 +141,7 @@ function CommentBox({ onAdd, onCancel }: { onAdd: (text: string, send: boolean) 
     return () => clearTimeout(timer);
   }, []);
   return (
-    <div className="m-2 flex max-w-[640px] flex-col gap-2 rounded-[8px] bg-popover p-2.5 font-sans shadow-md">
+    <div className="m-2 flex max-w-[640px] flex-col gap-2 rounded-md bg-popover p-2.5 font-sans shadow-md">
       <Textarea
         ref={box}
         rows={2}
@@ -153,12 +154,12 @@ function CommentBox({ onAdd, onCancel }: { onAdd: (text: string, send: boolean) 
         }}
         aria-label="Comment"
         placeholder="What should change here?"
-        className="min-h-14 resize-none text-[13.5px] md:text-[13.5px]"
+        className="min-h-14 resize-none text-sm md:text-sm"
       />
       <div className="flex items-center justify-end gap-1.5">
-        <Button type="button" size="xs" variant="ghost" onClick={onCancel}>Cancel</Button>
-        <Button type="button" size="xs" variant="secondary" disabled={!ready} onClick={() => onAdd(text, true)}>Send now</Button>
-        <Button type="button" size="xs" disabled={!ready} onClick={() => onAdd(text, false)}>Add to review</Button>
+        <Button type="button" size="compact" variant="ghost" onClick={onCancel}>Cancel</Button>
+        <Button type="button" size="compact" variant="secondary" disabled={!ready} onClick={() => onAdd(text, true)}>Send now</Button>
+        <Button type="button" size="compact" disabled={!ready} onClick={() => onAdd(text, false)}>Add to review</Button>
       </div>
     </div>
   );
@@ -252,9 +253,9 @@ const DiffFile = memo(function DiffFile({
         className="flex min-w-0 flex-1 items-center gap-1.5 px-1.5 py-2 text-left text-xs"
       >
         {collapsed ? (
-          <ChevronRight className="size-[13px] shrink-0 text-muted-foreground" aria-hidden />
+          <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         ) : (
-          <ChevronDown className="size-[13px] shrink-0 text-muted-foreground" aria-hidden />
+          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         )}
         <StatusMark status={entry.status} />
         <span className="truncate font-mono text-foreground">{basename(entry.path)}</span>
@@ -270,7 +271,7 @@ const DiffFile = memo(function DiffFile({
           )}
         </span>
       </button>
-      {committed && <span className="shrink-0 pl-1 text-[12.5px] text-subtle-foreground">Committed</span>}
+      {committed && <span className="shrink-0 pl-1 text-xs text-subtle-foreground">Committed</span>}
       {onRevert !== null && !entry.binary && (
         <Button type="button" size="xs" variant="ghost" data-touch="off" className="text-muted-foreground"
           title={`Put ${basename(entry.path)} back as it was before these changes`}
@@ -291,8 +292,8 @@ const DiffFile = memo(function DiffFile({
             renderAnnotation={({ metadata: note }) => {
               if (note.kind === "draft") return <CommentBox onAdd={addComment} onCancel={() => setDraft(null)} />;
               if (note.kind === "comment") return (
-                <div className="group/comment m-2 flex max-w-[640px] items-start gap-2 rounded-[8px] border-l-2 border-info bg-popover py-2 pr-2 pl-3 font-sans">
-                  <p className="min-w-0 flex-1 text-[13.5px] leading-5 whitespace-pre-wrap wrap-anywhere text-foreground">{note.comment.text}</p>
+                <div className="group/comment m-2 flex max-w-[640px] items-start gap-2 rounded-md border-l-2 border-info bg-popover py-2 pr-2 pl-3 font-sans">
+                  <p className="min-w-0 flex-1 text-sm leading-5 whitespace-pre-wrap wrap-anywhere text-foreground">{note.comment.text}</p>
                   <Button type="button" size="icon-xs" variant="ghost" aria-label="Remove the comment" title="Remove the comment" className="size-5 text-muted-foreground"
                     onClick={() => commentOn !== null && useReviewComments.getState().remove(commentOn, note.comment.id)}>
                     <X aria-hidden />
@@ -414,7 +415,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-10 shrink-0 items-center gap-2 bg-card-header px-3 text-[13px] text-muted-foreground">
+      <div className="flex h-10 shrink-0 items-center gap-2 bg-card-header px-3 text-2sm text-muted-foreground">
         {view.kind === "ready" ? (
           <>
             <span className="shrink-0">{summary}</span>
@@ -431,24 +432,17 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
           <span className="min-w-0 truncate text-subtle-foreground max-md:hidden">Click + beside a line to comment</span>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-1">
-          <div role="group" aria-label="Diff layout" className="mr-1 flex rounded-md bg-inset p-0.5">
-            {([["unified", Rows2, "Unified"], ["split", Columns2, "Split"]] as const).map(([value, Icon, name]) => (
-              <button
-                key={value}
-                type="button"
-                data-touch="off"
-                aria-pressed={style === value}
-                onClick={() => chooseStyle(value)}
-                className={cn(
-                  "flex h-6 items-center gap-1.5 rounded-[5px] px-2 text-[12.5px] outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
-                  style === value ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <Icon aria-hidden className="size-3" />
-                {name}
-              </button>
-            ))}
-          </div>
+          <Segmented
+            role="radiogroup"
+            label="Diff layout"
+            className="mr-1"
+            value={style}
+            onPick={chooseStyle}
+            options={[
+              { id: "unified", label: <><Rows2 aria-hidden /> Unified</> },
+              { id: "split", label: <><Columns2 aria-hidden /> Split</> },
+            ]}
+          />
           <Button
             variant="ghost"
             size="icon-xs"
@@ -499,7 +493,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
             files.map((file, index) => (
               <Fragment key={file.path}>
               {shared && index === own.length && (
-                <p className="px-3 pt-3 pb-1.5 text-[13px] text-muted-foreground">Changed outside this session</p>
+                <p className="px-3 pt-3 pb-1.5 text-2sm text-muted-foreground">Changed outside this session</p>
               )}
               <DiffFile
                 file={file}
@@ -523,18 +517,18 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
         </div>
       </div>
       {commentOn !== null && written.length > 0 && (
-        <div role="status" className="flex shrink-0 items-center gap-2 border-t border-panel-border bg-info/10 px-3 py-2 text-[13px]">
-          <MessageSquareText aria-hidden className="size-[14px] shrink-0 text-info" />
+        <div role="status" className="flex shrink-0 items-center gap-2 border-t border-panel-border bg-info/10 px-3 py-2 text-2sm">
+          <MessageSquareText aria-hidden className="size-3.5 shrink-0 text-info" />
           <span className="min-w-0 flex-1 truncate text-foreground">{written.length} {written.length === 1 ? "comment" : "comments"} for the agent</span>
-          <Button type="button" size="xs" variant="ghost" className="h-7 text-muted-foreground" onClick={() => useReviewComments.getState().clear(commentOn)}>Discard</Button>
-          <Button type="button" size="xs" className="h-7" onClick={() => void sendReview(commentOn, written, files.map((file) => file.path))}>
+          <Button type="button" size="compact" variant="ghost" className="text-muted-foreground" onClick={() => useReviewComments.getState().clear(commentOn)}>Discard</Button>
+          <Button type="button" size="compact" onClick={() => void sendReview(commentOn, written, files.map((file) => file.path))}>
             Send {written.length === 1 ? "comment" : `${written.length} comments`}
           </Button>
         </div>
       )}
       {cwd !== null && tab.kind === "checkpoint" && open.length > 0 && (
         <div className="flex shrink-0 justify-end border-t border-panel-border p-2">
-          <Button type="button" size="sm" variant="secondary"
+          <Button type="button" size="compact" variant="secondary"
             onClick={() => useEditor.getState().open({ kind: "diff", cwd, hostId, threadId: tab.threadId })}>
             Review current changes to commit
           </Button>

@@ -1,5 +1,6 @@
 import { isImeKey } from "@/lib/ime";
 import { interruptThread, notifyFailure, respondQuestion, showPending, useStopping } from "@/chat/actions";
+import { GUTTER } from "@/chat/column";
 import { ownAnswerField } from "@/chat/dock/question.logic";
 import { PendingRequestCard } from "@/chat/dock/PendingRequests";
 import { plural } from "@/chat/markdown/markdown.logic";
@@ -766,7 +767,7 @@ export function Composer({
   return (
     <TooltipProvider delayDuration={200}>
       {/* On a phone the strip's finger-sized chips already leave room under their labels, above the home indicator. */}
-      <div className={cn("w-full px-3 pb-1 md:px-4 md:pb-4", hideContextStrip && "px-2")}>
+      <div className={cn("w-full pb-1 md:pb-4", GUTTER, hideContextStrip && "px-2")}>
         <div className="@container/composer mx-auto w-full max-w-3xl">
           <div
             onDragOver={(e) => {
@@ -781,7 +782,7 @@ export function Composer({
               addFiles(filesFromTransfer(e.dataTransfer));
             }}
             className={cn(
-              "relative rounded-[14px] bg-card transition-colors ",
+              "relative rounded-xl bg-card transition-colors ",
               dragging && "ring-1 ring-ring bg-accent/40",
             )}
           >
@@ -950,7 +951,7 @@ export function Composer({
                 // never shifts the button out from under the pointer before `click` fires.
                 e.preventDefault();
               }}
-              className="flex items-center gap-2 px-2.5 py-1.5 tight:gap-0.5 md:px-3 md:py-2.5"
+              className="flex items-center gap-2 pt-1.5 pr-3 pb-1.5 pl-2.5 tight:gap-0.5 md:pr-4 md:pb-3 md:pl-2"
             >
               <ModelPicker picker={{ ...picker, usage, shownUsage }} appearance="composer" />
               <PermissionChip
@@ -974,7 +975,7 @@ export function Composer({
                   onClick={() => fileInputRef.current?.click()}
                   className={cn(BOX_BUTTON, "rounded-md text-muted-foreground hover:bg-row-hover hover:text-foreground")}
                 >
-                  <Paperclip className="size-[18px]" aria-hidden="true" />
+                  <Paperclip className="size-5" aria-hidden="true" />
                 </button>
 
                 {stoppable && answers === null && (
@@ -984,7 +985,7 @@ export function Composer({
                     onClick={() => void interruptThread(threadId)}
                     className="border border-destructive-subtle-border bg-destructive-solid text-destructive-solid-foreground hover:bg-destructive-solid-hover"
                   >
-                    {stopping ? <Spinner className="size-[15px]" /> : <Square aria-hidden className="size-[14px] fill-current" />}
+                    {stopping ? <Spinner className="size-4" /> : <Square aria-hidden className="size-3.5 fill-current" />}
                   </RoundButton>
                 )}
                 {/* A running turn can be stopped with a message half written; with nothing written there is nothing to send. */}
@@ -998,9 +999,9 @@ export function Composer({
                     className="bg-primary text-primary-foreground hover:bg-primary-hover disabled:opacity-30"
                   >
                     {sending ? (
-                      <Spinner className="size-[15px]" />
+                      <Spinner className="size-4" />
                     ) : (
-                      <SendIcon className={SendIcon === ArrowUp ? "size-[19px]" : "size-[17px]"} aria-hidden="true" />
+                      <SendIcon className={SendIcon === ArrowUp ? "size-5" : "size-4"} aria-hidden="true" />
                     )}
                   </RoundButton>
                 )}
@@ -1035,7 +1036,7 @@ export function Composer({
           </div>
 
           {!hideContextStrip && (
-            <div className="mt-2 flex items-center gap-1.5 px-1 tight:gap-0.5">
+            <div className="mt-2 flex items-center gap-1.5 px-1 md:px-2 tight:gap-0.5">
               <DeviceChip
                 environments={orderedEnvironments}
                 value={targetHostId}

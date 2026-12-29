@@ -98,11 +98,11 @@ export function NetworkJoinQuestion({
           disabled={busy}
         />
         {merge !== null && (
-          <p className="text-[13px] leading-relaxed text-muted-foreground">{merge}</p>
+          <p className="text-2sm leading-relaxed text-muted-foreground">{merge}</p>
         )}
         {error !== null && (
           <p role="alert" className="flex items-start gap-1.5 text-xs text-destructive">
-            <TriangleAlert aria-hidden className="mt-0.5 size-[15px] shrink-0" />
+            <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
             <span>{error}</span>
           </p>
         )}
@@ -111,7 +111,7 @@ export function NetworkJoinQuestion({
             Cancel
           </Button>
           <Button type="submit" disabled={busy} className="gap-1.5">
-            {busy && <Spinner className="size-[15px]" />}
+            {busy && <Spinner className="size-4" />}
             Add to network
           </Button>
         </div>

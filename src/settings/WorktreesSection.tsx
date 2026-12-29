@@ -81,20 +81,23 @@ export function WorktreesSection({ hostId }: { hostId?: string | null }) {
           </Button>
         }
         footnote={
-          stored.isPending
+          rows.length === 0
             ? undefined
-            : rows.length === 0
-              ? "No worktrees yet. Pick “New worktree” in the branch chip under the message box to work on a branch of its own."
-              : "Worktrees m4code made live in its data folder, outside the repository, so git status never lists them."
+            : "Worktrees m4code made live in its data folder, outside the repository, so git status never lists them."
         }
       >
         {stored.isPending ? (
-          <div className="flex items-center gap-2 px-4 py-3 text-[13px] text-subtle-foreground md:px-6">
+          <div className="flex items-center gap-2 px-4 py-3 text-2sm text-subtle-foreground">
             <Spinner className="size-3.5" /> Looking at the disk…
           </div>
         ) : null}
         {stored.isError ? (
-          <p className="px-4 py-3 text-[13px] text-subtle-foreground md:px-6">{messageOf(stored.error)}</p>
+          <p className="px-4 py-3 text-2sm text-subtle-foreground">{messageOf(stored.error)}</p>
+        ) : null}
+        {stored.isSuccess && rows.length === 0 ? (
+          <p className="px-4 py-3 text-2sm text-subtle-foreground">
+            No worktrees yet. Pick “New worktree” in the branch chip under the message box to work on a branch of its own.
+          </p>
         ) : null}
         {rows.map((row) => (
           <SettingRow
@@ -115,7 +118,7 @@ export function WorktreesSection({ hostId }: { hostId?: string | null }) {
                       .join(" · ")}
                   </span>
                 ) : null}
-                <span title={row.folder} className="block truncate font-mono text-[12px] [direction:rtl] text-left">
+                <span title={row.folder} className="block truncate font-mono text-xs [direction:rtl] text-left">
                   {/* Truncates from the start, so the worktree's own folder name stays visible. */}
                   <bdi>{row.folder}</bdi>
                 </span>

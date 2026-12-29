@@ -24,7 +24,7 @@ export function NoticeSummaryLine({ summary, onOpen }: { summary: NoticeSummary;
       type="button"
       onClick={onOpen}
       aria-label={`${summary.text}. Show in the trace`}
-      className="group/notices flex min-h-6 max-w-full min-w-0 cursor-pointer items-center gap-2 text-left text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:underline"
+      className="group/notices flex min-h-6 max-w-full min-w-0 cursor-pointer items-center gap-2 text-left text-2sm text-muted-foreground outline-none hover:text-foreground focus-visible:underline"
     >
       <span aria-hidden className="flex shrink-0 items-center ps-1">
         {summary.kinds.map((kind) => {
@@ -32,7 +32,7 @@ export function NoticeSummaryLine({ summary, onOpen }: { summary: NoticeSummary;
           return (
             <span
               key={kind}
-              className={cn("-ms-1 flex size-[18px] items-center justify-center rounded-full border bg-background [&_svg]:size-2.5", color)}
+              className={cn("-ms-1 flex size-4 items-center justify-center rounded-full border bg-background [&_svg]:size-2.5", color)}
             >
               <Icon />
             </span>

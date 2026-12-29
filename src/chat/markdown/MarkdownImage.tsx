@@ -31,7 +31,7 @@ export function MarkdownImage({ src, alt }: { src?: string; alt: string }) {
   const loaded = useImageFile(target.kind === "file" ? target.path : null, base.hostId);
   const resolvedSrc = target.kind === "file" ? loaded?.url : src && (WEB_URL.test(src) || DATA_IMAGE.test(src)) ? src : null;
   if (!resolvedSrc) {
-    return alt ? <span className="text-[13px] text-muted-foreground">{alt}</span> : null;
+    return alt ? <span className="text-2sm text-muted-foreground">{alt}</span> : null;
   }
   // Loading a web image tells its site that this was read, and its address can carry what the agent read elsewhere.
   const site = remoteImageHost(src);
@@ -44,7 +44,7 @@ export function MarkdownImage({ src, alt }: { src?: string; alt: string }) {
           shownRemote.add(resolvedSrc);
           setAsked(resolvedSrc);
         }}
-        className="my-1 inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] bg-card px-2 py-1 align-middle text-[13px] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        className="my-1 inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm bg-card px-2 py-1 align-middle text-2sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
         <span className="truncate">{alt ? `Show image “${alt}”` : "Show image"} from {site}</span>
       </button>
@@ -57,7 +57,7 @@ export function MarkdownImage({ src, alt }: { src?: string; alt: string }) {
         type="button"
         onClick={() => setOpen(true)}
         aria-label={alt ? `View image: ${alt}` : "View image"}
-        className="my-2 inline-flex max-w-[200px] cursor-pointer items-center overflow-hidden rounded-[6px] bg-card align-middle transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        className="my-2 inline-flex max-w-[200px] cursor-pointer items-center overflow-hidden rounded-sm bg-card align-middle transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
         <img
           src={resolvedSrc}
@@ -73,7 +73,7 @@ export function MarkdownImage({ src, alt }: { src?: string; alt: string }) {
         src={resolvedSrc}
         alt={alt}
         className="w-auto max-w-[90vw] p-2 sm:max-w-[90vw]"
-        imageClassName="max-h-[85vh] max-w-full rounded-[6px] object-contain"
+        imageClassName="max-h-[85vh] max-w-full rounded-sm object-contain"
       />
     </>
   );

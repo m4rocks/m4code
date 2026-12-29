@@ -144,11 +144,11 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
           </p>
         </div>
 
-        <div className="flex items-start gap-3 rounded-xl bg-card/60 p-3.5">
+        <div className="flex items-start gap-3 rounded-xl bg-card/60 p-4">
           <div className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg bg-muted text-foreground">
             <QrCode aria-hidden className="size-4" />
           </div>
-          <div className="min-w-0 text-[13px] leading-relaxed text-muted-foreground">
+          <div className="min-w-0 text-2sm leading-relaxed text-muted-foreground">
             <p className="font-medium text-foreground">Scan from your desktop</p>
             <p className="mt-0.5">
               Open Settings → Devices → Add a device and point your camera at the QR code.
@@ -162,7 +162,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
           <span className="h-px flex-1 bg-border" aria-hidden />
         </div>
 
-        <div className="flex flex-col gap-3.5">
+        <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="pairing-host">Machine name</Label>
             <Input
@@ -174,7 +174,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
               spellCheck={false}
               autoFocus={!narrow && !hostInput}
               placeholder={tailnet ? "buzzard" : "buzzard.your-tailnet.ts.net"}
-              className="font-mono text-[13px]"
+              className="h-10 font-mono text-2sm"
             />
             {nonTailscaleInput ? (
               <p className="text-xs text-destructive">
@@ -210,7 +210,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
               placeholder="000000"
               aria-invalid={error !== null}
               aria-describedby={error === null ? undefined : "pairing-error"}
-              className="h-11 text-center font-mono text-xl tracking-[0.35em]"
+              className="h-10 text-center font-mono text-xl tracking-[0.35em]"
             />
           </div>
 
@@ -236,7 +236,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
               <button
                 type="button"
                 onClick={() => setEditingName(true)}
-                className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
+                className="inline-flex shrink-0 items-center gap-1 rounded-xs px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
               >
                 <Pencil aria-hidden className="size-3" />
                 Rename
@@ -247,13 +247,13 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
 
         {error === null ? null : (
           <p id="pairing-error" role="alert" className="flex items-start gap-2 rounded-lg bg-destructive-subtle px-3 py-2.5 text-sm text-destructive">
-            <TriangleAlert aria-hidden className="mt-0.5 size-[15px] shrink-0" />
+            <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
             <span>{error}</span>
           </p>
         )}
 
         <Button type="submit" disabled={!canSubmit} className="h-10 w-full gap-1.5">
-          {busy ? <Spinner className="size-[15px]" /> : <Link2 aria-hidden className="size-[15px]" />}
+          {busy ? <Spinner className="size-4" /> : <Link2 aria-hidden className="size-4" />}
           Connect
         </Button>
 
@@ -269,10 +269,10 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
                 onClick={() => onSelectSaved(host.id)}
                 className="justify-start gap-2 text-xs"
               >
-                <DeviceIcon hostId={host.id} name={host.name} className="size-[15px] text-muted-foreground" />
+                <DeviceIcon hostId={host.id} name={host.name} className="size-4 text-muted-foreground" />
                 <span className="truncate">{host.name}</span>
                 {machineLabel(host.url) === host.name ? null : (
-                  <span className="ml-auto truncate font-mono text-[12.5px] text-subtle-foreground">
+                  <span className="ml-auto truncate font-mono text-2sm text-subtle-foreground">
                     {machineLabel(host.url)}
                   </span>
                 )}

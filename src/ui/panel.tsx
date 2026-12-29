@@ -30,7 +30,7 @@ export function PanelLabel({ children, className }: { children: ReactNode; class
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center justify-between gap-2 px-2.5 pt-1 pb-0.5 text-[13px] font-medium text-muted-foreground [&>:last-child:not(:first-child)]:text-[12.5px] [&>:last-child:not(:first-child)]:font-normal [&>:last-child:not(:first-child)]:text-subtle-foreground",
+        "flex shrink-0 items-center justify-between gap-2 px-2.5 pt-1 pb-0.5 text-2sm font-medium text-muted-foreground [&>:last-child:not(:first-child)]:text-xs [&>:last-child:not(:first-child)]:font-normal [&>:last-child:not(:first-child)]:text-subtle-foreground",
         className,
       )}
     >
@@ -66,7 +66,7 @@ export function PanelRow({
       {...(onClick === undefined ? {} : { type: "button"as const, onClick, disabled })}
       title={title}
       className={cn(
-        "flex h-7 w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 text-left text-[14px] leading-[1.35] outline-none transition-colors",
+        "flex h-7 w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 text-left text-sm leading-[1.35] outline-none transition-colors",
         // The same hover as a menu item, so every list of actions in the app reads alike.
         onClick === undefined ? "": "cursor-pointer hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent",
         active && "bg-row-active",

@@ -1,6 +1,6 @@
 import { lastPathSegment } from "@/lib/path";
 import { Composer } from "@/composer/Composer";
-import { Check, CircleAlert, Eye, Gauge, PauseCircle, type LucideIcon } from "lucide-react";
+import { Check, CircleAlert, CircleQuestionMark, Eye, Gauge, PauseCircle, type LucideIcon } from "lucide-react";
 
 import { useFollowThread } from "@/chat/actions";
 import { PendingRequestCard } from "@/chat/dock/PendingRequests";
@@ -12,6 +12,7 @@ import { harnessColorClass } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import type { ToolCall } from "@/protocol/ToolCall";
 import { useSelection } from "@/runtime/selection";
+import { useModelName } from "@/runtime/modelName";
 import { useAppStore } from "@/runtime/store";
 import { SplitPaneFrame, SplitPaneHeader } from "@/shell/SplitPane";
 import { Spinner } from "@/ui/spinner";
@@ -24,11 +25,11 @@ import { nativeToolPhase, subagentCurrentStep, subagentPhaseOfStatus, type Subag
  * (`toolCallId !== null`).
  */
 
-const PILL = "inline-flex h-5 items-center gap-1 rounded-full px-2 text-[12px] font-medium";
+const PILL = "inline-flex h-5 items-center gap-1 rounded-full px-2 text-xs font-medium";
 
 const PHASES: Record<SubagentPhase, { icon?: LucideIcon; label: string; tone: string }> = {
   running: { label: "Running", tone: "bg-info/15 text-info" },
-  waiting: { label: "Needs input", tone: "bg-warning/15 text-warning" },
+  waiting: { icon: CircleQuestionMark, label: "Needs input", tone: "bg-warning/15 text-warning" },
   done: { icon: Check, label: "Done", tone: "bg-success/15 text-success" },
   limited: { icon: Gauge, label: "Usage limit", tone: "bg-warning/15 text-warning" },
   failed: { icon: CircleAlert, label: "Failed", tone: "bg-destructive/15 text-destructive" },
@@ -39,14 +40,14 @@ function Badges({ phase, readOnly }: { phase: SubagentPhase; readOnly: boolean }
   const { icon: Icon, label, tone } = PHASES[phase];
   return (
     <span className="flex items-center gap-1.5">
-      <span className={cn(PILL, tone)}>
-        {phase === "running" ? <Spinner className="size-[11px]" /> : Icon ? <Icon aria-hidden className="size-[11px]" /> : null}
-        {label}
+      <span title={label} className={cn(PILL, tone)}>
+        {phase === "running" ? <Spinner className="size-3" /> : Icon ? <Icon aria-hidden className="size-3" /> : null}
+        {/* In a narrow pane its icon and colour say it, and the words make room for the title and the model. */}
+        <span className="@max-[420px]:sr-only">{label}</span>
       </span>
       {readOnly ? (
-        <span title="Subagent pane is read-only" className={cn(PILL, "bg-card text-subtle-foreground")}>
-          <Eye aria-hidden className="size-[11px]" />
-          Read-only
+        <span role="img" aria-label="Read-only" title="Read-only" className="text-subtle-foreground @max-[420px]:hidden">
+          <Eye aria-hidden className="size-3.5" />
         </span>
       ) : null}
     </span>
@@ -60,32 +61,32 @@ function NativeSubagentBody({ call, cwd }: { call: ToolCall; cwd: string | null 
   const hasBody = labeled.length > 0 || textParts.length > 0;
 
   return (
-    <div className="scroll-thin flex h-full min-h-0 flex-col gap-4 overflow-y-auto px-5 py-5">
-      <div className="flex flex-col gap-1 rounded-lg bg-background px-3.5 py-2.5">
-        <span className="text-[12.5px] font-medium text-subtle-foreground">
+    <div className="scroll-thumb flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-4">
+      <div className="flex flex-col gap-1 rounded-lg bg-background px-3 py-2.5">
+        <span className="text-xs font-medium text-subtle-foreground">
           {call.subagent ?? "Subagent"}
         </span>
-        <span className="text-[14px] font-medium text-foreground">{titleInCwd(call, cwd)}</span>
+        <span className="text-sm font-medium text-foreground">{titleInCwd(call, cwd)}</span>
       </div>
 
       {hasBody ? (
         <div className="flex flex-col gap-3">
           {textParts.map((part, index) => (
-            <div key={index} className="rounded-lg bg-background px-3.5 py-3 text-[13.5px]">
+            <div key={index} className="rounded-lg bg-background px-3 py-3 text-sm">
               <ChatMarkdown text={part} />
             </div>
           ))}
           {labeled.map(([label, text]) => (
             <div key={label} className="flex flex-col gap-1.5">
-              <span className="text-[12.5px] font-medium text-subtle-foreground">{label}</span>
-              <pre className="overflow-x-auto rounded-lg bg-inset p-3 font-mono text-[12.5px] leading-[1.5] whitespace-pre-wrap text-foreground">
+              <span className="text-xs font-medium text-subtle-foreground">{label}</span>
+              <pre className="overflow-x-auto rounded-lg bg-inset p-3 font-mono text-2sm leading-[1.5] whitespace-pre-wrap text-foreground">
                 {text}
               </pre>
             </div>
           ))}
         </div>
       ) : (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 py-12 text-center text-[13px] text-subtle-foreground">
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 py-12 text-center text-2sm text-subtle-foreground">
           {call.status === "Running" || call.status === "Pending" ? (
             <>
               <Spinner className="size-4 text-muted-foreground" />
@@ -113,6 +114,7 @@ export function SubagentPane({
   useFollowThread(threadId);
   const selected = useSelection((s) => s.threadId === threadId);
   const harness = thread?.harness ?? "claude";
+  const model = useModelName(threadId, harness, thread?.model ?? null);
 
   if (toolCallId !== null) {
     const call = (detail?.entries ?? []).find(
@@ -125,7 +127,7 @@ export function SubagentPane({
       <SplitPaneFrame
         header={
           <SplitPaneHeader
-            icon={<HarnessLogo harness={harness} size={15} className={harnessColorClass(harness)} />}
+            icon={<HarnessLogo harness={harness} size={16} className={harnessColorClass(harness)} />}
             title={call ? titleInCwd(call, thread?.cwd ?? null) : "Subagent"}
             subtitle={call?.subagent ?? undefined}
             badge={<Badges phase={phase} readOnly />}
@@ -136,7 +138,7 @@ export function SubagentPane({
         {call ? (
           <NativeSubagentBody call={call} cwd={thread?.cwd ?? null} />
         ) : (
-          <div className="flex flex-1 items-center justify-center px-6 text-[13px] text-subtle-foreground">
+          <div className="flex flex-1 items-center justify-center px-5 text-2sm text-subtle-foreground">
             This subagent step is no longer available.
           </div>
         )}
@@ -156,9 +158,9 @@ export function SubagentPane({
       className={own ? "border-l-2 border-panel-border bg-background focus-within:border-info/70" : undefined}
       header={
         <SplitPaneHeader
-          icon={<HarnessLogo harness={harness} size={15} className={harnessColorClass(harness)} />}
+          icon={<HarnessLogo harness={harness} size={16} className={harnessColorClass(harness)} />}
           title={thread?.title ?? "Subagent"}
-          subtitle={own ? lastPathSegment(thread.cwd) : (thread?.model ?? undefined)}
+          subtitle={own ? lastPathSegment(thread.cwd) : (model ?? undefined)}
           badge={<Badges phase={phase} readOnly={pending.length === 0 && !own} />}
           closeLabel={own ? "Close this pane" : "Close subagent pane"}
         />
@@ -168,13 +170,13 @@ export function SubagentPane({
         {hasEntries ? (
           <ChatTimeline key={threadId} threadId={threadId} readOnly />
         ) : (
-          <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 text-center">
+          <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-5 text-center">
             <div className="grid size-9 place-items-center rounded-lg bg-card">
-              <HarnessLogo harness={harness} size={18} className={harnessColorClass(harness)} />
+              <HarnessLogo harness={harness} size={20} className={harnessColorClass(harness)} />
             </div>
-            <div className="text-[14px] font-medium text-foreground">{thread?.title ?? "Subagent"}</div>
-            <div className="flex items-center gap-1.5 text-[13px] text-subtle-foreground">
-              {phase === "running" ? <Spinner className="size-[13px]" /> : null}
+            <div className="text-sm font-medium text-foreground">{thread?.title ?? "Subagent"}</div>
+            <div className="flex items-center gap-1.5 text-2sm text-subtle-foreground">
+              {phase === "running" ? <Spinner className="size-3.5" /> : null}
               <span>{step ?? "No transcript available."}</span>
             </div>
           </div>
@@ -186,10 +188,10 @@ export function SubagentPane({
         ) : null}
         {own && !selected ? <div className="shrink-0 bg-background pt-2"><Composer key={threadId} threadId={threadId} beside /></div> : null}
         {phase === "limited" && !own ? (
-          <div className="shrink-0 bg-card px-4 py-2.5">
+          <div className="shrink-0 bg-card px-5 py-2.5">
             <div
               role="status"
-              className="flex items-start gap-2.5 rounded-lg bg-warning/12 px-3 py-2 text-[13px] leading-[1.4]"
+              className="flex items-start gap-2.5 rounded-lg bg-warning/12 px-3 py-2 text-2sm leading-[1.4]"
             >
               <Gauge aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />
               <div className="min-w-0 flex-1">

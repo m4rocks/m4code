@@ -33,8 +33,7 @@ const ANTIGRAVITY_BLOBS = [
 ] as const;
 
 /**
- * One harness's mark in its brand colours, at the size the old page drew it: 15 in the list, 17 in a detail header,
- * 11.5 in the models picker. `mono` draws it in the colour of the text beside it, for a harness that is turned off.
+ * One harness's mark in its brand colours, at an icon's size: 12, 14, 16 or 20. `mono` draws it in the colour of the text beside it, for a harness that is turned off.
  */
 export function HarnessLogo({
   harness,

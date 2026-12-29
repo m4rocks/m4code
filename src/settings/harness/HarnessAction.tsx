@@ -4,7 +4,6 @@ import { type ComponentProps } from "react";
 import { LazyBoundary } from "@/components/LazyBoundary";
 import { lazyPart } from "@/lib/lazyPart";
 import type { HarnessTerminalAction } from "@/components/HarnessTerminalDialog";
-import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import { Button } from "@/ui/button";
 
@@ -40,14 +39,14 @@ export function HarnessActionButton({ harness, name, kind, onAction, bare = fals
   return (
     <Button
       type="button"
-      variant="outline"
-      size="xs"
+      variant="secondary"
+      size="compact"
       aria-label={aria(name)}
       onClick={() => onAction({ harness, name, kind })}
-      className={cn("gap-1", className)}
+      className={className}
       {...button}
     >
-      {bare ? null : <Icon aria-hidden className="size-3" />}
+      {bare ? null : <Icon aria-hidden />}
       {label}
     </Button>
   );

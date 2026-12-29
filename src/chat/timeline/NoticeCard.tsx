@@ -45,7 +45,7 @@ export function NoticeCard({
           </span>
           <span
             className={cn(
-              "min-w-0 flex-1 text-left text-[12.5px] leading-[1.35]",
+              "min-w-0 flex-1 text-left text-xs leading-[1.35]",
               wrap ? "whitespace-normal break-words" : "truncate",
               kind === "error" ? "text-destructive" : "text-muted-foreground",
             )}

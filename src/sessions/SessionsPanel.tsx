@@ -39,8 +39,8 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
   const phone = onOpenSession !== undefined;
   const search = (
     <InputGroup className={cn("no-drag min-w-0 flex-1 border-transparent shadow-none", phone ? "h-11 rounded-full bg-card" : "h-8 rounded-md bg-row-hover")}>
-      <InputGroupAddon align="inline-start" className={phone ? "pl-3.5" : "pl-2"}>
-        <Search aria-hidden className={cn("text-subtle-foreground", phone ? "size-[16px]" : "size-[13px]")} />
+      <InputGroupAddon align="inline-start" className={phone ? "pl-4" : "pl-2.5"}>
+        <Search aria-hidden className={cn("text-subtle-foreground", phone ? "size-4" : "size-3.5")} />
       </InputGroupAddon>
       <InputGroupInput
         type="search"
@@ -48,7 +48,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
         onChange={(event) => setFilter(event.target.value)}
         placeholder="Filter sessions"
         aria-label="Filter sessions"
-        className="h-full px-2 text-[14px] placeholder:text-subtle-foreground"
+        className="h-full px-1.5! text-sm placeholder:text-subtle-foreground"
       />
       {waiting > 0 && (
         <InputGroupAddon align="inline-end" className={phone ? "pr-2" : "pr-1"}>
@@ -60,12 +60,12 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
             title={filtering ? "Show every session" : "Show only the sessions waiting for you"}
             onClick={() => setFiltering(!filtering)}
             className={cn(
-              phone ? "h-8 rounded-full px-2.5" : "h-6 rounded-[5px] px-1.5",
-              "flex items-center gap-1 text-[12.5px] font-medium tabular-nums outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
+              phone ? "h-8 rounded-full px-2.5" : "h-6 rounded-sm px-1.5",
+              "flex items-center gap-1 text-xs font-medium tabular-nums outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
               filtering ? "bg-info text-sidebar" : "text-info hover:bg-accent",
             )}
           >
-            <CircleQuestionMark aria-hidden className="size-[13px]" />
+            <CircleQuestionMark aria-hidden className="size-3.5" />
             {waiting}
           </button>
         </InputGroupAddon>
@@ -74,7 +74,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
   );
   const settings = (
     <IconButton label="Settings" onClick={() => runCommand("settings.open")} className="no-drag size-7 shrink-0">
-      <Settings aria-hidden className={phone ? "size-[19px]" : "size-[16px]"} />
+      <Settings aria-hidden className={phone ? "size-5" : "size-4"} />
     </IconButton>
   );
   const newSession = () => {
@@ -86,7 +86,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col">
         <header className="flex shrink-0 items-center pt-2 pr-2 pb-1 pl-4">
-          <h1 className="min-w-0 flex-1 truncate text-[22px] font-semibold tracking-tight text-foreground">Sessions</h1>
+          <h1 className="min-w-0 flex-1 truncate text-2xl font-semibold tracking-tight text-foreground">Sessions</h1>
           <UsageButton />
           <UpdateIndicator narrow={true} />
           {settings}
@@ -97,7 +97,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
         <div className="flex shrink-0 items-center gap-2 px-3 pt-1.5 pb-2">
           {search}
           <Button type="button" aria-label="New session" title="New session" onClick={newSession} className="size-11 shrink-0 rounded-full p-0">
-            <SquarePen aria-hidden className="size-[19px]" />
+            <SquarePen aria-hidden className="size-5" />
           </Button>
         </div>
       </div>
@@ -124,15 +124,15 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
           aria-current={home ? "page" : undefined}
           className={cn(
             // No colour transition: picked, it takes the sheet's shape at once and has to take its colour with it.
-            "flex h-8 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 text-[14px] outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            "flex h-8 w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-sm outline-none focus-visible:ring-1 focus-visible:ring-ring",
             home
               ? "w-[calc(100%+var(--spacing)*2)] rounded-r-none bg-background pr-[calc(var(--spacing)*4.5)]"
               : "text-muted-foreground hover:bg-row-hover hover:text-foreground",
           )}
         >
-          <Plus aria-hidden className="size-[15px]" />
+          <Plus aria-hidden className="size-3.5" />
           <span className="flex-1 text-left">New session</span>
-          <span aria-hidden className="text-[12.5px] tracking-widest text-subtle-foreground">{formatShortcut(APP_SHORTCUTS.newSession)}</span>
+          <span aria-hidden className="text-xs tracking-widest text-subtle-foreground">{formatShortcut(APP_SHORTCUTS.newSession)}</span>
         </button>
       </div>
 

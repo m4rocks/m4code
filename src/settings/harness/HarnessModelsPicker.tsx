@@ -103,25 +103,25 @@ export function HarnessModelsPicker({
       <CommandInput aria-label="Filter models" placeholder="Filter models…" value={query} onValueChange={setQuery} />
       <CommandList className="max-h-[260px]">
         {status === null ? null : (
-          <p className={cn("px-3 py-2 text-[13px]", modelsError !== null ? "text-warning" : "text-subtle-foreground")}>{status}</p>
+          <p className={cn("px-3 py-2 text-2sm", modelsError !== null ? "text-warning" : "text-subtle-foreground")}>{status}</p>
         )}
         <CommandGroup heading="Models in the picker">
           {visible.map((row) => {
             const on = isTicked(ticked, row.id);
             return (
               <CommandItem key={row.id} value={row.id} data-ticked={on} onSelect={() => toggle(row.id)}>
-                <HarnessLogo harness={harness} size={11.5} mono={!on} className={on ? "text-primary" : "text-subtle-foreground"} />
+                <HarnessLogo harness={harness} size={12} mono={!on} className={on ? "text-primary" : "text-subtle-foreground"} />
                 <span className="flex min-w-0 flex-1 flex-col gap-px">
                   <span className={cn("truncate", on ? "font-medium" : "font-normal")}>{row.name}</span>
-                  {row.offered ? null : <span className="text-[12.5px] text-subtle-foreground">No longer offered</span>}
+                  {row.offered ? null : <span className="text-xs text-subtle-foreground">No longer offered</span>}
                 </span>
-                {on ? <Check aria-hidden className="size-[13px] text-foreground" /> : null}
+                {on ? <Check aria-hidden className="size-3.5 text-foreground" /> : null}
               </CommandItem>
             );
           })}
         </CommandGroup>
         {note === null ? null : (
-          <p className={cn("px-3 py-2 text-[13px]", error === null ? "text-subtle-foreground" : "text-warning")}>{note}</p>
+          <p className={cn("px-3 py-2 text-2sm", error === null ? "text-subtle-foreground" : "text-warning")}>{note}</p>
         )}
       </CommandList>
     </Command>

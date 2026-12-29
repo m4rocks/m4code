@@ -52,7 +52,7 @@ export function CommitBar({ cwd, hostId, branch, paths, reviewed, message, setMe
   return (
     <form
       aria-label="Commit"
-      className="flex shrink-0 flex-col gap-2 border-t border-panel-border bg-card-header p-2.5"
+      className="flex shrink-0 flex-col gap-2 border-t border-panel-border bg-card-header p-3"
       onSubmit={(event) => {
         event.preventDefault();
         if (idle) void run("commit");
@@ -70,10 +70,10 @@ export function CommitBar({ cwd, hostId, branch, paths, reviewed, message, setMe
         aria-label="Commit message"
         placeholder="Commit message (optional)"
         rows={1}
-        className="max-h-40 min-h-9 resize-none py-2 text-[13.5px] md:text-[13.5px]"
+        className="max-h-40 min-h-9 resize-none py-2 text-sm md:text-sm"
       />
       <div className="flex flex-wrap items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground max-md:basis-full">
+        <span className="min-w-0 flex-1 truncate text-2sm text-muted-foreground max-md:basis-full">
           {count === 0 ? "Tick a file to commit it" : `${count === of ? (of === 1 ? "1 file" : `All ${of} files`) : `${count} of ${of} files`}${branch === null ? "" : ` to ${branch}`}`}
         </span>
         <Button type="button" size="sm" variant="ghost" aria-label="Write message" title="Write message" disabled={!idle} className="text-muted-foreground" onClick={() => void run("write")}>

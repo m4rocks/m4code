@@ -193,7 +193,7 @@ function UsageLine({ harness, end, children, className, ...props }: ComponentPro
       type="button"
       data-touch="off"
       className={cn(
-        "flex h-6 w-full min-w-0 items-center gap-2 rounded-md px-2.5 text-left text-[13px] text-muted-foreground outline-none transition-colors hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-ring data-[state=open]:bg-row-hover max-md:h-11 max-md:text-[14px]",
+        "flex h-6 w-full min-w-0 items-center gap-2 rounded-md px-2.5 text-left text-2sm text-muted-foreground outline-none transition-colors hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-ring data-[state=open]:bg-row-hover max-md:h-11 max-md:text-sm",
         className,
       )}
       {...props}
@@ -343,10 +343,10 @@ function AgentLine({ harness, dashboard, usage, popover, left, now }: { harness:
         </UsageLine>
       </PopoverTrigger>
       <PopoverContent side="right" align="end" aria-label={`${harnessLabel(harness)} usage`} className="flex w-80 flex-col gap-3 p-3 text-xs" {...popover.content}>
-        <div className="flex items-center gap-2 text-[13px] font-medium text-foreground">
+        <div className="flex items-center gap-2 text-2sm font-medium text-foreground">
           <HarnessLogo harness={harness} className={cn("size-3.5", harnessColorClass(harness))} />
           <span className="min-w-0 flex-1 truncate">{harnessLabel(harness)}</span>
-          <RefreshButton label="Refresh usage limits" onRefresh={refresh} className="-my-1 -mr-1 size-6 [&_svg:not([class*='size-'])]:size-[13px]" />
+          <RefreshButton label="Refresh usage limits" onRefresh={refresh} className="-my-1 -mr-1 size-6 [&_svg:not([class*='size-'])]:size-3.5" />
         </div>
         <UsageDevicePicker devices={devices} source={source} />
         {pools.length === 0 ? <p className="text-muted-foreground">No reading yet.</p> : null}
@@ -440,7 +440,7 @@ export function UsageButton() {
             title="Usage limits"
             className={signedOut ? "text-warning" : alarm === "high" ? "text-destructive" : alarm === "near" ? "text-warning" : "text-muted-foreground"}
           >
-            <Gauge aria-hidden className="size-[19px]" />
+            <Gauge aria-hidden className="size-5" />
           </Button>
         </PopoverTrigger>
         <PopoverContent aria-label="Usage limits" className="p-0">

@@ -69,25 +69,25 @@ export function GithubDetailColumn({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className={cn("flex min-h-11 shrink-0 items-center gap-0.5 px-2", onBack && "bg-card-header")}>
+      <div className={cn("flex min-h-9 shrink-0 items-center gap-0.5 px-2", onBack && "bg-card-header")}>
         {onBack && (
           <IconButton label="Back to list" onClick={onBack} className="size-7">
             <ArrowLeft aria-hidden className="size-4" />
           </IconButton>
         )}
-        <span className="min-w-0 flex-1 truncate px-1.5 text-[13px] text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate px-1.5 text-2sm text-muted-foreground">
           {item.kind === "issues" ? "Issue" : "Pull request"} #{item.number}
         </span>
         {busy && (
           <span role="status" className="px-1 text-muted-foreground">
-            <Spinner className="size-[13px]" />
+            <Spinner className="size-3.5" />
             <span className="sr-only">Working</span>
           </span>
         )}
         {onAsk && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button size="sm" variant="ghost" className="h-7 gap-1.5 px-2 text-[13px]">
+              <Button size="compact" variant="ghost">
                 <Bot aria-hidden />
                 Ask agent
               </Button>
@@ -219,13 +219,13 @@ function Heading({ item, now, detail }: { item: GithubItem; now: number; detail?
   return (
     <div className="flex flex-col gap-2">
       <h2 className="text-lg leading-snug font-semibold tracking-tight text-balance wrap-anywhere text-foreground select-text">{item.title}</h2>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-subtle-foreground">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-2sm text-subtle-foreground">
         <StatePill style={stateStyle(item)} />
         <span>{pr?.mergedBy ? `${pr.mergedBy} merged this, opened by ${item.author} ${ago(item.created, now)}` : `${item.author} opened this ${ago(item.created, now)}`}</span>
       </div>
       {item.kind === "pulls" && item.head !== "" && (
-        <div className="flex items-center gap-2 text-[13px] text-subtle-foreground">
-          <span className="min-w-0 truncate font-mono text-[12.5px]" title={`${from} into ${item.base}`}>
+        <div className="flex items-center gap-2 text-2sm text-subtle-foreground">
+          <span className="min-w-0 truncate font-mono text-2sm" title={`${from} into ${item.base}`}>
             <span className="text-muted-foreground">{from}</span> → {item.base}
           </span>
           {pr && <Delta additions={pr.additions} deletions={pr.deletions} />}
@@ -272,10 +272,10 @@ function DetailSkeleton() {
         <div key={post} className="flex flex-col gap-2.5">
           <div className="flex items-center gap-2">
             <div className="size-5 rounded-full bg-muted" />
-            <div className="h-2.5 w-[30%] rounded-[4px] bg-muted" />
+            <div className="h-2.5 w-[30%] rounded-xs bg-muted" />
           </div>
           {Array.from({ length: bars }, (_, i) => (
-            <div key={i} className="h-2 rounded-[4px] bg-muted" style={{ width: `${[95, 80, 60][i]}%` }} />
+            <div key={i} className="h-2 rounded-xs bg-muted" style={{ width: `${[95, 80, 60][i]}%` }} />
           ))}
         </div>
       ))}

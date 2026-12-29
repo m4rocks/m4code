@@ -55,9 +55,9 @@ export function WindowButtons() {
   return (
     <div className="no-drag ml-1 flex h-full items-stretch">
       {([
-        ["Minimize", Minus, "size-[15px]", nativeWindow.minimize],
-        ["Maximize", Square, "size-[13px]", nativeWindow.toggleMaximize],
-        ["Close", X, "size-[15px]", nativeWindow.close],
+        ["Minimize", Minus, "size-4", nativeWindow.minimize],
+        ["Maximize", Square, "size-3.5", nativeWindow.toggleMaximize],
+        ["Close", X, "size-4", nativeWindow.close],
       ] as const).map(([label, Icon, size, act]) => (
         <button
           key={label}
@@ -131,7 +131,7 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
           label={mobilePane === null ? "Back to sessions" : "Back to conversation"}
           onClick={mobilePane === null ? onOpenLeft : onClosePane}
         >
-          <ArrowLeft className="size-[20px]" />
+          <ArrowLeft className="size-5" />
         </BarButton>
       ) : (
         <BarButton
@@ -139,14 +139,14 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
           active={leftOpen && !leftHiddenBySplit}
           onClick={onOpenLeft}
         >
-          <PanelLeft className="size-[17px]" />
+          <PanelLeft className="size-4" />
         </BarButton>
       )}
       {/* With the list gone, this is all that says another session wants an answer. */}
       {!narrow && waiting > 0 && (
         <button type="button" tabIndex={-1} aria-hidden onClick={onOpenLeft}
-          className="no-drag flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[13px] font-medium text-info tabular-nums transition-colors hover:bg-row-hover">
-          <CircleQuestionMark className="size-[13px]" />
+          className="no-drag flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-2sm font-medium text-info tabular-nums transition-colors hover:bg-row-hover">
+          <CircleQuestionMark className="size-3.5" />
           {waiting}
         </button>
       )}
@@ -160,7 +160,7 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
       >
         <span
           className={cn(
-            "min-w-0 shrink truncate text-[15px] leading-5 font-semibold text-foreground",
+            "min-w-0 shrink truncate text-base leading-5 font-semibold text-foreground",
             // The provisional title shimmers while the model's is still being written, muted like the "Working"
             // phrase: in dark mode the shimmer's highlight is --foreground, invisible on foreground-coloured text.
             // Not on the terminal pane's own label.
@@ -170,9 +170,9 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
           {title}
         </span>
         {narrow ? (
-          place && <span className="min-w-0 truncate text-[12.5px] leading-4 text-subtle-foreground">{place}</span>
+          place && <span className="min-w-0 truncate text-xs leading-4 text-subtle-foreground">{place}</span>
         ) : cwd === null ? null : (
-          <span className="min-w-0 truncate text-[13px] text-subtle-foreground" title={cwd}>
+          <span className="min-w-0 truncate text-2sm text-subtle-foreground" title={cwd}>
             {shortPath(cwd)}
           </span>
         )}
@@ -186,7 +186,7 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
               active={!narrow && rightOpen && split === null}
               onClick={onOpenRight}
             >
-              {narrow ? <Ellipsis className="size-[20px]" /> : <PanelRight className="size-[17px]" />}
+              {narrow ? <Ellipsis className="size-5" /> : <PanelRight className="size-4" />}
             </BarButton>
             {/* On a phone the menu is last, in the corner a thumb expects it. */}
             <BarButton
@@ -195,7 +195,7 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
               onClick={toggleTerminal}
               className={narrow ? "-order-1" : undefined}
             >
-              <SquareTerminal className={narrow ? "size-[19px]" : "size-[17px]"} />
+              <SquareTerminal className={narrow ? "size-5" : "size-4"} />
             </BarButton>
           </>
         ) : null}

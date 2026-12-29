@@ -190,7 +190,7 @@ export function CheckUpdatesButton({ hostId, disabled }: {
 }) {
   const checking = useUpdateReport(hostId)?.checking === true;
   return (
-    <Button size="sm" variant="outline" onClick={() => void checkUpdates(hostId)} disabled={checking || disabled}>
+    <Button size="compact" variant="secondary" onClick={() => void checkUpdates(hostId)} disabled={checking || disabled}>
       {checking ? "Checking..." : "Check for updates"}
     </Button>
   );

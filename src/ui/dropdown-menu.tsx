@@ -18,7 +18,7 @@ import {
 const WIDE: MenuKind = {
   primitive: DropdownMenuPrimitive,
   slot: "dropdown-menu",
-  chevronClassName: "ml-auto size-[17px]",
+  chevronClassName: "ml-auto size-4",
   narrow: false,
 }
 const NARROW: MenuKind = { ...WIDE, narrow: true }

@@ -82,7 +82,7 @@ function StepHeader({
         <h2 className="text-base font-medium tracking-tight text-foreground">{title}</h2>
         <p className="text-xs text-muted-foreground">{description}</p>
       </div>
-      <Button type="button" size="sm" variant="outline" onClick={onRecheck} disabled={busy} className="shrink-0 gap-1.5">
+      <Button type="button" size="compact" variant="secondary" onClick={onRecheck} disabled={busy} className="shrink-0">
         {busy ? <Spinner className="size-3.5" /> : <RefreshCw aria-hidden className="size-3.5" />}
         Recheck
       </Button>
@@ -93,7 +93,7 @@ function StepHeader({
 /** One thing the wizard checked: its name and badge over what is known about it, then what can be done. */
 function CheckRow({ name, badge, detail, children }: { name: ReactNode; badge?: ReactNode; detail: ReactNode; children?: ReactNode }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 sm:flex-nowrap">
+    <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 sm:flex-nowrap">
       <div className="flex min-w-0 flex-col gap-0.5">
         <div className="flex items-center gap-2">
           {name}
@@ -121,7 +121,7 @@ function Checking({ children }: { children: ReactNode }) {
 
 function LinkButton({ children, onClick, className }: { children: ReactNode; onClick: () => void; className?: string }) {
   return (
-    <Button type="button" size="sm" variant="outline" onClick={onClick} className={cn("gap-1 text-xs", className)}>
+    <Button type="button" size="compact" variant="secondary" onClick={onClick} className={className}>
       {children}
       <ExternalLink aria-hidden className="size-3" />
     </Button>
@@ -260,7 +260,7 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
 
         <Separator />
 
-        <div className="flex min-h-[320px] flex-col gap-4 px-3 py-5 sm:px-6">
+        <div className="flex min-h-[320px] flex-col gap-4 px-4 py-5 sm:px-6">
           {step === 0 && (
             <div className="flex flex-1 flex-col justify-center gap-4">
               <div className="flex flex-col gap-1.5">
@@ -294,7 +294,7 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
                 busy={recheckingHarnesses}
                 onRecheck={handleRecheckHarnesses}
               />
-              <div className="flex flex-col divide-y divide-border rounded-lg border border-border bg-background/50">
+              <div className="flex flex-col rounded-lg bg-background">
                 {agents.map(({ harnessId, info, setup, enabled, problem, ready, error }) => {
                   const label = harnessLabel(harnessId, info);
                   const action = { harness: harnessId, name: label, onAction: setTerminalAction };
@@ -404,14 +404,14 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
                           }
                           detail={
                             (tool.version || tool.detail) && (
-                              <span className="truncate font-mono text-[12px] text-muted-foreground">{tool.detail ?? tool.version}</span>
+                              <span className="truncate font-mono text-xs text-muted-foreground">{tool.detail ?? tool.version}</span>
                             )
                           }
                         />
                       );
                     })}
                   </div>
-                  <div className="flex items-center justify-between gap-2 rounded-lg bg-background px-3.5 py-2.5">
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-background px-3 py-2.5">
                     <div className="flex items-center gap-2">
                       <Laptop aria-hidden className="size-4 text-muted-foreground" />
                       <Name>Editors</Name>
@@ -494,7 +494,7 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
                         </span>
                         <div className="flex items-center gap-1.5">
                           <LinkButton onClick={() => openLink("https://login.tailscale.com/admin/dns")}>Admin DNS</LinkButton>
-                          <Button type="button" size="sm" onClick={handleEnableHttps} disabled={enablingHttps} className="gap-1.5 text-xs">
+                          <Button type="button" size="compact" onClick={handleEnableHttps} disabled={enablingHttps}>
                             {enablingHttps ? <Spinner className="size-3" /> : <Lock aria-hidden className="size-3" />}
                             Enable HTTPS
                           </Button>
@@ -522,9 +522,9 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
 
         <div className="flex items-center justify-between gap-2 px-6 py-4">
           {step === 0 ? (
-            <Button type="button" variant="ghost" size="sm" onClick={onComplete}>Skip setup</Button>
+            <Button type="button" variant="ghost" size="sm" onClick={onComplete} className="-ml-3">Skip setup</Button>
           ) : (
-            <Button type="button" variant="outline" size="sm" onClick={() => setStep(step - 1)} className="gap-1.5">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setStep(step - 1)}>
               <ArrowLeft aria-hidden className="size-3.5" />
               Back
             </Button>
@@ -536,7 +536,7 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
               </Button>
             )}
             {isLast ? (
-              <Button type="button" size="sm" onClick={onComplete} className="gap-1.5">
+              <Button type="button" size="sm" onClick={onComplete}>
                 <Check aria-hidden className="size-3.5" />
                 Finish setup
               </Button>

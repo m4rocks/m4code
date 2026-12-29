@@ -64,7 +64,7 @@ export function ToolGlyph({ call, harness }: { call: ToolCall; harness?: Harness
   return createElement(KIND_ICONS.get(call.kind) ?? Brackets, { "aria-hidden": true });
 }
 
-const CHIP = "h-6 shrink-0 rounded-md px-1.5 text-[12.5px] text-subtle-foreground transition-colors hover:text-foreground";
+const CHIP = "h-6 shrink-0 rounded-md px-1.5 text-xs text-subtle-foreground transition-colors hover:text-foreground";
 
 // The diff renderer is the largest library the conversation uses; it loads once the app is idle, not with it.
 const DiffView = lazyWarm(() => import("../markdown/DiffView").then((m) => m.DiffView));
@@ -92,7 +92,7 @@ function ToolImage({
   const data = part.data || fetched.data;
   if (!data) {
     return (
-      <div className="flex h-[140px] w-[240px] max-w-full flex-col items-center justify-center gap-2 rounded-[6px] bg-card px-3 text-center text-xs text-muted-foreground">
+      <div className="flex h-[140px] w-[240px] max-w-full flex-col items-center justify-center gap-2 rounded-sm bg-card px-3 text-center text-xs text-muted-foreground">
         {fetched.isError && !fetched.isFetching ? (
           <>
             <p>{fetched.error.message}</p>
@@ -111,7 +111,7 @@ function ToolImage({
       type="button"
       aria-label="Open the picture"
       onClick={() => onOpen({ mime: part.mime, data })}
-      className="w-[240px] max-w-full overflow-hidden rounded-[6px] bg-card"
+      className="w-[240px] max-w-full overflow-hidden rounded-sm bg-card"
     >
       <img
         src={`data:${part.mime};base64,${data}`}
@@ -173,7 +173,7 @@ export function ToolCard({
         : null;
   const chips =
     locations.length > 0 || subagentTarget !== null ? (
-      <span className="flex min-w-0 shrink-0 items-center gap-[4px]">
+      <span className="flex min-w-0 shrink-0 items-center gap-1">
         {subagentTarget !== null ? (
           <button
             type="button"
@@ -184,7 +184,7 @@ export function ToolCard({
             }}
             className={cn(CHIP, "inline-flex cursor-pointer items-center gap-1")}
           >
-            <PanelRightOpen className="size-[12px]" aria-hidden />
+            <PanelRightOpen className="size-3" aria-hidden />
             Inspect
           </button>
         ) : null}
@@ -213,7 +213,7 @@ export function ToolCard({
       }}
       className="relative py-1"
     >
-      <div className="flex min-w-0 items-center gap-[8px]">
+      <div className="flex min-w-0 items-center gap-2">
         {expandable ? (
           <TraceCollapsibleTrigger
             className="min-w-0"
@@ -256,7 +256,7 @@ export function ToolCard({
           onOpenChange={(open) => (open ? undefined : setLightbox(null))}
           src={`data:${lightbox.mime};base64,${lightbox.data}`}
           alt="Screenshot"
-          className="flex h-[calc(100vh-80px)] max-w-[calc(100vw-80px)] items-center justify-center p-[6px] sm:max-w-[calc(100vw-80px)]"
+          className="flex h-[calc(100vh-80px)] max-w-[calc(100vw-80px)] items-center justify-center p-1.5 sm:max-w-[calc(100vw-80px)]"
           imageClassName="max-h-full max-w-full object-contain"
         />
       ) : null}

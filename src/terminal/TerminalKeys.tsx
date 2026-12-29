@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 /** The keys a soft keyboard lacks. A cursor key is named by its final letter, which both of its sequences end in. */
 type TerminalKey = { label: string; face: ReactNode } & ({ text: string } | { cursor: "A" | "B" | "C" | "D" });
 
-const ARROW = "size-[16px]";
+const ARROW = "size-4";
 
 const KEYS: readonly TerminalKey[] = [
   { label: "Up", face: <ArrowUp aria-hidden className={ARROW} />, cursor: "A" },
@@ -32,7 +32,7 @@ function Key({ label, pressed, onPress, children }: { label: string; pressed?: b
       aria-pressed={pressed}
       onClick={onPress}
       className={cn(
-        "flex h-10 min-w-0 flex-1 items-center justify-center rounded-md font-mono text-[13px] outline-none active:bg-accent focus-visible:ring-1 focus-visible:ring-ring",
+        "flex h-10 min-w-0 flex-1 items-center justify-center rounded-md font-mono text-2sm outline-none active:bg-accent focus-visible:ring-1 focus-visible:ring-ring",
         pressed ? "bg-primary text-primary-foreground" : "bg-secondary text-foreground",
       )}
     >

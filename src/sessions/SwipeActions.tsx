@@ -70,7 +70,7 @@ export function SwipeActions({
           aria-hidden
           data-swipe-backdrop=""
           className={cn(
-            "absolute inset-0 flex items-center px-4 text-[13px] font-medium transition-opacity",
+            "absolute inset-0 flex items-center px-4 text-2sm font-medium transition-opacity",
             dx > 0 ? "justify-start" : "justify-end",
             shown.tone,
             armed ? "opacity-100" : "opacity-60",

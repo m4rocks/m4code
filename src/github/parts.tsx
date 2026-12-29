@@ -24,9 +24,10 @@ export function PaneTab({ active, count, children, onClick }: { active: boolean;
   return (
     <Button
       variant="ghost"
+      size="compact"
       aria-pressed={active}
       onClick={onClick}
-      className="h-7 gap-1.5 px-2 text-[13px] text-subtle-foreground hover:bg-row-hover hover:text-foreground aria-pressed:bg-row-active aria-pressed:text-foreground"
+      className="px-2 text-subtle-foreground hover:bg-row-hover hover:text-foreground aria-pressed:bg-row-active aria-pressed:text-foreground"
     >
       {children}
       {count !== undefined && <span className="text-xs tabular-nums text-subtle-foreground">{count}</span>}
@@ -37,7 +38,7 @@ export function PaneTab({ active, count, children, onClick }: { active: boolean;
 /** A quiet word about a row or a person: `Draft`, `Outdated`, `Member`. */
 export function Tag({ children }: { children: ReactNode }) {
   return (
-    <span className="shrink-0 rounded-full bg-secondary px-1.5 py-px text-[11.5px] font-medium text-muted-foreground">{children}</span>
+    <span className="shrink-0 rounded-full bg-secondary px-1.5 py-px text-2xs font-medium text-muted-foreground">{children}</span>
   );
 }
 
@@ -82,7 +83,7 @@ export function StatePill({ style }: { style: StateStyle }) {
   return (
     <span
       className={cn(
-        "inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border px-2 text-[13px] font-medium",
+        "inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border px-2 text-2sm font-medium",
         TONE_TEXT[style.tone],
       )}
       style={{
@@ -90,7 +91,7 @@ export function StatePill({ style }: { style: StateStyle }) {
         backgroundColor: "color-mix(in srgb, currentColor 14%, transparent)",
       }}
     >
-      <StateGlyph icon={style.icon} tone={style.tone} size={13} />
+      <StateGlyph icon={style.icon} tone={style.tone} size={14} />
       {style.pill}
     </span>
   );
@@ -126,7 +127,7 @@ export function EmptyState({
       <div className="flex max-w-[480px] flex-col items-center justify-center gap-1.5 p-6 text-center">
         <div className="mb-1 flex items-center justify-center text-subtle-foreground">{lead}</div>
         <h2 className="text-sm font-semibold text-foreground">{title}</h2>
-        <p className="text-[13.5px] text-muted-foreground">{text}</p>
+        <p className="text-sm text-muted-foreground">{text}</p>
         {actions === undefined ? null : <div className="mt-3 flex flex-wrap items-center justify-center gap-2">{actions}</div>}
       </div>
     </div>

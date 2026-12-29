@@ -41,6 +41,7 @@ import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadStatus } from "@/protocol/ThreadStatus";
 import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
+import { useModelName } from "@/runtime/modelName";
 import { patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
 import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
 import { compactThresholdK, settingFlag } from "@/settings/settings.logic";
@@ -118,7 +119,7 @@ function Tool({ icon: Icon, label, name = label, shortcut = null, busy = false, 
       title={shortcut === null ? name : `${name} (${shortcut})`}
       disabled={disabled || busy}
       className={cn(
-        "flex h-[52px] min-w-0 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-md px-0.5 text-[12.5px] leading-none text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-accent",
+        "flex h-13 min-w-0 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-md px-0.5 text-xs leading-none text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-accent",
         active && "bg-row-active text-foreground",
       )}
     >
@@ -165,7 +166,7 @@ function Tools({ cwd, hostId }: { cwd: string | null; hostId: string | null }) {
                 <DropdownMenuItem disabled={cwd === null} onSelect={() => toggle({ kind: "architecture" })}><Network aria-hidden />Architecture map</DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => useFind.getState().openFind()}>
                   <Search aria-hidden />Find in session
-                  {!narrow && <span className="ml-auto text-[12.5px] text-subtle-foreground">{formatShortcut(APP_SHORTCUTS.find)}</span>}
+                  {!narrow && <span className="ml-auto text-xs text-subtle-foreground">{formatShortcut(APP_SHORTCUTS.find)}</span>}
                 </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => {
                   setContinuing(true);
@@ -217,7 +218,7 @@ function Changes({ cwd, hostId, threadStatus }: TargetFolder & { cwd: string }) 
     return (
       <Panel>
         <PanelLabel><span>Changes</span></PanelLabel>
-        <p className="px-2.5 text-[13px] text-muted-foreground">Device is offline</p>
+        <p className="px-2.5 text-2sm text-muted-foreground">Device is offline</p>
       </Panel>
     );
   }
@@ -238,14 +239,14 @@ function Changes({ cwd, hostId, threadStatus }: TargetFolder & { cwd: string }) 
     <>
       {list.slice(0, shown).map((file) => (
         <PanelRow key={file.path} title={file.path} onClick={review}>
-          <span className="min-w-0 truncate text-[13.5px] text-foreground">{basename(file.path)}</span>
-          <span className="ml-auto flex shrink-0 gap-1.5 font-mono text-[12.5px] tabular-nums">
+          <span className="min-w-0 truncate text-sm text-foreground">{basename(file.path)}</span>
+          <span className="ml-auto flex shrink-0 gap-1.5 font-mono text-2sm tabular-nums">
             {file.added > 0 && <span className="text-success">+{file.added}</span>}
             {file.removed > 0 && <span className="text-destructive">−{file.removed}</span>}
           </span>
         </PanelRow>
       ))}
-      {list.length > shown && <p className="px-2.5 text-[12.5px] text-subtle-foreground">and {list.length - shown} more</p>}
+      {list.length > shown && <p className="px-2.5 text-xs text-subtle-foreground">and {list.length - shown} more</p>}
     </>
   );
 
@@ -255,10 +256,10 @@ function Changes({ cwd, hostId, threadStatus }: TargetFolder & { cwd: string }) 
   if (otherOnly && !unpublished && ahead === 0 && behind === 0) {
     return (
       <Panel className="flex-row items-center gap-2 py-1.5">
-        <span title="Changed in this folder by you or another session" className="min-w-0 flex-1 truncate px-2.5 text-[13px] text-muted-foreground">
+        <span title="Changed in this folder by you or another session" className="min-w-0 flex-1 truncate px-2.5 text-2sm text-muted-foreground">
           {files.length} other {files.length === 1 ? "change" : "changes"} here
         </span>
-        <Button type="button" size="xs" variant="ghost" className="h-7" onClick={review}>Review</Button>
+        <Button type="button" size="compact" variant="ghost" onClick={review}>Review</Button>
       </Panel>
     );
   }
@@ -272,7 +273,7 @@ function Changes({ cwd, hostId, threadStatus }: TargetFolder & { cwd: string }) 
         <span className="shrink-0">{own.length > 0 ? "Changed in this session" : "Changes"}</span>
         {branch !== null && (
           <span className="flex min-w-0 items-center gap-1">
-            <GitBranch aria-hidden className="size-[11px] shrink-0" />
+            <GitBranch aria-hidden className="size-3 shrink-0" />
             <span className="truncate">{branch}</span>
           </span>
         )}
@@ -282,31 +283,31 @@ function Changes({ cwd, hostId, threadStatus }: TargetFolder & { cwd: string }) 
           {rows(own.length > 0 ? own : files, SHOWN_FILES)}
           {shared && (
             <Collapsible>
-              <CollapsibleTrigger className="group flex h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-left text-[13px] text-muted-foreground outline-none transition-colors hover:bg-accent focus-visible:bg-accent">
+              <CollapsibleTrigger className="group flex h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-left text-2sm text-muted-foreground outline-none transition-colors hover:bg-accent focus-visible:bg-accent">
                 <span className="min-w-0 flex-1 truncate">{others.length} from outside this session</span>
-                <ChevronDown aria-hidden className="size-[13px] shrink-0 -rotate-90 transition-transform group-data-[state=open]:rotate-0" />
+                <ChevronDown aria-hidden className="size-3.5 shrink-0 -rotate-90 transition-transform group-data-[state=open]:rotate-0" />
               </CollapsibleTrigger>
               <CollapsibleContent>{rows(others, SHOWN_FILES)}</CollapsibleContent>
             </Collapsible>
           )}
         </PanelRows>
       ) : (
-        <p className="px-2.5 text-[13px] text-muted-foreground">
+        <p className="px-2.5 text-2sm text-muted-foreground">
           {!isRepo ? "Reading the working tree…" : unpublished ? "This branch is not on origin yet" : ahead > 0 ? `${ahead} ${ahead === 1 ? "commit" : "commits"} to push` : behind > 0 ? `${behind} ${behind === 1 ? "commit" : "commits"} behind origin` : proposable ? "Everything is pushed" : "Nothing to commit or push"}
         </p>
       )}
       {proposing && branch !== null && <CreatePullRequest cwd={cwd} hostId={hostId} branch={branch} threadId={threadId} title={title ?? ""} onClose={() => setProposing(false)} />}
       <div className="flex gap-1.5 px-1 pt-1 pb-0.5">
         {proposable ? (
-          <Button type="button" size="xs" variant="secondary" className="h-7 flex-1" onClick={() => setProposing(true)}>Create pull request</Button>
+          <Button type="button" size="compact" variant="secondary" className="flex-1" onClick={() => setProposing(true)}>Create pull request</Button>
         ) : (
         <>
         {dirty && (
-          <Button type="button" size="xs" variant="secondary" className="h-7 flex-1" onClick={review}>
+          <Button type="button" size="compact" variant="secondary" className="flex-1" onClick={review}>
             Review
           </Button>
         )}
-        <Button type="button" size="xs" variant="secondary" className="h-7 flex-1" disabled={!isRepo || busy !== null || nothing || (otherOnly && !unpublished && ahead === 0)}
+        <Button type="button" size="compact" variant="secondary" className="flex-1" disabled={!isRepo || busy !== null || nothing || (otherOnly && !unpublished && ahead === 0)}
           title={shared ? `Commits the ${own.length === 1 ? "file" : `${own.length} files`} this session changed` : undefined}
           onClick={() => void run("commit", async () => !canCommit ? api.push(cwd, hostId) : api.commit(cwd, await api.generateCommitMessage(cwd, hostId, paths), true, hostId, paths), canCommit ? "Could not commit and push" : "Could not push")}>
           {busy === "commit" ? <Spinner /> : null}
@@ -314,7 +315,7 @@ function Changes({ cwd, hostId, threadStatus }: TargetFolder & { cwd: string }) 
         </Button>
         </>
         )}
-        <Button type="button" size="xs" variant="secondary" className="h-7 px-2" aria-label={busy === "pull" ? "Pulling…" : "Pull"} title={behind > 0 ? `Pull ${behind} from origin` : "Pull"}
+        <Button type="button" size="icon-compact" variant="secondary" aria-label={busy === "pull" ? "Pulling…" : "Pull"} title={behind > 0 ? `Pull ${behind} from origin` : "Pull"}
           disabled={!isRepo || busy !== null} onClick={() => void run("pull", () => api.pull(cwd, hostId), "Could not pull")}>
           {busy === "pull" ? <Spinner /> : <ArrowDownToLine aria-hidden />}
           {behind > 0 && <span className="tabular-nums">{behind}</span>}
@@ -326,22 +327,25 @@ function Changes({ cwd, hostId, threadStatus }: TargetFolder & { cwd: string }) 
 
 function SubagentStatusIcon({ phase }: { phase: SubagentItem["phase"] }) {
   switch (phase) {
-    case "running": return <Spinner className="size-[12px] shrink-0 text-info" />;
-    case "waiting": return <span aria-label="Needs input" className="block size-[7px] shrink-0 rounded-full bg-warning" />;
-    case "done": return <Check aria-hidden className="size-[13px] shrink-0 text-success" />;
-    case "limited": return <Gauge aria-hidden className="size-[13px] shrink-0 text-warning" />;
-    case "failed": return <CircleAlert aria-hidden className="size-[13px] shrink-0 text-destructive" />;
-    case "stopped": return <PauseCircle aria-hidden className="size-[13px] shrink-0 text-subtle-foreground" />;
+    case "running": return <Spinner className="size-3 shrink-0 text-info" />;
+    case "waiting": return <span aria-label="Needs input" className="block size-2 shrink-0 rounded-full bg-warning" />;
+    case "done": return <Check aria-hidden className="size-3.5 shrink-0 text-success" />;
+    case "limited": return <Gauge aria-hidden className="size-3.5 shrink-0 text-warning" />;
+    case "failed": return <CircleAlert aria-hidden className="size-3.5 shrink-0 text-destructive" />;
+    case "stopped": return <PauseCircle aria-hidden className="size-3.5 shrink-0 text-subtle-foreground" />;
   }
 }
 
 function SubagentRow({ item, active }: { item: SubagentItem; active: boolean }) {
   const running = item.phase === "running";
+  const model = useModelName(item.toolCallId === null ? item.threadId : null, item.harness, item.model);
+  // The model first: what it is doing can be cut short, which model is doing it cannot.
+  const line = model === null ? item.currentStep : `${model} · ${item.currentStep}`;
   return (
     <button
       type="button"
       onClick={() => useShellLayout.getState().toggleSplit({ kind: "subagent", threadId: item.threadId, toolCallId: item.toolCallId })}
-      title={`${item.title} — ${item.currentStep}`}
+      title={`${item.title} — ${line}`}
       className={cn(
         "flex w-full min-w-0 cursor-pointer items-start gap-2.5 rounded-md px-2.5 py-1.5 text-left outline-none transition-colors hover:bg-accent focus-visible:bg-accent",
         active && "bg-row-active",
@@ -351,14 +355,14 @@ function SubagentRow({ item, active }: { item: SubagentItem; active: boolean }) 
         <HarnessLogo harness={item.harness} size={14} className={harnessColorClass(item.harness)} />
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className={cn("min-w-0 truncate text-[13.5px] leading-[1.3] font-medium", running ? "text-foreground" : "text-muted-foreground")}>
+        <span className={cn("min-w-0 truncate text-sm leading-[1.3] font-medium", running ? "text-foreground" : "text-muted-foreground")}>
           {item.title}
         </span>
-        <span className={cn("min-w-0 truncate text-[12.5px] leading-[1.3]", running ? "text-muted-foreground shimmer" : "text-subtle-foreground")}>
-          {item.currentStep}
+        <span className={cn("min-w-0 truncate text-xs leading-[1.3]", running ? "text-muted-foreground shimmer" : "text-subtle-foreground")}>
+          {line}
         </span>
       </span>
-      <span className="mt-1 flex size-[13px] shrink-0 items-center justify-center">
+      <span className="mt-1 flex size-3.5 shrink-0 items-center justify-center">
         <SubagentStatusIcon phase={item.phase} />
       </span>
     </button>
@@ -412,12 +416,12 @@ function SubagentsCard() {
       {active.length > 0 && <PanelRows>{rows(active)}</PanelRows>}
       {done.length > 0 && (
         <Collapsible open={doneOpen} onOpenChange={setDoneOpen}>
-          <CollapsibleTrigger className="flex h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-[12.5px] font-medium text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent">
+          <CollapsibleTrigger className="flex h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent">
             <span>Done</span>
             <span className="tabular-nums">{done.length}</span>
             <ChevronDown
               aria-hidden
-              className={cn("ms-auto size-[13px] shrink-0 transition-transform", !doneOpen && "-rotate-90")}
+              className={cn("ms-auto size-3.5 shrink-0 transition-transform", !doneOpen && "-rotate-90")}
             />
           </CollapsibleTrigger>
           <CollapsibleContent>
@@ -443,7 +447,7 @@ function AttachedRow({ title, onOpen, removeLabel, onRemove, children }: {
         type="button"
         onClick={onOpen}
         title={title}
-        className="flex min-h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-1 pl-2.5 text-left text-[13.5px] leading-[1.35] outline-none focus-visible:bg-accent"
+        className="flex min-h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-1 pl-2.5 text-left text-sm leading-[1.35] outline-none focus-visible:bg-accent"
       >
         {children}
       </button>
@@ -454,7 +458,7 @@ function AttachedRow({ title, onOpen, removeLabel, onRemove, children }: {
         onClick={onRemove}
         className="mr-1 grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-subtle-foreground opacity-0 transition-opacity pointer-coarse:opacity-100 hover:bg-secondary hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
       >
-        <X aria-hidden className="size-[12.5px]" />
+        <X aria-hidden className="size-3.5" />
       </button>
     </div>
   );
@@ -470,7 +474,7 @@ function takeOff(threadId: string, change: (state: ThreadState) => Partial<Threa
 }
 
 function GithubItemIcon({ item }: { item: AttachedGithub }) {
-  if (item.pull && item.state === "merged") return <GitMerge aria-hidden className="size-[14px] shrink-0 text-state-merged" />;
+  if (item.pull && item.state === "merged") return <GitMerge aria-hidden className="size-3.5 shrink-0 text-state-merged" />;
   const Icon = item.pull ? GitPullRequest : CircleDot;
   const tone =
     item.state === "open"
@@ -478,7 +482,7 @@ function GithubItemIcon({ item }: { item: AttachedGithub }) {
       : item.state === "closed"
         ? item.pull ? "text-state-closed" : "text-state-merged"
         : "text-muted-foreground";
-  return <Icon aria-hidden className={cn("size-[14px] shrink-0", tone)} />;
+  return <Icon aria-hidden className={cn("size-3.5 shrink-0", tone)} />;
 }
 
 function AttachedGithubCard({ cwd }: { cwd: string | null }) {
@@ -596,7 +600,7 @@ function Status() {
         {mark !== null && <span className="tabular-nums">compacts at {threshold}k</span>}
       </PanelLabel>
       <div className="px-2.5 pb-1">
-        {context === null ? <p className="text-[12.5px] text-subtle-foreground">{caption}</p> : <MeterBar
+        {context === null ? <p className="text-xs text-subtle-foreground">{caption}</p> : <MeterBar
           fraction={contextFraction(context)}
           detail={caption}
           tone="bg-muted-foreground"
@@ -613,7 +617,7 @@ export function ContextPanelBody() {
   const target = useTargetFolder();
   const { cwd } = target;
   return (
-    <div className="scroll-thin flex h-full min-h-0 flex-col gap-[var(--panel-gap)] overflow-y-auto px-[var(--panel-gap)] pb-[var(--panel-gap)]">
+    <div className="scroll-thin flex h-full min-h-0 flex-col gap-[var(--panel-gap)] overflow-y-auto pl-[var(--panel-gap)] pointer-coarse:pr-[var(--panel-gap)] pb-[var(--panel-gap)]">
       <Tools cwd={cwd} hostId={target.hostId} />
       {cwd !== null && <Changes key={`${target.hostId}:${cwd}`} {...target} cwd={cwd} />}
       <SubagentsCard />

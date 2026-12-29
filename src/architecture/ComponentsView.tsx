@@ -152,7 +152,7 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
   if (map.components.length === 0) {
     return (
       <div className="mx-auto flex max-w-md flex-col items-start gap-3 p-6">
-        <Network size={22} className="text-muted-foreground" />
+        <Network size={20} className="text-muted-foreground" />
         <h3 className="text-sm font-semibold">Map this project into named components</h3>
         <p className="text-muted-foreground">
           A model reads an outline of the source (folders, definitions and import counts, not the code) and names the
@@ -175,17 +175,17 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 scroll-thin">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 scroll-thumb">
       <div className="flex flex-wrap items-center gap-2">
         <Crumbs name="Component path" root={root} className="min-w-0 flex-1" onGo={go}
           steps={(scope === null ? [] : all[scope] ?? []).map((index) => map.components[index]!).map(({ id, name }) => ({ key: id, label: name }))} />
         <Input type="search" value={find} onChange={(event) => setFind(event.target.value)} aria-label="Find a component" placeholder="Find a component"
-          className="h-7 w-40 border-transparent bg-inset text-[13px] shadow-none md:text-[13px]" />
-        <Button variant="ghost" size="xs" disabled={running || !model.picked} title={model.picked ? undefined : "Choose an architecture model first"}
+          className="h-8 w-40 border-transparent bg-inset text-2sm shadow-none md:text-2sm" />
+        <Button variant="ghost" size="compact" disabled={running || !model.picked} title={model.picked ? undefined : "Choose an architecture model first"}
           onClick={() => void startMapping(current?.id ?? null)}>
           <RefreshCw className={running ? "animate-spin" : ""} />{current ? "Break down again" : "Map again"}
         </Button>
-        <Button variant="ghost" size="xs" onClick={() => void api.exportArchitecture(root, host)
+        <Button variant="ghost" size="compact" onClick={() => void api.exportArchitecture(root, host)
           .then(({ path }) => toast.success(`Wrote ${path}`))
           .catch((error: unknown) => toast.error(messageOf(error)))}>
           <Download />Export
@@ -207,7 +207,7 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
             <div className="min-w-0 flex-1">
               <h3 className="flex items-center gap-1 text-sm font-semibold">
                 {current.name}
-                {current.pinned && <span className="rounded-full bg-muted px-1.5 text-[11.5px] font-normal text-muted-foreground">named by you</span>}
+                {current.pinned && <span className="rounded-full bg-muted px-1.5 text-2xs font-normal text-muted-foreground">named by you</span>}
                 <Button variant="ghost" size="icon-xs" aria-label="Rename component" onClick={() => setRenaming(current.name)}><Pencil /></Button>
               </h3>
               <p className="text-muted-foreground">{current.purpose}</p>
@@ -220,7 +220,7 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
           onOpen={open} onInspect={inspect} />
       )}
       {loose !== undefined && drawn !== view && (
-        <Button variant="ghost" size="xs" className="self-start text-muted-foreground" onClick={() => open(loose)}>
+        <Button variant="ghost" size="compact" className="self-start text-muted-foreground" onClick={() => open(loose)}>
           {loose.files.length} {loose.files.length === 1 ? "file belongs" : "files belong"} to no component
         </Button>
       )}
@@ -240,7 +240,7 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
                 </button>
               ) : <span className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5"><FileCode size={14} /><span className="truncate">{path}</span></span>}
               <Select value="" onValueChange={(id) => void act(api.moveToComponent(root, path, id, host))}>
-                <SelectTrigger size="sm" aria-label={"Move " + basename(path) + " to a component"} className="h-7 w-28 text-xs">
+                <SelectTrigger size="sm" aria-label={"Move " + basename(path) + " to a component"} className="w-28 text-2sm">
                   <SelectValue placeholder="Move to…" />
                 </SelectTrigger>
                 <SelectContent>

@@ -413,7 +413,7 @@ describe("the user", () => {
     expect(b.db.thread(thread.id)?.model).toBe("new");
     expect(said(b.entries(thread.id)).slice(0, 2)).toEqual([{ User: "hello" }, { Agent: "Hi" }]);
     expect(said(b.entries(thread.id))).toContainEqual({
-      Notice: { text: "Switching to new needs a fresh Claude Code; restarting now.", error: false },
+      Notice: { text: "Switching to New needs a fresh Claude Code; restarting now.", error: false },
     });
   });
 
@@ -435,7 +435,7 @@ describe("the user", () => {
     expect(b.agents[0]?.terminated).toBe(false);
     expect(b.db.thread(thread.id)?.model).toBe("new");
     expect(said(b.entries(thread.id))).toContainEqual({
-      Notice: { text: "Switching to new needs a fresh Claude Code; it will restart when the current work ends.", error: false },
+      Notice: { text: "Switching to New needs a fresh Claude Code; it will restart when the current work ends.", error: false },
     });
     b.send(thread.id, "next");
     await b.settle();
@@ -469,7 +469,7 @@ describe("the user", () => {
     expect(b.status(thread.id)).toBe("stopped");
     expect(b.db.thread(thread.id)?.model).toBe("old");
     expect(said(b.entries(thread.id))).toContainEqual({
-      Notice: { text: "Switching to new was stopped.", error: false },
+      Notice: { text: "Switching to New was stopped.", error: false },
     });
   });
 
@@ -494,7 +494,7 @@ describe("the user", () => {
     expect(b.status(thread.id)).toBe("stopped");
     expect(b.db.thread(thread.id)?.model).toBe("old");
     expect(said(b.entries(thread.id))).toContainEqual({
-      Notice: { text: "Switching to new was stopped.", error: false },
+      Notice: { text: "Switching to New was stopped.", error: false },
     });
   });
 

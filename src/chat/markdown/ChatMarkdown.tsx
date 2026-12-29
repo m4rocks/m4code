@@ -76,8 +76,8 @@ function FencedCode({ language, code }: { language: string; code: string }) {
 
   return (
     <div className="my-4 flex flex-col overflow-hidden rounded-lg bg-card">
-      <div className="flex items-center justify-between gap-2 bg-card-header px-3.5 py-1.5">
-        <span className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-muted-foreground">{language}</span>
+      <div className="flex items-center justify-between gap-2 bg-card-header px-3 py-1.5">
+        <span className="min-w-0 flex-1 truncate font-mono text-2sm text-muted-foreground">{language}</span>
         <button
           type="button"
           aria-label="Wrap long lines"
@@ -86,7 +86,7 @@ function FencedCode({ language, code }: { language: string; code: string }) {
           onClick={() => setWrap(!wrap)}
           className={cn("flex size-7 shrink-0 items-center justify-center rounded-md transition-colors hover:text-foreground focus-visible:text-foreground", wrap ? "text-foreground" : "text-subtle-foreground")}
         >
-          <WrapText className="size-[13.5px]" aria-hidden />
+          <WrapText className="size-3.5" aria-hidden />
         </button>
         <button
           type="button"
@@ -95,16 +95,16 @@ function FencedCode({ language, code }: { language: string; code: string }) {
           onClick={copy}
           className="flex size-7 shrink-0 items-center justify-center rounded-md text-subtle-foreground transition-colors hover:text-foreground focus-visible:text-foreground"
         >
-          {copied ? <Check className="size-[13.5px]" aria-hidden /> : <Copy className="size-[13.5px]" aria-hidden />}
+          {copied ? <Check className="size-3.5" aria-hidden /> : <Copy className="size-3.5" aria-hidden />}
         </button>
       </div>
       {html ? (
         <div
-          className={cn("overflow-x-auto py-2.5 pr-3.5 font-mono text-[13px] leading-[1.55] [&_code]:bg-transparent! [&_pre]:m-0 [&_pre]:bg-transparent! [&_pre]:px-3.5", wrap ? "[&_pre]:whitespace-pre-wrap [&_pre]:wrap-anywhere" : "[mask-image:linear-gradient(to_right,black_calc(100%-1.25rem),transparent)]")}
+          className={cn("overflow-x-auto py-2.5 pr-3 font-mono text-2sm leading-[1.55] [&_code]:bg-transparent! [&_pre]:m-0 [&_pre]:bg-transparent! [&_pre]:px-3", wrap ? "[&_pre]:whitespace-pre-wrap [&_pre]:wrap-anywhere" : "[mask-image:linear-gradient(to_right,black_calc(100%-1.25rem),transparent)]")}
           dangerouslySetInnerHTML={{ __html: html }}
         />
       ) : (
-        <pre className={cn("overflow-x-auto px-3.5 py-2.5 font-mono text-[13px] leading-[1.55]", wrap && "whitespace-pre-wrap wrap-anywhere")}>
+        <pre className={cn("overflow-x-auto px-3 py-2.5 font-mono text-2sm leading-[1.55]", wrap && "whitespace-pre-wrap wrap-anywhere")}>
           {code}
         </pre>
       )}
@@ -127,7 +127,7 @@ function CodeFence({ children, allowGenerativeUi = true }: { children?: ReactNod
     );
   }
   return (
-    <pre className="my-4 overflow-x-auto rounded-lg bg-card px-3.5 py-2.5 font-mono text-[13px]">
+    <pre className="my-4 overflow-x-auto rounded-lg bg-card px-3 py-2.5 font-mono text-2sm">
       {children}
     </pre>
   );
@@ -189,7 +189,7 @@ const components: Components = {
   code: ({ node: _node, children, ...props }) => (
     <code
       {...props}
-      className="rounded-[4px] bg-secondary px-[5px] py-[1px] font-mono text-[0.92em] text-foreground"
+      className="rounded-xs bg-secondary px-1 py-px font-mono text-[0.92em] text-foreground"
     >
       {children}
     </code>
@@ -331,7 +331,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     <SentIn.Provider value={sentWith}>
       <div
         onClick={(event) => handleLinkClick(event, inThread)}
-        className={cn("min-w-0 text-[15px] leading-[1.6] break-words text-foreground select-text", className)}
+        className={cn("min-w-0 text-base leading-[1.6] break-words text-foreground select-text", className)}
       >
         {blocks.map((block, index) => (
           <MarkdownBlock key={index} text={block} sent={sent} streaming={streaming && index === blocks.length - 1} />

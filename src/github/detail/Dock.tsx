@@ -55,11 +55,11 @@ export function Dock({ draft, onDraft, onShowChecks }: { draft: string; onDraft:
     written ? `Comment${label.includes(" and ") ? "," : " and"} ${label[0].toLowerCase()}${label.slice(1)}` : label;
 
   const actions = closes.length > 0 || detail.canReopen || branch !== null || reviews || merges || written;
-  if (!writes && !actions) return <p className="shrink-0 px-4 py-3 text-[13px] text-subtle-foreground">This conversation is locked.</p>;
+  if (!writes && !actions) return <p className="shrink-0 px-4 py-3 text-2sm text-subtle-foreground">This conversation is locked.</p>;
 
   return (
     <div className="shrink-0 bg-card-header/60">
-      <div className="mx-auto flex w-full max-w-[760px] flex-col gap-2 p-2.5">
+      <div className="mx-auto flex w-full max-w-[760px] flex-col gap-2 px-4 py-3">
         {status && <StatusLine status={status} onShowChecks={onShowChecks} />}
         {writes && (
           <Textarea
@@ -122,7 +122,7 @@ export function DeleteBranchDialog({ open, onClose, onConfirm }: {
   return (
     <ConfirmDialog open={open} size="sm" title="Delete this branch?" action="Delete branch" variant="destructive"
       onConfirm={onConfirm ?? (() => void change({ type: "deleteBranch" }))} onCancel={onClose}>
-      <span className="font-mono text-[13px] wrap-anywhere">{item.head}</span> is deleted on GitHub.{" "}
+      <span className="font-mono text-2sm wrap-anywhere">{item.head}</span> is deleted on GitHub.{" "}
       {item.state === "open" ? "That closes this pull request." : "You can restore it from here."} Copies on your machines stay.
     </ConfirmDialog>
   );
@@ -163,10 +163,10 @@ function StatusLine({ status, onShowChecks }: { status: MergeStatus; onShowCheck
   };
   const fix = status.fix === null ? null : fixes[status.fix];
   return (
-    <div className="flex min-h-6 items-center gap-2 px-1 text-[13px]">
+    <div className="flex min-h-6 items-center gap-2 px-1 text-2sm">
       <span aria-hidden className={cn("size-2 shrink-0 rounded-full bg-current", TONE_TEXT[status.tone])} />
       <span className="min-w-0 flex-1 text-foreground">{status.text}</span>
-      {fix?.allowed && <Button size="xs" variant="ghost" disabled={busy} onClick={fix.run} className="text-[13px]">{fix.label}</Button>}
+      {fix?.allowed && <Button size="xs" variant="ghost" disabled={busy} onClick={fix.run} className="text-2sm">{fix.label}</Button>}
     </div>
   );
 }

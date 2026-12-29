@@ -18,7 +18,7 @@ export function CopyButton({ value, label, className }: { value: string; label: 
       onClick={copy}
       className={className}
     >
-      <Icon aria-hidden className={cn("size-[15px]", copied && "text-state-open")} />
+      <Icon aria-hidden className={cn("size-4", copied && "text-state-open")} />
     </Button>
   );
 }

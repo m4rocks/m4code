@@ -82,16 +82,16 @@ export function DeviceChip({
       <PopoverTrigger asChild disabled={continuing !== null}>
         {missing ? (
           <ComposerChip tone="strip" aria-label="Device unavailable" title="The picked device is not connected">
-            <WifiOff aria-hidden className="size-[13px] shrink-0 tight:size-[15px]" />
+            <WifiOff aria-hidden className="size-3.5 shrink-0 tight:size-4" />
             <span className="max-w-36 truncate tight:sr-only">Device unavailable</span>
-            <ChevronDown aria-hidden className="size-[11px] opacity-70 tight:hidden" />
+            <ChevronDown aria-hidden className="size-3 opacity-70 tight:hidden" />
           </ComposerChip>
         ) : (
           <ComposerChip tone="strip" aria-label={`Device: ${name!}`} title={locked ? "Continue on another device" : `Run session on ${name!}`}>
-            {continuing ? <Spinner className="size-[13px] shrink-0 tight:size-[15px]" /> :
-              <DeviceIcon hostId={chosen?.id ?? value} name={name!} className="size-[13px] shrink-0 tight:size-[15px]" />}
+            {continuing ? <Spinner className="size-3.5 shrink-0 tight:size-4" /> :
+              <DeviceIcon hostId={chosen?.id ?? value} name={name!} className="size-3.5 shrink-0 tight:size-4" />}
             <span className="max-w-36 truncate tight:sr-only">{name!}</span>
-            <ChevronDown aria-hidden className="size-[11px] opacity-70 tight:hidden" />
+            <ChevronDown aria-hidden className="size-3 opacity-70 tight:hidden" />
           </ComposerChip>
         )}
       </PopoverTrigger>
@@ -99,7 +99,7 @@ export function DeviceChip({
         <Command defaultValue={chosen?.id ?? ""} className="min-h-0 flex-1">
           {environments.length > 4 ? <PickerSearch placeholder="Search devices" /> : null}
           <CommandList className="min-h-0 flex-1">
-            <CommandEmpty className="py-4 text-center text-[13px] text-subtle-foreground">No devices connected.</CommandEmpty>
+            <CommandEmpty className="py-4 text-center text-2sm text-subtle-foreground">No devices connected.</CommandEmpty>
             <PickerGroup heading={locked ? "Continue on device" : "Run on device"}>
               {locked && !owner && name && (
                 <PickerRow disabled value={value ?? "offline"} icon={<DeviceIcon hostId={value} name={name} />} title={name}
@@ -124,7 +124,7 @@ export function DeviceChip({
               })}
             </PickerGroup>
             {offline && checkpoint !== null && (
-              <p className="px-4.5 pb-2 text-[12.5px] text-subtle-foreground">
+              <p className="mx-2 px-2.5 pb-2 text-xs text-subtle-foreground">
                 Checkpoint from {new Date(checkpoint).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}
               </p>
             )}

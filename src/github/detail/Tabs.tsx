@@ -17,7 +17,7 @@ import { WriteBox } from "./WriteBox";
 
 const MAX_DIFF_LINES = 400;
 
-const Note = ({ children }: { children: React.ReactNode }) => <p className="text-[13px] text-subtle-foreground">{children}</p>;
+const Note = ({ children }: { children: React.ReactNode }) => <p className="text-2sm text-subtle-foreground">{children}</p>;
 
 export function Commits() {
   const { detail } = useOpenItem();
@@ -54,7 +54,7 @@ export function Checks() {
         {checks.map((check, i) => (
           <li key={`${check.name}-${i}`}>
             <button type="button" disabled={check.url === ""} onClick={() => openUrl(check.url)}
-              className="flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] enabled:hover:bg-row-hover">
+              className="flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-left text-2sm enabled:hover:bg-row-hover">
               <CheckGlyph tone={checkTone(check.result)} />
               <span className="min-w-0 flex-1 truncate">{check.name}</span>
               <span className="shrink-0 text-subtle-foreground">{check.result.toLowerCase().replaceAll("_", " ")}</span>
@@ -101,7 +101,7 @@ function FileDiff({ file, open, onToggle, onOpenUrl }: { file: GithubFile; open:
     <section className={cn("-mx-2 flex min-w-0 flex-col rounded-md", open && "bg-background")}>
       <button type="button" onClick={onToggle} aria-expanded={open}
         className="flex min-h-8 w-full items-center gap-1.5 rounded-md px-2 text-left hover:bg-row-hover">
-        <Chevron aria-hidden size={13} className="shrink-0 text-subtle-foreground" />
+        <Chevron aria-hidden size={14} className="shrink-0 text-subtle-foreground" />
         <PathName path={file.path} />
         {file.status && file.status !== "modified" && <Tag>{file.status}</Tag>}
         <Delta additions={file.additions} deletions={file.deletions} />
@@ -113,7 +113,7 @@ function FileDiff({ file, open, onToggle, onOpenUrl }: { file: GithubFile; open:
             <Button size="xs" variant="ghost" onClick={onOpenUrl}>Open on GitHub<ExternalLink aria-hidden /></Button>
           </div>
         ) : (
-          <div className="scroll-thumb @container overflow-x-auto pb-1.5 font-mono text-[12.5px] leading-5">
+          <div className="scroll-thumb @container overflow-x-auto pb-1.5 font-mono text-2sm leading-5">
             <div className="w-max min-w-full">
               {shown.map((line, i) => <DiffLine key={i} line={line} path={file.path} />)}
             </div>

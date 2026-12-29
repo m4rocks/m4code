@@ -54,10 +54,10 @@ export function DeviceUpdateAction({
     : action === "install" || action === "retry"
       ? emphasis === "primary" ? "default" : "secondary"
       : "outline";
-  const size = compact ? "xs" : "sm";
+  const size = compact ? "xs" : "compact";
   const buttonClass = compact
-    ? cn("h-6 gap-1 px-1.5 text-xs", action !== "cancel" && action !== "check" && "text-info", action === "check" && "text-muted-foreground")
-    : "h-7 gap-1.5 px-2.5 text-xs";
+    ? cn(action !== "cancel" && action !== "check" && "text-info", action === "check" && "text-muted-foreground")
+    : undefined;
   const iconClass = compact ? "size-3" : "size-3.5";
 
   if (action === "install" || action === "retry") {
@@ -152,11 +152,11 @@ export function HarnessActionControl({
   const command: UpdateCommand = action === "cancel" ? "cancel" : "install";
   const onClick = () => void run(key, () => runHarnessUpdateAction(device, harness.harness, command));
   const variant = prominent ? (action === "cancel" ? "outline" : "secondary") : "ghost";
-  const size = prominent ? "sm" : "xs";
+  const size = prominent ? "compact" : "xs";
   const iconClass = prominent ? "size-3.5" : "size-3";
   const className = prominent
-    ? "h-7 gap-1.5 px-2.5 text-xs"
-    : cn("h-6 gap-1 px-1.5 text-xs", compact && "h-5 px-1", action !== "cancel" && "text-info");
+    ? undefined
+    : cn(compact && "h-5 px-1", action !== "cancel" && "text-info");
 
   const label = action === "install" ? "Update" : action === "retry" ? "Retry" : "Cancel";
   const ariaLabel =
@@ -201,20 +201,20 @@ export function HarnessUpdateRows({
   if (active.length === 0) return null;
 
   return (
-    <div className="mt-1.5 space-y-1.5 border-l border-border/60 pl-3">
+    <div className="mt-1.5 flex flex-col gap-1.5 border-l border-border/60 pl-3">
       {active.map((h) => {
         const summary = harnessStatusSummary(h, device.reachable);
 
         return (
           <div key={h.harness} className="flex items-center gap-2">
-            <HarnessLogo harness={h.harness} size={13} className="shrink-0" />
-            <span className={cn("shrink-0 font-medium text-foreground/90", compact ? "text-[12px]" : "text-[12.5px]")}>
+            <HarnessLogo harness={h.harness} size={12} className="shrink-0" />
+            <span className={cn("shrink-0 font-medium text-foreground/90")}>
               {h.name}
             </span>
             <span
               className={cn(
                 "min-w-0 flex-1 break-words",
-                compact ? "text-[11.5px]" : "text-[12px]",
+                compact ? "text-2xs" : "text-xs",
                 UPDATE_TONE_CLASS[summary.tone],
               )}
               title={summary.label}

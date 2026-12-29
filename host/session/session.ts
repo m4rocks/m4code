@@ -33,7 +33,7 @@ import { handoffPrompt, isHiddenPrompt } from "../harness/thread/prompt.ts";
 import { Thread } from "../harness/thread/thread.ts";
 import { cacheReads, parseTurnUsage } from "../harness/thread/usage.ts";
 import { isOwnTool } from "../mcp/tool-names.ts";
-import { hasCloseNudges } from "../store/settings.ts";
+import { harnessModels, hasCloseNudges } from "../store/settings.ts";
 import { loopNudgePrompt, VERIFY_NUDGE_PROMPT } from "./loop-monitor.ts";
 import { Agent, type AgentNews } from "./agent.ts";
 import { LIVE_BRIEF } from "./brief.ts";
@@ -811,11 +811,16 @@ export class Session {
     );
   }
 
+  /** A model by its name in the agent's catalog; one it does not list goes by its id. */
+  #modelName(id: string): string {
+    return harnessModels(this.#host.settings(), this.#adapter.harness).find((model) => model.id === id)?.name ?? id;
+  }
+
   #announceSwitch(): void {
     const pending = this.#pendingSwitch;
     if (pending === null) return;
     const when = this.#canRestartNow ? "restarting now." : "it will restart when the current work ends.";
-    this.#notice(`Switching to ${pending.model} needs a fresh ${this.#adapter.name}; ${when}`);
+    this.#notice(`Switching to ${this.#modelName(pending.model)} needs a fresh ${this.#adapter.name}; ${when}`);
   }
 
   /** Put the row back and forget a switch the user stopped before the replacement agent took over. */
@@ -826,7 +831,7 @@ export class Session {
     const [host, id] = [this.#host, this.#id];
     host.db.setOptionsExact(id, pending.previousModel, pending.previousEffort, null);
     host.publishRow(id);
-    this.#notice(`Switching to ${pending.model} was stopped.`);
+    this.#notice(`Switching to ${this.#modelName(pending.model)} was stopped.`);
   }
 
   readonly #restartForModel = (): Effect.Effect<{ stopping: boolean; reason: string | null } | null> =>
@@ -938,7 +943,7 @@ export class Session {
       host.db.setOptionsExact(id, pending.previousModel, pending.previousEffort, fallback.permission());
       host.publishRow(id);
       const prefix = `Model could not be set to ${pending.model}: `;
-      this.#notice(why.startsWith(prefix) ? why : `${prefix}${why}`, true);
+      this.#notice(`Model could not be set to ${this.#modelName(pending.model)}: ${why.startsWith(prefix) ? why.slice(prefix.length) : why}`, true);
       if (summary === null) return { type: "failed" };
       if (failed !== null) {
         yield* fallback.end();

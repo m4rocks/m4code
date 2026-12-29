@@ -21,8 +21,8 @@ import { settingFlag } from "./settings.logic";
 import { writeSetting } from "./writer";
 
 /**
- * The controls every settings page is built from, at the old app's density: a section under a small heading,
- * rows divided by hairlines, and a picker row.
+ * The controls every settings page is built from, at the old app's density: a toolbar, a section under a small heading,
+ * its rows, and a picker row. A row's buttons are `compact` and its fields `sm`.
  */
 
 export function SettingsSection({
@@ -37,19 +37,24 @@ export function SettingsSection({
   children: ReactNode;
 }) {
   return (
-    <section className="mt-5 first:mt-1">
-      <div className="flex items-center justify-between gap-2 px-4 pb-2 md:px-6">
-        <h3 className="min-w-0 text-[13px] leading-snug font-medium wrap-anywhere text-muted-foreground">
+    <section className="mt-4 first:mt-0">
+      <div className="flex min-h-8 items-center justify-between gap-2 px-4 pb-1 md:px-6">
+        <h3 className="min-w-0 text-2sm leading-snug font-medium wrap-anywhere text-muted-foreground">
           {title}
         </h3>
         {action === undefined ? null : <div className="flex shrink-0 items-center gap-1.5">{action}</div>}
       </div>
       <div className="mx-4 overflow-hidden rounded-[var(--panel-radius)] bg-card md:mx-6">{children}</div>
       {footnote === undefined ? null : (
-        <p className="mt-2 px-4 text-[13px] text-subtle-foreground md:px-6">{footnote}</p>
+        <p className="mt-2 px-4 text-2sm text-subtle-foreground md:px-6">{footnote}</p>
       )}
     </section>
   );
+}
+
+/** What acts on a whole page or picks what it shows, on the line and at the height of a section's title. */
+export function SettingsToolbar({ className, ...props }: ComponentProps<"div">) {
+  return <div className={cn("flex min-h-8 flex-wrap items-center justify-between gap-2 px-4 pb-1 md:px-6", className)} {...props} />;
 }
 
 export function SettingRow({
@@ -74,13 +79,13 @@ export function SettingRow({
     <div
       data-setting={typeof label === "string" ? label : undefined}
       className={cn(
-        "flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-3.5 md:gap-y-2 md:px-4 md:py-3",
+        "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3",
         "max-sm:has-[[aria-haspopup],input:not([type=checkbox])]:grid max-sm:grid-cols-[minmax(0,1fr)_auto]",
         className,
       )}
     >
       <div className="min-w-0 flex-[1_1_14rem] max-sm:basis-40 max-sm:col-span-full">
-        <div className="flex min-w-0 items-center gap-1 text-[14px] leading-5 text-foreground">
+        <div className="flex min-w-0 items-center gap-1 text-sm leading-5 text-foreground">
           {/* A label that is a field of its own (a project being renamed) takes the line. */}
           <div className={cn("min-w-0 wrap-anywhere", typeof label !== "string" && "flex-1")}>{label}</div>
           {/* With the label, so that it comes and goes without moving the control, and a switch keeps its place at the end
@@ -101,7 +106,7 @@ export function SettingRow({
           )}
         </div>
         {description === undefined ? null : (
-          <div className="mt-0.5 text-[13px] leading-relaxed wrap-anywhere text-muted-foreground">{description}</div>
+          <div className="mt-0.5 text-2sm leading-relaxed wrap-anywhere text-muted-foreground">{description}</div>
         )}
         {children}
       </div>
@@ -277,7 +282,7 @@ export function TextRow({
       control={
         <DraftInput
           aria-label={name}
-          className="h-8 w-56 max-w-full font-mono text-[13px] max-sm:col-span-full max-sm:w-full"
+          className="h-8 w-56 max-w-full font-mono text-2sm max-sm:col-span-full max-sm:w-full"
           placeholder={placeholder}
           value={value}
           disabled={disabled}
@@ -313,7 +318,7 @@ export function SettingNumber({
       <DraftInput
         aria-label={label}
         inputMode="numeric"
-        className="h-8 w-16 text-center font-mono text-[13px]"
+        className="h-8 w-16 text-center font-mono text-2sm"
         value={String(value)}
         onCommit={(text) => {
           const next = Math.min(Math.max(Number.parseInt(text, 10), min), max);
@@ -321,7 +326,7 @@ export function SettingNumber({
           return null;
         }}
       />
-      <span className="text-[13px] text-subtle-foreground">{suffix}</span>
+      <span className="text-2sm text-subtle-foreground">{suffix}</span>
     </div>
   );
 }
@@ -344,14 +349,14 @@ export function DeviceScopeSelect({
   if (envs.length < 2 || hostId === null) return null;
   return (
     <Select value={hostId} onValueChange={onPickHost}>
-      <SelectTrigger size="sm" aria-label={ariaLabel} className={cn("h-6 bg-card px-2 text-[12px]", className)}>
+      <SelectTrigger size="sm" aria-label={ariaLabel} className={cn("h-6 bg-card px-2 text-xs", className)}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent align="end">
         {envs.map((env) => (
           <SelectItem key={env.id} value={env.id} className="text-xs">
             <span className="flex min-w-0 items-center gap-1.5">
-              <DeviceIcon hostId={env.id} name={env.name} className="size-[13px] shrink-0" />
+              <DeviceIcon hostId={env.id} name={env.name} className="size-3.5 shrink-0" />
               <span className="min-w-0 truncate">{env.name}</span>
             </span>
           </SelectItem>
@@ -374,7 +379,7 @@ export function ScopeBadge({ synced, title, className }: { synced?: number; titl
   return (
     <span
       title={title ?? (local ? "These settings stay on this device and do not sync" : "These settings are the same on every connected device")}
-      className={cn("inline-flex h-6 w-fit items-center gap-1.5 rounded-md bg-muted px-2 text-[12px] text-muted-foreground", className)}
+      className={cn("inline-flex h-6 w-fit items-center gap-1.5 rounded-md bg-muted px-2 text-xs text-muted-foreground", className)}
     >
       {local ? <DeviceIcon hostId={thisDevice} name="" className={iconClass} /> : <RefreshCw aria-hidden className={iconClass} />}
       <span className="truncate">{local ? "Local only" : `Synced to ${synced} devices`}</span>

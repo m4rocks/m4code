@@ -6,6 +6,9 @@ import type { Entry } from "@/protocol/Entry";
 import { pendingFor, usePendingSends } from "@/runtime/pendingSends";
 import { hostOffline, useAppStore } from "@/runtime/store";
 
+import { cn } from "@/lib/utils";
+
+import { COLUMN, GUTTER } from "./column";
 import { suggestionsFromEntries } from "./markdown/suggestions.logic";
 import { turnIsRunning } from "./timeline/status.logic";
 import { ChatTimeline } from "./timeline/ChatTimeline";
@@ -50,16 +53,16 @@ export function ChatView({ threadId }: { threadId: string }) {
     <div className="flex h-full min-h-0 flex-col bg-background">
       {showTimeline ? <ChatTimeline threadId={threadId} /> : <div className="min-h-0 flex-1" />}
       {queued.length > 0 ? (
-        <div className="shrink-0 px-6">
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-[6px] pb-[6px]">
+        <div className={cn("shrink-0", GUTTER)}>
+          <div className={cn("flex flex-col gap-1.5 pb-1.5", COLUMN)}>
             {/* The old app's order: the queue's chip and tray, then the question card, then where you type. */}
             <QueueDock threadId={threadId} queued={queued} running={busy} />
           </div>
         </div>
       ) : null}
       {suggestions.length > 0 ? (
-        <div className="shrink-0 px-3 pb-1.5 md:px-4">
-          <div className="mx-auto w-full max-w-3xl">
+        <div className={cn("shrink-0 pb-1.5", GUTTER)}>
+          <div className={COLUMN}>
             <SuggestionsDock threadId={threadId} suggestions={suggestions} />
           </div>
         </div>

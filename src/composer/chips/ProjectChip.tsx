@@ -37,7 +37,7 @@ export function ProjectChip({
     return (
       <ComposerChip tone="strip" asChild className="pointer-events-none">
         <span aria-label={`Project: ${name}`}>
-          <Icon aria-hidden className="size-[13px] shrink-0" />
+          <Icon aria-hidden className="size-3.5 shrink-0" />
           <span className="max-w-40 truncate">{name}</span>
         </span>
       </ComposerChip>
@@ -58,9 +58,9 @@ export function ProjectChip({
       }}
     >
       <ComposerChip tone="strip" aria-label={`Project: ${name ?? "none"}`}>
-        <Icon aria-hidden className="size-[13px] shrink-0" />
+        <Icon aria-hidden className="size-3.5 shrink-0" />
         <span className="max-w-40 truncate">{name ?? "Pick a project"}</span>
-        <ChevronDown aria-hidden className="size-[11px] opacity-70 tight:hidden" />
+        <ChevronDown aria-hidden className="size-3 opacity-70 tight:hidden" />
       </ComposerChip>
     </ProjectMenu>
   );

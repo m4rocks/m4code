@@ -20,7 +20,7 @@ export function MessageActionButton({
       title={label}
       aria-label={label}
       className={cn(
-        "size-6 rounded-md text-subtle-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground [&_svg:not([class*='size-'])]:size-[15px]",
+        "size-6 rounded-md text-subtle-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground [&_svg:not([class*='size-'])]:size-4",
         className,
       )}
       {...props}
@@ -47,7 +47,7 @@ export function DockChip({
       aria-expanded={false}
       onClick={onClick}
       className={cn(
-        "flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] shadow-xl ring-1 ring-foreground/10 outline-none transition-colors",
+        "flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-2sm shadow-xl ring-1 ring-foreground/10 outline-none transition-colors",
         "bg-popover text-muted-foreground hover:text-foreground",
         // Kept opaque under a pointer or focus: `row-hover` is translucent and would show the conversation through it.
         "focus-visible:text-foreground focus-visible:ring-ring",
@@ -81,7 +81,7 @@ export function DrawingUi() {
     <div
       role="status"
       aria-label="Rendering UI"
-      className="my-4 flex items-center gap-2 rounded-lg bg-card px-3.5 py-2.5 text-[13px] text-muted-foreground"
+      className="my-4 flex items-center gap-2 rounded-lg bg-card px-3 py-2.5 text-2sm text-muted-foreground"
     >
       <span className="shimmer">Drawing UI…</span>
     </div>

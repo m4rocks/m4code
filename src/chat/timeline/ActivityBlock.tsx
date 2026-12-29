@@ -52,7 +52,7 @@ function ThoughtStep({ text, open, streaming, onToggle }: { text: string; open: 
     <TraceCollapsible open={open || streaming} onOpenChange={onToggle} className="py-1">
       <TraceCollapsibleTrigger className="min-w-0">{line}</TraceCollapsibleTrigger>
       <TraceCollapsibleContent>
-        <ChatMarkdown text={text} className="text-[13px] text-muted-foreground" />
+        <ChatMarkdown text={text} className="text-2sm text-muted-foreground" />
       </TraceCollapsibleContent>
     </TraceCollapsible>
   );
@@ -93,7 +93,7 @@ export function Steps({ block, cwd, threadId, readOnly, harness, stepOpen, onTog
   const renderStep = (step: ActivityStep) => {
     switch (step.kind) {
       case "commentary":
-        return <ChatMarkdown key={step.key} text={step.text} className="py-1.5 text-[13.5px] text-foreground/85" />;
+        return <ChatMarkdown key={step.key} text={step.text} className="py-1.5 text-sm text-foreground/85" />;
       case "notice":
         return <NoticeStepRow key={step.key} step={step} />;
       case "thought": {
@@ -160,7 +160,7 @@ export const ActivityBlock = memo(function ActivityBlock(props: ActivityBlockPro
   const line = (
     <TraceLine>
       <TraceIcon>{ended === "failed" ? <CircleAlert className="text-destructive" /> : ended === "limited" ? <Gauge className="text-warning" /> : <CircleCheck />}</TraceIcon>
-      <TraceTitle className={quiet ? "text-[13px] font-normal text-muted-foreground" : undefined}>{title}</TraceTitle>
+      <TraceTitle className={quiet ? "text-2sm font-normal text-muted-foreground" : undefined}>{title}</TraceTitle>
       {quiet || summary === null ? null : <TraceDescription className="min-w-0 shrink truncate">{summary}</TraceDescription>}
       {failures > 0 ? <TraceDescription className="text-destructive">{`${failures} failed`}</TraceDescription> : null}
     </TraceLine>

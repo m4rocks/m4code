@@ -142,6 +142,9 @@ installs updates. `electron-builder.yml` packages it (build resources, including
 - Pressable things get a finger-sized target on small and touch screens from one rule in `theme.css`
   (`--touch-target`). Rely on that rule rather than adding mobile sizes per component. Opt an element out with
   `data-touch="off"`.
+- Text sizes, corners, icons and spacing come from the shared steps (`theme.css`), never a pixel value;
+  `src/ui/scale.test.ts` holds it. A button in a row or toolbar is `size="compact"`, a choice between a few views is
+  `Segmented`, and what stands in the conversation's column takes its edges from `chat/column.ts`.
 - Overlays use `backdropClassName` or `<Backdrop>` from `ui/backdrop.tsx`, never a backdrop of their own.
 
 ### Commits

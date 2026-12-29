@@ -69,7 +69,7 @@ export function MessageTimestamp({ timestamp, className }: { timestamp?: number 
     <time
       dateTime={formatted.iso}
       title={formatted.full}
-      className={cn("select-none text-[12.5px] tabular-nums text-subtle-foreground/80", className)}
+      className={cn("select-none text-xs tabular-nums text-subtle-foreground/80", className)}
     >
       {formatted.label}
     </time>
@@ -94,7 +94,7 @@ function MessageFooter({
     <MessageFoot
       className={cn(
         // No fade: an opacity transition under a fast pointer is what WebKitGTK redrew wrongly, blanking the row.
-        "flex-wrap gap-[8px] px-[2px] font-normal opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 md:has-[[data-state=open]]:opacity-100",
+        "flex-wrap gap-2 px-0 font-normal opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 md:has-[[data-state=open]]:opacity-100",
         side === "end" ? "flex-row-reverse" : "flex-row",
       )}
     >
@@ -182,7 +182,7 @@ export function AgentMessageRow({
   const visibleText = stripSuggestionsFences(row.text);
   return (
     <Message className="group">
-      <MessageContent className="gap-2 px-[2px]">
+      <MessageContent className="gap-2">
       <ChatMarkdown text={visibleText} streaming={streaming} />
       {visibleText.trim().length === 0 || readOnly || bare ? null : (
         <MessageFooter timestamp={row.timestamp} side="start">

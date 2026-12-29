@@ -143,7 +143,7 @@ function NameDialog({ prompt, onDone }: { prompt: Extract<Prompt, { kind: "new" 
               event.currentTarget.setSelectionRange(0, dot > 0 ? dot : name.length);
             }}
           />
-          {name !== "" && problem !== null ? <p className="text-[13px] text-destructive">{problem}</p> : null}
+          {name !== "" && problem !== null ? <p className="text-2sm text-destructive">{problem}</p> : null}
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={onDone}>
               Cancel

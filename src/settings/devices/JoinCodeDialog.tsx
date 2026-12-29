@@ -213,7 +213,7 @@ export function JoinCodeDialog({
         <DialogTitle>Join with a code</DialogTitle>
         <DialogDescription>
           On the other computer, open Settings → Devices → Add a device. On a server, run{" "}
-          <code className="rounded bg-muted px-1 font-mono text-foreground">m4code-server pair</code>. Then enter its
+          <code className="rounded-xs bg-muted px-1 font-mono text-foreground">m4code-server pair</code>. Then enter its
           name and code here.
         </DialogDescription>
       </DialogHeader>
@@ -230,7 +230,7 @@ export function JoinCodeDialog({
             autoFocus
             spellCheck={false}
           />
-          <p className="min-h-4 truncate text-[12.5px] text-subtle-foreground">
+          <p className="min-h-4 truncate text-xs text-subtle-foreground">
             {normalizedRemote ? (
               <>
                 Connects to <span className="font-mono">{normalizedRemote.displayHost}</span>
@@ -266,24 +266,24 @@ export function JoinCodeDialog({
               />
             )}
             {localControlled && (
-              <p className="text-[13px] leading-relaxed text-destructive">
+              <p className="text-2sm leading-relaxed text-destructive">
                 This computer is Controlled only. Add devices from one with Full access.
               </p>
             )}
             {showDesktopQuestion && desktopMerge !== null && (
-              <p className="rounded-lg bg-card px-3 py-2 text-[13px] leading-relaxed text-muted-foreground">
+              <p className="rounded-lg bg-card px-3 py-2 text-2sm leading-relaxed text-muted-foreground">
                 {desktopMerge}
               </p>
             )}
           </>
         )}
         <Button type="submit" disabled={!canConnect} className="gap-1.5">
-          {busy ? <Spinner className="size-[15px]" /> : <Link2 className="size-[15px]" />}
+          {busy ? <Spinner className="size-4" /> : <Link2 className="size-4" />}
           Join
         </Button>
         {remoteError !== null && (
           <p role="alert" className="flex items-start gap-1.5 text-xs text-destructive">
-            <TriangleAlert aria-hidden className="mt-0.5 size-[15px] shrink-0" />
+            <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
             <span>{remoteError}</span>
           </p>
         )}

@@ -25,7 +25,7 @@ import {
   usePendingActions,
   type FleetDeviceUpdate,
 } from "./fleetUpdates";
-import { DeviceScopeSelect, FlagRow, SettingRow, SettingsSection, type DeviceScope } from "./rows";
+import { DeviceScopeSelect, FlagRow, SettingRow, SettingsSection, SettingsToolbar, type DeviceScope } from "./rows";
 
 /**
  * Settings → Updates: the single place to inspect and manage m4code and coding-agent updates across all connected
@@ -71,17 +71,16 @@ export function UpdatesSection(scope: DeviceScope) {
 
   return (
     <div>
-      <div className="mx-4 mt-1 flex flex-wrap items-center justify-between gap-2 md:mx-6">
-        <span className={cn("text-[13px] font-medium", summaryTone)}>{summaryText}</span>
+      <SettingsToolbar>
+        <span className={cn("text-2sm font-medium", summaryTone)}>{summaryText}</span>
         <div className="flex flex-wrap items-center gap-1.5">
           {counts.checkableCount >= 1 && (
             <Button
               type="button"
-              size="sm"
+              size="compact"
               variant="secondary"
               disabled={isBusy("fleet-check")}
               onClick={runFleetCheck}
-              className="h-7 gap-1.5 px-2.5 text-xs"
             >
               {isBusy("fleet-check") ? <Spinner className="size-3.5" /> : <RefreshCw aria-hidden className="size-3.5" />}
               {devices.length >= 2 ? "Check all" : "Check for updates"}
@@ -90,21 +89,20 @@ export function UpdatesSection(scope: DeviceScope) {
           {counts.readyCount >= 2 && (
             <Button
               type="button"
-              size="sm"
+              size="compact"
               disabled={isBusy("fleet-install")}
               onClick={runFleetInstall}
-              className="h-7 gap-1.5 px-2.5 text-xs"
             >
               {isBusy("fleet-install") ? <Spinner className="size-3.5" /> : <Download aria-hidden className="size-3.5" />}
               Update all ({counts.readyCount})
             </Button>
           )}
         </div>
-      </div>
+      </SettingsToolbar>
 
       {devices.length === 0 ? (
         <SettingsSection title="Devices">
-          <p className="px-4 py-3.5 text-[13px] text-muted-foreground">No connected devices yet.</p>
+          <p className="px-4 py-3 text-2sm text-muted-foreground">No connected devices yet.</p>
         </SettingsSection>
       ) : (
         devices.map((device) => {
@@ -133,12 +131,12 @@ export function UpdatesSection(scope: DeviceScope) {
                   <DeviceIcon hostId={device.hostId} name={device.hostName} className="size-3.5 shrink-0 text-muted-foreground" />
                   <span className="text-foreground">{device.hostName}</span>
                   {device.isLocal && (
-                    <Badge variant="secondary" className="h-4 px-1.5 text-[11px] font-normal">
+                    <Badge variant="secondary" className="h-4 px-1.5 text-2xs font-normal">
                       this computer
                     </Badge>
                   )}
                   {!device.reachable && (
-                    <Badge variant="secondary" className="h-4 px-1.5 text-[11px] font-normal text-muted-foreground">
+                    <Badge variant="secondary" className="h-4 px-1.5 text-2xs font-normal text-muted-foreground">
                       Offline
                     </Badge>
                   )}
@@ -148,81 +146,79 @@ export function UpdatesSection(scope: DeviceScope) {
                 devices.length >= 2 && canCheck ? (
                   <Button
                     type="button"
-                    size="xs"
+                    size="compact"
                     variant="ghost"
                     disabled={checkingDevice}
                     onClick={() => runDeviceCheck(device)}
                     aria-label={`Check ${device.hostName} for updates`}
-                    className="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                    className="text-muted-foreground hover:text-foreground"
                   >
-                    {checkingDevice ? <Spinner className="size-3" /> : <RefreshCw aria-hidden className="size-3" />}
+                    {checkingDevice ? <Spinner className="size-3.5" /> : <RefreshCw aria-hidden />}
                     Check
                   </Button>
                 ) : undefined
               }
               footnote={footnote}
             >
-              <div className="divide-y divide-border/40">
-                <SettingRow
-                  className="flex-nowrap [&>div:first-child]:basis-0 [&>div:last-child]:shrink-0"
-                  label={
-                    <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span className="flex w-5 shrink-0 items-center justify-center">
-                        <M4codeLogo className="text-foreground" />
+              <SettingRow
+                className="flex-nowrap [&>div:first-child]:basis-0 [&>div:last-child]:shrink-0"
+                label={
+                  <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span className="flex w-5 shrink-0 items-center justify-center">
+                      <M4codeLogo className="text-foreground" />
+                    </span>
+                    <span className="whitespace-nowrap">m4code</span>
+                    {device.update.version && (
+                      <span className="whitespace-nowrap text-xs font-normal tabular-nums text-subtle-foreground">
+                        v{device.update.version}
                       </span>
-                      <span className="whitespace-nowrap">m4code</span>
-                      {device.update.version && (
-                        <span className="whitespace-nowrap text-[12.5px] font-normal tabular-nums text-subtle-foreground">
-                          v{device.update.version}
+                    )}
+                  </span>
+                }
+                description={
+                  <span className={cn("block", UPDATE_TONE_CLASS[appSummary.tone])}>
+                    {appSummary.label}
+                    {appHint ? <span className="text-muted-foreground"> · {appHint}</span> : null}
+                  </span>
+                }
+                control={
+                  <DeviceUpdateAction
+                    device={device}
+                    isBusy={isBusy}
+                    run={run}
+                    emphasis={counts.readyCount >= 2 ? "secondary" : "primary"}
+                  />
+                }
+              />
+              {device.harnesses.map((h) => {
+                const hSummary = harnessStatusSummary(h, device.reachable);
+                // The label already shows `h.current`, so avoid repeating it in `2.1.4 → 2.2.0` on ready rows.
+                const description =
+                  device.reachable && h.status === "ready" && h.latest
+                    ? `${h.latest} available`
+                    : hSummary.label;
+                return (
+                  <SettingRow
+                    key={h.harness}
+                    className="flex-nowrap [&>div:first-child]:basis-0 [&>div:last-child]:shrink-0"
+                    label={
+                      <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="flex w-5 shrink-0 items-center justify-center">
+                          <HarnessLogo harness={h.harness} size={14} className="shrink-0" />
                         </span>
-                      )}
-                    </span>
-                  }
-                  description={
-                    <span className={cn("block", UPDATE_TONE_CLASS[appSummary.tone])}>
-                      {appSummary.label}
-                      {appHint ? <span className="text-muted-foreground"> · {appHint}</span> : null}
-                    </span>
-                  }
-                  control={
-                    <DeviceUpdateAction
-                      device={device}
-                      isBusy={isBusy}
-                      run={run}
-                      emphasis={counts.readyCount >= 2 ? "secondary" : "primary"}
-                    />
-                  }
-                />
-                {device.harnesses.map((h) => {
-                  const hSummary = harnessStatusSummary(h, device.reachable);
-                  // The label already shows `h.current`, so avoid repeating it in `2.1.4 → 2.2.0` on ready rows.
-                  const description =
-                    device.reachable && h.status === "ready" && h.latest
-                      ? `${h.latest} available`
-                      : hSummary.label;
-                  return (
-                    <SettingRow
-                      key={h.harness}
-                      className="flex-nowrap [&>div:first-child]:basis-0 [&>div:last-child]:shrink-0"
-                      label={
-                        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          <span className="flex w-5 shrink-0 items-center justify-center">
-                            <HarnessLogo harness={h.harness} size={14} className="shrink-0" />
+                        <span className="whitespace-nowrap">{h.name}</span>
+                        {h.current && (
+                          <span className="whitespace-nowrap text-xs font-normal tabular-nums text-subtle-foreground">
+                            {h.current}
                           </span>
-                          <span className="whitespace-nowrap">{h.name}</span>
-                          {h.current && (
-                            <span className="whitespace-nowrap text-[12.5px] font-normal tabular-nums text-subtle-foreground">
-                              {h.current}
-                            </span>
-                          )}
-                        </span>
-                      }
-                      description={<span className={cn("block", UPDATE_TONE_CLASS[hSummary.tone])}>{description}</span>}
-                      control={<HarnessActionControl device={device} harness={h} isBusy={isBusy} run={run} prominent />}
-                    />
-                  );
-                })}
-              </div>
+                        )}
+                      </span>
+                    }
+                    description={<span className={cn("block", UPDATE_TONE_CLASS[hSummary.tone])}>{description}</span>}
+                    control={<HarnessActionControl device={device} harness={h} isBusy={isBusy} run={run} prominent />}
+                  />
+                );
+              })}
             </SettingsSection>
           );
         })

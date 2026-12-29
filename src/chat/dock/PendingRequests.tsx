@@ -53,7 +53,7 @@ const KEYCAP = "in-data-[pending-request=pane]:not-group-focus-within/card:hidde
 /** The card's keys. One in a pane takes them only while focused, so only then does it show them. */
 function Hints({ embedded, children }: { embedded: boolean; children: React.ReactNode }) {
   return (
-    <div className={cn("hidden flex-wrap items-center gap-[6px] text-[13px] text-subtle-foreground", embedded ? "md:group-focus-within/card:flex" : "md:flex")}>
+    <div className={cn("hidden flex-wrap items-center gap-1.5 text-2sm text-subtle-foreground", embedded ? "md:group-focus-within/card:flex" : "md:flex")}>
       {children}
     </div>
   );
@@ -81,7 +81,7 @@ function OptionRow({
       aria-pressed={checked}
       onClick={onChoose}
       className={cn(
-        "flex w-full items-start gap-[10px] rounded-[8px] px-[10px] py-[8px] text-left outline-none transition-colors",
+        "flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left outline-none transition-colors",
         // Focus draws heavier than selection so a selected row still shows where the keyboard is.
         "ring-1 ring-inset hover:bg-accent focus-visible:ring-2 focus-visible:ring-muted-foreground",
         checked ? "bg-row-active ring-ring" : "bg-background ring-transparent",
@@ -92,16 +92,16 @@ function OptionRow({
         {String(index + 1)}
       </Kbd>
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="text-[13.5px] leading-5 font-medium text-foreground">{title}</span>
+        <span className="text-sm leading-5 font-medium text-foreground">{title}</span>
         {description ? (
-          <span className="text-[13px] text-muted-foreground">{description}</span>
+          <span className="text-2sm text-muted-foreground">{description}</span>
         ) : null}
       </span>
       {/* A square that fills for a multi-select; a single choice shows only its check. */}
       <span className="flex h-5 shrink-0 items-center" aria-hidden>
         <span
           className={cn(
-            "flex size-4 items-center justify-center rounded-[4px]",
+            "flex size-4 items-center justify-center rounded-xs",
             multi && (checked ? "bg-primary text-primary-foreground" : "bg-input"),
             !multi && "text-foreground",
           )}
@@ -120,10 +120,10 @@ function CommandContext({ threadId, command }: { threadId: string; command: stri
   const effects = commandEffects(command);
   if (cwd === null && effects.length === 0) return null;
   return (
-    <div className="mx-3 mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
+    <div className="mx-3 mb-3 flex md:mx-4 flex-wrap items-center gap-x-3 gap-y-1 text-2sm text-muted-foreground">
       {effects.map((effect) => (
         <span key={effect} className="flex items-center gap-1.5 font-medium text-warning">
-          <TriangleAlert aria-hidden className="size-[13px]" />
+          <TriangleAlert aria-hidden className="size-3.5" />
           {effect}
         </span>
       ))}
@@ -150,7 +150,7 @@ function ApprovalButton({ index, name, title, tone, onChoose }: {
       variant={tone === "primary" ? "default" : tone === "allow" ? "secondary" : "ghost"}
       onClick={onChoose}
       className={cn(
-        "h-auto min-h-8 max-w-full py-1.5 text-left text-[13.5px] whitespace-normal max-sm:w-full max-sm:justify-start",
+        "h-auto min-h-8 max-w-full py-1 text-left text-sm whitespace-normal max-sm:w-full max-sm:justify-start",
         tone === "reject" && "text-destructive hover:text-destructive",
       )}
     >
@@ -187,7 +187,7 @@ function FieldControl({
         value={typeof value === "string" ? value : ""}
         onChange={(event) => onChange(event.currentTarget.value)}
         aria-label={field.title}
-        className="h-[28px] w-40 text-[13.5px]"
+        className="h-8 w-40 text-sm"
       />
     );
   }
@@ -198,7 +198,7 @@ function FieldControl({
       aria-label={field.title}
       placeholder={field.title}
       rows={2}
-      className="min-h-[34px] py-[6px] text-[13.5px]"
+      className="min-h-9 py-1.5 text-sm"
     />
   );
 }
@@ -327,29 +327,29 @@ export function PendingRequestCard({
   const repeatsTitle = (label: string) => label.trim() === request.title.trim();
 
   const declineButton = (
-    <button type="button" className="text-[13px] text-muted-foreground hover:text-foreground" onClick={decline}>
+    <Button type="button" size="sm" variant="ghost" className="text-muted-foreground" onClick={decline}>
       Decline
-    </button>
+    </Button>
   );
 
   return (
     // The title and the actions stay put; only the options scroll, on the app's own scrollbar. A long title scrolls
     // within its own third of the card, so it can never squeeze the options out.
-    <div data-pending-request={embedded ? "pane" : "chat"} ref={cardRef} className="group/card flex max-h-[45dvh] flex-col rounded-t-[14px] border-b border-panel-border break-words">
+    <div data-pending-request={embedded ? "pane" : "chat"} ref={cardRef} className="group/card flex max-h-[45dvh] flex-col rounded-t-xl border-b border-panel-border break-words">
       <ScrollArea className="max-h-[15dvh] shrink-0" viewportClassName="overscroll-contain">
-        <div className="flex items-baseline gap-[8px] px-3 pt-3 pb-2">
-          <p className="min-w-0 flex-1 text-[14px] font-semibold text-foreground">
+        <div className="flex items-baseline gap-2 px-3 pt-3 pb-2 md:px-4">
+          <p className="min-w-0 flex-1 text-sm font-semibold text-foreground">
             {request.title === command ? "Run this command?" : request.title}
           </p>
           {requests.length > 1 ? (
-            <p className="shrink-0 text-[13px] text-muted-foreground">
+            <p className="shrink-0 text-2sm text-muted-foreground">
               {`${requests.length - 1} more ${requests.length === 2 ? "request" : "requests"}`}
             </p>
           ) : null}
         </div>
         {command === null ? null : (
           <>
-            <pre className="mx-3 mb-3 rounded-[8px] bg-inset px-[10px] py-[8px] font-mono text-[13px] leading-5 whitespace-pre-wrap text-foreground select-text">
+            <pre className="mx-3 mb-3 rounded-md md:mx-4 bg-inset px-2.5 py-2 font-mono text-2sm leading-5 whitespace-pre-wrap text-foreground select-text">
               {command}
             </pre>
             <CommandContext threadId={threadId} command={command} />
@@ -358,12 +358,12 @@ export function PendingRequestCard({
       </ScrollArea>
 
       <ScrollArea className="flex min-h-0 flex-1 flex-col" viewportClassName="overscroll-contain">
-        <div className="space-y-3 px-3 pb-3">
+        <div className="flex flex-col gap-3 px-3 pb-3 md:px-4">
           {lasting !== undefined ? (
-            <div role="group" aria-label="Confirm a lasting permission" className="flex flex-wrap items-center gap-2 rounded-[8px] bg-inset px-3 py-2.5">
-              <p className="min-w-[16rem] flex-1 text-[13.5px] leading-5 text-foreground">
+            <div role="group" aria-label="Confirm a lasting permission" className="flex flex-wrap items-center gap-2 rounded-md bg-inset px-3 py-2.5">
+              <p className="min-w-[16rem] flex-1 text-sm leading-5 text-foreground">
                 {lasting.name.replace(/[.?]$/, "")}?
-                <span className="block text-[13px] text-muted-foreground">The agent will not ask again for these.</span>
+                <span className="block text-2sm text-muted-foreground">The agent will not ask again for these.</span>
               </p>
               <Button type="button" size="sm" variant="ghost" onClick={() => setGranting(null)}>Back</Button>
               <Button type="button" size="sm" autoFocus onClick={() => void respondApproval(threadId, request.id, lasting.id)}>Always allow</Button>
@@ -385,16 +385,16 @@ export function PendingRequestCard({
           ) : null}
 
           {choiceFields.length > 0 ? (
-            <div className="flex min-w-0 flex-col gap-[10px]">
+            <div className="flex min-w-0 flex-col gap-2.5">
               {choiceFields.map((field) => {
                 const base = numbered.findIndex((entry) => entry.field === field.field);
                 const value = answers[field.field];
                 const note = field.note?.field;
                 const custom = note ? answers[note] : undefined;
                 return (
-                  <div key={field.field} className="flex flex-col gap-[6px]">
+                  <div key={field.field} className="flex flex-col gap-1.5">
                     {repeatsTitle(field.title) ? null : (
-                      <span className="text-[13px] font-medium whitespace-pre-wrap text-muted-foreground select-text">{field.title}</span>
+                      <span className="text-2sm font-medium whitespace-pre-wrap text-muted-foreground select-text">{field.title}</span>
                     )}
                     {field.options.map((option, index) => (
                       <OptionRow
@@ -430,7 +430,7 @@ export function PendingRequestCard({
                         }}
                         placeholder="Or type your own answer"
                         aria-label={`${field.title}: your own answer`}
-                        className="h-[28px] text-[13.5px]"
+                        className="h-8 text-sm"
                       />
                     )}
                   </div>
@@ -440,11 +440,11 @@ export function PendingRequestCard({
           ) : null}
 
           {plainFields.length > 0 ? (
-            <div className="flex flex-col gap-[10px]">
+            <div className="flex flex-col gap-2.5">
               {plainFields.map((field) => (
-                <div key={field.field} className="flex flex-col gap-[4px]">
+                <div key={field.field} className="flex flex-col gap-1">
                   {repeatsTitle(field.title) ? null : (
-                    <span className="text-[13px] font-medium whitespace-pre-wrap text-muted-foreground select-text">{field.title}</span>
+                    <span className="text-2sm font-medium whitespace-pre-wrap text-muted-foreground select-text">{field.title}</span>
                   )}
                   <FieldControl
                     field={field}
@@ -459,28 +459,23 @@ export function PendingRequestCard({
       </ScrollArea>
 
       {request.kind === "question" ? (
-        <div className="flex items-center justify-between gap-[8px] border-t border-panel-border px-3 py-2">
+        <div className="flex items-center justify-between gap-2 border-t border-panel-border px-3 py-2 md:px-4">
           <Hints embedded={embedded}>
             {choiceFields.length > 0 && <><Kbd>{digits}</Kbd> to choose</>}
             <Kbd>Enter</Kbd> to submit
             <Kbd>Esc</Kbd> to decline
           </Hints>
-          <div className="ml-auto flex items-center gap-3">
+          <div className="ml-auto flex items-center gap-2">
             {declineButton}
-            <button
-              type="button"
-              disabled={!canSubmit}
-              onClick={submit}
-              className="flex h-[26px] shrink-0 items-center gap-[6px] rounded-[6px] bg-primary px-[10px] text-[13px] font-medium text-primary-foreground outline-none hover:bg-primary-hover disabled:pointer-events-none disabled:bg-secondary disabled:text-subtle-foreground"
-            >
-              <Check className="size-[13px]" aria-hidden />
+            <Button type="button" size="sm" disabled={!canSubmit} onClick={submit}>
+              <Check aria-hidden />
               {selected === 0 ? "Submit" : `Submit (${selected})`}
-            </button>
+            </Button>
           </div>
         </div>
       ) : (
         // Only the digits and Esc act on an approval; a row is a button, so Tab and Enter work as they would anywhere.
-        <div className="flex items-center justify-between px-3 pb-3">
+        <div className="flex items-center justify-between px-3 pb-3 md:px-4">
           <Hints embedded={embedded}>
             <Kbd>{digits}</Kbd> to choose
             <Kbd>Esc</Kbd> {lasting === undefined ? "to decline" : "to go back"}

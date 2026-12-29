@@ -13,10 +13,11 @@ import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
 import { Input } from "@/ui/input";
+import { Segmented } from "@/ui/segmented";
 import { Spinner } from "@/ui/spinner";
 import { Switch } from "@/ui/switch";
 
-import { SelectRow, SettingRow, SettingsSection } from "../rows";
+import { SelectRow, SettingRow, SettingsSection, SettingsToolbar } from "../rows";
 import {
   catalogEntryKey,
   catalogStatus,
@@ -43,13 +44,13 @@ function SearchInput({
 }) {
   return (
     <div className="relative min-w-0 flex-1">
-      <Search aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-[15px] -translate-y-1/2 text-muted-foreground" />
+      <Search aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
       <Input
         aria-label={label}
         placeholder={placeholder}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="h-7 pl-8 text-[13.5px]"
+        className="h-8 pl-8"
       />
     </div>
   );
@@ -60,7 +61,7 @@ function LoadingRow({ text }: { text: string }) {
     <SettingRow
       label={
         <span className="inline-flex items-center gap-2 text-muted-foreground">
-          <Spinner className="size-[15px]" />
+          <Spinner className="size-4" />
           {text}
         </span>
       }
@@ -71,10 +72,10 @@ function LoadingRow({ text }: { text: string }) {
 /** A small button that shows a spinner and `working` while its own operation runs; any operation disables them all. */
 function BusyButton({ busy, working, children, className, ...props }: ComponentProps<typeof Button> & { busy: boolean; working: string }) {
   return (
-    <Button type="button" variant="outline" size="sm" className={cn("h-6 px-2 text-[13px]", className)} {...props}>
+    <Button type="button" variant="secondary" size="compact" className={className} {...props}>
       {busy ? (
         <>
-          <Spinner className="size-[13px]" />
+          <Spinner className="size-3.5" />
           {working}
         </>
       ) : (
@@ -121,7 +122,7 @@ function ExpandableSkillRow({
   const title = (
     <>
       <span className="wrap-anywhere">{name}</span>
-      {meta && <span className="text-[12.5px] text-subtle-foreground">· {meta}</span>}
+      {meta && <span className="text-xs text-subtle-foreground">· {meta}</span>}
     </>
   );
 
@@ -152,12 +153,12 @@ function ExpandableSkillRow({
         control={control}
       />
       <CollapsibleContent className="overflow-hidden duration-200 data-open:animate-accordion-down data-closed:animate-accordion-up">
-        <div className="pr-4 pb-3.5 pl-9 md:pb-3">
+        <div className="pr-4 pb-3 pl-9">
           {description && (
-            <p className="text-[13px] leading-relaxed wrap-anywhere text-subtle-foreground">{description}</p>
+            <p className="text-2sm leading-relaxed wrap-anywhere text-subtle-foreground">{description}</p>
           )}
           {actions && (
-            <div className={cn("flex flex-wrap items-center gap-2", description && "mt-2.5")}>{actions}</div>
+            <div className={cn("flex flex-wrap items-center gap-2", description && "mt-2")}>{actions}</div>
           )}
         </div>
       </CollapsibleContent>
@@ -324,31 +325,19 @@ export function SkillsSection() {
 
   return (
     <div className="flex flex-col">
-      <div className="flex flex-col gap-1.5 px-4 pb-2 md:px-6">
-        <div role="tablist" aria-label="Skills view" className="inline-flex w-fit items-center gap-1 rounded-lg bg-card p-1">
-          {(
-            [
-              ["installed", `Installed (${installed.length})`],
-              ["browse", "Browse"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={tab === id}
-              onClick={() => setTab(id)}
-              className={cn(
-                "flex h-7 items-center rounded-md px-2.5 text-[13px] font-medium transition-colors",
-                tab === id ? "bg-background text-foreground" : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <span className="text-[12.5px] text-subtle-foreground">Shared with every agent</span>
-      </div>
+      <SettingsToolbar>
+        <Segmented
+          role="tablist"
+          label="Skills view"
+          value={tab}
+          onPick={setTab}
+          options={[
+            { id: "installed", label: `Installed (${installed.length})` },
+            { id: "browse", label: "Browse" },
+          ]}
+        />
+        <span className="text-xs text-subtle-foreground">Shared with every agent</span>
+      </SettingsToolbar>
 
       <SettingsSection title="Scope">
         <SelectRow
@@ -370,9 +359,9 @@ export function SkillsSection() {
               ) : installedQuery.isError ? (
                 <SettingRow label="Cannot list the skills" description={messageOf(installedQuery.error)} />
               ) : (
-                <div className="flex flex-col items-center gap-2.5 px-6 py-6 text-center">
-                  <p className="text-[13.5px] text-subtle-foreground">No skills installed yet.</p>
-                  <Button type="button" size="sm" onClick={() => setTab("browse")} className="h-7 px-3 text-[13px]">
+                <div className="flex flex-col items-center gap-2.5 px-4 py-6 text-center">
+                  <p className="text-2sm text-subtle-foreground">No skills installed yet.</p>
+                  <Button type="button" size="compact" onClick={() => setTab("browse")}>
                     Browse skills.sh
                   </Button>
                 </div>
@@ -380,7 +369,7 @@ export function SkillsSection() {
             </SettingsSection>
           ) : (
             <>
-              <div className="mt-4 flex flex-wrap items-center gap-2 px-4 md:px-6">
+              <SettingsToolbar className="mt-4 flex-nowrap">
                 <SearchInput
                   label="Filter installed skills"
                   placeholder="Filter installed skills…"
@@ -393,10 +382,10 @@ export function SkillsSection() {
                   busyKeys={busyKeys}
                   onUpdate={handleUpdate}
                 />
-              </div>
+              </SettingsToolbar>
 
               {groups.length === 0 ? (
-                <div className="px-6 py-6 text-center text-[13.5px] text-subtle-foreground">
+                <div className="px-4 py-6 text-center text-2sm md:px-6 text-subtle-foreground">
                   No installed skills match your filter.
                 </div>
               ) : (
@@ -464,18 +453,17 @@ export function SkillsSection() {
               value={searchDraft}
               onChange={setSearchDraft}
             />
-            <Button type="submit" size="sm" className="h-7 px-2.5 text-[13px]">Search</Button>
+            <Button type="submit" size="sm">Search</Button>
             {(searchQuery !== null || catalogQuery.isError) && (
               <Button
                 type="button"
-                variant="outline"
+                variant="secondary"
                 size="sm"
                 onClick={() => {
                   setSearchDraft("");
                   setSearchQuery(null);
                   if (catalogQuery.isError) void catalogQuery.refetch();
                 }}
-                className="h-7 px-2.5 text-[13px]"
               >
                 Popular
               </Button>
@@ -484,8 +472,8 @@ export function SkillsSection() {
 
           {catalogQuery.isPending ? (
             <SettingsSection title={searchQuery !== null ? `Searching for ${searchQuery}` : "Loading popular skills from skills.sh"}>
-              <div className="flex items-center gap-2 px-6 py-4 text-[13.5px] text-muted-foreground">
-                <Spinner className="size-[15px]" />
+              <div className="flex items-center gap-2 px-4 py-3 text-2sm text-muted-foreground">
+                <Spinner className="size-4" />
                 Fetching catalog…
               </div>
             </SettingsSection>

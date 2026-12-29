@@ -4,13 +4,13 @@
  */
 export function CodeBlock({ label = null, text }: { label?: string | null; text: string }) {
   return (
-    <div className="flex flex-col overflow-hidden rounded-[8px] bg-card font-mono text-[13px]">
+    <div className="flex flex-col overflow-hidden rounded-md bg-card font-mono text-2sm">
       {label ? (
-        <div className="bg-card-header px-[9px] py-[4px] text-[12.5px] text-muted-foreground">
+        <div className="bg-card-header px-2.5 py-1 text-xs text-muted-foreground">
           {label}
         </div>
       ) : null}
-      <pre className="scroll-thin max-h-[70vh] overflow-auto px-[9px] py-[6px] font-mono whitespace-pre text-muted-foreground">
+      <pre className="scroll-thin max-h-[70vh] overflow-auto px-2.5 py-1.5 font-mono whitespace-pre text-muted-foreground">
         {text.replace(/\n+$/, "")}
       </pre>
     </div>

@@ -101,7 +101,7 @@ const STATE_MARK: Record<SessionStatus, { icon: LucideIcon; className: string; m
 
 export function StatusIndicator({ thread, status, open }: { thread: SessionThread; status?: SessionStatus; open: boolean }) {
   const mark = STATE_MARK[status ?? sessionStatus(thread)];
-  return <mark.icon aria-hidden className={cn("size-[14px] shrink-0", mark.className, open && mark.motion)} />;
+  return <mark.icon aria-hidden className={cn("size-3.5 shrink-0", mark.className, open && mark.motion)} />;
 }
 
 /** One of a row's hover actions: a ghost icon button, small enough for the row's second line. */
@@ -114,7 +114,7 @@ function RowAction({
     <IconButton
       aria-pressed={pressed}
       className={cn(
-        "size-6 rounded-md [&_svg:not([class*='size-'])]:size-[15px]",
+        "size-6 rounded-md [&_svg:not([class*='size-'])]:size-4",
         pressed && "text-foreground",
         className,
       )}
@@ -309,13 +309,13 @@ export const SessionRow = memo(function SessionRow({
       )}
     >
       {/* How it is doing and where it works, small, over the title, which starts under the project past the mark. */}
-      <div className="flex h-[18px] min-w-0 items-center gap-1.5 text-[12.5px] text-subtle-foreground">
+      <div className="flex h-[18px] min-w-0 items-center gap-1.5 text-xs text-subtle-foreground">
         <StatusIndicator thread={thread} status={status} open={showSelected} />
         <HarnessLogo harness={thread.harness} className="size-3" />
         <span className={cn("min-w-0 truncate", changing?.includes("project") && "skeleton")}>{project}</span>
         {worktree !== null && (
           <span title={thread.worktree ?? undefined} className="flex min-w-0 items-center gap-1">
-            <GitBranch aria-hidden className="size-[11px] shrink-0" />
+            <GitBranch aria-hidden className="size-3 shrink-0" />
             <span className="truncate">{worktree}</span>
           </span>
         )}
@@ -370,19 +370,19 @@ export const SessionRow = memo(function SessionRow({
               // The provisional title shimmers while the model's is still being written. Muted, like the "Working"
               // phrase: in dark mode the shimmer's highlight is --foreground, invisible on foreground-coloured text.
               thread.titlePending === true && "shimmer text-muted-foreground",
-              phone ? "text-[15px]" : "text-[14px]",
+              phone ? "text-base" : "text-sm",
               unread || status === "needsYou" ? "font-semibold" : showSelected && "font-medium",
             )}
           >
             {thread.title}
           </span>
         )}
-        <span className="ml-auto shrink-0 text-[12.5px] text-subtle-foreground tabular-nums">{timeValue}</span>
+        <span className="ml-auto shrink-0 text-xs text-subtle-foreground tabular-nums">{timeValue}</span>
       </div>
 
       {hostName !== null && (
-        <div title={hostName} className="flex min-w-0 items-center gap-1 ps-5 text-[12.5px] leading-[18px] text-subtle-foreground">
-          <DeviceIcon hostId={hostId} name={hostName} className="size-[11px] shrink-0" />
+        <div title={hostName} className="flex min-w-0 items-center gap-1 ps-5 text-xs leading-[18px] text-subtle-foreground">
+          <DeviceIcon hostId={hostId} name={hostName} className="size-3 shrink-0" />
           <span className={cn("truncate", changing?.includes("device") && "skeleton")}>{hostName}</span>
           {hostAway !== null && (
             <span className="shrink-0 text-subtle-foreground/70">· {hostAway === "offline" || hostAway === "reconnecting" ? hostAway : "not connected"}</span>

@@ -111,12 +111,12 @@ function ProjectBrowser({
       <div className="flex flex-col gap-2">
         {orderedEnvs.length > 1 ? (
           <Select value={hostId ?? ""} onValueChange={(next) => setHostId(next)}>
-            <SelectTrigger size="sm" aria-label="Target device" className="h-7 text-xs">
+            <SelectTrigger size="sm" aria-label="Target device">
               <SelectValue placeholder="Choose device" />
             </SelectTrigger>
             <SelectContent>
               {orderedEnvs.map((env) => (
-                <SelectItem key={env.id} value={env.id} className="text-xs">
+                <SelectItem key={env.id} value={env.id}>
                   {env.name}
                   {env.isLocal ? " (this computer)" : ""}
                 </SelectItem>
@@ -128,7 +128,7 @@ function ProjectBrowser({
         <div className="flex items-center gap-1.5">
           <Button
             variant="outline"
-            size="xs"
+            size="icon-sm"
             aria-label="Parent folder"
             disabled={listing === null || listing.parent === null}
             onClick={() => browse(listing?.parent ?? undefined)}
@@ -142,7 +142,7 @@ function ProjectBrowser({
               if (event.key === "Enter" && path.trim().length > 0) submit(path.trim());
             }}
             aria-label="Folder path"
-            className="h-7 font-mono text-xs"
+            className="h-8 font-mono text-2sm md:text-2sm"
           />
         </div>
 
@@ -155,9 +155,9 @@ function ProjectBrowser({
                 key={entry.path}
                 type="button"
                 onClick={() => browse(entry.path)}
-                className="flex w-full items-center gap-1.5 rounded-sm px-1.5 py-1 text-left text-xs outline-none hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-ring"
+                className="flex w-full items-center gap-1.5 rounded-sm px-2 py-1 text-left text-2sm outline-none hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-ring"
               >
-                <Folder aria-hidden className="size-[13px] shrink-0 text-subtle-foreground" />
+                <Folder aria-hidden className="size-3.5 shrink-0 text-subtle-foreground" />
                 <span className="min-w-0 truncate">{entry.name}</span>
               </button>
             ))

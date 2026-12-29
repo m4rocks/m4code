@@ -267,7 +267,7 @@ export function MessageEditor({
       // document from before the edit, so a box just cleared by a send stayed blank until it was clicked.
       data-empty={empty || undefined}
       style={{ "--placeholder": JSON.stringify(placeholder) } as CSSProperties}
-      className="scroll-thin max-h-52 overflow-y-auto px-3.5 pt-3 pb-2 md:px-4 md:pt-3.5 md:pb-2.5"
+      className="scroll-thin max-h-52 overflow-y-auto px-3 pt-3 pb-2 md:px-4"
     />
   );
 }

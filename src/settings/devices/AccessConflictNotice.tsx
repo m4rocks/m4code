@@ -62,7 +62,7 @@ export function AccessConflictNotice({
       {conflict !== null && (
         <section
           role="alert"
-          className="flex flex-col gap-3 rounded-[var(--panel-radius)] border border-border/60 bg-notice px-4 py-3 text-[13px] leading-snug text-warning"
+          className="flex flex-col gap-3 rounded-[var(--panel-radius)] border border-border/60 bg-notice px-4 py-3 text-2sm leading-snug text-warning"
         >
           <div className="flex items-start gap-2">
             <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
@@ -83,7 +83,7 @@ export function AccessConflictNotice({
               className="h-auto min-h-8 w-full min-w-0 justify-start gap-2 py-2 text-left whitespace-normal"
               onClick={() => choose(conflict.firstId, conflict.secondId, secondName)}
             >
-              <DeviceIcon hostId={conflict.firstId} name={firstName} className="size-[15px] shrink-0" />
+              <DeviceIcon hostId={conflict.firstId} name={firstName} className="size-4 shrink-0" />
               <span className="min-w-0 break-words">Trust {firstName}</span>
             </Button>
             <Button
@@ -92,7 +92,7 @@ export function AccessConflictNotice({
               className="h-auto min-h-8 w-full min-w-0 justify-start gap-2 py-2 text-left whitespace-normal"
               onClick={() => choose(conflict.secondId, conflict.firstId, firstName)}
             >
-              <DeviceIcon hostId={conflict.secondId} name={secondName} className="size-[15px] shrink-0" />
+              <DeviceIcon hostId={conflict.secondId} name={secondName} className="size-4 shrink-0" />
               <span className="min-w-0 break-words">Trust {secondName}</span>
             </Button>
           </div>

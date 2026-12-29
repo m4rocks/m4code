@@ -1,6 +1,6 @@
 /** The surface of anything that opens beside its trigger (a menu, a popover, a list of choices), and how it comes and goes. */
 export const popupClassName =
-  "z-50 origin-(--radix-popper-transform-origin) rounded-md bg-popover text-popover-foreground shadow-xl ring-1 ring-foreground/10 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
+  "z-50 origin-(--radix-popper-transform-origin) rounded-lg bg-popover text-popover-foreground shadow-xl ring-1 ring-foreground/10 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
 
 const PLACEMENT = [
   "side",

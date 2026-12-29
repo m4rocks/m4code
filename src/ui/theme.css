@@ -455,9 +455,15 @@
   --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, monospace;
 
   /* A 14px UI on the stock scale (13px before; Geist reads small beside the Inter t3code uses at 14), so stock
-     components land at the right size. */
+     components land at the right size. `2sm` is what stands beside a 14px line and `xs` what is said about it; `2xs`
+     is for counts and tags. `src/ui/scale.test.ts` holds every component to these steps, to icons of 12, 14, 16 and
+     20px, and to the spacing steps. */
+  --text-2xs: 11px;
+  --text-2xs--line-height: 1.45;
   --text-xs: 12px;
   --text-xs--line-height: 1.45;
+  --text-2sm: 13px;
+  --text-2sm--line-height: 1.5;
   --text-sm: 14px;
   --text-sm--line-height: 1.5;
   --text-base: 15px;
@@ -473,6 +479,7 @@
 
   --default-transition-duration: 150ms;
 
+  --radius-xs: calc(var(--radius) * 0.4);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -813,7 +820,7 @@
    list reads as formatted without making the box jump in height. */
 @layer components {
   .composer-editor {
-    @apply min-h-[28px] text-[15px] leading-relaxed text-foreground outline-none;
+    @apply min-h-7 text-base leading-relaxed text-foreground outline-none;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
@@ -834,13 +841,13 @@
     @apply my-1 font-semibold;
   }
   .composer-editor h1 {
-    @apply text-[18px];
+    @apply text-xl;
   }
   .composer-editor h2 {
-    @apply text-[16.5px];
+    @apply text-lg;
   }
   .composer-editor h3 {
-    @apply text-[15.5px];
+    @apply text-base;
   }
   .composer-editor ul {
     @apply my-1 list-disc pl-5;
@@ -852,10 +859,10 @@
     @apply my-1 border-l-2 border-border pl-3 text-muted-foreground;
   }
   .composer-editor code {
-    @apply rounded-[4px] bg-muted px-1 py-px font-mono text-[13.5px];
+    @apply rounded-xs bg-muted px-1 py-px font-mono text-sm;
   }
   .composer-editor pre {
-    @apply my-1 rounded-[6px] bg-muted px-2.5 py-1.5 font-mono text-[13.5px];
+    @apply my-1 rounded-sm bg-muted px-2.5 py-1.5 font-mono text-sm;
   }
   .composer-editor pre code {
     @apply bg-transparent p-0;

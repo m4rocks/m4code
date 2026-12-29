@@ -102,6 +102,12 @@ export interface ManagingNeeds {
 
 export function managing(host: Host, needs: ManagingNeeds) {
   const availableModels = host.harnesses.models;
+  /** How a model reads to the user, for one going to another desktop, which may offer models this one does not know. */
+  const readable = (named: string) =>
+    Effect.map(availableModels, (models) => {
+      const found = findModel(models, named);
+      return found instanceof Failure ? named : found.name;
+    });
   const findNamed = (named: string) =>
     Effect.flatMap(availableModels, (models) => {
       const found = findModel(models, named);
@@ -173,11 +179,12 @@ export function managing(host: Host, needs: ManagingNeeds) {
       const model = word(args, "model");
       // A new model there may hand the session over to another agent, which only that desktop can tell.
       if (model !== null) {
+        const name = yield* readable(model);
         yield* gate(() => ({
           kind: "handoff",
           permission: "unknown",
           headline: "switch the model of a session on another computer",
-          detail: `Switch the session with id ${targetId} on ${peer.hostName} to ${model}.`,
+          detail: `Switch the session with id ${targetId} on ${peer.hostName} to ${name}.`,
           message: null,
         }));
       }
@@ -280,13 +287,14 @@ export function managing(host: Host, needs: ManagingNeeds) {
         return yield* startLocal(asking, originOf(host, asking), host.db.thread(asking)?.harness ?? null, args, gate);
       }
       const model = word(args, "model");
+      const modelName = model === null ? null : yield* readable(model);
       const worktree = word(args, "worktree");
       const location = startLocation(`“${word(args, "folder") ?? ""}”`, worktree);
       yield* gate(() => ({
         kind: "start",
         permission: "unknown",
         headline: "start a new session on another computer",
-        detail: `Start a session on ${peer.hostName} in ${location}${model === null ? "" : ` with ${model}`}.`,
+        detail: `Start a session on ${peer.hostName} in ${location}${modelName === null ? "" : ` with ${modelName}`}.`,
         message: word(args, "prompt"),
       }));
       // Older peers must reject the request instead of ignoring the worktree and running in the main checkout.

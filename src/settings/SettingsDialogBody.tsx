@@ -148,7 +148,7 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
                     if (e.key === "Escape") setRenaming(null);
                   }}
                   onBlur={rename}
-                  className="h-8 max-w-[220px] text-[14px]"
+                  className="h-8 max-w-[220px] text-sm"
                 />
               ) : (
                 project.name
@@ -168,8 +168,8 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
           />
         ))}
         <div className="px-4 py-3">
-          <Button variant="outline" size="sm" onClick={addProject} className="gap-1.5">
-            <Plus aria-hidden className="size-3.5" />
+          <Button variant="secondary" size="compact" onClick={addProject}>
+            <Plus aria-hidden />
             Add project…
           </Button>
         </div>
@@ -243,7 +243,7 @@ function OfflineNotice({ name, page, cached }: { name: string; page: PageId; cac
   return (
     <div
       role="status"
-      className="flex shrink-0 items-start gap-2 border-b border-border/60 bg-notice px-4 py-2.5 text-[12.5px] leading-snug text-warning md:px-6"
+      className="flex shrink-0 items-start gap-2 border-b border-border/60 bg-notice px-4 py-2.5 text-xs leading-snug text-warning md:px-6"
     >
       <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
       <p className="min-w-0">
@@ -290,7 +290,7 @@ export function SettingsDialogModal({
         className={
           narrow
             ? "inset-0 top-0 left-0 h-[var(--vvh,100dvh)] w-full min-w-0 max-w-none translate-x-0 translate-y-0 gap-0 overflow-hidden rounded-none border-0 bg-background p-0 sm:max-w-none data-[state=open]:animate-[page-push-in_280ms_cubic-bezier(0.32,0.72,0,1)_both]"
-            : "min-w-0 max-w-[min(960px,calc(100vw-2rem))] gap-0 overflow-hidden rounded-[12px] border-panel-border bg-background p-0 sm:max-w-[min(960px,calc(100vw-2rem))]"
+            : "min-w-0 max-w-[min(960px,calc(100vw-2rem))] gap-0 overflow-hidden rounded-xl border-panel-border bg-background p-0 sm:max-w-[min(960px,calc(100vw-2rem))]"
         }
       >
         <DialogTitle className="sr-only">Settings</DialogTitle>
@@ -314,7 +314,7 @@ export function SettingsDialogModal({
 function UpdatesNavBadge({ counts }: { counts: FleetUpdateCounts }) {
   if (counts.readyCount > 0) {
     return (
-      <span className="ms-auto grid min-w-4 place-items-center rounded-full bg-info px-1 text-[10px] font-semibold leading-4 text-info-foreground tabular-nums">
+      <span className="ms-auto grid min-w-4 place-items-center rounded-full bg-info px-1 text-2xs font-semibold leading-4 text-info-foreground tabular-nums">
         {counts.readyCount}
       </span>
     );
@@ -424,7 +424,7 @@ export function SettingsDialogBody({
               <Button variant="ghost" size="icon" aria-label="All settings" onClick={onBrowse}>
                 <ChevronLeft aria-hidden className="size-5" />
               </Button>
-              <h2 className="min-w-0 truncate text-[17px] font-semibold tracking-tight text-foreground">{current.label}</h2>
+              <h2 className="min-w-0 truncate text-xl font-semibold tracking-tight text-foreground">{current.label}</h2>
               <Button variant="ghost" size="icon" aria-label="Close settings" onClick={onClose} className="ms-auto">
                 <X aria-hidden className="size-5" />
               </Button>
@@ -436,8 +436,8 @@ export function SettingsDialogBody({
                 page === "devices" && "flex flex-col",
               )}
             >
-              <div className="flex flex-col gap-3 px-4 pt-4 pb-2">
-                <p className="text-[13px] leading-relaxed text-muted-foreground">{current.blurb}</p>
+              <div className="flex flex-col gap-3 px-4 pt-2 pb-4">
+                <p className="text-2sm leading-relaxed text-muted-foreground">{current.blurb}</p>
                 <Scope scope={scopeOf(current)} {...devices} />
               </div>
               {content}
@@ -454,7 +454,7 @@ export function SettingsDialogBody({
             )}
           >
             <header className="flex min-h-14 shrink-0 items-center gap-1.5 px-2.5 py-1.5">
-              <h2 className="px-2 text-[17px] font-semibold tracking-tight text-foreground">Settings</h2>
+              <h2 className="px-2 text-xl font-semibold tracking-tight text-foreground">Settings</h2>
               <Button variant="ghost" size="icon" aria-label="Close settings" onClick={onClose} className="ms-auto">
                 <X aria-hidden className="size-5" />
               </Button>
@@ -469,15 +469,15 @@ export function SettingsDialogBody({
                       key={entry.id}
                       type="button"
                       onClick={() => onSelectPage(entry.id)}
-                      className="flex min-h-[60px] w-full items-center gap-3.5 px-4 py-3.5 text-left transition-colors active:bg-row-active"
+                      className="flex min-h-15 w-full items-center gap-3 px-4 py-3 text-left transition-colors active:bg-row-active"
                     >
                       <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted">
-                        <entry.icon aria-hidden className="size-[18px] text-muted-foreground" />
+                        <entry.icon aria-hidden className="size-5 text-muted-foreground" />
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block text-[15px] font-medium leading-snug text-foreground">{entry.label}</span>
+                        <span className="block text-base font-medium leading-snug text-foreground">{entry.label}</span>
                         {scopeLabel !== null && (
-                          <span className="mt-0.5 block text-[13px] leading-snug text-subtle-foreground">{scopeLabel}</span>
+                          <span className="mt-0.5 block text-2sm leading-snug text-subtle-foreground">{scopeLabel}</span>
                         )}
                       </span>
                       {entry.id === "updates" && <UpdatesNavBadge counts={updateCounts} />}
@@ -486,7 +486,7 @@ export function SettingsDialogBody({
                     );
                   })}
                 </div>
-                <p className="mt-4 text-center text-[12.5px] text-subtle-foreground">m4code {hostVersion}</p>
+                <p className="mt-4 text-center text-xs text-subtle-foreground">m4code {hostVersion}</p>
               </nav>
             </div>
           </div>
@@ -497,11 +497,11 @@ export function SettingsDialogBody({
 
   return (
     <div className="flex h-[min(720px,calc(100dvh-6rem))] min-h-0 min-w-0">
-      <nav aria-label="Settings pages" className="flex w-[220px] shrink-0 flex-col bg-sidebar px-3.5 pt-4 pb-3.5">
-        <p className="mb-2 flex h-8 items-center px-2.5 text-[15px] font-semibold tracking-tight text-foreground">Settings</p>
+      <nav aria-label="Settings pages" className="flex w-[220px] shrink-0 flex-col bg-sidebar px-3 pt-4 pb-3">
+        <p className="mb-2 flex h-8 items-center px-3 text-base font-semibold tracking-tight text-foreground">Settings</p>
         <InputGroup className="mb-3 h-8 rounded-md border-transparent bg-inset shadow-none">
-          <InputGroupAddon align="inline-start" className="pl-2.5">
-            <Search aria-hidden className="size-[13px] text-subtle-foreground" />
+          <InputGroupAddon align="inline-start" className="pl-3">
+            <Search aria-hidden className="size-4 text-subtle-foreground" />
           </InputGroupAddon>
           <InputGroupInput type="search" value={query} data-cancel-escape={query !== "" ? "true" : undefined} onChange={(event) => setQuery(event.target.value)} aria-label="Search settings" placeholder="Search"
             onKeyDown={(event) => {
@@ -512,18 +512,18 @@ export function SettingsDialogBody({
                 setQuery("");
               }
             }}
-            className="h-full px-2 text-[13.5px] placeholder:text-subtle-foreground" />
+            className="h-full pr-2 pl-2.5! text-sm placeholder:text-subtle-foreground" />
         </InputGroup>
         {query.trim() !== "" ? (
           <div className="flex min-h-0 flex-col gap-0.5 overflow-y-auto" aria-label="Matching settings" role="group">
             {matches.map((match) => (
               <button key={`${match.page}:${match.label}`} type="button" onClick={() => jump(match)}
                 className="flex cursor-pointer flex-col rounded-md px-3 py-1.5 text-left outline-none transition-colors hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-ring">
-                <span className="text-[13.5px] leading-snug text-foreground">{match.label}</span>
-                <span className="text-[12.5px] text-subtle-foreground">{PAGES.find((entry) => entry.id === match.page)?.label}</span>
+                <span className="text-sm leading-snug text-foreground">{match.label}</span>
+                <span className="text-xs text-subtle-foreground">{PAGES.find((entry) => entry.id === match.page)?.label}</span>
               </button>
             ))}
-            {matches.length === 0 && <p className="px-3 py-1.5 text-[13px] text-muted-foreground">No setting matches.</p>}
+            {matches.length === 0 && <p className="px-3 py-1.5 text-2sm text-muted-foreground">No setting matches.</p>}
           </div>
         ) : <div className="flex flex-col gap-1">
           {PAGES.map((entry) => {
@@ -535,7 +535,7 @@ export function SettingsDialogBody({
                 aria-current={active ? "page" : undefined}
                 onClick={() => onSelectPage(entry.id)}
                 className={cn(
-                  "flex h-8 cursor-pointer items-center gap-2.5 rounded-md px-3 text-left text-[14px] outline-none transition-colors",
+                  "flex h-8 cursor-pointer items-center gap-2.5 rounded-md px-3 text-left text-sm outline-none transition-colors",
                   active ? "bg-row-active text-foreground" : "text-muted-foreground hover:bg-row-hover hover:text-foreground",
                 )}
               >
@@ -546,16 +546,16 @@ export function SettingsDialogBody({
             );
           })}
         </div>}
-        <div className="mt-auto px-2.5 pt-2 text-[12.5px] font-medium text-subtle-foreground">
+        <div className="mt-auto px-3 pt-2 text-xs font-medium text-subtle-foreground">
           m4code {hostVersion}
         </div>
       </nav>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-        <header className="flex shrink-0 flex-col gap-1 px-6 pt-4 pb-2.5">
+        <header className="flex shrink-0 flex-col gap-1 px-6 pt-4 pb-2">
           <div className="flex h-8 items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-3">
-              <h2 className="min-w-0 truncate text-[18px] font-semibold tracking-tight text-foreground">{current.label}</h2>
+              <h2 className="min-w-0 truncate text-xl font-semibold tracking-tight text-foreground">{current.label}</h2>
               <Scope scope={scopeOf(current)} {...devices} className="shrink-0" />
             </div>
             <Button
@@ -568,7 +568,7 @@ export function SettingsDialogBody({
               <X aria-hidden className="size-4" />
             </Button>
           </div>
-          <p className="text-[13px] text-muted-foreground">{current.blurb}</p>
+          <p className="text-2sm text-muted-foreground">{current.blurb}</p>
         </header>
         {offlineHost !== undefined ? <OfflineNotice name={offlineHost.name} page={page} cached={offlineHost.welcome !== null} /> : null}
 
@@ -577,15 +577,15 @@ export function SettingsDialogBody({
           className={cn(
             "scroll-thumb min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto pt-3 pb-8 animate-in fade-in-0 duration-150",
             "[mask-image:linear-gradient(to_bottom,black_calc(100%-2rem),transparent)]",
-            page === "devices" && "flex flex-col pt-0",
+            page === "devices" && "flex flex-col",
           )}
         >
           {content}
         </div>
 
-        <footer className="flex shrink-0 items-center gap-3 px-6 py-3 text-[12.5px] text-subtle-foreground">
+        <footer className="flex shrink-0 items-center gap-3 px-6 py-3 text-xs text-subtle-foreground">
           <span className="inline-flex items-center gap-1">
-            <kbd className="rounded bg-muted px-1 py-px font-mono text-[12px]">Esc</kbd>
+            <kbd className="rounded-xs bg-muted px-1 py-px font-mono text-xs">Esc</kbd>
             close
           </span>
           <span className="ms-auto">

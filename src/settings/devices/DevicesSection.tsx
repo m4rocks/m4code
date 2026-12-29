@@ -55,6 +55,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/ui/dropdown-menu";
+import { Segmented } from "@/ui/segmented";
 import { Spinner } from "@/ui/spinner";
 
 import { DeviceScopeSelect, FlagRow, SettingsSection, type DeviceScope } from "../rows";
@@ -90,8 +91,8 @@ function ActionButton({ icon: Icon, busy = false, children, className, ...props 
   busy?: boolean;
 }) {
   return (
-    <Button type="button" size="sm" variant="secondary" className={cn("h-7 gap-1.5 px-2.5 text-xs", className)} {...props}>
-      {busy ? <Spinner className="size-[13px]" /> : <Icon aria-hidden className="size-[15px]" />}
+    <Button type="button" size="compact" variant="secondary" className={className} {...props}>
+      {busy ? <Spinner className="size-3.5" /> : <Icon aria-hidden />}
       {children}
     </Button>
   );
@@ -136,21 +137,21 @@ function DetailCard({
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="truncate text-[14px] font-medium text-foreground">{name}</span>
+              <span className="truncate text-sm font-medium text-foreground">{name}</span>
               {tags.map((tag, index) =>
                 tag ? (
                   <Fragment key={index}>
                     {typeof tag === "string" ? (
-                      <Badge variant="secondary" className="h-4 px-1.5 text-[12px]">{tag}</Badge>
+                      <Badge variant="secondary" className="h-4 px-1.5 text-xs">{tag}</Badge>
                     ) : (
                       tag
                     )}
                   </Fragment>
                 ) : null,
               )}
-              {status !== undefined && <span className="text-[12.5px] text-subtle-foreground">{status}</span>}
+              {status !== undefined && <span className="text-xs text-subtle-foreground">{status}</span>}
             </div>
-            <div className="mt-0.5 text-[13px] text-muted-foreground">{detail}</div>
+            <div className="mt-0.5 text-2sm text-muted-foreground">{detail}</div>
             {row && <div className="mt-1.5 flex items-center gap-1.5 empty:hidden md:hidden">{actions}</div>}
           </div>
           {menu && <div className="shrink-0">{menu}</div>}
@@ -192,7 +193,7 @@ function PairingPanel({ pairing, access }: { pairing: Pairing; access: NetworkAc
   const full = access === "full";
   const machineName =
     machine !== null ? (
-      <code className="rounded bg-muted px-1 font-mono text-foreground">{machine}</code>
+      <code className="rounded-xs bg-muted px-1 font-mono text-foreground">{machine}</code>
     ) : (
       "this computer"
     );
@@ -204,14 +205,14 @@ function PairingPanel({ pairing, access }: { pairing: Pairing; access: NetworkAc
           {phoneLink ? (
             <>
               <QrCode value={phoneLink} label="Pairing QR code" className="size-44 rounded-lg" />
-              <span className="flex items-center gap-1 text-[12.5px] text-muted-foreground">
-                <Smartphone aria-hidden className="size-[13px]" />
+              <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                <Smartphone aria-hidden className="size-3.5" />
                 Scan with your phone
                 <CopyButton value={phoneLink} label="Copy pairing link" className={copyClass} />
               </span>
             </>
           ) : (
-            <div className="flex size-44 items-center rounded-lg bg-inset p-3 text-center text-[12.5px] text-muted-foreground">
+            <div className="flex size-44 items-center rounded-lg bg-inset p-3 text-center text-xs text-muted-foreground">
               Remote access needs HTTPS to pair a phone by scanning.
             </div>
           )}
@@ -225,13 +226,13 @@ function PairingPanel({ pairing, access }: { pairing: Pairing; access: NetworkAc
           <CopyButton value={pairing.code} label="Copy pairing code" className={copyClass} />
         </div>
         {full ? (
-          <p className="text-[13px] leading-relaxed text-muted-foreground">
-            <Monitor aria-hidden className="mr-1 inline size-[13px] align-[-2px]" />
+          <p className="text-2sm leading-relaxed text-muted-foreground">
+            <Monitor aria-hidden className="mr-1 inline size-3.5 align-[-2px]" />
             Or type it in: on the other device choose Join with a code, then enter {machineName} and this code.
           </p>
         ) : (
-          <p className="text-[13px] leading-relaxed text-muted-foreground">
-            <Server aria-hidden className="mr-1 inline size-[13px] align-[-2px]" />
+          <p className="text-2sm leading-relaxed text-muted-foreground">
+            <Server aria-hidden className="mr-1 inline size-3.5 align-[-2px]" />
             On that computer, open Settings → Devices → Join with a code. Enter {machineName} and this code.
           </p>
         )}
@@ -279,7 +280,7 @@ function PairingCode({
         </DialogDescription>
       </DialogHeader>
       {controlledHost ? (
-        <p className="rounded-lg bg-card px-3 py-2.5 text-[13px] leading-relaxed text-muted-foreground">
+        <p className="rounded-lg bg-card px-3 py-2.5 text-2sm leading-relaxed text-muted-foreground">
           This computer is Controlled only. The code gives access to this computer alone.
         </p>
       ) : (
@@ -293,8 +294,8 @@ function PairingCode({
       )}
       {expired ? (
         <div className="flex justify-end">
-          <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={onRenew} className="gap-1.5">
-            {busy ? <Spinner className="size-[13px]" /> : <RefreshCw aria-hidden className="size-[14px]" />}
+          <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={onRenew}>
+            {busy ? <Spinner className="size-3.5" /> : <RefreshCw aria-hidden className="size-3.5" />}
             New code
           </Button>
         </div>
@@ -335,7 +336,7 @@ function AccessEditDialog({
         onChange={setValue}
       />
       {consequence !== null && (
-        <p className="text-[13px] leading-relaxed text-muted-foreground">{consequence}</p>
+        <p className="text-2sm leading-relaxed text-muted-foreground">{consequence}</p>
       )}
       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
         <Button type="button" variant="ghost" onClick={onCancel}>
@@ -530,15 +531,15 @@ export function DevicesSection(scope: DeviceScope) {
 
     const disconnectItem = (
       <DropdownMenuItem onClick={() => setPendingAction({ kind: "disconnect", host })}>
-        <Unplug className="size-[14px]" />
+        <Unplug className="size-3.5" />
         Disconnect
       </DropdownMenuItem>
     );
     const overflowMenu = hasOverflow ? (
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-muted-foreground" aria-label={`Actions for ${host.name}`}>
-            <MoreHorizontal className="size-[15px]" />
+          <Button type="button" size="icon-compact" variant="ghost" className="text-muted-foreground" aria-label={`Actions for ${host.name}`}>
+            <MoreHorizontal className="size-4" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
@@ -550,7 +551,7 @@ export function DevicesSection(scope: DeviceScope) {
                 startPairing(host.id, host.name);
               }}
             >
-              <QrCodeIcon className="size-[14px]" />
+              <QrCodeIcon className="size-3.5" />
               Add a device
             </DropdownMenuItem>
           )}
@@ -563,7 +564,7 @@ export function DevicesSection(scope: DeviceScope) {
                   setAccessEditHost(host);
                 }}
               >
-                <ArrowUpDown className="size-[14px]" />
+                <ArrowUpDown className="size-3.5" />
                 Change access…
               </DropdownMenuItem>
               {showDisconnect && disconnectItem}
@@ -571,7 +572,7 @@ export function DevicesSection(scope: DeviceScope) {
                 variant="destructive"
                 onClick={() => setPendingAction({ kind: "remove", host })}
               >
-                <Trash2 className="size-[14px]" />
+                <Trash2 className="size-3.5" />
                 Remove from network
               </DropdownMenuItem>
             </>
@@ -589,7 +590,7 @@ export function DevicesSection(scope: DeviceScope) {
                 variant="destructive"
                 onClick={() => setPendingAction({ kind: "leave" })}
               >
-                <LogOut className="size-[14px]" />
+                <LogOut className="size-3.5" />
                 Leave network
               </DropdownMenuItem>
             </>
@@ -601,7 +602,7 @@ export function DevicesSection(scope: DeviceScope) {
     return (
       <DetailCard
         row={row}
-        icon={<DeviceIcon hostId={host.id} name={host.name} className="size-[17px]" />}
+        icon={<DeviceIcon hostId={host.id} name={host.name} className="size-4" />}
         dotClass={
           host.status === "open" ? "bg-state-open" : connecting || host.status === "reconnecting" ? "bg-warning" : "bg-muted-foreground/50"
         }
@@ -612,7 +613,7 @@ export function DevicesSection(scope: DeviceScope) {
           <span className="flex flex-wrap items-center gap-1.5">
             {host.address && (
               <span className="flex min-w-0 max-w-full items-center gap-1.5">
-                <code className="truncate font-mono text-[12.5px]">{host.address}</code>
+                <code className="truncate font-mono text-2sm">{host.address}</code>
                 <CopyButton value={host.address} label="Copy address" className={cn(copyClass, "max-md:-my-2")} />
               </span>
             )}
@@ -631,7 +632,7 @@ export function DevicesSection(scope: DeviceScope) {
     return (
       <DetailCard
         row={row}
-        icon={<ClientIcon kind={client.kind} className="size-[17px]" />}
+        icon={<ClientIcon kind={client.kind} className="size-4" />}
         dotClass={client.online ? "bg-state-open" : "bg-muted-foreground/40"}
         name={client.name}
         tags={[label, client.current && "this client"]}
@@ -650,7 +651,7 @@ export function DevicesSection(scope: DeviceScope) {
               Revoke
             </ActionButton>
           ) : (
-            <span className="text-[12.5px] text-subtle-foreground">Connect to {client.hostName} to revoke</span>
+            <span className="text-xs text-subtle-foreground">Connect to {client.hostName} to revoke</span>
           )
         }
       />
@@ -660,13 +661,13 @@ export function DevicesSection(scope: DeviceScope) {
   const selfCard = (row: boolean) => (
     <DetailCard
       row={row}
-      icon={<ClientIcon kind={platformKind} className="size-[17px]" />}
+      icon={<ClientIcon kind={platformKind} className="size-4" />}
       dotClass="bg-state-open"
       name={selfLabel}
       tags={["this browser"]}
       detail={`Connected to ${connectedHostsCount} ${connectedHostsCount === 1 ? "desktop" : "desktops"}`}
       actions={row ? null : (
-        <ActionButton icon={Link2} className="gap-1"
+        <ActionButton icon={Link2}
           onClick={() => {
             setSelected(null);
             setJoinOpen(true);
@@ -706,34 +707,34 @@ export function DevicesSection(scope: DeviceScope) {
   }
 
   return (
-    <div className="mx-4 mt-1 flex min-h-0 md:mx-6 flex-1 flex-col gap-2.5">
+    <div className="mx-4 flex min-h-0 flex-1 flex-col gap-3 md:mx-6">
       <AccessConflictNotice conflict={conflicts[0] ?? null} onRemoved={rescanNetwork} />
-      <FlagRow
-        settings={settings}
-        path="tailscale_serve"
-        hostId={hostId}
-        label="Remote access"
-        description="Let other devices connect over Tailscale. Restart m4code on that computer after changing this setting."
-        beside={<DeviceScopeSelect {...scope} ariaLabel="Device for remote access" />}
-      />
+      <div className="rounded-[var(--panel-radius)] bg-card">
+        <FlagRow
+          settings={settings}
+          path="tailscale_serve"
+          hostId={hostId}
+          label="Remote access"
+          description="Let other devices connect over Tailscale. Restart m4code on that computer after changing this setting."
+          beside={<DeviceScopeSelect {...scope} ariaLabel="Device for remote access" />}
+        />
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div role="group" aria-label="View" className="flex rounded-md bg-inset p-0.5">
-          {([["list", List, "List"], ["map", Network, "Map"]] as const).map(([value, Icon, name]) => (
-            <button key={value} type="button" aria-pressed={view === value} onClick={() => setView(value)}
-              className={cn(
-                "flex h-7 items-center gap-1.5 rounded-[5px] px-2.5 text-[13px] outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
-                view === value ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
-              )}>
-              <Icon aria-hidden className="size-[14px]" />
-              {name}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          role="radiogroup"
+          label="View"
+          value={view}
+          onPick={setView}
+          options={[
+            { id: "list", label: <><List aria-hidden /> List</> },
+            { id: "map", label: <><Network aria-hidden /> Map</> },
+          ]}
+        />
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" size="sm" variant="secondary" className="h-7 gap-1.5 px-2.5 text-xs">
-              <Plus className="size-[15px]" />
+            <Button type="button" size="compact" variant="secondary">
+              <Plus />
               Add
             </Button>
           </DropdownMenuTrigger>
@@ -744,11 +745,11 @@ export function DevicesSection(scope: DeviceScope) {
                 if (defaultPairHost) startPairing(defaultPairHost.id, defaultPairHost.name);
               }}
             >
-              <QrCodeIcon className="size-[14px]" />
+              <QrCodeIcon className="size-3.5" />
               Add a device
             </DropdownMenuItem>
             <DropdownMenuItem onClick={() => setJoinOpen(true)}>
-              <Link2 className="size-[14px]" />
+              <Link2 className="size-3.5" />
               Join with a code
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -762,17 +763,16 @@ export function DevicesSection(scope: DeviceScope) {
               key={item.hostId}
               className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--panel-radius)] bg-card px-4 py-3"
             >
-              <p className="min-w-0 text-[13px] leading-snug text-foreground">
+              <p className="min-w-0 text-2sm leading-snug text-foreground">
                 {item.name} is not in your network yet.
               </p>
               {item.pending ? (
-                <span className="text-[12.5px] text-subtle-foreground">Joins when both computers are online</span>
+                <span className="text-xs text-subtle-foreground">Joins when both computers are online</span>
               ) : (
                 <Button
                   type="button"
-                  size="sm"
+                  size="compact"
                   variant="secondary"
-                  className="h-7 gap-1.5 px-2.5 text-xs"
                   onClick={() => {
                     const hostEnv = envs.find((env) => env.id === item.hostId);
                     const address =
@@ -787,7 +787,7 @@ export function DevicesSection(scope: DeviceScope) {
                     });
                   }}
                 >
-                  <Plus className="size-[15px]" />
+                  <Plus />
                   Add to network
                 </Button>
               )}
@@ -930,12 +930,12 @@ export function DevicesSection(scope: DeviceScope) {
             onSelect={setSelected}
             details={selectedCard()}
           />
-          <p className="text-[13px] text-subtle-foreground">
+          <p className="text-2sm text-subtle-foreground">
             Click a device to see its details and what you can do with it.
           </p>
         </>
       ) : (
-        <div className="-mx-4 md:-mx-6">
+        <div className="-mx-4 pt-2 md:-mx-6">
           <SettingsSection
             title="Your devices"
             footnote="Computers run their own agents and sessions. Phones and browsers use them, and revoking one signs it out at once."
@@ -943,7 +943,7 @@ export function DevicesSection(scope: DeviceScope) {
             {showSelf && <div className="px-4 py-3">{selfCard(true)}</div>}
             {snapshot.hosts.map((host) => <div key={host.id} className="px-4 py-3">{hostCard(host, true)}</div>)}
             {snapshot.clients.map((client) => <div key={client.key} className="px-4 py-3">{clientCard(client, true)}</div>)}
-            {!showSelf && snapshot.clients.length === 0 && <p className="px-4 py-3 text-[13px] text-muted-foreground">No phone or browser yet. Add one to follow your sessions away from the desk.</p>}
+            {!showSelf && snapshot.clients.length === 0 && <p className="px-4 py-3 text-2sm text-muted-foreground">No phone or browser yet. Add one to follow your sessions away from the desk.</p>}
           </SettingsSection>
         </div>
       )}

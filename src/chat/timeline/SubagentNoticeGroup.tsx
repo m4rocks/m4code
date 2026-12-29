@@ -6,6 +6,7 @@ import { HarnessLogo } from "@/components/HarnessLogo";
 import { harnessColorClass } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import type { Entry } from "@/protocol/Entry";
+import { useModelName } from "@/runtime/modelName";
 import { useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 import type { SubagentPhase } from "@/subagent/subagent.logic";
@@ -43,10 +44,10 @@ function HarnessMarkStack({ items }: { items: ReadonlyArray<ResolvedSubagentNoti
   return (
     <span className="flex shrink-0 items-center gap-1">
       {items.slice(0, 3).map((item) => (
-        <HarnessLogo key={item.key} harness={item.harness} size={15} className={harnessColorClass(item.harness)} />
+        <HarnessLogo key={item.key} harness={item.harness} size={16} className={harnessColorClass(item.harness)} />
       ))}
       {items.length > 3 ? (
-        <span aria-hidden className="pl-0.5 text-[12px] font-medium tabular-nums text-subtle-foreground">
+        <span aria-hidden className="pl-0.5 text-xs font-medium tabular-nums text-subtle-foreground">
           {`+${items.length - 3}`}
         </span>
       ) : null}
@@ -64,42 +65,34 @@ function SubagentItemRow({ item, standalone = false }: { item: ResolvedSubagentN
   // it is on like any subagent's.
   const opens = !item.scout && threadId !== null;
   useFollowThread(item.scout && item.phase === "running" ? threadId : null);
-  // The picker's name for the model ("Claude Haiku 4.5"), not its id; the id is what shows for one the host no longer lists.
-  const modelName = useAppStore((state) =>
-    item.model === null
-      ? null
-      : (state.harnesses.find((info) => info.harness === item.harness)?.models.find((model) => model.id === item.model)
-          ?.name ?? item.model),
-  );
+  const modelName = useModelName(threadId, item.harness, item.model);
   const label = phaseLabel(item.phase, item.action, item.timedOut);
 
   const content = (
     <>
       <span aria-hidden className="relative inline-flex size-5 shrink-0 items-center justify-center">
         <HarnessLogo harness={item.harness} className={harnessColorClass(item.harness)} />
-        <span className={cn("absolute -top-0.5 -right-0.5 size-[7px] rounded-full ring-2 ring-background", PHASES[item.phase].dot)} />
+        <span className={cn("absolute -top-0.5 -right-0.5 size-2 rounded-full ring-2 ring-background", PHASES[item.phase].dot)} />
       </span>
       <span className="flex min-w-0 flex-1 flex-col text-left">
-        <span className="min-w-0 truncate text-[13.5px] font-medium leading-[1.35] text-foreground">
+        <span className="min-w-0 truncate text-sm font-medium leading-[1.35] text-foreground">
           {item.title}
           {item.action === "resumed" || item.action === "messaged" ? (
-            <span className="ml-2 text-[12.5px] font-normal text-subtle-foreground">{item.action}</span>
-          ) : null}
-          {item.scout && modelName !== null ? (
-            <span className="ml-2 text-[12.5px] font-normal text-subtle-foreground">{modelName}</span>
+            <span className="ml-2 text-xs font-normal text-subtle-foreground">{item.action}</span>
           ) : null}
         </span>
         <span
           className={cn(
-            "min-w-0 truncate text-[12.5px] leading-[1.35]",
+            "min-w-0 truncate text-xs leading-[1.35]",
             item.phase === "running" ? "text-muted-foreground shimmer" : "text-subtle-foreground",
           )}
         >
-          {item.subtitle}
+          {/* The model first: what it is doing can be cut short, which model is doing it cannot. */}
+          {modelName === null ? item.subtitle : `${modelName} · ${item.subtitle}`}
         </span>
       </span>
       <span className="flex shrink-0 items-center gap-2.5 pl-2">
-        <span className={cn("text-[12.5px]", PHASES[item.phase].text)}>{label}</span>
+        <span className={cn("text-xs", PHASES[item.phase].text)}>{label}</span>
         <MessageTimestamp timestamp={item.timestamp} className="hidden sm:inline" />
         {opens ? (
           <ChevronRight
@@ -192,14 +185,14 @@ export const SubagentNoticeGroup = memo(function SubagentNoticeGroup({
       >
         <HarnessMarkStack items={items} />
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="min-w-0 truncate text-[13.5px] font-medium leading-[1.3] text-foreground">
+          <span className="min-w-0 truncate text-sm font-medium leading-[1.3] text-foreground">
             {summary.heading}
           </span>
-          <span className={cn("min-w-0 truncate text-[12.5px] leading-[1.3]", PHASES[summary.tone].text)}>
+          <span className={cn("min-w-0 truncate text-xs leading-[1.3]", PHASES[summary.tone].text)}>
             {summary.breakdown}
           </span>
         </span>
-        <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] tabular-nums text-subtle-foreground">
+        <span className="flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-subtle-foreground">
           {summary.tone === "running" && summary.startedAt !== null ? (
             <LiveElapsed startedAt={summary.startedAt} />
           ) : summary.durationMs !== null ? (
@@ -217,7 +210,7 @@ export const SubagentNoticeGroup = memo(function SubagentNoticeGroup({
 
       {isOpen ? (
         <div className="px-1.5 py-1.5">
-          <div className="ml-[13px] flex flex-col gap-0.5 border-l border-border/60 pl-2.5">
+          <div className="ml-3 flex flex-col gap-0.5 border-l border-border/60 pl-2.5">
             {items.map((item) => (
               <SubagentItemRow key={item.key} item={item} />
             ))}

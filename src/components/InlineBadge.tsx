@@ -51,12 +51,12 @@ export function InlineBadge({
         }
       }}
       className={cn(
-        "mx-px inline-flex max-w-[280px] items-center gap-1 rounded-[6px] border border-foreground/25 px-1.5 py-px align-baseline text-[13px] leading-[1.4] font-medium text-foreground select-none",
+        "mx-px inline-flex max-w-[280px] items-center gap-1 rounded-sm border border-foreground/25 px-1.5 py-px align-baseline text-2sm leading-[1.4] font-medium text-foreground select-none",
         onOpen && "cursor-pointer outline-none hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-ring",
         selected && "border-ring ring-1 ring-ring/40",
       )}
     >
-      <span className="flex shrink-0 items-center text-muted-foreground [&_svg]:size-[13px]">{icon}</span>
+      <span className="flex shrink-0 items-center text-muted-foreground [&_svg]:size-3.5">{icon}</span>
       <span className="truncate">{label}</span>
     </span>
   );
@@ -138,7 +138,7 @@ export function ReferenceBadge({
     <>
       <InlineBadge
         {...badge}
-        icon={<img src={src} alt="" className="size-[13px] rounded-[3px] object-cover" draggable={false} />}
+        icon={<img src={src} alt="" className="size-3.5 rounded-xs object-cover" draggable={false} />}
         selected={selected}
         onOpen={() => setOpen(true)}
       />
@@ -148,7 +148,7 @@ export function ReferenceBadge({
         src={src}
         alt={badge.title}
         className="w-auto max-w-[90vw] p-2 sm:max-w-[90vw]"
-        imageClassName="max-h-[85vh] max-w-full rounded-[6px] object-contain"
+        imageClassName="max-h-[85vh] max-w-full rounded-sm object-contain"
       />
     </>
   );
@@ -170,13 +170,13 @@ export function QuoteCard({
     <div
       title={title}
       className={cn(
-        "group/quote relative my-1 flex gap-2 rounded-[6px] border border-border border-l-2 border-l-muted-foreground/50 bg-muted/50 py-1.5 pl-2 text-left",
+        "group/quote relative my-1 flex gap-2 rounded-sm border border-border border-l-2 border-l-muted-foreground/50 bg-muted/50 py-1.5 pl-2 text-left",
         onRemove ? "pr-8" : "pr-2",
         selected && "border-ring ring-1 ring-ring/40",
       )}
     >
-      <MessageSquareQuote aria-hidden className="mt-0.5 size-[15px] shrink-0 text-muted-foreground" />
-      <div className="line-clamp-3 min-w-0 text-[13.5px] leading-[1.5] whitespace-pre-wrap text-foreground/90 [&_p]:m-0 [&_p]:leading-[1.5]">
+      <MessageSquareQuote aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+      <div className="line-clamp-3 min-w-0 text-sm leading-[1.5] whitespace-pre-wrap text-foreground/90 [&_p]:m-0 [&_p]:leading-[1.5]">
         {children}
       </div>
       {onRemove ? (
@@ -186,7 +186,7 @@ export function QuoteCard({
           onClick={onRemove}
           className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
         >
-          <X aria-hidden className="size-[13px]" />
+          <X aria-hidden className="size-3.5" />
         </button>
       ) : null}
     </div>

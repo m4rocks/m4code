@@ -51,7 +51,7 @@ import { checkpointForEntry } from "../timeline/timeline.logic";
  * shows copy and share and folds the rest into a menu.
  */
 
-const iconClass = "size-[15px]";
+const iconClass = "size-4";
 
 function CopyAction({ text }: { text: string }) {
   const [copied, copy] = useCopy(text);
@@ -99,7 +99,7 @@ function ActionChoices({ choices }: { choices: ActionChoice[] }) {
   return choices.map((choice, index) => (
     <Fragment key={index}>
       {choice.apart ? <DropdownMenuSeparator /> : null}
-      <DropdownMenuItem className="text-[13.5px]" onSelect={choice.run}>
+      <DropdownMenuItem className="text-sm" onSelect={choice.run}>
         <span className="min-w-0 truncate">{choice.label}</span>
       </DropdownMenuItem>
     </Fragment>
@@ -113,7 +113,7 @@ function ActionChoices({ choices }: { choices: ActionChoice[] }) {
 function MessageActionRow({ text, share = false, actions }: { text: string; share?: boolean; actions: MessageAction[] }) {
   const narrow = useNarrow();
   return (
-    <div className="flex items-center gap-[4px]">
+    <div className="flex items-center gap-1">
       <CopyAction text={text} />
       {share ? <ShareAction text={text} /> : null}
       {narrow ? (

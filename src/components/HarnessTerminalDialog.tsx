@@ -114,13 +114,13 @@ function HarnessTerminalSession({
       >
         <div className="flex min-w-0 items-center gap-2">
           <HarnessLogo harness={action.harness} size={16} className="shrink-0 text-primary" />
-          <h2 className="min-w-0 truncate text-[16px] font-semibold tracking-tight text-foreground">
+          <h2 className="min-w-0 truncate text-lg font-semibold tracking-tight text-foreground">
             {title}
           </h2>
         </div>
-        <p className="text-[13px] text-muted-foreground">{description}</p>
+        <p className="text-2sm text-muted-foreground">{description}</p>
         {command !== null ? (
-          <code className="mt-1 inline-block w-fit max-w-full truncate rounded bg-muted px-2 py-0.5 font-mono text-[12px] text-muted-foreground">
+          <code className="mt-1 inline-block w-fit max-w-full truncate rounded-xs bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground">
             $ {command}
           </code>
         ) : null}
@@ -170,7 +170,7 @@ function HarnessTerminalSession({
           narrow ? "px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]" : "px-5",
         )}
       >
-        <div className="flex min-w-0 items-center gap-2 text-[13px]">
+        <div className="flex min-w-0 items-center gap-2 text-2sm">
           {failure !== null ? (
             <>
               <CircleAlert aria-hidden className="size-4 shrink-0 text-destructive" />
@@ -193,7 +193,7 @@ function HarnessTerminalSession({
 
         <div className="flex shrink-0 items-center gap-2">
           {failure !== null ? (
-            <Button type="button" variant="outline" size="sm" onClick={onRetry} className="gap-1.5">
+            <Button type="button" variant="outline" size="sm" onClick={onRetry}>
               <RotateCw aria-hidden className="size-3.5" />
               Retry
             </Button>
@@ -274,7 +274,7 @@ export function HarnessTerminalDialog({
         className={
           narrow
             ? "inset-0 top-0 left-0 flex h-[var(--vvh,100dvh)] w-full min-w-0 max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none border-0 bg-background p-0 sm:max-w-none data-[state=open]:zoom-in-100 data-[state=open]:slide-in-from-bottom-6"
-            : "flex max-h-[calc(100dvh-2rem)] w-[min(820px,calc(100vw-2rem))] min-w-0 max-w-[min(820px,calc(100vw-2rem))] flex-col gap-0 overflow-hidden rounded-[12px] border-panel-border bg-background p-0 sm:max-w-[min(820px,calc(100vw-2rem))]"
+            : "flex max-h-[calc(100dvh-2rem)] w-[min(820px,calc(100vw-2rem))] min-w-0 max-w-[min(820px,calc(100vw-2rem))] flex-col gap-0 overflow-hidden rounded-xl border-panel-border bg-background p-0 sm:max-w-[min(820px,calc(100vw-2rem))]"
         }
       >
         <DialogTitle className="sr-only">{title}</DialogTitle>

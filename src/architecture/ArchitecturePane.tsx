@@ -17,7 +17,7 @@ import { SplitPaneFrame, SplitPaneHeader } from "@/shell/SplitPane";
 import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/ui/dialog";
 import { Input } from "@/ui/input";
-import { Tabs, TabsList, TabsTrigger } from "@/ui/tabs";
+import { Segmented } from "@/ui/segmented";
 
 import { ComponentsView } from "./ComponentsView";
 import { DependencyGraph } from "./DependencyGraph";
@@ -119,13 +119,16 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
   }
 
   const body = (
-    <div className="mx-auto flex h-full min-h-0 w-full max-w-5xl flex-col text-[13px]">
-      <Tabs value={mode} onValueChange={(value) => setMode(value === "folders" ? "folders" : "components")} className="border-b px-2 pt-2 pb-1">
-        <TabsList aria-label="Architecture view">
-          <TabsTrigger value="components" className="text-xs">Components</TabsTrigger>
-          <TabsTrigger value="folders" className="text-xs">Folders</TabsTrigger>
-        </TabsList>
-      </Tabs>
+    <div className="mx-auto flex h-full min-h-0 w-full max-w-5xl flex-col text-2sm">
+      <div className="flex border-b p-2">
+        <Segmented
+          role="tablist"
+          label="Architecture view"
+          value={mode}
+          onPick={setMode}
+          options={[{ id: "components", label: "Components" }, { id: "folders", label: "Folders" }]}
+        />
+      </div>
       {mode === "components" && map ? (
         <ComponentsView map={map} root={root} host={host} add={add}
           onOpenFile={narrow ? null : (path) => openFile(joinPath(root, path))} />
@@ -154,7 +157,7 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
             });
           }}><RefreshCw className={scan.isFetching ? "animate-spin" : ""} /></Button>
       </div>
-      <div key={hits ? "search" : scope} className="scroll-thin min-h-0 flex-1 overflow-y-auto p-4">
+      <div key={hits ? "search" : scope} className="scroll-thumb min-h-0 flex-1 overflow-y-auto p-4">
         {scan.isPending ? <p role="status">Mapping saved source files…</p> : scan.isError ? (
           <p role="alert">Could not scan this project. {scan.error.message}</p>
         ) : !map || !graph || !map.files.length ? <p>No supported source files found in this folder.</p> : hits ? (
@@ -183,7 +186,7 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
             )}
             <div className="rounded-xl border bg-background/60 p-3">
               <div className="flex items-center gap-2">
-                {folder ? <Folder size={18} /> : <FileCode size={18} />}
+                {folder ? <Folder size={20} /> : <FileCode size={20} />}
                 <h3 className="min-w-0 flex-1 text-sm font-semibold [overflow-wrap:anywhere]">{scope || "Project overview"}</h3>
                 {scope && add({ path: scope.replace(/\/$/, "") })}
                 {!folder && !narrow && <Button variant="secondary" size="xs" onClick={() => openFile(joinPath(root, scope))}>Open file</Button>}
@@ -192,9 +195,9 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
                 <div className="ml-2 mt-2 border-l pl-3">
                   <Section items={children} render={([path, count]) => (
                     <button className={row + " relative w-full before:absolute before:-left-3 before:w-3 before:border-t"} key={path} onClick={() => visit(path)}>
-                      {path.endsWith("/") ? <Folder size={15} /> : <FileCode size={15} />}
+                      {path.endsWith("/") ? <Folder size={16} /> : <FileCode size={16} />}
                       <span className="min-w-0 flex-1 truncate">{path.slice(scope.length).replace(/\/$/, "")}</span>
-                      <span className={label}>{path.endsWith("/") && count}<ChevronRight size={13} /></span>
+                      <span className={label}>{path.endsWith("/") && count}<ChevronRight size={14} /></span>
                     </button>
                   )} />
                 </div>
@@ -214,7 +217,7 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
                   <Section key={title} title={<>{groups === graph.incoming ? <ArrowUp size={14} /> : <ArrowDown size={14} />}{title} · {groups.size}</>} items={ranked(groups)} render={([path, edges]) => (
                     <div className="border-b py-1" key={path}>
                       <button className={row + " w-full"} onClick={() => visit(path)}>
-                        <CodeXml size={15} /><span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{path}</span><ChevronRight size={14} />
+                        <CodeXml size={16} /><span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{path}</span><ChevronRight size={14} />
                       </button>
                       <Evidence edges={edges} root={root} host={host} add={add} />
                     </div>
@@ -261,7 +264,7 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
   );
 
   return (
-    <SplitPaneFrame header={<SplitPaneHeader icon={<Network size={15} />} title="Architecture" actions={
+    <SplitPaneFrame header={<SplitPaneHeader icon={<Network size={16} />} title="Architecture" actions={
       <Button variant="ghost" size="icon-xs" aria-label="Expand architecture" onClick={() => setFull(true)}><Maximize2 /></Button>
     } />}>
       {createPortal(body, portal)}

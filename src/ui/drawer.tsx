@@ -311,7 +311,7 @@ function DrawerMenuSubTrigger({
     >
       {children}
       <ChevronRightIcon
-        className={cn("ml-auto size-[17px] transition-transform", sub?.open && "rotate-90")}
+        className={cn("ml-auto size-4 transition-transform", sub?.open && "rotate-90")}
       />
     </button>
   )

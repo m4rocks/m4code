@@ -21,10 +21,10 @@ export function DiffView({
   const mode = useThemeMode();
   const [old, now] = sameEndings<string | null>(before, after);
   return (
-    <div className="my-[2px] flex flex-col overflow-hidden rounded-[8px] bg-card">
-      <div className="flex items-center gap-[6px] bg-card-header px-[9px] py-[4px]">
-        <FileText className="size-[12px] shrink-0 text-muted-foreground" aria-hidden />
-        <span className="truncate font-mono text-[12.5px] text-muted-foreground">{path}</span>
+    <div className="my-0.5 flex flex-col overflow-hidden rounded-md bg-card">
+      <div className="flex items-center gap-1.5 bg-card-header px-2.5 py-1">
+        <FileText className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+        <span className="truncate font-mono text-2sm text-muted-foreground">{path}</span>
       </div>
       <MultiFileDiff
         oldFile={{ name: path, contents: old ?? "" }}

@@ -90,7 +90,7 @@ export function EditorTabs() {
                   !isActive && "opacity-0",
                 )}
               >
-                <X aria-hidden className="size-[13px]" />
+                <X aria-hidden className="size-3.5" />
               </button>
             </div>
           );
