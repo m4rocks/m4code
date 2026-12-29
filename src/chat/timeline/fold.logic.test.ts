@@ -7,10 +7,12 @@ import type { ToolCall } from "@/protocol/ToolCall";
 import type { TurnSpan } from "@/protocol/TurnSpan";
 
 import { timelineItems, type FoldedItem, type FoldInput } from "./fold.logic";
-import { isProgressNote } from "./reply.logic";
+import { isPassingUpdate, isProgressNote } from "./reply.logic";
 import { timelineStatus } from "./status.logic";
 
 const LONG = "The parser drops the last token whenever the input ends inside a string, because the loop that reads it returns early. ".repeat(3);
+/** A plain update of a few hundred characters, too long for a note. */
+const UPDATE = "The cache key leaves out the locale, so two readers get each other's page. ".repeat(4).trim();
 const LIST = "Two things are wrong:\n\n- the loop returns early\n- the error is swallowed";
 
 function call(id: string, over: Partial<ToolCall> = {}): ToolCall {
@@ -39,15 +41,37 @@ class Session {
     return timelineItems(this.entries, this.input());
   }
 
-  /** What holds after every step: rows are only added at the end or updated in place, and one status says it runs. */
+  private gone = new Set<string>();
+
+  /**
+   * What holds after every step: rows are added at the end or updated in place, one status says it runs, and all that
+   * may leave is a short note with a newer message under it, or a work line that joined its neighbour. Nothing that
+   * left comes back, and its words are in a work line.
+   */
   private check() {
     // What the status shows is no row yet.
     const items = this.items().filter((item) => !(item.kind === "activity" && item.block.live));
     const status = timelineStatus(this.entries, { ...this.input(), sending: false, waiting: null, threadId: "t", threads: {} });
     expect(status === null).toBe(!this.running);
     if (this.running) {
-      const name = (item: FoldedItem) => `${item.kind} ${item.key}`;
-      expect(items.map(name).slice(0, this.seen.length)).toEqual(this.seen.map(name));
+      const now = items.map((item) => item.key);
+      const said = this.seen.filter((item) => item.kind === "row" && item.row.kind === "agent").at(-1)?.key;
+      const left = this.seen.filter((item) => !now.includes(item.key));
+      const steps = items.flatMap((item) => (item.kind === "activity" ? item.block.steps : []));
+      for (const item of left) {
+        this.gone.add(item.key);
+        if (item.kind === "activity") {
+          expect(steps).toEqual(expect.arrayContaining(item.block.steps));
+          continue;
+        }
+        expect(item.kind === "row" && item.row.kind === "agent" && isProgressNote(item.row.text), item.key).toBe(true);
+        expect(steps.map((step) => step.key)).toContain(item.key);
+        const newest = items.filter((other) => other.kind === "row" && other.row.kind === "agent").at(-1)!.key;
+        expect(item.key === said && newest === said, "the newest message stays").toBe(false);
+      }
+      expect(now.filter((key) => this.gone.has(key))).toEqual([]);
+      const stayed = this.seen.filter((item) => !left.includes(item)).map((item) => item.key);
+      expect(now.slice(0, stayed.length)).toEqual(stayed);
       // What an earlier run left is exactly as it left it.
       expect(JSON.stringify(items.slice(0, this.settled.length))).toBe(`[${this.settled.join(",")}]`);
       this.seen = items;
@@ -64,6 +88,7 @@ class Session {
   start(prompt: string) {
     this.spans = [...this.spans, { entryIndex: this.entries.length, startedAt: (this.clock += 100_000), endedAt: null }];
     this.seen = this.items();
+    this.gone.clear();
     this.settled = this.seen.map((item) => JSON.stringify(item));
     this.running = true;
     return this.push({ User: prompt });
@@ -80,8 +105,9 @@ class Session {
     this.check();
     // Settling keeps every card, notice, bubble and message with substance, in the order it had.
     const kept = (item: FoldedItem) =>
-      item.kind === "subagents" || (item.kind === "row" && !(item.row.kind === "agent" && isProgressNote(item.row.text)));
+      item.kind === "subagents" || (item.kind === "row" && !(item.row.kind === "agent" && (isProgressNote(item.row.text) || isPassingUpdate(item.row.text, LONG))));
     const after = this.items().map((item) => item.key);
+    expect(after.filter((key) => this.gone.has(key))).toEqual([]);
     expect(after.filter((key) => before.some((item) => item.key === key && kept(item)))).toEqual(before.filter(kept).map((item) => item.key));
     this.seen = [];
   }
@@ -133,7 +159,7 @@ class Session {
       }
       if (item.kind === "subagents") return `cards(${item.group.notices.map((row) => row.text.split(" ")[0]).join(" ")})`;
       const text = item.row.text;
-      return `${item.row.kind}:${text === LONG ? "long" : text === LIST ? "list" : text}`;
+      return `${item.row.kind}:${text === LONG ? "long" : text === LIST ? "list" : text === UPDATE ? "update" : text}`;
     });
   }
 
@@ -144,7 +170,7 @@ class Session {
 }
 
 describe("a conversation replayed as it arrives", () => {
-  it("keeps every message where it was written, with the work between them as one line", () => {
+  it("keeps the newest message and every one with substance, and folds the notes before it as it goes", () => {
     const s = new Session();
     s.start("Fix the parser");
     s.think("Where is it?");
@@ -159,8 +185,8 @@ describe("a conversation replayed as it arrives", () => {
     s.tool(call("test"));
     s.say("Fixed.");
     expect(s.shape()).toEqual([
-      "user:Fix the parser", "work(thought)", "agent:Let me look.", "work(read grep)", "agent:long", "work(edit)", "agent:list",
-      "work(thought)", "agent:Running the tests.", "work(test)", "agent:Fixed.",
+      "user:Fix the parser", "work(thought commentary read grep)", "agent:long", "work(edit)", "agent:list",
+      "work(thought commentary test)", "agent:Fixed.",
     ]);
     s.end();
     expect(s.shape()).toEqual([
@@ -177,7 +203,92 @@ describe("a conversation replayed as it arrives", () => {
     s.tool(call("one"));
     expect(s.shape()).toEqual(["user:Go", "agent:Looking.", "status(one)"]);
     s.say("Found it.");
-    expect(s.shape()).toEqual(["user:Go", "agent:Looking.", "work(one)", "agent:Found it."]);
+    expect(s.shape()).toEqual(["user:Go", "work(commentary one)", "agent:Found it."]);
+  });
+
+  it("holds a talkative run to its newest message and one work line", () => {
+    const s = new Session();
+    s.start("Go");
+    for (let at = 0; at < 20; at += 1) {
+      s.say(`Checking file ${at}.`);
+      s.tool(call(`read-${at}`));
+      expect(s.items().filter((item) => item.kind === "row")).toHaveLength(2);
+      expect(s.items().length).toBeLessThanOrEqual(4);
+    }
+    s.say("All fine.");
+    s.end();
+    expect(s.items()).toHaveLength(3);
+    s.reloaded();
+  });
+
+  it("folds a longer update when the run ends, unless it says more than the closing message or no work followed it", () => {
+    const run = (between: (s: Session) => void, last: string) => {
+      const s = new Session();
+      s.start("Go");
+      s.tool(call("one"));
+      s.say(UPDATE);
+      between(s);
+      s.say(last);
+      const live = s.shape();
+      expect(live).toContain("agent:update");
+      s.end();
+      s.reloaded();
+      return s.shape();
+    };
+    const work = (s: Session) => s.tool(call("two"));
+    expect(run(work, LONG)).toEqual(["user:Go", "work(one commentary two) 63s", "agent:long"]);
+    // The answer, then a last check.
+    expect(run(work, "Done.")).toEqual(["user:Go", "work(one)", "agent:update", "work(two) 63s", "agent:Done."]);
+    // Two messages of one answer.
+    expect(run(() => {}, LONG)).toEqual(["user:Go", "work(one) 63s", "agent:update", "agent:long"]);
+    // Work before a note between them is not work done from the update.
+    expect(run((s) => { s.say("Two more."); work(s); }, LONG)).toEqual(["user:Go", "work(one)", "agent:update", "work(commentary two) 63s", "agent:long"]);
+    // What came before a question is measured against the question.
+    expect(run((s) => { work(s); s.say("Which one?"); s.tool(call("ask", { title: "ask_user", kind: "other" })); }, LONG))
+      .toEqual(["user:Go", "work(one)", "agent:update", "work(two)", "agent:Which one?", "work(ask) 63s", "agent:long"]);
+  });
+
+  it("does not join a line the reader opened to the one above it, until they close it", () => {
+    const s = new Session();
+    s.start("Go");
+    s.tool(call("one"));
+    s.say("Looking.");
+    s.tool(call("two"));
+    s.say("Found it.");
+    const shape = (...keys: string[]) => timelineItems(s.entries, { ...s.input(), isOpen: (key) => keys.includes(key) })
+      .map((item) => (item.kind === "activity" ? `${item.key}${item.block.expanded ? " open" : ""}` : item.key));
+    const joined = ["user-0", "work-1", "agent-4"];
+    expect(shape()).toEqual(joined);
+    expect(shape("fold:3")).toEqual(["user-0", "work-1", "agent-2", "work-3 open", "agent-4"]);
+    // Opening the joined line keeps it joined.
+    expect(shape("fold:1")).toEqual(["user-0", "work-1 open", "agent-4"]);
+    s.end();
+    expect(shape("fold:3")).toEqual(["user-0", "work-1", "agent-2", "work-3 open", "agent-4"]);
+    expect(shape()).toEqual(joined);
+  });
+
+  it("keeps a folded note folded when a longer one after it stays above an opened line", () => {
+    const s = new Session();
+    s.start("Go");
+    s.tool(call("one"));
+    s.say("Checking the configuration.");
+    s.say("Found the problem.\n\nApplying the fix.");
+    s.tool(call("two"));
+    s.say(LONG);
+    const keys = () => timelineItems(s.entries, { ...s.input(), isOpen: (key) => key === "fold:4" }).map((item) => item.key);
+    const apart = ["user-0", "work-1", "agent-3", "work-4", "agent-5"];
+    expect(keys()).toEqual(apart);
+    s.end();
+    expect(keys()).toEqual(apart);
+  });
+
+  it("opens a line that starts with a note as one", () => {
+    const s = new Session();
+    s.start("Go");
+    s.say("Looking.");
+    s.tool(call("one"));
+    s.say("Found it.");
+    expect(timelineItems(s.entries, { ...s.input(), isOpen: (key) => key === "fold:2" }).map((item) => item.key)).toEqual(["user-0", "work-2", "agent-3"]);
   });
 
   it("leaves no step for a scout, whose card says it", () => {
@@ -204,8 +315,8 @@ describe("a conversation replayed as it arrives", () => {
     s.tool(send("m2"), {}, () => void s.note("Messaged subagent Lint (Codex).", "b"));
     s.say(LONG);
     expect(s.shape()).toEqual([
-      "user:Check both", "agent:I'll ask two.", "cards(Spawned Spawned)", "agent:Waiting on them.", "work(wait)",
-      "cards(Resumed)", "cards(Messaged)", "agent:long",
+      "user:Check both", "agent:I'll ask two.", "cards(Spawned Spawned)", "work(commentary wait)", "cards(Resumed)",
+       "cards(Messaged)", "agent:long",
     ]);
     s.end();
     expect(s.shape()).toEqual([
@@ -331,6 +442,23 @@ describe("the status", () => {
     expect(timelineStatus(entries, { ...base, running: false, threads: { a: child("a", "working"), b: child("b", "idle") } }))
       .toMatchObject({ phase: "subagents", agents: [{ id: "a" }] });
     expect(timelineStatus(entries, { ...base, running: false })).toBeNull();
+  });
+});
+
+describe("isPassingUpdate", () => {
+  it("takes plain paragraphs that say no more than the closing message, and nothing with structure", () => {
+    expect(isPassingUpdate(UPDATE, LONG)).toBe(true);
+    expect(isPassingUpdate("One.\n\nTwo.", "Done.")).toBe(true);
+    expect(isPassingUpdate(UPDATE, "Done.")).toBe(false);
+    expect(isPassingUpdate("word ".repeat(120), "word ".repeat(200))).toBe(false);
+    const lead = "Here are the results.\n\n";
+    for (const text of [
+      LIST, "| a |\n|---|", "Package | Status\n--- | ---\nAPI | Failed", "```ts\nlet a;\n```", "~~~\nlet a;\n~~~", "![shot](a.png)", "![shot][a]", "![shot]",
+      "## Done", "Done\n===", "Done\n---", "1) The loop\n2) The error", "> It failed",
+    ]) {
+      expect(isPassingUpdate(`${lead}${text}`, LONG), text).toBe(false);
+    }
+    expect(isPassingUpdate(`${lead}The a--b case -- and x == y || z -- passes.`, LONG)).toBe(true);
   });
 });
 

@@ -106,7 +106,7 @@ for (const [name, width] of [["desktop", 900], ["phone", 390]] as const) {
     it("keeps the status in view: under a message three screens long, and as one line when scrolled up", async () => {
       hold(start, true);
       const view = open(width);
-      hold([...start, { Agent: paragraphs("Case", 24) }, tool("three")], true);
+      hold([...start, { Agent: paragraphs("Case", 26) }, tool("three")], true);
       await frames();
       expect(view.scroller.scrollHeight).toBeGreaterThan(view.scroller.clientHeight * 3);
       await expect.poll(() => view.seen(view.header())).toBe(true);
@@ -252,10 +252,92 @@ for (const [name, width] of [["desktop", 900], ["phone", 390]] as const) {
       expect(Math.abs(top() - before)).toBeLessThanOrEqual(1);
     });
 
+    it("keeps the view where it is as notes fold while the turn runs, and follows the end when it is there", async () => {
+      const long: Entry = { Agent: paragraphs("Case", 6) };
+      const live: Entry[] = [...start, long, tool("three")];
+      hold(live, true);
+      const view = open(width);
+      const talk = async (from: number, check: () => void) => {
+        for (let at = from; at < from + 5; at += 1) {
+          live.push({ Agent: `Checking part ${at}.` });
+          hold([...live], true);
+          await frames(3);
+          expect(view.line(`Checking part ${at}.`)).toBeDefined();
+          expect(view.line(`Checking part ${at - 1}.`)).toBeUndefined();
+          check();
+          live.push(tool(`part-${at}`));
+          hold([...live], true);
+          await frames(3);
+          check();
+        }
+      };
+      await talk(1, () => expect(view.fromEnd()).toBeLessThanOrEqual(1));
+      await view.scrollTo(view.line("Case 3.")!, 40);
+      const before = view.line("Case 3.")!.getBoundingClientRect().top;
+      await talk(6, () => expect(Math.abs(view.line("Case 3.")!.getBoundingClientRect().top - before)).toBeLessThanOrEqual(1));
+    });
+
+    it("keeps the step being read in an opened line where it is as messages come and the run ends", async () => {
+      const long: Entry = { Agent: paragraphs("Case", 6) };
+      const steps = (name: string) => Array.from({ length: 40 }, (_, at) => tool(`${name}-${at}`));
+      const live: Entry[] = [{ User: "Go" }, long, ...steps("early"), { Agent: "Looking." }, ...steps("late")];
+      hold(live, true);
+      const view = open(width);
+      await frames();
+      flushSync(() => view.host.querySelector<HTMLElement>('[data-turn="working"] button')!.click());
+      await frames(20);
+      live.push({ Agent: "Found it." });
+      hold([...live], true);
+      await frames(20);
+      const step = () => [...view.host.querySelectorAll<HTMLElement>("span")].find((span) => span.textContent === "Run late-20")!;
+      await view.scrollTo(step(), 200);
+      await frames(20);
+      const before = step().getBoundingClientRect().top;
+      live.push(tool("next"), { Agent: "Fixed it." });
+      hold([...live], true);
+      await frames(20);
+      expect(Math.abs(step().getBoundingClientRect().top - before)).toBeLessThanOrEqual(1);
+      hold([...live], false);
+      await frames(20);
+      expect(Math.abs(step().getBoundingClientRect().top - before)).toBeLessThanOrEqual(1);
+    });
+
+    it("shows the line that took in a tall message the reader was in the middle of", async () => {
+      const tall: Entry = { Agent: "a\n\n".repeat(60).trim() };
+      const live: Entry[] = [{ User: "Go" }, tool("one"), tall, tool("two"), { Agent: paragraphs("End", 12) }];
+      hold(live, true);
+      const view = open(width);
+      await frames();
+      const row = () => [...view.host.querySelectorAll<HTMLElement>("[data-index]")].find((one) => one.textContent?.startsWith("aaaa"));
+      while (row() === undefined) await view.scrollTo(view.scroller.querySelector("[data-index]")!, 0);
+      await view.scrollTo(row()!, -900);
+      hold(live, false);
+      await frames();
+      expect(row()).toBeUndefined();
+      expect(view.seen(view.host.querySelector('[data-turn="done"]'))).toBe(true);
+    });
+
+    it("leaves the reader at the line that took in everything they had in view", async () => {
+      const update = (at: number): Entry => ({ Agent: `Part ${at}. ${"The loop leaves the way a finished string does here. ".repeat(10)}` });
+      const long: Entry = { Agent: paragraphs("Case", 6) };
+      const live: Entry[] = [{ User: "Go" }, long, ...[1, 2, 3, 4, 5, 6, 7, 8].flatMap((at) => [tool(`part-${at}`), update(at)]), tool("last"), { Agent: paragraphs("End", 12) }];
+      hold(live, true);
+      const view = open(width);
+      await frames();
+      // Only the rows near the view are drawn, so the way there is a screen at a time.
+      while (view.line("Part 4.") === undefined) await view.scrollTo(view.scroller.querySelector("[data-index]")!, 0);
+      await view.scrollTo(view.line("Part 4.")!, 20);
+      expect(view.anySeen(view.line("Case 6.") ?? null) || view.anySeen(view.line("End 1.") ?? null)).toBe(false);
+      hold(live, false);
+      await frames();
+      expect(view.line("Part 4.")).toBeUndefined();
+      expect(view.seen(view.host.querySelector('[data-turn="done"]'))).toBe(true);
+    });
+
     it("never shows the pinned line while any part of the in-timeline status is still visible", async () => {
       hold(start, true);
       const view = open(width);
-      hold([...start, { Agent: paragraphs("Case", 24) }, tool("three")], true);
+      hold([...start, { Agent: paragraphs("Case", 26) }, tool("three")], true);
       await frames();
       expect(view.scroller.scrollHeight).toBeGreaterThan(view.scroller.clientHeight * 3);
 
@@ -295,7 +377,7 @@ for (const [name, width] of [["desktop", 900], ["phone", 390]] as const) {
       try {
         hold(start, true);
         const view = open(width);
-        hold([...start, { Agent: paragraphs("Case", 24) }, tool("three")], true);
+        hold([...start, { Agent: paragraphs("Case", 26) }, tool("three")], true);
         await expect.poll(() => view.seen(view.header())).toBe(true);
         await frames();
         release();
@@ -315,7 +397,7 @@ for (const [name, width] of [["desktop", 900], ["phone", 390]] as const) {
     it("the pinned line and the in-timeline status use the same font size, weight, and color", async () => {
       hold(start, true);
       const view = open(width);
-      hold([...start, { Agent: paragraphs("Case", 24) }, tool("three")], true);
+      hold([...start, { Agent: paragraphs("Case", 26) }, tool("three")], true);
       await frames();
 
       // At the bottom, the in-timeline status is fully visible and there is no pinned line.

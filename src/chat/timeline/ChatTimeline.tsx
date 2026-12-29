@@ -548,9 +548,10 @@ export function ChatTimeline({
     if (loaded) place();
   }, [height, loaded, place, unreadReply]);
 
-  // A reader who scrolled up keeps the same line where it is when rows above it join, as they do when a run ends. Rows
+  // A reader who scrolled up keeps the same line where it is when rows above it join, as they do when notes fold. Rows
   // that only change size are the virtualizer's to correct. The view is held by the message being read, which stays:
-  // a work line takes in its neighbours, and a note goes into one.
+  // a work line takes in its neighbours, and a note goes into one. With none of the rows in view left, the line that
+  // took one in stands where it was, or at the top when the row began above it.
   const anchors = useRef<{ key: unknown; offset: number }[]>([]);
   const shown = useRef(items);
   const hold = useCallback(() => {
@@ -566,11 +567,21 @@ export function ChatTimeline({
     const scroller = scrollRef.current;
     if (shown.current !== items && scroller !== null && follow.current === "idle") {
       // The first of the rows in view that is still a row says where the view belongs.
-      for (const { key, offset } of anchors.current) {
-        const at = items.findIndex((item) => item.key === key);
-        const start = at < 0 ? undefined : virtualizer.measurementsCache[at]?.start;
+      const still = (key: unknown) => items.findIndex((item) => item.key === key);
+      const tookIn = (key: unknown) => items.findIndex((item) =>
+        item.kind === "activity" && item.block.steps.some((step) => step.key === key || `work-${step.index}` === key));
+      const places = [
+        ...anchors.current.map(({ key, offset }) => ({ at: still(key), offset })),
+        ...anchors.current.map(({ key, offset }) => ({ at: tookIn(key), offset: Math.max(0, offset) })),
+      ];
+      for (const { at, offset } of places) {
+        const start = virtualizer.measurementsCache[at]?.start;
         if (start === undefined) continue;
-        if (Math.abs(start - offset - scroller.scrollTop) >= 1) scroller.scrollTop = start - offset;
+        if (Math.abs(start - offset - scroller.scrollTop) >= 1) {
+          scroller.scrollTop = start - offset;
+          // Rows this brings near the view are measured before the scroll is heard of, and corrected for from here.
+          virtualizer.scrollOffset = scroller.scrollTop;
+        }
         break;
       }
     }

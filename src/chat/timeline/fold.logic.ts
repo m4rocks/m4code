@@ -5,7 +5,7 @@ import type { TurnSpan } from "@/protocol/TurnSpan";
 
 import { stripSuggestionsFences } from "../markdown/suggestions.logic";
 import { classifyNotice, noticeStep, parseSubagentNotice, type NoticeStepInfo } from "./notice.logic";
-import { isProgressNote } from "./reply.logic";
+import { isPassingUpdate, isProgressNote } from "./reply.logic";
 import { isHiddenPrompt, typedPart } from "./report.logic";
 import { cardCall, type CardRef } from "./subagentNotice.logic";
 import { isHarnessStartCall, type TimelineRow } from "./timeline.logic";
@@ -13,12 +13,13 @@ import { isHarnessStartCall, type TimelineRow } from "./timeline.logic";
 /**
  * A conversation as the rows of its timeline, in the order things happened.
  *
- * While a turn runs, rows are only added at the end or updated where they are: every message of the agent is a row, the
+ * While a turn runs, rows are added at the end or updated where they are: the agent's newest message is always a row, the
  * tools and thoughts between two rows are one closed work line, and each start or new message of a subagent is a card.
  * Work since the last row is the status's to show; it becomes its line when the next row arrives or the run ends.
- * When the run ends it settles, once: its short progress notes (`isProgressNote`) go into the work line beside them and
- * the work lines that then touch become one. A run's look depends only on its own entries, so it never changes again,
- * and a reload draws the same rows. What is going on right now is not a row: `timelineStatus` (status.logic.ts).
+ * A short progress note (`isProgressNote`) goes into the work line beside it once the next message is there, and the
+ * work lines that then touch become one, so a talkative agent does not fill the view. When the run ends it settles,
+ * once: longer updates (`isPassingUpdate`) follow. A run's look depends only on its own entries, so it never changes
+ * again, and a reload draws the same rows. What is going on right now is not a row: `timelineStatus` (status.logic.ts).
  */
 
 export type ActivityStep =
@@ -215,41 +216,62 @@ function endEarlierRuns(parts: Part[]): void {
 }
 
 /**
- * Turns a finished run's progress notes into steps of the work beside them. A message stays when it is the last before
- * the user's next words or the run's end, comes before a question, holds more than a note, or has no work to go into.
+ * Turns an agent's words on the way into steps of the work beside them. A message stays when it is the last before the
+ * user's next words, a question or the run's end, holds more than a note, or has no work to go into. In a run still
+ * going only short notes fold, once the next message is there: whether a longer one is what the run had to say is known
+ * when it ends (`isPassingUpdate`), and nothing that folded comes back.
  */
-function settle(parts: Part[], from: number): void {
+function settle(parts: Part[], from: number, isOpen: FoldInput["isOpen"]): void {
   const isWork = (part: Part) => part.kind === "step" && (part.step.kind === "tool" || part.step.kind === "thought");
-  const note = parts.map((part, at) => {
-    if (part.index >= from || part.kind !== "row" || part.row.kind !== "agent") return false;
-    if (!isProgressNote(stripSuggestionsFences(part.row.text).trim())) return false;
-    for (let next = at + 1; next < parts.length && parts[next]!.run === part.run; next += 1) {
-      const later = parts[next]!;
-      if (later.kind === "step" && later.step.kind === "tool" && QUESTION_TOOL_RE.test(later.step.call.title)) return false;
-      if (later.kind === "row" && later.row.kind === "user") return false;
-      if (later.kind === "row" && later.row.kind === "agent") return true;
-    }
-    return false;
-  });
-  const besideWork = (at: number, step: 1 | -1) => {
-    let next = at + step;
-    while (note[next] === true) next += step;
-    return parts[next]?.run === parts[at]!.run && isWork(parts[next]!);
-  };
-  const into = note.map((is, at) => is && (besideWork(at, -1) || besideWork(at, 1)));
-  into.forEach((is, at) => {
+  const note = parts.map(() => false);
+  let run: number | null = null;
+  /** The message that closes the stretch being read, from its end; null until there is one. */
+  let closing: string | null = null;
+  /** Work was done between this message and the next. */
+  let worked = false;
+  for (let at = parts.length - 1; at >= 0; at -= 1) {
     const part = parts[at]!;
-    if (!is || part.kind !== "row" || part.row.kind !== "agent") return;
-    const { key, index, text } = part.row;
-    parts[at] = { run: part.run, index, kind: "step", step: { kind: "commentary", key, index, text } };
-  });
+    if (part.run !== run) {
+      run = part.run;
+      closing = null;
+    }
+    if (part.kind === "step") {
+      if (part.step.kind === "tool" && QUESTION_TOOL_RE.test(part.step.call.title)) closing = null;
+      if (isWork(part)) worked = true;
+    } else if (part.kind === "row" && part.row.kind === "user") {
+      closing = null;
+    } else if (part.kind === "row" && part.row.kind === "agent") {
+      const text = stripSuggestionsFences(part.row.text).trim();
+      if (closing === null) closing = text;
+      else note[at] = isProgressNote(text) || (part.index < from && worked && isPassingUpdate(text, closing));
+      worked = false;
+    }
+  }
+  for (let at = 0; at < parts.length; at += 1) {
+    if (note[at] !== true) continue;
+    const start = at;
+    while (note[at + 1] === true) at += 1;
+    // A run's last message is no note, so the notes together here are of one run.
+    const beside = [parts[start - 1], parts[at + 1]].map((part) => (part?.run === parts[start]!.run ? part : undefined));
+    const [before, after] = beside;
+    if (!beside.some((part) => part !== undefined && isWork(part))) continue;
+    // A line the reader opened is not joined to the one above it, which would move it under them: the note right above
+    // it stays, between the two.
+    const apart = before?.kind === "step" && after?.kind === "step" && isOpen?.(`fold:${after.step.index}`) === true;
+    for (let into = start; into <= (apart ? at - 1 : at); into += 1) {
+      const part = parts[into]!;
+      if (part.kind !== "row" || part.row.kind !== "agent") continue;
+      const { key, index, text } = part.row;
+      parts[into] = { run: part.run, index, kind: "step", step: { kind: "commentary", key, index, text } };
+    }
+  }
 }
 
 export function timelineItems(entries: ReadonlyArray<Entry>, input: FoldInput = {}): FoldedItem[] {
   const from = liveFrom(entries, input);
   const parts = partsOf(entries, input);
   endEarlierRuns(parts);
-  settle(parts, from);
+  settle(parts, from, input.isOpen);
 
   /** The last message of each run, which keeps its buttons however short it is. */
   const lastSaid = new Map<number, number>();
