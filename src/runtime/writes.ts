@@ -2,7 +2,7 @@ import { toast } from "sonner";
 
 import { api } from "./api";
 import { queueClose } from "./sessionCache";
-import { patchThreadOptimistic, useAppStore } from "./store";
+import { findLiveRelay, patchThreadOptimistic, useAppStore } from "./store";
 
 /** How the session writes go out: shown at once, taken back with a reason when the host refuses them. */
 
@@ -28,7 +28,10 @@ function tuck(id: string, action: "close" | "reopen" | "snooze" | "unsnooze", un
   const thread = threads[id];
   // A session is closed or snoozed, never both.
   const state = { closedAt: action === "close" ? Date.now() : null, snoozedUntil: until };
-  const offline = owner && (environments[owner]?.status !== "open" || !environments[owner]?.welcome);
+  const offline =
+    Boolean(owner) &&
+    (environments[owner]?.status !== "open" || !environments[owner]?.welcome) &&
+    findLiveRelay(owner, environments) === null;
   if (owner && thread && offline) {
     try {
       queueClose(owner, thread, state.closedAt, action === "unsnooze" ? 0 : state.snoozedUntil);

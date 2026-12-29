@@ -108,17 +108,21 @@ const hostEvents = createEventBatcher(
     if (event.type === "closeChange") receiveClose(event.change, hostId);
     if (event.type === "memberJoined") handleMemberJoined(event.member, hostId);
     if (event.type === "replicasChanged") nudgeRelay(true);
+    else if (event.type === "thread" || event.type === "threadRemoved") nudgeRelay(false);
   },
   (batch) => {
     routeEvents(batch);
     let replicasChanged = false;
+    let threadsChanged = false;
     for (const { hostId, event } of batch) {
       if (event.type === "notify") notify(event.title, event.body, event.kind, event.threadId);
       if (event.type === "closeChange") receiveClose(event.change, hostId);
       if (event.type === "memberJoined") handleMemberJoined(event.member, hostId);
       if (event.type === "replicasChanged") replicasChanged = true;
+      if (event.type === "thread" || event.type === "threadRemoved") threadsChanged = true;
     }
     if (replicasChanged) nudgeRelay(true);
+    else if (threadsChanged) nudgeRelay(false);
   },
 );
 

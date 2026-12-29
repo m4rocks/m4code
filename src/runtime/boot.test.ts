@@ -331,6 +331,42 @@ describe("runtime wiring", () => {
     stop();
   });
 
+  it("nudges replica sync on thread events, fast only when replicas changed too", async () => {
+    const { socket, stop } = await attach("browser");
+    socket.open();
+    await settle();
+    mocks.nudgeRelay.mockClear();
+
+    // A thread event on its own nudges a normal (non-fast) sync, so the guard stays fresh.
+    socket.receive({
+      jsonrpc: "2.0",
+      method: "event",
+      params: { type: "thread", seq: 1, thread: detail("t1", []).summary },
+    });
+    await settle();
+    expect(mocks.nudgeRelay).toHaveBeenCalledTimes(1);
+    expect(mocks.nudgeRelay).toHaveBeenLastCalledWith(false);
+
+    // threadRemoved nudges the same way.
+    socket.receive({ jsonrpc: "2.0", method: "event", params: { type: "threadRemoved", seq: 2, id: "t1" } });
+    await settle();
+    expect(mocks.nudgeRelay).toHaveBeenCalledTimes(2);
+    expect(mocks.nudgeRelay).toHaveBeenLastCalledWith(false);
+
+    // A batch holding both a thread event and replicasChanged nudges once, fast.
+    mocks.nudgeRelay.mockClear();
+    socket.receive({
+      jsonrpc: "2.0",
+      method: "event",
+      params: { type: "thread", seq: 3, thread: detail("t1", []).summary },
+    });
+    socket.receive({ jsonrpc: "2.0", method: "event", params: { type: "replicasChanged" } });
+    await settle();
+    expect(mocks.nudgeRelay).toHaveBeenCalledTimes(1);
+    expect(mocks.nudgeRelay).toHaveBeenCalledWith(true);
+    stop();
+  });
+
   it("reloads once on wake after being away: on pong if alive, or on reconnect if dead", async () => {
     const sockets: FakeSocket[] = [];
     vi.stubGlobal("WebSocket", function () {

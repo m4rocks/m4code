@@ -7,6 +7,7 @@ import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { Welcome } from "@/protocol/Welcome";
 
+import { api } from "./api";
 import { useHosts } from "./hosts";
 import { forgetHost, pendingCloses, queueClose, rememberHost, syncCloses } from "./sessionCache";
 import { createAppStore, findLiveRelay, machineOf, placeEntry, removeThreadOptimistic, useAppStore, type EnvironmentState } from "./store";
@@ -322,6 +323,71 @@ describe("workspace store", () => {
     });
     expect(pendingCloses("away")).toMatchObject([{ snoozedUntil: 200 }]);
     forgetHost("away");
+  });
+
+  it("triages through a live relay when the owner is away, and queues only when no relay reaches it", () => {
+    useHosts.setState({ hosts: [], dismissedPeerIds: [], pendingJoins: [], vouched: {}, controlled: [] });
+    forgetHost("env-b");
+    const triage = vi.spyOn(api, "triageThread").mockResolvedValue(null);
+    try {
+      // The owner desktop is away, but the window's own host relays live calls to it.
+      const owner = welcome();
+      owner.host.environmentId = "env-b";
+      owner.host.hostName = "Beta";
+      owner.projects = [];
+      owner.threads = [thread({ id: "tB", title: "On Beta" })];
+      useAppStore.getState().applyEnvironmentWelcome("env-b", owner);
+      useAppStore.getState().setEnvironmentStatus("env-b", "offline");
+
+      const relayed: PeerSummary = {
+        hostId: "env-b",
+        hostName: "Beta",
+        address: "",
+        linked: true,
+        reachable: true,
+        lastReachedAt: null,
+        lastError: null,
+        viaHostId: null,
+        machine: null,
+        clients: [],
+        threads: [],
+        live: true,
+        liveCapabilities: ["peer-proxy-v1", "peer-live-v1"],
+      };
+      useAppStore.getState().upsertEnvironment({ id: "env-a", name: "Alpha", isLocal: true, status: "open" });
+      const relay = welcome();
+      relay.host.environmentId = "env-a";
+      relay.host.hostName = "Alpha";
+      relay.host.capabilities = ["peer-proxy-v1", "peer-live-v1"];
+      relay.projects = [];
+      relay.threads = [];
+      relay.peers = [relayed];
+      useAppStore.getState().applyEnvironmentWelcome("env-a", relay, { isLocal: true });
+
+      expect(useAppStore.getState().threadHosts.tB).toBe("env-b");
+      expect(findLiveRelay("env-b", useAppStore.getState().environments)?.viaHostId).toBe("env-a");
+
+      setClosed("tB", true);
+      expect(triage).toHaveBeenCalledWith("tB", "close");
+      expect(pendingCloses("env-b")).toEqual([]);
+
+      const until = Date.now() + 60_000;
+      setSnoozed("tB", until);
+      expect(triage).toHaveBeenCalledWith("tB", "snooze", until);
+      expect(pendingCloses("env-b")).toEqual([]);
+
+      // With the relay gone, the same away desktop keeps the choice queued instead of sending it.
+      useAppStore.getState().removeEnvironment("env-a");
+      triage.mockClear();
+      setClosed("tB", false);
+      expect(triage).not.toHaveBeenCalled();
+      expect(pendingCloses("env-b")).toMatchObject([{ id: "tB", closedAt: null }]);
+    } finally {
+      triage.mockRestore();
+      useAppStore.getState().removeEnvironment("env-a");
+      useAppStore.getState().removeEnvironment("env-b");
+      forgetHost("env-b");
+    }
   });
 
   it("lists the sessions of a desktop it is not connected to, as a peer passed them on or as remembered", () => {
