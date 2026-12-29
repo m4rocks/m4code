@@ -107,12 +107,18 @@ export function vapid(subscription: PushSubscription, nowSeconds: number): strin
 export const verifyingKey = (open: Uint8Array): KeyObject =>
   createPublicKey({ key: { kty: "EC", crv: "P-256", x: base64(open.subarray(1, 33)), y: base64(open.subarray(33)) }, format: "jwk" });
 
+/** The sessions waiting on the user, counted exactly as the client's icon badge counts them (`waitingCount` in
+ * `src/runtime/appBadge.ts`): top-level, unclosed, and needing an answer. Every push carries the count, so the
+ * browser can badge its icon while the app is closed. */
+export const waitingBadge = (db: Db): number =>
+  db.threads().filter((thread) => thread.status === "needsYou" && thread.parentId === null && thread.closedAt === null).length;
+
 /** The most of a notice's text a push carries: push services take about 4 KB, and a failed turn's reason can be a whole
  * error log. The session holds the rest. */
 const MAX_TEXT = 2_000;
 
-export const payloadOf = (news: News, hostId: string): string =>
-  JSON.stringify({ title: firstBytes(news.title, MAX_TEXT), body: firstBytes(news.body, MAX_TEXT), threadId: news.threadId, kind: news.kind, hostId });
+export const payloadOf = (news: News, hostId: string, badge: number): string =>
+  JSON.stringify({ title: firstBytes(news.title, MAX_TEXT), body: firstBytes(news.body, MAX_TEXT), threadId: news.threadId, kind: news.kind, hostId, badge });
 
 export type Post = (url: string, init: RequestInit) => Promise<{ readonly status: number }>;
 
@@ -120,7 +126,7 @@ export type Post = (url: string, init: RequestInit) => Promise<{ readonly status
  * the app was removed) is dropped. */
 export const push = (db: Db, hostId: string, news: News, post: Post = fetch): Effect.Effect<void> =>
   Effect.gen(function* () {
-    const payload = Buffer.from(payloadOf(news, hostId));
+    const payload = Buffer.from(payloadOf(news, hostId, waitingBadge(db)));
     yield* Effect.forEach(db.pushSubscriptions(), (subscription) => sendOne(db, subscription, payload, post), { concurrency: 8, discard: true });
   });
 

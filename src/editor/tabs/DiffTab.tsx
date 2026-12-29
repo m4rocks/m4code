@@ -1,15 +1,17 @@
 import { LoadingRows } from "@/ui/loading-rows";
 import { FileDiff as PierreFileDiff, type FileDiffOptions } from "@pierre/diffs/react";
 import { parseDiffFromFile, registerCustomTheme, resolveTheme, type DiffLineAnnotation, type SelectedLineRange } from "@pierre/diffs";
-import { ChevronDown, ChevronRight, Columns2, MessageSquareText, RefreshCw, Rows2, Undo2, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Columns2, MessageSquareText, RefreshCw, Rows2, Undo2, WrapText, X } from "lucide-react";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { notifyFailure } from "@/chat/actions";
 import { editedPaths, splitChanges } from "@/context/sessionFiles.logic";
 import { useGitStatus } from "@/context/useGitStatus";
+import { useNarrow } from "@/hooks/useMediaQuery";
 import type { FileDiff } from "@/protocol/FileDiff";
 import { sameEndings } from "@/lib/lineEndings";
+import { readStored, writeStored } from "@/lib/storage";
 import { cn } from "@/lib/utils";
 import { api, hostForThread } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
@@ -59,6 +61,9 @@ async function sendReview(threadId: string, comments: readonly ReviewComment[], 
 /** Unified unless the reader asks for two columns; remembered across diff tabs for the session. */
 let preferredStyle: "unified" | "split" = "unified";
 
+/** Long diff lines wrap or scroll sideways; kept across tabs and runs. */
+const WRAP_KEY = "m4code.diffWrap";
+
 const UNSAFE_CSS = `:host {
   --diffs-font-family: ${EDITOR_FONT};
   --diffs-font-size: 13px;
@@ -82,6 +87,7 @@ registerCustomTheme(DARK_THEME, async () => {
 function diffOptions(
   mode: "dark" | "light",
   style: "unified" | "split",
+  wrap: boolean,
   onComment: ((range: SelectedLineRange) => void) | null,
 ): FileDiffOptions<Note, undefined> {
   return {
@@ -91,7 +97,7 @@ function diffOptions(
     themeType: mode,
     theme: mode === "dark" ? DARK_THEME : "pierre-light",
     diffStyle: style,
-    overflow: "scroll",
+    overflow: wrap ? "wrap" : "scroll",
     lineDiffType: "none",
     disableFileHeader: true,
     unsafeCSS: UNSAFE_CSS,
@@ -171,6 +177,7 @@ const DiffFile = memo(function DiffFile({
   entry,
   style,
   mode,
+  wrap,
   collapsed,
   commentOn,
   ticked,
@@ -184,6 +191,7 @@ const DiffFile = memo(function DiffFile({
   entry: DiffFileEntry;
   style: "unified" | "split";
   mode: "dark" | "light";
+  wrap: boolean;
   collapsed: boolean;
   /** The session whose message box takes a comment on a line; none to comment to without one. */
   commentOn: string | null;
@@ -211,9 +219,9 @@ const DiffFile = memo(function DiffFile({
   const [draft, setDraft] = useState<Draft | null>(null);
   const comments = useReviewComments((state) => (commentOn === null ? undefined : state.byThread[commentOn]));
   const options = useMemo(
-    () => diffOptions(mode, style, commentOn === null ? null : (range) =>
+    () => diffOptions(mode, style, wrap, commentOn === null ? null : (range) =>
       setDraft({ side: range.side ?? "additions", line: Math.max(range.start, range.end), quote: diffCitation(file, range) })),
-    [mode, style, commentOn, file],
+    [mode, style, wrap, commentOn, file],
   );
   const addComment = (text: string, send: boolean) => {
     if (commentOn === null || draft === null) return;
@@ -322,9 +330,13 @@ const DiffFile = memo(function DiffFile({
  */
 export function DiffTab({ tab }: { tab: DiffKind }) {
   const mode = useThemeMode();
+  const narrow = useNarrow();
   const commentOn = tab.threadId;
   const [message, setMessage] = useState("");
-  const [style, setStyle] = useState(preferredStyle);
+  const [choice, setChoice] = useState(preferredStyle);
+  // A phone never gets two narrow columns side by side: unified while narrow, whatever was chosen on desktop.
+  const style = narrow ? "unified" : choice;
+  const [wrap, setWrap] = useState(() => readStored(WRAP_KEY) === "1");
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [revision, setRevision] = useState(0);
   const sections = useRef(new Map<string, HTMLDivElement>());
@@ -391,7 +403,13 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
 
   function chooseStyle(next: "unified" | "split"): void {
     preferredStyle = next;
-    setStyle(next);
+    setChoice(next);
+  }
+
+  function toggleWrap(): void {
+    const next = !wrap;
+    setWrap(next);
+    writeStored(WRAP_KEY, next ? "1" : null);
   }
 
   function reveal(path: string): void {
@@ -435,7 +453,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
           <Segmented
             role="radiogroup"
             label="Diff layout"
-            className="mr-1"
+            className="mr-1 max-md:hidden"
             value={style}
             onPick={chooseStyle}
             options={[
@@ -443,6 +461,17 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
               { id: "split", label: <><Columns2 aria-hidden /> Split</> },
             ]}
           />
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Wrap long lines"
+            aria-pressed={wrap}
+            title="Wrap long lines"
+            className="text-muted-foreground"
+            onClick={toggleWrap}
+          >
+            <WrapText aria-hidden />
+          </Button>
           <Button
             variant="ghost"
             size="icon-xs"
@@ -500,6 +529,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
                 entry={entries[index]!}
                 style={style}
                 mode={mode}
+                wrap={wrap}
                 collapsed={collapsed.includes(file.path)}
                 commentOn={commentOn}
                 ticked={tab.kind === "checkpoint" || file.binary || git.status === null || !changed.has(file.path) ? null : ticked(file.path)}

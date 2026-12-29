@@ -8,6 +8,8 @@ const MAX_ASSETS = 400;
 /** How long a launch waits for the network's page before opening with the cached copy (fast on slow networks, fresh on Wi-Fi). */
 const PAGE_WAIT_MS = 150;
 const STATIC_ASSET = /^\/(?:assets\/|splash\/|icon|apple-touch-icon|favicon\.ico|manifest\.webmanifest)/;
+/** Build files are named by their content; every other static file keeps its name across releases. */
+const HASHED_ASSET = /^\/assets\//;
 const HTML_ASSET_RE = /(?:src|href)="(\/assets\/[^"]+)"/g;
 
 self.addEventListener("install", (event) => {
@@ -47,9 +49,14 @@ async function page(request, event) {
   const fresh = freshPage(request, cache);
   event.waitUntil(fresh.refreshed);
   const kept = await cache?.match("/").catch(() => undefined);
-  if (!kept) return fresh.response.catch(() => Response.error());
+  // A network answer that is not OK (offline, or a 500) is not a page: it loses the race to the kept copy.
+  const answered = fresh.response.then((res) => {
+    if (!res.ok) throw new Error(`the network answered ${res.status}`);
+    return res;
+  });
+  if (!kept) return answered.catch(() => Response.error());
   const late = new Promise((resolve) => setTimeout(() => resolve(kept), PAGE_WAIT_MS));
-  return Promise.race([fresh.response.catch(() => kept), late]);
+  return Promise.race([answered.catch(() => kept), late]);
 }
 
 /**
@@ -100,14 +107,37 @@ async function asset(request, event) {
   // Key by pathname so <link rel="modulepreload">, <script type="module">, and fetch() always share one entry on iOS WebKit.
   const pathname = new URL(request.url).pathname;
   const kept = (await cache.match(pathname).catch(() => null)) ?? (await cache.match(request).catch(() => null));
-  if (kept) return kept;
-  const response = await fetch(request);
-  // A file a newer release removed comes back as the app page (the host answers every path with it): never kept as
-  // the file.
-  if (response.ok && !(response.headers.get("content-type") ?? "").includes("text/html")) {
+  if (HASHED_ASSET.test(pathname)) {
+    // A build file is named by its content: the kept copy is the right one now and after any refresh.
+    if (kept) return kept;
+    const response = await fetch(request);
+    // A file a newer release removed comes back as the app page (the host answers every path with it): never kept as
+    // the file.
+    if (response.ok && !(response.headers.get("content-type") ?? "").includes("text/html")) {
+      event.waitUntil(keepAsset(cache, pathname, response.clone()).catch(() => {}));
+    }
+    return response;
+  }
+  // An unhashed static file (the manifest, the icons, the splash) keeps its name across releases: serve the kept copy
+  // at once and refresh it behind the answer.
+  if (kept) {
+    event.waitUntil(refreshAsset(cache, request, pathname));
+    return kept;
+  }
+  const response = await fetch(request).catch(() => null);
+  if (response === null || !response.ok) return Response.error();
+  if (!(response.headers.get("content-type") ?? "").includes("text/html")) {
     event.waitUntil(keepAsset(cache, pathname, response.clone()).catch(() => {}));
   }
   return response;
+}
+
+/** Refreshes an unhashed static file behind a served kept copy. Only a good, non-HTML answer replaces it: a network
+ * failure or an error page leaves the kept copy as it was. */
+async function refreshAsset(cache, request, pathname) {
+  const response = await fetch(request, { cache: "no-cache" }).catch(() => null);
+  if (response === null || !response.ok || (response.headers.get("content-type") ?? "").includes("text/html")) return;
+  await keepAsset(cache, pathname, response).catch(() => {});
 }
 
 /** What refreshes under way still need, which no other request's write may drop. */
@@ -138,7 +168,7 @@ function show(notice) {
     icon: "/icon-192.png",
     tag: threadId ?? undefined,
     renotify: threadId !== null,
-    data: { threadId },
+    data: { threadId, hostId: notice.hostId ?? null },
   });
 }
 
@@ -149,9 +179,22 @@ self.addEventListener("push", (event) => {
   } catch {
     // An unreadable payload still shows something: a push that shows nothing gets the subscription dropped on iOS.
   }
-  const badge = "setAppBadge" in self.navigator ? self.navigator.setAppBadge().catch(() => {}) : Promise.resolve();
-  event.waitUntil(Promise.all([show(notice), badge]));
+  event.waitUntil(Promise.all([show(notice), badge(notice)]));
 });
+
+/** The icon badge: the count the push carries, a plain mark when it carries none, nothing where the browser cannot badge. */
+function badge(notice) {
+  if (!("setAppBadge" in self.navigator)) return Promise.resolve();
+  const done =
+    typeof notice.badge === "number"
+      ? notice.badge > 0
+        ? self.navigator.setAppBadge(notice.badge)
+        : (self.navigator.clearAppBadge?.() ?? Promise.resolve())
+      : self.navigator.setAppBadge();
+  return done.catch(() => {
+    // Badging is a nicety; a browser that refuses it changes nothing.
+  });
+}
 
 /** The page asks here rather than with `new Notification`, which Android refuses. */
 self.addEventListener("message", (event) => {
@@ -171,17 +214,92 @@ self.addEventListener("message", (event) => {
 /** Opens the session the notice is about, in the app's window if one is open. */
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const threadId = event.notification.data?.threadId ?? null;
+  const data = event.notification.data ?? {};
+  const threadId = data.threadId ?? null;
+  const hostId = data.hostId ?? null;
   event.waitUntil(
     (async () => {
       const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       const open = windows[0];
       if (open) {
         await open.focus();
-        if (threadId !== null) open.postMessage({ type: "openThread", threadId });
+        if (threadId !== null) open.postMessage({ type: "openThread", threadId, hostId });
         return;
       }
-      await self.clients.openWindow(threadId === null ? "/" : `/?thread=${encodeURIComponent(threadId)}`);
+      // A host rides along only next to the thread it owns: alone in the URL it would read as a pairing link.
+      const query = threadId === null ? "" : `?thread=${encodeURIComponent(threadId)}${hostId === null ? "" : `&host=${encodeURIComponent(hostId)}`}`;
+      await self.clients.openWindow(`/${query}`);
     })(),
   );
 });
+
+/** The browser replaced the push subscription (its key rotated, or it was revoked): re-subscribe with the VAPID key
+ * the app stored, and hand the new subscription to every open window so it re-registers with the paired hosts. */
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil(
+    (async () => {
+      // The mirror first; the old subscription's own key is the fallback when the mirror cannot be read.
+      const applicationServerKey =
+        (await storedVapidPublic()) ?? event.oldSubscription?.options?.applicationServerKey ?? null;
+      if (applicationServerKey === null) return;
+      const subscription = await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
+      const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      for (const window of windows) window.postMessage({ type: "pushchanged", subscription: subscription.toJSON() });
+    })().catch(() => {
+      // No stored key, or the browser refused: the page notices the missing subscription when it next asks.
+    }),
+  );
+});
+
+/** The VAPID public key the app kept for re-subscribing, as bytes; null when it never stored one, or the store cannot
+ * be read (a browser that denies IndexedDB, a database or key that is not there). */
+function storedVapidPublic() {
+  return new Promise((resolve) => {
+    let request;
+    try {
+      // No pinned version: the page owns the schema and upgrades the database, and pinning an older version would
+      // fail once the page has upgraded past it.
+      request = indexedDB.open("m4code.push");
+    } catch {
+      resolve(null);
+      return;
+    }
+    request.onerror = () => resolve(null);
+    request.onsuccess = () => {
+      const db = request.result;
+      // A database this worker itself created empty (no "state" store) reads as no stored key.
+      if (!db.objectStoreNames.contains("state")) {
+        db.close();
+        resolve(null);
+        return;
+      }
+      let get;
+      try {
+        get = db.transaction("state", "readonly").objectStore("state").get("current");
+      } catch {
+        db.close();
+        resolve(null);
+        return;
+      }
+      get.onsuccess = () => {
+        const stored = get.result;
+        const key = stored && typeof stored.vapidPublic === "string" ? decodeBase64url(stored.vapidPublic) : null;
+        db.close();
+        resolve(key);
+      };
+      get.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    };
+  });
+}
+
+function decodeBase64url(text) {
+  try {
+    const binary = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
+    return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}

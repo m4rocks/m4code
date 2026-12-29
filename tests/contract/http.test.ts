@@ -35,6 +35,42 @@ describe("descriptor", () => {
   });
 });
 
+describe("the auth probe", () => {
+  test("answers 204 for a valid token, whichever device holds it", async () => {
+    expect((await host.fetch("/.well-known/m4code/auth")).status).toBe(204);
+    const device = await host.pair("probe-phone");
+    expect((await host.fetch("/.well-known/m4code/auth", { token: device.token })).status).toBe(204);
+  });
+
+  test("answers 401 with no token, a bad one, or a revoked one", async () => {
+    const none = await host.fetch("/.well-known/m4code/auth", { token: null });
+    expect([none.status, await none.text()]).toEqual([401, "Pair this device first."]);
+    const bad = await host.fetch("/.well-known/m4code/auth", { token: "bad" });
+    expect([bad.status, await bad.text()]).toEqual([401, "This device is not paired, or its pairing was revoked."]);
+    const device = await host.pair("probe-revoked");
+    await client.call("devices.revoke", { id: device.id });
+    expect((await host.fetch("/.well-known/m4code/auth", { token: device.token })).status).toBe(401);
+  });
+
+  test("reads the cookie, and answers a cross-origin bearer probe with the CORS headers", async () => {
+    const cookied = await raw(host.address, "/.well-known/m4code/auth", { Cookie: `m4code_token=${host.token}` });
+    expect(cookied.status).toBe(204);
+    const probe = await raw(host.address, "/.well-known/m4code/auth", { Origin: "https://code.m4.rocks", Authorization: `Bearer ${host.token}` });
+    expect(probe.status).toBe(204);
+    expect(probe.headers["access-control-allow-origin"]).toBe("https://code.m4.rocks");
+    expect(probe.headers["access-control-allow-credentials"]).toBe("true");
+    const stranger = await raw(host.address, "/.well-known/m4code/auth", { Origin: "https://code.m4.rocks", Authorization: "Bearer bad" });
+    expect(stranger.status).toBe(401);
+    expect(stranger.headers["access-control-allow-origin"]).toBe("https://code.m4.rocks");
+  });
+
+  test("takes GET and HEAD only", async () => {
+    const response = await raw(host.address, "/.well-known/m4code/auth", {}, "POST");
+    expect(response.status).toBe(405);
+    expect(response.headers["allow"]).toBe("GET,HEAD");
+  });
+});
+
 describe("attachments", () => {
   test("an upload answers its Attachment and a download gives the same bytes back", async () => {
     const bytes = Buffer.from([0, 1, 2, 255, 10, 13]);

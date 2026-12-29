@@ -1,5 +1,6 @@
 import { isImeKey } from "@/lib/ime";
-import { interruptThread, notifyFailure, respondQuestion, showPending, useStopping } from "@/chat/actions";
+import { messageOf } from "@/lib/errors";
+import { interruptThread, notifyFailure, respondQuestion, restoreOutboxRowDoc, showPending, useStopping } from "@/chat/actions";
 import { GUTTER } from "@/chat/column";
 import { ownAnswerField } from "@/chat/dock/question.logic";
 import { PendingRequestCard } from "@/chat/dock/PendingRequests";
@@ -15,14 +16,26 @@ import { ModelPicker, modelCatalog, type ModelChoice } from "@/components/ModelP
 import { agentRoom, shownUsageWindows, roomLabel } from "@/context/usage.logic";
 import { config as intelligenceConfig } from "@/intelligence/config";
 import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
-import { rememberSentImages } from "@/composer/sentImages";
-import { useNarrow } from "@/hooks/useMediaQuery";
+import { attachmentsIn, rememberSentImages } from "@/composer/sentImages";
+import { TOUCH_QUERY, useMediaQuery, useNarrow } from "@/hooks/useMediaQuery";
 import { useNow } from "@/hooks/useNow";
 import { useModifierHeld } from "@/hooks/useModifierHeld";
 import { cn } from "@/lib/utils";
 import type { CodeSymbol } from "@/protocol/CodeSymbol";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { api, callForSession } from "@/runtime/api";
 import { usePendingSends } from "@/runtime/pendingSends";
+import {
+  clearOfflineFiles,
+  enqueueCreate,
+  enqueueSend,
+  readOfflineEntries,
+  readOfflineFiles,
+  sendNow,
+  stageOfflineEntries,
+  type OutboxRow,
+  type StagedOfflineFile,
+} from "@/runtime/sendOutbox";
 import { useCheckpoint } from "@/runtime/relay";
 import { useSelection } from "@/runtime/selection";
 import { whileChanging } from "@/runtime/sessionChanges";
@@ -61,7 +74,7 @@ import {
   type MenuRow,
 } from "./composer.logic";
 import { availableHarnesses, defaultEffort, initialNewSession, type NewSessionDraft, NO_PROJECT } from "./controls.logic";
-import { addToDraft, attachmentNodes, draftContent, nextImageNumber } from "./editor/draft.logic";
+import { addToDraft, attachmentNodes, countAttachments, draftContent, nextImageNumber } from "./editor/draft.logic";
 import { MessageEditor, type EditorTrigger, type MessageEditorHandle } from "./editor/MessageEditor";
 
 const drafts = localDrafts();
@@ -83,6 +96,12 @@ interface OpenMenu extends EditorTrigger {
 
 const BOX_BUTTON =
   "inline-flex size-8 shrink-0 items-center justify-center outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none";
+
+/** Attachment ids of files staged while the host was offline carry this prefix; they are local, never host ids. */
+const OFFLINE_ATTACHMENT_PREFIX = "offline:";
+const isOfflineAttachmentId = (id: string): boolean => id.startsWith(OFFLINE_ATTACHMENT_PREFIX);
+/** The host refuses bodies over 50 MB; refuse them before staging, as the upload path does. */
+const MAX_OFFLINE_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 
 /** Send or stop: a round button at the end of the box that says its keys on hover. */
 function RoundButton({ tooltip, className, ...props }: ComponentProps<"button"> & { tooltip: ReactNode }) {
@@ -135,10 +154,13 @@ export function Composer({
   // connected desktop that dropped keeps what is sent until it is back.
   const remoteHost = threadId !== null && targetHostId !== null && targetEnv === undefined ? (remoteHosts[targetHostId] ?? null) : null;
   const remoteHostName = remoteHost?.name ?? null;
-  const unreachable = threadId !== null && targetEnv === undefined;
+  const liveRelayed = remoteHost !== null && remoteHost.liveVia !== undefined;
+  const unreachable = threadId !== null && targetEnv === undefined && !liveRelayed;
+  // Offline or reconnecting, on a session's host or the one a new session targets: sends wait in the durable outbox.
+  const targetOffline = targetHostId !== null && !liveRelayed && (targetEnv === undefined || hostOffline(targetEnv.status));
   const offlineHostName = unreachable
     ? (remoteHostName ?? "Its desktop")
-    : threadId !== null && targetEnv !== undefined && hostOffline(targetEnv.status)
+    : targetEnv !== undefined && hostOffline(targetEnv.status)
       ? targetEnv.name
       : null;
   // While a picked host is missing (offline, reconnecting), show no projects or harnesses rather than another
@@ -156,7 +178,10 @@ export function Composer({
   const [initial] = useState(() => draftContent(readDraft(drafts, threadId)));
   const [empty, setEmpty] = useState(initial === undefined);
   const [isSlash, setIsSlash] = useState(false);
-  const [attachmentCount, setAttachmentCount] = useState(0);
+  // A restored draft already holds its attachment chips; count them from the first frame, before any edit.
+  const [attachmentCount, setAttachmentCount] = useState(() => countAttachments(initial));
+  /** Files attached while the target host was offline, staged in IndexedDB under the draft key until a send, keyed by their chip ids. Async submit paths read this ref, so it is the source of truth. */
+  const offlineEntriesRef = useRef<StagedOfflineFile[]>([]);
   const [uploading, setUploading] = useState(0);
   const [sending, setSending] = useState(false);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
@@ -174,6 +199,9 @@ export function Composer({
   const [dismissed, setDismissed] = useState<string[]>([]);
   const [terminalAction, setTerminalAction] = useState<HarnessTerminalAction | null>(null);
   const narrow = useNarrow();
+  // Enter writes a newline on any touch-first device, not only on narrow windows: a phone held sideways or a tablet
+  // is wide but still types with a thumb.
+  const touch = useMediaQuery(TOUCH_QUERY);
 
   // Keep the new session on the host that owns its uploaded attachments, as switching devices would leave invalid IDs.
   const hasDraftAttachments = threadId === null && (attachmentCount > 0 || uploading > 0);
@@ -187,6 +215,27 @@ export function Composer({
   const sendingRef = useRef(false);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftDirtyRef = useRef(false);
+  const draftKey = threadId ?? NEW_SESSION_DRAFT;
+  // Handlers that outlive a render (a refused row arriving after the user switched sessions) read the current key here.
+  const draftKeyRef = useRef(draftKey);
+  useEffect(() => {
+    draftKeyRef.current = draftKey;
+  }, [draftKey]);
+
+  // Files staged while the host was offline survive a reload in IndexedDB; their chips come back with the draft.
+  useEffect(() => {
+    let active = true;
+    // A different draft keys different files; drop the previous draft's before this one loads.
+    offlineEntriesRef.current = [];
+    void readOfflineEntries(draftKey)
+      .then((entries) => {
+        if (active && entries.length > 0) offlineEntriesRef.current = entries;
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [draftKey]);
 
   const cancelDraftTimer = () => {
     if (draftTimerRef.current !== null) {
@@ -245,7 +294,9 @@ export function Composer({
   const working = isBusy(summary?.status);
   const checkpoint = useCheckpoint(threadId);
   const stopping = useStopping(threadId);
-  const sentPending = usePendingSends((s) => threadId !== null && (s.byThread[threadId]?.length ?? 0) > 0);
+  const sentPending = usePendingSends(
+    (s) => threadId !== null && (s.byThread[threadId] ?? []).some((entry) => !entry.durable),
+  );
   const followUp = followUpSetting(settings);
 
   const fallback: NewSessionDraft =
@@ -406,7 +457,6 @@ export function Composer({
     setMenu(null);
   };
 
-  const draftKey = threadId ?? NEW_SESSION_DRAFT;
   const drainPending = useCallback(() => {
     const box = editorRef.current;
     if (box === null || (useComposerDraft.getState().pending[draftKey]?.length ?? 0) === 0) return;
@@ -417,9 +467,42 @@ export function Composer({
     return useComposerDraft.subscribe(drainPending);
   }, [drainPending]);
 
+  /** Files attached while the host is offline wait in IndexedDB and upload when the message finally sends. */
+  const stageFilesOffline = (files: File[]) => {
+    const accepted = files.filter((file) => {
+      if (file.size <= MAX_OFFLINE_ATTACHMENT_BYTES) return true;
+      toast.error(`Could not attach ${file.name}`, { description: "Files must be under 50 MB." });
+      return false;
+    });
+    if (accepted.length === 0) return;
+    // Each file is staged under the id its chip carries, so a chip removed later never attaches its file.
+    const staged = accepted.map((file) => ({ id: `${OFFLINE_ATTACHMENT_PREFIX}${crypto.randomUUID()}`, file }));
+    const next = [...offlineEntriesRef.current, ...staged];
+    offlineEntriesRef.current = next;
+    void stageOfflineEntries(draftKey, next).catch((error: unknown) =>
+      notifyFailure("Could not save the files to send later", error),
+    );
+    const chips = staged.map(({ id, file }) => ({
+      attachment: {
+        id,
+        name: file.name,
+        mime: file.type,
+        bytes: file.size,
+      },
+      preview: isImageFile(file) ? URL.createObjectURL(file) : "",
+    }));
+    const box = editorRef.current;
+    if (box !== null) box.attach(chips);
+    else useComposerDraft.getState().insert(draftKey, { kind: "files", files: chips });
+  };
+
   const addFiles = (files: File[]) => {
     if (files.length === 0) return;
     if (threadId === null) useNewSessionTarget.getState().setAttachmentsHost(targetHostId);
+    if (targetOffline) {
+      stageFilesOffline(files);
+      return;
+    }
     const startedOn = threadId;
     setUploading((n) => n + files.length);
     uploadFiles(files, (file) => api.uploadAttachment(file, targetHostId))
@@ -475,53 +558,176 @@ export function Composer({
     else writeDraft(drafts, threadId, addToDraft(readDraft(drafts, threadId), doc.content ?? [], true));
   };
 
-  const createSession = async (prompt: string, attachmentIds: string[], doc: JSONContent) => {
+  /** Forgets the staged files a sent row carried, keeping any staged since, in the ref and in IndexedDB. */
+  const clearStagedEntries = (sent: StagedOfflineFile[]) => {
+    if (sent.length === 0) return;
+    const ids = new Set(sent.map((entry) => entry.id));
+    const remaining = offlineEntriesRef.current.filter((entry) => !ids.has(entry.id));
+    offlineEntriesRef.current = remaining;
+    void (remaining.length > 0 ? stageOfflineEntries(draftKey, remaining) : clearOfflineFiles(draftKey)).catch(() => undefined);
+  };
+
+  /**
+   * Stages a refused row's offline files again under the chip ids its document carries, so resubmitting still uploads
+   * them. Files staged since the send are kept, and the box's own ref is restored when the row belongs to the draft on
+   * screen.
+   */
+  const restageRefusedFiles = (refused: OutboxRow) => {
+    if (refused.files.length === 0) return;
+    const key = refused.method === "threads.create" ? NEW_SESSION_DRAFT : refused.threadId;
+    if (key === null) return;
+    const doc = refused.doc as JSONContent | null;
+    const ids =
+      doc !== null && typeof doc === "object"
+        ? attachmentsIn(doc)
+            .map((attrs) => attrs.id)
+            .filter((id): id is string => typeof id === "string" && isOfflineAttachmentId(id))
+        : [];
+    const restaged = refused.files.map((file, at) => ({
+      id: ids[at] ?? `${OFFLINE_ATTACHMENT_PREFIX}${crypto.randomUUID()}`,
+      file,
+    }));
+    void (async () => {
+      const existing = await readOfflineEntries(key).catch(() => []);
+      const restagedIds = new Set(restaged.map((entry) => entry.id));
+      const merged = [...restaged, ...existing.filter((entry) => !restagedIds.has(entry.id))];
+      await stageOfflineEntries(key, merged);
+      if (key === draftKeyRef.current) offlineEntriesRef.current = merged;
+    })().catch(() => undefined);
+  };
+
+  /** Where the host's entry for an accepted row lands: after the entries the conversation holds now. */
+  const settledAfter = (row: OutboxRow): number =>
+    row.threadId === null ? 0 : (useAppStore.getState().details[row.threadId]?.entries.length ?? 0);
+
+  /**
+   * The staged files for the offline chips in a document, in the chips' order. Reads IndexedDB directly when the
+   * box's own load has not finished, so an Enter that beats the load still sends its files; rows staged before chip
+   * ids were kept fall back to their plain file list, positionally.
+   */
+  const stagedEntriesFor = async (offlineIds: string[]): Promise<StagedOfflineFile[]> => {
+    if (offlineIds.length === 0) return [];
+    let entries = offlineEntriesRef.current;
+    if (entries.length === 0) {
+      entries = await readOfflineEntries(draftKey).catch(() => []);
+      if (entries.length > 0) offlineEntriesRef.current = entries;
+    }
+    const byId = new Map(entries.map((entry) => [entry.id, entry.file]));
+    const legacy = entries.length === 0 ? await readOfflineFiles(draftKey).catch(() => []) : [];
+    return offlineIds.flatMap((id, at) => {
+      const file = byId.get(id) ?? legacy[at];
+      return file === undefined ? [] : [{ id, file }];
+    });
+  };
+
+  const createSession = async (prompt: string, attachmentIds: string[], doc: JSONContent, offlineIds: string[]) => {
     if (!project && !projectless) return void toast.error("Pick a project first", { description: "That one is not available right now." });
     if (!newSession.harness) return void toast.error("No agent can run", { description: "Enable one in Settings, or sign it in." });
     if (!prompt) return void toast.error("Write the first message", { description: "A session starts from what you ask it." });
-    // Emptied now, as for any message: what is written while the session is made belongs to the next one.
-    cleared();
-    // Shown at once in a session view being started, before the host answers with the thread it made.
-    const startKey = usePendingSends.getState().begin({
-      text: prompt,
-      after: 0,
-      harness: newSession.harness,
-      name: harnesses.find((info) => info.harness === newSession.harness)?.name ?? newSession.harness,
-    });
-    try {
-      const payload = {
-        cwd: project?.path ?? null,
-        harness: newSession.harness,
-        model: newSession.model,
-        effort: newSession.effort,
-        permission: newSession.permission,
-        prompt,
-        attachments: attachmentIds,
-        parentId: null,
-        side: false,
-        worktree: newSession.worktree && newSession.worktreeName === null,
-        ...(newSession.worktreeName !== null && {
-          worktreeName: newSession.worktreeName,
-          worktreeBase: newSession.worktreeBase,
-        }),
-      };
-      const created = await api.createThread(payload, targetHostId);
-      rememberSentImages(created.id, doc);
-      // The answer is the session as it was made. Over a slow link the news that it is working can get here first.
-      if (targetHostId !== null && useAppStore.getState().threads[created.id] === undefined) {
-        useAppStore.getState().applyEnvironmentEvent(targetHostId, { type: "thread", seq: 0, thread: created });
+    const harness = newSession.harness;
+    const agentName = harnesses.find((info) => info.harness === harness)?.name ?? harness;
+    const payload = {
+      cwd: project?.path ?? null,
+      harness,
+      model: newSession.model,
+      effort: newSession.effort,
+      permission: newSession.permission,
+      prompt,
+      attachments: attachmentIds,
+      parentId: null,
+      side: false,
+      worktree: newSession.worktree && newSession.worktreeName === null,
+      ...(newSession.worktreeName !== null && {
+        worktreeName: newSession.worktreeName,
+        worktreeBase: newSession.worktreeBase,
+      }),
+    };
+    // With no host to queue to, send as before: the starting view shows while the host answers.
+    if (targetHostId === null) {
+      // Emptied now, as for any message: what is written while the session is made belongs to the next one.
+      cleared();
+      const startKey = usePendingSends.getState().begin({ text: prompt, after: 0, harness, name: agentName });
+      try {
+        const created = await api.createThread(payload, targetHostId);
+        rememberSentImages(created.id, doc);
+        useNewSessionTarget.getState().clearPicked();
+        // Whoever opened another session, or started another new one, meanwhile stays where they went.
+        const ownsHome = usePendingSends.getState().starting?.key === startKey;
+        usePendingSends.getState().land(startKey, created.id);
+        if (ownsHome && useSelection.getState().threadId === null) useSelection.getState().select(created.id);
+        onCreated?.(created.id);
+      } catch (error) {
+        usePendingSends.getState().abandon(startKey);
+        giveBack(doc);
+        notifyFailure("Could not start the session", error);
       }
-      useNewSessionTarget.getState().clearPicked();
-      // Whoever opened another session, or started another new one, meanwhile stays where they went.
-      const ownsHome = usePendingSends.getState().starting?.key === startKey;
-      usePendingSends.getState().land(startKey, created.id);
-      if (ownsHome && useSelection.getState().threadId === null) useSelection.getState().select(created.id);
-      onCreated?.(created.id);
-    } catch (error) {
-      usePendingSends.getState().abandon(startKey);
-      giveBack(doc);
-      notifyFailure("Could not start the session", error);
+      return;
     }
+    // Durable path: the create is persisted before the draft clears, so a failed write never loses the first message.
+    // Only the offline chips present keep their files, in document order: a chip removed while offline never attaches
+    // its file or shifts the positional image refs. Read after the caller's send guard is set, so a second Enter in
+    // the same tick cannot enqueue the same words twice.
+    const stagedEntries = await stagedEntriesFor(offlineIds);
+    const provisionalKey = `new:${crypto.randomUUID()}`;
+    let row: OutboxRow;
+    try {
+      row = await enqueueCreate({
+        hostId: targetHostId,
+        provisionalKey,
+        harness,
+        agentName,
+        params: payload,
+        doc,
+        files: stagedEntries.map((entry) => entry.file),
+      });
+    } catch (error) {
+      notifyFailure("Could not save the session to start when the device reconnects", error);
+      return;
+    }
+    cleared();
+    clearStagedEntries(stagedEntries);
+    // The persisted row draws the starting view and its first-message bubble, under the key the row carries.
+    usePendingSends.getState().hydrate([row]);
+    await sendNow(row, {
+      onSent: (sentRow, result) => {
+        const created = result as ThreadSummary;
+        usePendingSends.getState().markDispatched(sentRow.commandId, settledAfter(sentRow));
+        if (sentRow.doc !== null && typeof sentRow.doc === "object") rememberSentImages(created.id, sentRow.doc as JSONContent);
+        // The answer is the session as it was made. Over a slow link the news that it is working can get here first.
+        if (useAppStore.getState().threads[created.id] === undefined) {
+          useAppStore.getState().applyEnvironmentEvent(sentRow.hostId, { type: "thread", seq: 0, thread: created });
+        }
+        // A drain can send an older row first; each row lands under its own key.
+        const key = sentRow.provisionalKey;
+        if (key === null) return;
+        // Only this composer's own row clears the picks made here; another row's create leaves them alone.
+        if (key === provisionalKey) useNewSessionTarget.getState().clearPicked();
+        // Whoever opened another session, or started another new one, meanwhile stays where they went.
+        const ownsHome = usePendingSends.getState().starting?.key === key;
+        usePendingSends.getState().land(key, created.id);
+        if (ownsHome && useSelection.getState().threadId === null) useSelection.getState().select(created.id);
+        if (key === provisionalKey) onCreated?.(created.id);
+      },
+      onRefused: (refused, error) => {
+        usePendingSends.getState().removeByCommandId(refused.commandId);
+        restageRefusedFiles(refused);
+        if (refused.commandId === row.commandId) {
+          // This composer's own row: its document comes back into this box.
+          if (refused.doc !== null && typeof refused.doc === "object") giveBack(refused.doc as JSONContent);
+          notifyFailure("Could not start the session", error);
+          return;
+        }
+        // A drain sent another thread's row: its document goes back to its own draft, not this box.
+        restoreOutboxRowDoc(refused);
+        notifyFailure(
+          refused.method === "threads.create" ? "Could not start the session" : "Could not send the message",
+          error,
+        );
+      },
+      onDeferred: (deferred, error) => {
+        usePendingSends.getState().markError(deferred.commandId, messageOf(error));
+      },
+    });
   };
 
   const submit = async (intent: "send" | "queue" | "steer") => {
@@ -529,10 +735,16 @@ export function Composer({
     if (box === null || uploading > 0 || !canStart) return;
     if (threadId === null && sendingRef.current) return;
     const text = box.markdown();
-    const ids = box.attachmentIds();
-    if (text.trim() === "" && ids.length === 0) return;
     const sent = box.json();
-    if (threadId !== null && answers !== null && ids.length === 0) {
+    const allIds = box.attachmentIds();
+    // Files staged offline carry local ids; the outbox uploads them at send time and merges the real ids in.
+    const ids = allIds.filter((id) => !isOfflineAttachmentId(id));
+    // The offline chips actually in the document, in document order.
+    const offlineIds = attachmentsIn(sent)
+      .map((attrs) => attrs.id)
+      .filter((id): id is string => typeof id === "string" && isOfflineAttachmentId(id));
+    if (text.trim() === "" && allIds.length === 0) return;
+    if (threadId !== null && answers !== null && allIds.length === 0) {
       cleared();
       if (!(await respondQuestion(threadId, answers.request, { [answers.field]: text.trim() })))
         useComposerDraft.getState().insert(threadId, { kind: "text", text });
@@ -544,7 +756,7 @@ export function Composer({
       sendingRef.current = true;
       setSending(true);
       try {
-        await createSession(text, ids, sent);
+        await createSession(text, ids, sent, offlineIds);
       } finally {
         sendingRef.current = false;
         setSending(false);
@@ -554,29 +766,86 @@ export function Composer({
     const handoff = staged;
     const rollbackHandoff = handoff !== null && (!working || intent === "steer") ? patchThreadOptimistic(threadId, handoff) : null;
     if (handoff !== null) useComposerDraft.getState().setHandoff(threadId, null);
-    rememberSentImages(threadId, sent);
-    cleared();
-    requestAnimationFrame(() => editorRef.current?.focus());
-    // A bare /compact shows as a compaction, never as a message, so there would be nothing to replace its bubble.
-    const takeBack =
-      intent !== "queue" && text.trim() !== "/compact"
-        ? showPending(threadId, text, intent === "steer" ? { kind: "steer" } : undefined)
-        : null;
+    const params = {
+      threadId,
+      text,
+      attachments: ids,
+      steer: intent === "steer",
+      ...(handoff !== null && { handoff }),
+    };
+    // With no host to queue to, or a bare /compact (which shows as a compaction, never a message bubble), send as before.
+    if (targetHostId === null || text.trim() === "/compact") {
+      rememberSentImages(threadId, sent);
+      cleared();
+      requestAnimationFrame(() => editorRef.current?.focus());
+      const takeBack =
+        intent !== "queue" && text.trim() !== "/compact"
+          ? showPending(threadId, text, intent === "steer" ? { kind: "steer" } : undefined)
+          : null;
+      try {
+        await api.sendMessage(params);
+      } catch (error) {
+        rollbackHandoff?.();
+        if (handoff !== null) useComposerDraft.getState().setHandoff(threadId, handoff);
+        takeBack?.();
+        giveBack(sent);
+        notifyFailure(intent === "steer" ? "Could not steer the turn" : "Could not send the message", error);
+      }
+      return;
+    }
+    // Durable path: the outbox row is persisted before the draft clears, so a failed write never loses the message.
+    // The guard covers only the persist-and-clear stretch, so a second Enter cannot enqueue the same words twice.
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    // Only the offline chips present keep their files, in document order: a chip removed while offline never attaches
+    // its file or shifts the positional image refs.
+    const stagedEntries = await stagedEntriesFor(offlineIds);
+    let row: OutboxRow;
     try {
-      await api.sendMessage({
-        threadId,
-        text,
-        attachments: ids,
-        steer: intent === "steer",
-        ...(handoff !== null && { handoff }),
-      });
+      row = await enqueueSend({ hostId: targetHostId, threadId, params, doc: sent, files: stagedEntries.map((entry) => entry.file) });
     } catch (error) {
+      sendingRef.current = false;
       rollbackHandoff?.();
       if (handoff !== null) useComposerDraft.getState().setHandoff(threadId, handoff);
-      takeBack?.();
-      giveBack(sent);
-      notifyFailure(intent === "steer" ? "Could not steer the turn" : "Could not send the message", error);
+      notifyFailure("Could not save the message to send when the device reconnects", error);
+      return;
     }
+    rememberSentImages(threadId, sent);
+    cleared();
+    sendingRef.current = false;
+    clearStagedEntries(stagedEntries);
+    requestAnimationFrame(() => editorRef.current?.focus());
+    showPending(threadId, text, intent === "steer" ? { kind: "steer" } : undefined, {
+      commandId: row.commandId,
+      hostId: row.hostId,
+      durable: true,
+    });
+    await sendNow(row, {
+      onSent: (sentRow) => {
+        usePendingSends.getState().markDispatched(sentRow.commandId, settledAfter(sentRow));
+      },
+      onRefused: (refused, error) => {
+        usePendingSends.getState().removeByCommandId(refused.commandId);
+        restageRefusedFiles(refused);
+        if (refused.commandId === row.commandId) {
+          // This composer's own row: the handoff it carried and its document come back here.
+          rollbackHandoff?.();
+          if (handoff !== null) useComposerDraft.getState().setHandoff(threadId, handoff);
+          if (refused.doc !== null && typeof refused.doc === "object") giveBack(refused.doc as JSONContent);
+          notifyFailure(intent === "steer" ? "Could not steer the turn" : "Could not send the message", error);
+          return;
+        }
+        // A drain sent another thread's row: its document goes back to its own draft, not this box.
+        restoreOutboxRowDoc(refused);
+        notifyFailure(
+          refused.method === "threads.create" ? "Could not start the session" : "Could not send the message",
+          error,
+        );
+      },
+      onDeferred: (deferred, error) => {
+        usePendingSends.getState().markError(deferred.commandId, messageOf(error));
+      },
+    });
   };
 
   const onKeyDown = (event: KeyboardEvent, editor: Editor): boolean => {
@@ -596,7 +865,7 @@ export function Composer({
       canSteer,
       composing,
       menu: menu !== null,
-      enterNewline: narrow,
+      enterNewline: touch,
     };
     let intent = resolveKeyIntent(keyPress);
     if (intent === "menu" && rows.length === 0 && event.key !== "Escape") intent = resolveKeyIntent({ ...keyPress, menu: false });
@@ -848,13 +1117,15 @@ export function Composer({
                 }
               >
                 <span className="font-medium text-foreground">{offlineHostName}</span>{" "}
-                {remoteHost?.away === "needsHttps"
-                  ? "needs HTTPS to open here."
-                  : remoteHost?.away === "notConnected"
-                    ? "is not connected here yet."
-                    : checkpoint !== null
-                      ? `is offline. Checkpoint from ${new Date(checkpoint).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. Choose a device below to continue.`
-                      : unreachable ? "is offline. No checkpoint cached here yet." : "is offline. Messages send when it reconnects."}
+                {threadId === null
+                  ? "is offline. Session starts when it reconnects."
+                  : remoteHost?.away === "needsHttps"
+                    ? "needs HTTPS to open here."
+                    : remoteHost?.away === "notConnected"
+                      ? "is not connected here yet."
+                      : checkpoint !== null
+                        ? `is offline. Checkpoint from ${new Date(checkpoint).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. Choose a device below to continue.`
+                        : unreachable ? "is offline. No checkpoint cached here yet." : "is offline. Messages send when it reconnects."}
               </ComposerNotice>
             )}
 

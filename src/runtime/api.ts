@@ -24,6 +24,7 @@ import type { SkillInfo } from "@/protocol/SkillInfo";
 import type { SkillsUpdateResult } from "@/protocol/SkillsUpdateResult";
 import type { SystemChecks } from "@/protocol/SystemChecks";
 import type { TailscaleCheck } from "@/protocol/TailscaleCheck";
+import type { TerminalInfo } from "@/protocol/TerminalInfo";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { UpdateActionResult, UpdateState, UpdateTarget } from "@/protocol/UpdateState";
@@ -35,8 +36,8 @@ import type { WorktreeLeftovers } from "@/protocol/WorktreeLeftovers";
 import type { WorktreeList } from "@/protocol/WorktreeList";
 import type { WorktreeSwitch } from "@/protocol/WorktreeSwitch";
 
-import { PROTOCOL_VERSION, ProtocolMismatchError, RpcError, type Connection } from "./rpc";
-import { useAppStore } from "./store";
+import { needsCommandId, PROTOCOL_VERSION, ProtocolMismatchError, RpcError, type Connection } from "./rpc";
+import { findLiveRelay, useAppStore } from "./store";
 import { downloadAttachment, downloadImageFile, uploadAttachment } from "./upload";
 
 /**
@@ -53,16 +54,46 @@ export interface ConnectionEntry {
   token: string | null;
 }
 
+/** The route a terminal's calls take: its host directly, or stuck on the relay that opened it. */
+export interface TerminalRoute {
+  hostId: string;
+  viaHostId?: string;
+  liveId?: string;
+}
+
+/** A live subscription one relay holds for this client on a target host, and the virtual client it binds. */
+export interface LiveSubscription {
+  viaHostId: string;
+  targetHostId: string;
+  subscriptionId: string;
+  liveId: string;
+}
+
 const hotData = import.meta.hot?.data as
   | {
       connections?: Map<string, ConnectionEntry>;
       defaultHostId?: string | null;
-      terminalHosts?: Map<string, string>;
+      terminalHosts?: Map<string, string | TerminalRoute>;
+      liveSubscriptions?: Map<string, LiveSubscription>;
     }
   | undefined;
 
 const connections: Map<string, ConnectionEntry> = hotData?.connections ?? new Map();
-const terminalHosts: Map<string, string> = hotData?.terminalHosts ?? new Map();
+/**
+ * The route each terminal id's calls take, latched when it opens and kept across disconnects: a detachable PTY
+ * survives its socket, so only an explicit close or exit (not a dropped connection) forgets the routing. A
+ * terminal opened through a relay stays on that relay even when a direct socket to its host opens later — the
+ * PTY belongs to the relay's virtual client there, and moving it would orphan the shell.
+ */
+const terminalHosts: Map<string, TerminalRoute> = new Map();
+if (hotData?.terminalHosts) {
+  for (const [id, owner] of hotData.terminalHosts) {
+    terminalHosts.set(id, typeof owner === "string" ? { hostId: owner } : owner);
+  }
+}
+/** The live subscriptions this client holds through relays, keyed by relay and target host. */
+const liveKey = (viaHostId: string, targetHostId: string): string => `${viaHostId}\u0000${targetHostId}`;
+const liveSubscriptions: Map<string, LiveSubscription> = hotData?.liveSubscriptions ?? new Map();
 let defaultHostId: string | null = hotData?.defaultHostId ?? null;
 
 function syncHot(): void {
@@ -70,6 +101,7 @@ function syncHot(): void {
   import.meta.hot.data.connections = connections;
   import.meta.hot.data.defaultHostId = defaultHostId;
   import.meta.hot.data.terminalHosts = terminalHosts;
+  import.meta.hot.data.liveSubscriptions = liveSubscriptions;
 }
 
 export function registerConnection(
@@ -91,8 +123,21 @@ export function rekeyConnection(oldId: string, newId: string): void {
   connections.delete(oldId);
   connections.set(newId, entry);
   if (defaultHostId === oldId) defaultHostId = newId;
-  for (const [termId, owner] of terminalHosts.entries()) {
-    if (owner === oldId) terminalHosts.set(termId, newId);
+  for (const [termId, route] of terminalHosts.entries()) {
+    if (route.hostId === oldId) terminalHosts.set(termId, { ...route, hostId: newId });
+    else if (route.viaHostId === oldId) terminalHosts.set(termId, { ...route, viaHostId: newId });
+  }
+  // Snapshot: the loop rekeys the map it iterates.
+  const subs = [...liveSubscriptions.values()];
+  for (const sub of subs) {
+    if (sub.viaHostId !== oldId && sub.targetHostId !== oldId) continue;
+    liveSubscriptions.delete(liveKey(sub.viaHostId, sub.targetHostId));
+    const rekeyed: LiveSubscription = {
+      ...sub,
+      viaHostId: sub.viaHostId === oldId ? newId : sub.viaHostId,
+      targetHostId: sub.targetHostId === oldId ? newId : sub.targetHostId,
+    };
+    liveSubscriptions.set(liveKey(rekeyed.viaHostId, rekeyed.targetHostId), rekeyed);
   }
   syncHot();
 }
@@ -102,9 +147,11 @@ export function unregisterConnection(hostId: string): void {
   if (defaultHostId === hostId) {
     defaultHostId = connections.keys().next().value ?? null;
   }
-  for (const [termId, owner] of terminalHosts.entries()) {
-    if (owner === hostId) terminalHosts.delete(termId);
-  }
+  // A terminal's latched route survives its socket: a detachable PTY outlives the connection that opened it,
+  // so only an explicit close or exit (closeTerminal, forgetTerminal) forgets the routing. A socket's
+  // subscriptions die with it; terminals latched to it as a relay keep their latch and fall back to a direct
+  // route until it returns.
+  forgetLiveRelay(hostId);
   syncHot();
 }
 
@@ -159,17 +206,283 @@ export function getConnectionEndpoint(hostId?: string | null): { url: string; to
   return { url: target.url, token: target.token };
 }
 
+/** Method areas that may cross a live relay, matching the host's `mesh.call` allowlist (host/peers/proxy.ts). */
+const PROXYABLE_PREFIXES = [
+  "threads.",
+  "message.",
+  "queue.",
+  "approval.",
+  "question.",
+  "files.",
+  "fs.",
+  "git.",
+  "worktrees.",
+  "github.",
+  "lsp.",
+  "terminal.",
+  "checks.",
+  "architecture.",
+] as const;
+/** Method areas that never cross a relay, spelled out as the host spells them. */
+const NEVER_PROXYABLE_PREFIXES = [
+  "devices.",
+  "peers.",
+  "settings.",
+  "projects.",
+  "update.",
+  "harness.",
+  "platform.",
+  "replicas.",
+  "push.",
+  "mesh.",
+  "host.",
+  "skills.",
+  "insight.",
+  "usage.",
+  "intelligence.",
+] as const;
+
+/** Whether `method` may be routed through a live relay's `mesh.call`; everything else stays direct. */
+export function canProxyMethod(method: string): boolean {
+  return (
+    !NEVER_PROXYABLE_PREFIXES.some((prefix) => method.startsWith(prefix)) &&
+    PROXYABLE_PREFIXES.some((prefix) => method.startsWith(prefix))
+  );
+}
+
+/**
+ * Inner calls whose replay after a drop would corrupt state (one request per keystroke). rpc.ts keeps no
+ * `UNREPEATABLE` entry for `mesh.call` itself, so these go out marked durable: a drop rejects them instead of
+ * requeueing a stale replay, exactly as the same call direct behaves.
+ */
+const MESH_NO_REPLAY = new Set(["terminal.input", "terminal.resize", "terminal.attach", "lsp.send"]);
+
+/** Whether the method's output streams back over the relay's live subscription, binding to its `liveId`. */
+const streamsLive = (method: string): boolean => method.startsWith("terminal.") || method.startsWith("lsp.");
+
+/**
+ * One call to `targetHostId` through the relay `viaHostId`. The inner params travel inside `params`: the relay
+ * keeps no receipt of its own for `mesh.call`, so the target host claims the inner call's receipt — a mutating
+ * call therefore carries its own `commandId` among them, and a drop-retry through the relay replays the first
+ * result instead of running the mutation twice on the target.
+ */
+function meshCall<T>(
+  viaHostId: string,
+  targetHostId: string,
+  method: string,
+  params: Record<string, unknown>,
+  options?: { durable?: boolean },
+  latchedLiveId?: string,
+): Promise<T> {
+  const via = connections.get(viaHostId);
+  if (via === undefined) {
+    return Promise.reject(new Error(`cannot call ${method}: the relay host is not connected`));
+  }
+  const liveId = streamsLive(method)
+    ? (liveSubscriptions.get(liveKey(viaHostId, targetHostId))?.liveId ?? latchedLiveId)
+    : undefined;
+  const requestOptions = MESH_NO_REPLAY.has(method)
+    ? { durable: true }
+    : options?.durable !== undefined
+      ? { durable: options.durable }
+      : undefined;
+  const innerParams =
+    needsCommandId(method) && typeof params.commandId !== "string"
+      ? { ...params, commandId: crypto.randomUUID() }
+      : params;
+  const body = { targetHostId, method, params: innerParams, ...(liveId !== undefined ? { liveId } : {}) };
+  return requestOptions === undefined
+    ? via.connection.request<T>("mesh.call", body)
+    : via.connection.request<T>("mesh.call", body, requestOptions);
+}
+
+/** The route calls to `hostId` would take now: direct when it is open, else the live relay that reaches it. */
+function routeFor(hostId: string): TerminalRoute {
+  const relay = findLiveRelay(hostId);
+  if (relay !== null && connections.has(relay.viaHostId)) {
+    return {
+      hostId,
+      viaHostId: relay.viaHostId,
+      liveId: liveSubscriptions.get(liveKey(relay.viaHostId, hostId))?.liveId,
+    };
+  }
+  return { hostId };
+}
+
+/** Calls on a latched route: a proxied terminal stays on its relay even after a direct socket opens. */
+function callRoute<T>(route: TerminalRoute, method: string, params: Record<string, unknown>): Promise<T> {
+  if (route.viaHostId !== undefined && connections.has(route.viaHostId)) {
+    return meshCall<T>(route.viaHostId, route.hostId, method, params, undefined, route.liveId);
+  }
+  return call<T>(method, params, route.hostId);
+}
+
+export interface MeshSubscribeOptions {
+  threadIds?: string[];
+  workspace?: boolean;
+  appends?: boolean;
+  lazyImages?: boolean;
+}
+
+export interface MeshSubscribeResult {
+  subscriptionId: string;
+  bootId: string;
+  seq: number;
+  liveId: string;
+}
+
+const sameIds = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((id, index) => id === b[index]);
+
+function sameSubscribeOptions(a: MeshSubscribeOptions, b: MeshSubscribeOptions): boolean {
+  return (
+    sameIds(a.threadIds ?? [], b.threadIds ?? []) &&
+    a.workspace === b.workspace &&
+    a.appends === b.appends &&
+    a.lazyImages === b.lazyImages
+  );
+}
+
+/** A `mesh.subscribe` on its way for one relay pair, and the options it was asked with. */
+const subscribing = new Map<string, { options: MeshSubscribeOptions; promise: Promise<MeshSubscribeResult> }>();
+
+/**
+ * Subscribes this client, through the relay `viaHostId`, to the live events of `targetHostId`. Reusing the
+ * subscription id the pair already holds replaces the old subscription, so updating the thread list is one
+ * call. The answer's `liveId` binds terminal.* and lsp.* calls made through the relay to this virtual client,
+ * so their output arrives as `mesh.event` notifications.
+ *
+ * Single-flight per relay pair: while a subscribe is in flight a concurrent call waits for the subscription id
+ * it establishes instead of minting a second one, then issues at most one follow-up update reusing that id if
+ * what it wants differs from what the in-flight call asked for. Two callers opening conversations at once thus
+ * never leak a subscription or deliver duplicate `mesh.event` frames.
+ */
+export async function meshSubscribe(
+  viaHostId: string,
+  targetHostId: string,
+  options: MeshSubscribeOptions = {},
+): Promise<MeshSubscribeResult> {
+  const via = connections.get(viaHostId);
+  if (via === undefined) throw new Error("cannot subscribe: the relay host is not connected");
+  const key = liveKey(viaHostId, targetHostId);
+  // Single-flight: while a subscribe for this pair is in flight, wait for the subscription id it establishes
+  // rather than minting a second one, then loop around — joining the follow-up now in flight, or issuing at
+  // most one ourselves reusing that id — until what we want matches what is on its way.
+  for (;;) {
+    const pending = subscribing.get(key);
+    if (pending === undefined) break;
+    const established = await pending.promise;
+    if (sameSubscribeOptions(pending.options, options)) return established;
+  }
+  const subscriptionId = liveSubscriptions.get(key)?.subscriptionId ?? crypto.randomUUID();
+  const entry = { options, promise: null as unknown as Promise<MeshSubscribeResult> };
+  entry.promise = via.connection
+    .request<MeshSubscribeResult>("mesh.subscribe", {
+      targetHostId,
+      subscriptionId,
+      ...(options.threadIds !== undefined ? { threadIds: options.threadIds } : {}),
+      ...(options.workspace !== undefined ? { workspace: options.workspace } : {}),
+      ...(options.appends !== undefined ? { appends: options.appends } : {}),
+      ...(options.lazyImages !== undefined ? { lazyImages: options.lazyImages } : {}),
+    })
+    .then((result) => {
+      liveSubscriptions.set(key, {
+        viaHostId,
+        targetHostId,
+        subscriptionId: result.subscriptionId ?? subscriptionId,
+        liveId: result.liveId,
+      });
+      syncHot();
+      return result;
+    });
+  subscribing.set(key, entry);
+  try {
+    return await entry.promise;
+  } finally {
+    if (subscribing.get(key) === entry) subscribing.delete(key);
+  }
+}
+
+/** Stops the live subscription the pair holds, if any; best-effort, since the relay may already be gone. */
+export function meshUnsubscribe(viaHostId: string, targetHostId: string): void {
+  const key = liveKey(viaHostId, targetHostId);
+  const sub = liveSubscriptions.get(key);
+  if (sub === undefined) return;
+  liveSubscriptions.delete(key);
+  syncHot();
+  const via = connections.get(viaHostId);
+  if (via !== undefined) {
+    void via.connection.request("mesh.unsubscribe", { subscriptionId: sub.subscriptionId }).catch(() => undefined);
+  }
+}
+
+/** The live subscription a relay holds for a target host, when one is active. */
+export function liveSubscription(viaHostId: string, targetHostId: string): LiveSubscription | null {
+  return liveSubscriptions.get(liveKey(viaHostId, targetHostId)) ?? null;
+}
+
+/** Whether any terminal is latched to a proxied route to `targetHostId`, whose output still needs its subscription. */
+export function hasProxiedTerminals(targetHostId: string): boolean {
+  for (const route of terminalHosts.values()) {
+    if (route.hostId === targetHostId && route.viaHostId !== undefined) return true;
+  }
+  return false;
+}
+
+/** Makes sure the relay holds a live subscription for the target, so proxied terminal and lsp output has a way back. */
+async function ensureLiveSubscription(viaHostId: string, targetHostId: string): Promise<void> {
+  if (liveSubscription(viaHostId, targetHostId) !== null) return;
+  const state = useAppStore.getState();
+  const threadIds = state.openThreads.filter((id) => state.threadHosts[id] === targetHostId);
+  await meshSubscribe(viaHostId, targetHostId, { threadIds });
+}
+
+/**
+ * A direct connection to `targetHostId` took over: drop every relay subscription naming it, best-effort.
+ * A subscription still streaming a proxied terminal's output stays — that shell belongs to the relay's
+ * virtual client and never moves to the direct socket.
+ */
+export function unsubscribeLiveTarget(targetHostId: string): void {
+  if (hasProxiedTerminals(targetHostId)) return;
+  // Snapshot: meshUnsubscribe deletes from the map being iterated.
+  const subs = [...liveSubscriptions.values()];
+  for (const sub of subs) {
+    if (sub.targetHostId === targetHostId) meshUnsubscribe(sub.viaHostId, targetHostId);
+  }
+}
+
+/** Forgets every subscription a relay held: its socket went away, and a socket's subscriptions die with it. */
+export function forgetLiveRelay(viaHostId: string): void {
+  // Snapshot: the loop deletes from the map it iterates.
+  const entries = [...liveSubscriptions];
+  for (const [key, sub] of entries) {
+    if (sub.viaHostId === viaHostId) liveSubscriptions.delete(key);
+  }
+  syncHot();
+}
+
 /** One JSON-RPC call; a feature area adds its own methods in its own module rather than here. */
 export function call<T>(
   method: string,
   params: Record<string, unknown> = {},
   hostId?: string | null,
+  options?: { durable?: boolean },
 ): Promise<T> {
+  // A host this client is not directly open on answers through a live relay when one reaches it and the
+  // method may cross. findLiveRelay already refuses while a direct connection is open, which always wins.
+  if (hostId && canProxyMethod(method)) {
+    const relay = findLiveRelay(hostId);
+    if (relay !== null && connections.has(relay.viaHostId)) {
+      return meshCall<T>(relay.viaHostId, hostId, method, params, options);
+    }
+  }
   const target = resolveTarget(hostId);
   if (!target) {
     return Promise.reject(new Error(`cannot call ${method}: the host is not connected`));
   }
-  return target.connection.request<T>(method, params);
+  // No options argument at all keeps the plain two-argument request, so existing calls are untouched.
+  if (options === undefined) return target.connection.request<T>(method, params);
+  return target.connection.request<T>(method, params, options);
 }
 
 /** Calls a method against the active session's owning host (or an explicit `hostId`). */
@@ -220,7 +533,7 @@ export type QuestionAnswers = Record<string, string | string[] | boolean>;
 export function registerTerminalHost(id: string, hostId?: string | null): void {
   const resolved = hostId ?? defaultHostId;
   if (resolved) {
-    terminalHosts.set(id, resolved);
+    terminalHosts.set(id, { hostId: resolved });
     syncHot();
   }
 }
@@ -243,6 +556,30 @@ function updateParams(opts?: string | { hostId?: string; harness?: Harness; targ
     ...(opts?.harness ? { harness: opts.harness } : {}),
     ...(opts?.target ? { target: opts.target } : {}),
   };
+}
+
+/** Options a durable outbox passes through to the connection: its command id, and owned retries on a drop. */
+export interface SendOptions {
+  commandId?: string;
+  durable?: boolean;
+}
+
+export interface SendMessageOptions extends SendOptions {
+  /** The host to send to, when it is not the thread's recorded owner (an outbox replay names its row's host). */
+  hostId?: string | null;
+}
+
+/** What `terminal.attach` answers, after the missed output has been sent as replay events. */
+export interface TerminalAttachResult {
+  id: string;
+  seq: number;
+  cols: number;
+  rows: number;
+  exited: boolean;
+  code?: number | null;
+  /** The host dropped the oldest kept output, so a replay starts mid-scrollback at `fromSeq`. */
+  truncated: boolean;
+  fromSeq: number;
 }
 
 export const api = {
@@ -271,8 +608,13 @@ export const api = {
   /** Starts a closed session's agent ahead of the message being written to it. */
   warmThread: (id: string) => onThread<null>("threads.warm", id),
   unsubscribeThread: (id: string) => onThread<null>("threads.unsubscribe", id),
-  createThread: (thread: CreateThread, hostId?: string | null) =>
-    call<ThreadSummary>("threads.create", { ...thread }, hostId ?? activeSessionHostId()),
+  createThread: (thread: CreateThread, hostId?: string | null, options?: SendOptions) =>
+    call<ThreadSummary>(
+      "threads.create",
+      { ...thread, ...(options?.commandId !== undefined ? { commandId: options.commandId } : {}) },
+      hostId ?? activeSessionHostId(),
+      options?.durable !== undefined ? { durable: options.durable } : undefined,
+    ),
   renameThread: (id: string, title: string) => onThread<null>("threads.rename", id, { title }),
   regenerateThreadTitle: (id: string) => onThread<string>("threads.regenerateTitle", id),
   deleteThread: (id: string) => onThread<null>("threads.delete", id),
@@ -336,11 +678,12 @@ export const api = {
       if (error instanceof RpcError && error.code === "unsupported") return [];
       throw error;
     }),
-  sendMessage: (message: SendMessage) =>
+  sendMessage: (message: SendMessage, options?: SendMessageOptions) =>
     call<{ queued: boolean; outcome?: "sent" | "queued" | "steered" | "restarted" }>(
       "message.send",
-      { ...message },
-      hostForThread(message.threadId),
+      { ...message, ...(options?.commandId !== undefined ? { commandId: options.commandId } : {}) },
+      options?.hostId ?? hostForThread(message.threadId),
+      options?.durable !== undefined ? { durable: options.durable } : undefined,
     ),
   sendQueued: (threadId: string, id: string) =>
     call<null>("queue.sendNow", { threadId, id }, hostForThread(threadId)),
@@ -441,21 +784,94 @@ export const api = {
   deleteUnlistedWorktree: (folder: string, hostId?: string | null) =>
     callForSession<string>("worktrees.deleteUnlisted", { folder }, hostId),
 
-  openTerminal: async (cwd: string, cols: number, rows: number, hostId?: string | null) => {
+  /**
+   * Opens a shell on the host that owns the folder. `clientTerminalId` makes the open idempotent: a retried open
+   * (after a drop, say) takes over the terminal it already spawned instead of starting a second one. Hosts before
+   * `terminal-reattach-v1` answer just `{ id }`. A host reached only through a live relay opens there, and the
+   * terminal stays on that relay for its whole life.
+   */
+  openTerminal: async (
+    cwd: string,
+    cols: number,
+    rows: number,
+    hostId?: string | null,
+    clientTerminalId?: string,
+  ) => {
     const resolved = hostId ?? activeSessionHostId();
-    const res = await call<{ id: string }>("terminal.open", { cwd, cols, rows }, resolved);
-    if (resolved) terminalHosts.set(res.id, resolved);
+    const route = resolved !== null ? routeFor(resolved) : null;
+    // Terminal output comes back over the relay's live subscription, so make sure one exists before opening.
+    if (route?.viaHostId !== undefined) {
+      await ensureLiveSubscription(route.viaHostId, route.hostId).catch(() => undefined);
+    }
+    const params = { cwd, cols, rows, ...(clientTerminalId !== undefined ? { clientTerminalId } : {}) };
+    const res = await (route !== null
+      ? callRoute<{ id: string; seq?: number; cols?: number; rows?: number }>(route, "terminal.open", params)
+      : call<{ id: string; seq?: number; cols?: number; rows?: number }>("terminal.open", params, resolved));
+    if (route !== null) {
+      terminalHosts.set(
+        res.id,
+        route.viaHostId !== undefined
+          ? { ...route, liveId: liveSubscription(route.viaHostId, route.hostId)?.liveId }
+          : route,
+      );
+      syncHot();
+    }
     return res;
   },
-  terminalInput: (id: string, data: string) =>
-    call<null>("terminal.input", { id, data }, terminalHosts.get(id) ?? activeSessionHostId()),
-  resizeTerminal: (id: string, cols: number, rows: number) =>
-    call<null>("terminal.resize", { id, cols, rows }, terminalHosts.get(id) ?? activeSessionHostId()),
-  forgetTerminal: (id: string) => terminalHosts.delete(id),
-  closeTerminal: (id: string) => {
-    const owner = terminalHosts.get(id) ?? activeSessionHostId();
+  /** Reattaches to a terminal that outlived its socket, replaying the output past `afterSeq`. */
+  attachTerminal: async (id: string, afterSeq?: number) => {
+    const active = activeSessionHostId();
+    const route = terminalHosts.get(id) ?? (active !== null ? routeFor(active) : null);
+    const params = { id, ...(afterSeq !== undefined ? { afterSeq } : {}) };
+    const res = await (route !== null
+      ? callRoute<TerminalAttachResult>(route, "terminal.attach", params)
+      : call<TerminalAttachResult>("terminal.attach", params, null));
+    // Re-latch the routing: the terminal is alive on this host whatever socket it is attached to, and a
+    // proxied one stays on its relay even when a direct socket has since opened.
+    if (route !== null) {
+      terminalHosts.set(
+        id,
+        route.viaHostId !== undefined
+          ? { ...route, liveId: liveSubscription(route.viaHostId, route.hostId)?.liveId }
+          : route,
+      );
+      syncHot();
+    }
+    return res;
+  },
+  /** Lets a terminal run on without its socket, keeping its PTY and scrollback for a later attach. */
+  detachTerminal: (id: string) => {
+    const route = terminalHosts.get(id);
+    return route !== undefined
+      ? callRoute<null>(route, "terminal.detach", { id })
+      : call<null>("terminal.detach", { id }, activeSessionHostId());
+  },
+  /** Every terminal the host runs for this client, attached or detached. */
+  listTerminals: (hostId?: string | null) =>
+    call<TerminalInfo[]>("terminal.list", {}, hostId ?? activeSessionHostId()),
+  terminalInput: (id: string, data: string) => {
+    const route = terminalHosts.get(id);
+    return route !== undefined
+      ? callRoute<null>(route, "terminal.input", { id, data })
+      : call<null>("terminal.input", { id, data }, activeSessionHostId());
+  },
+  resizeTerminal: (id: string, cols: number, rows: number) => {
+    const route = terminalHosts.get(id);
+    return route !== undefined
+      ? callRoute<null>(route, "terminal.resize", { id, cols, rows })
+      : call<null>("terminal.resize", { id, cols, rows }, activeSessionHostId());
+  },
+  forgetTerminal: (id: string) => {
     terminalHosts.delete(id);
-    return call<null>("terminal.close", { id }, owner);
+    syncHot();
+  },
+  closeTerminal: (id: string) => {
+    const route = terminalHosts.get(id);
+    terminalHosts.delete(id);
+    syncHot();
+    return route !== undefined
+      ? callRoute<null>(route, "terminal.close", { id })
+      : call<null>("terminal.close", { id }, activeSessionHostId());
   },
 
   usageWindows: (force = false, hostId?: string | null) =>

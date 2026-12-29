@@ -5,13 +5,14 @@ import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import type { Event } from "@/protocol/Event";
 
 import { replicaFor } from "./sessionCache";
-import { api } from "./api";
+import { api, hasProxiedTerminals, liveSubscription, meshSubscribe, meshUnsubscribe } from "./api";
 import { appendTo } from "./eventBatch";
-import { useAppStore, type ThreadDetails } from "./store";
+import { findLiveRelay, useAppStore, type ThreadDetails } from "./store";
 
 /**
- * The conversations this client holds: one fetch per thread, then the thread's own events keep it live, and the
- * selection releases it before another takes its place.
+ * The conversations this client holds: one fetch per thread, then the thread's own events keep it live. The selection
+ * parks the thread it leaves rather than releasing it, so the last `WARM_LIMIT` conversations stay subscribed and
+ * switching back renders from live state with no round-trip; beyond that the least-recently-parked thread is released.
  *
  * A fetch in flight buffers that thread's events. `threads.get` answers from a snapshot taken when the host
  * handled it, so an `entry` published a moment later arrives first; applying it to the older snapshot and then
@@ -58,14 +59,79 @@ function takeCachedSnapshot(id: string): ThreadDetails | undefined {
   return cached;
 }
 
-/** Drops any cached snapshot for a deleted or unmounted thread. */
+/** Drops any cached snapshot and warm slot for a deleted or unmounted thread. */
 export function evictCachedThread(id: string): void {
   snapshotCache.delete(id);
+  forgetThread(id);
 }
 
-/** Clears all cached snapshots (used by tests). */
+/** Clears all cached snapshots and parked threads (used by tests). */
 export function clearCachedThreads(): void {
   snapshotCache.clear();
+  warm.length = 0;
+  liveThreads.clear();
+  subscribing.clear();
+}
+
+/** How many conversations stay live-subscribed at once: the one on screen plus the last ones parked behind it. */
+export const WARM_LIMIT = 5;
+
+/**
+ * Parked conversations, most recently parked first: threads the selection left that stay subscribed so switching
+ * back renders from live state with no refetch. The thread on screen is not parked, so eviction never takes it. Ids
+ * that left `openThreads` another way (a deleted thread, a removed host, a failed fetch) are pruned on the next touch.
+ */
+const warm: string[] = [];
+
+function pruneWarm(): void {
+  const open = useAppStore.getState().openThreads;
+  for (let i = warm.length - 1; i >= 0; i--) {
+    if (!open.includes(warm[i]!)) warm.splice(i, 1);
+  }
+}
+
+function unpark(id: string): void {
+  const at = warm.indexOf(id);
+  if (at !== -1) warm.splice(at, 1);
+}
+
+/**
+ * Releases the least-recently-parked conversations while more than `WARM_LIMIT` threads are open, never `except`.
+ * Threads held open without being parked (a side panel's own subscription) are left alone.
+ */
+function evictWarm(except?: string): void {
+  pruneWarm();
+  while (useAppStore.getState().openThreads.length > WARM_LIMIT) {
+    const open = useAppStore.getState().openThreads;
+    let candidate: string | undefined;
+    for (let i = warm.length - 1; i >= 0; i--) {
+      const id = warm[i]!;
+      if (id !== except && open.includes(id)) {
+        candidate = id;
+        break;
+      }
+    }
+    if (candidate === undefined) return;
+    releaseThread(candidate);
+  }
+}
+
+/**
+ * Keeps a conversation the selection just left live-subscribed, parked at the front of the warm list, so switching
+ * back to it is instant. Past `WARM_LIMIT` open threads this releases the least-recently-parked ones instead.
+ */
+export function parkThread(id: string): void {
+  pruneWarm();
+  if (!useAppStore.getState().openThreads.includes(id)) return;
+  unpark(id);
+  warm.unshift(id);
+  evictWarm();
+}
+
+/** Marks the thread coming on screen as active, not parked, so warm-limit eviction never takes it. */
+export function activateThread(id: string): void {
+  pruneWarm();
+  unpark(id);
 }
 
 /** Events that arrived while that thread's `threads.get` was in flight. */
@@ -93,6 +159,113 @@ const gapRetries = new Map<string, ReturnType<typeof setTimeout>>();
 /** Why a conversation on screen could not be fetched, by thread, until it is asked for again. */
 export const useLoadFailures = create<Record<string, string>>()(() => ({}));
 
+/** What this client last subscribed to through a relay, per target host: the relay and the thread ids it named. */
+const liveThreads = new Map<string, { viaHostId: string; threadIds: string[] }>();
+
+/**
+ * A `meshSubscribe` on its way for a target host: the relay and thread ids it covers, and the latest state asked
+ * for while it was in flight. Single-flight per host, so two conversations opening at once never mint two
+ * subscription ids through the same relay.
+ */
+const subscribing = new Map<
+  string,
+  {
+    viaHostId: string;
+    covered: string[];
+    terminals: boolean;
+    desired: { viaHostId: string; threadIds: string[]; terminals: boolean };
+    promise: Promise<unknown>;
+  }
+>();
+
+const sameIds = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((id, index) => id === b[index]);
+
+/**
+ * Keeps the relay's live subscription for `hostId` covering exactly this client's open conversations there,
+ * so their events arrive as `mesh.event` without a per-thread round trip. Called when a conversation opens or
+ * is released. A host with nothing open and no proxied terminals is unsubscribed; a host that gained a direct
+ * connection loses its relay subscription unless live terminals still stream through it. Nothing here touches
+ * the transport unless a relay actually reaches the host, so hosts without one cost no calls.
+ *
+ * While a subscribe is in flight for the host, a concurrent call only records the state it wants on the
+ * in-flight call; when that lands it issues at most one follow-up update reusing the established subscription
+ * if the desired threads changed meanwhile.
+ */
+function syncLiveSubscription(hostId: string | undefined): void {
+  if (hostId === undefined) return;
+  const store = useAppStore.getState();
+  const relay = findLiveRelay(hostId, store.environments);
+  const current = liveThreads.get(hostId);
+  const pending = subscribing.get(hostId);
+  if (relay === null && current === undefined && pending === undefined) return;
+  const terminals = hasProxiedTerminals(hostId);
+  const open = store.openThreads.filter((id) => store.threadHosts[id] === hostId).sort();
+  if (pending !== undefined) {
+    // A subscribe for this host is already on its way: record the desired state on it. Its settle handler
+    // issues at most one follow-up update if what is wanted now differs from what it covers.
+    pending.desired = { viaHostId: relay?.viaHostId ?? pending.viaHostId, threadIds: open, terminals };
+    return;
+  }
+  if (relay === null) {
+    if (current !== undefined && !terminals) {
+      liveThreads.delete(hostId);
+      meshUnsubscribe(current.viaHostId, hostId);
+    }
+    return;
+  }
+  if (open.length === 0 && !terminals) {
+    if (current !== undefined) {
+      liveThreads.delete(hostId);
+      meshUnsubscribe(current.viaHostId, hostId);
+    }
+    return;
+  }
+  if (
+    current !== undefined &&
+    current.viaHostId === relay.viaHostId &&
+    sameIds(current.threadIds, open) &&
+    liveSubscription(relay.viaHostId, hostId) !== null
+  ) {
+    return;
+  }
+  liveThreads.set(hostId, { viaHostId: relay.viaHostId, threadIds: open });
+  const entry = {
+    viaHostId: relay.viaHostId,
+    covered: open,
+    terminals,
+    desired: { viaHostId: relay.viaHostId, threadIds: open, terminals },
+    promise: null as unknown as Promise<unknown>,
+  };
+  entry.promise = meshSubscribe(relay.viaHostId, hostId, {
+    threadIds: open,
+    workspace: true,
+    appends: true,
+    lazyImages: true,
+  });
+  subscribing.set(hostId, entry);
+  void entry.promise.then(
+    () => {
+      if (subscribing.get(hostId) === entry) subscribing.delete(hostId);
+      // What was asked for while this subscribe was in flight may differ from what it covers: one follow-up
+      // update, reusing the established subscription, brings it in line.
+      const desired = entry.desired;
+      if (
+        desired.viaHostId !== entry.viaHostId ||
+        !sameIds(desired.threadIds, entry.covered) ||
+        desired.terminals !== entry.terminals
+      ) {
+        syncLiveSubscription(hostId);
+      }
+    },
+    () => {
+      if (subscribing.get(hostId) === entry) subscribing.delete(hostId);
+      // Leave no record of a subscription that never happened, so the next sync tries again.
+      if (liveThreads.get(hostId)?.threadIds === entry.covered) liveThreads.delete(hostId);
+    },
+  );
+}
+
 function setLoadFailure(id: string, why: string | null): void {
   if (why === null && useLoadFailures.getState()[id] === undefined) return;
   useLoadFailures.setState((failures) => {
@@ -103,17 +276,25 @@ function setLoadFailure(id: string, why: string | null): void {
 
 /**
  * Fetches one conversation and subscribes this socket to it: `threads.get` is what subscribes, and the host drops
- * subscriptions with the socket, so a reconnect passes `refresh` to fetch again over the details it holds.
+ * subscriptions with the socket, so a reconnect passes `refresh` to fetch again over the details it holds. Asking for
+ * a thread that is already open and live answers without fetching, which is what makes switching back to a parked
+ * thread instant.
  */
 export function loadThread(id: string, options: { refresh?: boolean } = {}): Promise<void> {
   const pending = loading.get(id);
   if (pending) return pending;
   const store = useAppStore.getState();
+  // Already open and live: the subscription never dropped, so the events it streams already brought these details up
+  // to date, and a host that reconnected in between re-fetches every open thread itself. No spinner, no round-trip.
   if (!options.refresh && store.openThreads.includes(id) && store.details[id] !== undefined) {
     return Promise.resolve();
   }
   store.openThread(id);
+  // One more conversation open than the warm limit allows evicts the least-recently-parked one.
+  evictWarm(id);
   setLoadFailure(id, null);
+  // A host reached only through a live relay streams this conversation's events over that subscription.
+  syncLiveSubscription(useAppStore.getState().threadHosts[id]);
   // The offline checkpoint outranks the LRU seed below: a rewind on another device intentionally shortened the
   // conversation, and the cached snapshot still holds the entries it deleted. showCheckpoint's own guard still
   // protects details that are live (a fetch that failed, a checkpoint relayed mid-view).
@@ -158,7 +339,9 @@ function checkpointDetails(owner: string, id: string): ThreadDetails | undefined
 export async function loadToolImage(threadId: string, toolId: string, part: number): Promise<string> {
   const { threadHosts, environments } = useAppStore.getState();
   const owner = threadHosts[threadId];
-  if (!owner || environments[owner]?.status === "open") return api.toolImage(threadId, toolId, part);
+  if (!owner || environments[owner]?.status === "open" || findLiveRelay(owner, environments) !== null) {
+    return api.toolImage(threadId, toolId, part);
+  }
   const calls = checkpointDetails(owner, threadId)?.entries.flatMap((entry) => ("Tool" in entry && entry.Tool.id === toolId ? [entry.Tool] : []));
   const content = calls?.at(-1)?.content[part];
   if (content !== undefined && "Image" in content && content.Image.data !== "") return content.Image.data;
@@ -169,6 +352,8 @@ export function showCheckpoint(id: string): boolean {
   const store = useAppStore.getState();
   const owner = store.threadHosts[id];
   if (!owner || store.environments[owner]?.status === "open" || !store.openThreads.includes(id)) return false;
+  // A host a live relay reaches answers threads.get itself: its conversation is never the frozen replica view.
+  if (findLiveRelay(owner, store.environments) !== null) return false;
   const detail = checkpointDetails(owner, id);
   if (detail === undefined) return false;
   const existing = store.details[id];
@@ -270,7 +455,11 @@ export function routeEvents(batch: ReadonlyArray<{ hostId: string; event: Event 
     const { hostId, event } = item;
     const id = detailThreadId(event);
     if (id === null) {
-      if (event.type === "threadRemoved") snapshotCache.delete(event.id);
+      if (event.type === "threadRemoved") {
+        // A deleted thread leaves the warm set and any fetch in flight with it; the store drops its details below.
+        snapshotCache.delete(event.id);
+        forgetThread(event.id);
+      }
       if (event.type === "thread" && buffering.has(event.thread.id)) {
         summaryEvents.set(event.thread.id, hostId);
       }
@@ -319,12 +508,8 @@ export function routeEvent(event: Event, hostId: string): void {
   routeEvents([{ hostId, event }]);
 }
 
-/** Unsubscribes and forgets one conversation, so the next selection is the only one the socket carries. */
-export function releaseThread(id: string): void {
-  const existing = useAppStore.getState().details[id];
-  if (existing !== undefined && (existing.entries.length > 0 || existing.state !== null)) {
-    rememberSnapshot(id, existing);
-  }
+/** Drops every in-flight mark on a thread: fetch ownership, buffered events, gap retries, load failure and warm slot. */
+function forgetThread(id: string): void {
   owning.delete(id);
   buffering.delete(id);
   loading.delete(id);
@@ -333,8 +518,24 @@ export function releaseThread(id: string): void {
   gapRetries.delete(id);
   summaryEvents.delete(id);
   setLoadFailure(id, null);
+  unpark(id);
+}
+
+/**
+ * Unsubscribes and forgets one conversation: warm-limit eviction, an explicit release (a side panel let go, a deleted
+ * thread) and a host removal all come through here. Its snapshot stays cached for an instant switch-back.
+ */
+export function releaseThread(id: string): void {
+  const existing = useAppStore.getState().details[id];
+  if (existing !== undefined && (existing.entries.length > 0 || existing.state !== null)) {
+    rememberSnapshot(id, existing);
+  }
+  forgetThread(id);
   useAppStore.getState().closeThread(id);
   useAppStore.getState().dropDetails(id);
   // A deleted thread cannot be unsubscribed, and that is the same outcome as releasing it.
   void api.unsubscribeThread(id).catch(() => undefined);
+  // The relay's subscription names one conversation fewer; a host with none left and no live terminals
+  // is unsubscribed altogether.
+  syncLiveSubscription(useAppStore.getState().threadHosts[id]);
 }

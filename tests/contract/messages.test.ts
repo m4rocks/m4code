@@ -274,3 +274,41 @@ describe("what a turn leaves", () => {
     await client.say(thread.id, "back again");
   });
 });
+
+describe("offline replay idempotency (commandId)", () => {
+  test("replaying message.send with the same commandId over a new socket sends it only once", async () => {
+    const thread = await client.chat(host.work);
+    const commandId = `cmd-send-${Date.now()}`;
+    const first = await client.send(thread.id, "dedup me", { commandId });
+    expect(first).toEqual({ queued: false, outcome: "sent" });
+    await client.replied(thread.id, "ok: dedup me");
+
+    const reconnected = await host.connect();
+    const replay = await reconnected.send(thread.id, "dedup me", { commandId });
+    expect(replay).toEqual(first);
+    expect(host.sent("dedup me")).toBe(1);
+    expect(users(thread.id).filter((text) => text === "dedup me")).toHaveLength(1);
+    await reconnected.close();
+  });
+
+  test("replaying threads.create with the same commandId over a new socket returns the same thread", async () => {
+    const commandId = `cmd-create-${Date.now()}`;
+    const first = await client.create(host.work, { prompt: "dedup create", commandId });
+    expect(typeof first.id).toBe("string");
+    await client.replied(first.id, "ok: dedup create");
+
+    const reconnected = await host.connect();
+    const replay = await reconnected.call("threads.create", {
+      cwd: host.work,
+      harness: "claude",
+      attachments: [],
+      side: false,
+      worktree: false,
+      prompt: "dedup create",
+      commandId,
+    });
+    expect(replay.id).toBe(first.id);
+    expect(host.sent("dedup create")).toBe(1);
+    await reconnected.close();
+  });
+});

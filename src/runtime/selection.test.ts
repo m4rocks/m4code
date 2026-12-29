@@ -4,6 +4,7 @@ import type { Entry } from "@/protocol/Entry";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadState } from "@/protocol/ThreadState";
 
+import { clearCachedThreads } from "./details";
 import { resetSelectionRestore, restoreToThread, tryRestoreSelection, useSelection } from "./selection";
 import { useAppStore } from "./store";
 
@@ -87,6 +88,7 @@ beforeEach(() => {
   mocks.unsubscribeThread.mockReset().mockResolvedValue(null);
   mocks.triageThread.mockReset().mockResolvedValue(null);
   localStorage.clear();
+  clearCachedThreads();
   resetSelectionRestore();
   useSelection.setState({ threadId: null });
   useAppStore.setState({
@@ -94,6 +96,7 @@ beforeEach(() => {
     welcome: null,
     projects: [],
     threads: {},
+    threadHosts: {},
     harnesses: [],
     usage: [],
     settings: null,
@@ -108,26 +111,80 @@ function settle(): Promise<void> {
 }
 
 describe("selection", () => {
-  it("releases the previous thread when the selection moves", async () => {
+  it("parks the previous thread warm when the selection moves", async () => {
     useSelection.getState().select("t1");
     await settle();
     useSelection.getState().select("t2");
     await settle();
 
-    expect(mocks.unsubscribeThread.mock.calls).toEqual([["t1"]]);
-    expect(useAppStore.getState().openThreads).toEqual(["t2"]);
-    expect(useAppStore.getState().details.t1).toBeUndefined();
+    expect(mocks.unsubscribeThread).not.toHaveBeenCalled();
+    expect(useAppStore.getState().openThreads).toEqual(["t1", "t2"]);
+    expect(useAppStore.getState().details.t1).toBeDefined();
     expect(useAppStore.getState().details.t2).toBeDefined();
   });
 
-  it("releases the thread when nothing is selected", async () => {
+  it("parks the thread when nothing is selected, keeping it warm for an instant return", async () => {
     useSelection.getState().select("t1");
     await settle();
     useSelection.getState().select(null);
     await settle();
 
-    expect(mocks.unsubscribeThread).toHaveBeenCalledWith("t1");
-    expect(useAppStore.getState().openThreads).toEqual([]);
+    expect(mocks.unsubscribeThread).not.toHaveBeenCalled();
+    expect(useAppStore.getState().openThreads).toEqual(["t1"]);
+    expect(useAppStore.getState().details.t1).toBeDefined();
+
+    // Straight back to it: no refetch, no unsubscribe, the live details are still there.
+    useSelection.getState().select("t1");
+    await settle();
+    expect(mocks.getThread).toHaveBeenCalledTimes(1);
+    expect(mocks.unsubscribeThread).not.toHaveBeenCalled();
+    expect(useAppStore.getState().details.t1?.entries).toEqual([{ User: "hi" }]);
+  });
+
+  it("switches A -> B -> A with no unsubscribe and no blocking refetch", async () => {
+    useSelection.getState().select("t1");
+    await settle();
+    useSelection.getState().select("t2");
+    await settle();
+    const liveT1 = useAppStore.getState().details.t1;
+
+    useSelection.getState().select("t1");
+    await settle();
+
+    expect(mocks.unsubscribeThread).not.toHaveBeenCalled();
+    // t1 was already live: coming back to it fetches nothing and wipes nothing.
+    expect(mocks.getThread.mock.calls.map((call) => call[0])).toEqual(["t1", "t2"]);
+    expect(useAppStore.getState().details.t1).toBe(liveT1);
+    expect(useSelection.getState().threadId).toBe("t1");
+  });
+
+  it("evicts the least-recently-parked thread past the warm limit", async () => {
+    for (const id of ["t1", "t2", "t3", "t4", "t5", "t6"]) {
+      useSelection.getState().select(id);
+      await settle();
+    }
+
+    expect(mocks.unsubscribeThread.mock.calls).toEqual([["t1"]]);
+    expect(useAppStore.getState().openThreads).toEqual(["t2", "t3", "t4", "t5", "t6"]);
+    expect(useAppStore.getState().details.t1).toBeUndefined();
+    expect(useAppStore.getState().details.t6).toBeDefined();
+  });
+
+  it("evicts by touch recency: returning to a thread protects it", async () => {
+    for (const id of ["t1", "t2", "t3", "t4", "t5"]) {
+      useSelection.getState().select(id);
+      await settle();
+    }
+    // Back to t1: already live, so no fetch, and t1 becomes the most recently used.
+    useSelection.getState().select("t1");
+    await settle();
+    expect(mocks.getThread).toHaveBeenCalledTimes(5);
+    expect(mocks.unsubscribeThread).not.toHaveBeenCalled();
+
+    useSelection.getState().select("t6");
+    await settle();
+    expect(mocks.unsubscribeThread.mock.calls).toEqual([["t2"]]);
+    expect(useAppStore.getState().openThreads).toEqual(["t1", "t3", "t4", "t5", "t6"]);
   });
 
   it("marks a thread read on every select, including the one already on screen", async () => {
@@ -246,5 +303,30 @@ describe("selection", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("waits for the host a launch named before restoring its session", async () => {
+    resetSelectionRestore();
+    restoreToThread("t1", "host-b");
+    // Another host lists a session with the same id first: not the one the notice named.
+    useAppStore.setState({ threads: { t1: detail("t1", []).summary }, threadHosts: { t1: "host-a" } });
+    tryRestoreSelection();
+    expect(useSelection.getState().threadId).toBeNull();
+
+    // The named host lists it: the restore goes through and routes to that host.
+    useAppStore.setState({ threadHosts: { t1: "host-b" } });
+    tryRestoreSelection();
+    await settle();
+    expect(useSelection.getState().threadId).toBe("t1");
+    expect(useAppStore.getState().activeSessionHostId).toBe("host-b");
+  });
+
+  it("restores a launched session from any host when the launch named none", async () => {
+    resetSelectionRestore();
+    restoreToThread("t1");
+    useAppStore.setState({ threads: { t1: detail("t1", []).summary }, threadHosts: { t1: "host-a" } });
+    tryRestoreSelection();
+    await settle();
+    expect(useSelection.getState().threadId).toBe("t1");
   });
 });

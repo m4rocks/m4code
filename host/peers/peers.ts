@@ -9,10 +9,10 @@ import type { UpdateCommand, UpdateState } from "@/protocol/UpdateState";
 
 import { failure, messageOf, refuse, type Failure, RpcError } from "../base/errors.ts";
 import { at, text } from "../base/json.ts";
-import { LINKING_AT_ONCE } from "../base/protocol.ts";
+import { CAPABILITIES, LINKING_AT_ONCE } from "../base/protocol.ts";
 import type { Host, Peers } from "../host.ts";
 import type { PeerCalls } from "../rpc/host-methods.ts";
-import type { Identity } from "../server/auth.ts";
+import { hashToken, type Identity } from "../server/auth.ts";
 import type { Paired, PeerAnswer, PeerPath } from "../server/http.ts";
 import type { StoredPeer } from "../store/peers.ts";
 import * as d from "../store/decode.ts";
@@ -129,6 +129,15 @@ async function readReply(response: Response): Promise<string> {
 /** It answered the last time it was asked. */
 export const isReachable = (peer: StoredPeer): boolean => peer.lastReachedAt !== null && peer.lastError === null;
 
+/** The live-mesh capabilities this host advertises to linked peers in every sync. */
+export const LIVE_CAPABILITIES: readonly string[] = CAPABILITIES.filter((name) =>
+  ["peer-proxy-v1", "peer-live-v1", "warm-subscriptions-v1", "terminal-reattach-v1"].includes(name),
+);
+
+/** Whether a peer advertising `caps` can take live proxy calls and the live event stream. */
+export const liveCapable = (caps: readonly string[] | undefined): boolean =>
+  caps !== undefined && caps.includes("peer-proxy-v1") && caps.includes("peer-live-v1");
+
 export interface PeerNeeds extends SyncNeeds {
   readonly transport?: PeerTransport;
   readonly pullReplicas?: (peer: StoredPeer) => void;
@@ -150,6 +159,23 @@ export interface PeerService extends PeerCalls, Peers {
   readonly refusal: (path: PeerPath, caller: Identity) => PeerAnswer | null;
   readonly syncPeer: (id: string) => Effect.Effect<void, Failure>;
   readonly build: () => SyncPayload;
+  /** A directly linked, trusted Full peer's normalized origin and outbound bearer token, or null when this host may
+   * not proxy to it (not linked, Controlled, removed, or this host is itself Controlled). */
+  readonly meshPeer: (hostId: string) => { readonly address: string; readonly token: string } | null;
+  /** That peer's normalized origin alone, or null on the same terms as `meshPeer`. */
+  readonly trustedPeerOrigin: (hostId: string) => string | null;
+  /** The outbound bearer token this host authenticates to that peer with, or null on the same terms. */
+  readonly peerTokenForB: (hostId: string) => string | null;
+  /** Whether `hostId` is a trusted Full member and this host is Full itself. */
+  readonly isTrustedFull: (hostId: string) => boolean;
+  /** The host a peer device's calls carry, or null when the caller is no linked computer's device. */
+  readonly peerSender: (caller: Identity) => string | null;
+  /**
+   * The HMAC key both sides can compute for an inbound peer token: this host stores only `sha256(token)` as the
+   * device's `token_hash`, and the sender computes that same hash from the token it holds. Verified here against
+   * the stored row (via `auth.check`), so the returned hash is the stored one.
+   */
+  readonly inboundPeerTokenHash: (token: string) => string | null;
 }
 
 const alreadyFull = (name: string): string => `${name} already has Full access in your network. Change its access there instead.`;
@@ -168,6 +194,20 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
   const network = createNetwork({ db: host.db, environmentId: host.environmentId, now });
   const shared = createSharedSync(host, { ...needs, now, network });
   const http = needs.transport ?? transport;
+  /** Live-mesh capabilities each linked host last advertised, by host id. Only what syncs said is recorded. */
+  const liveCaps = new Map<string, readonly string[]>();
+  /** Every sync this host sends, carrying its own live capabilities and what it knows of each named peer's. */
+  const buildPayload = (trimmed = false): SyncPayload => {
+    const payload = shared.build(trimmed);
+    return {
+      ...payload,
+      liveCapabilities: [...LIVE_CAPABILITIES],
+      peers: payload.peers.map((peer) => {
+        const caps = liveCaps.get(peer.hostId);
+        return caps === undefined ? peer : { ...peer, liveCapabilities: [...caps] };
+      }),
+    };
+  };
   const runUpdate = needs.runUpdate ?? ((action: UpdateCommand) => host.updates.command(action));
   const wake = Effect.runSync(Queue.sliding<void>(1));
   let started = false;
@@ -209,6 +249,11 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
     Effect.try({ try: () => from(raw), catch: (e) => failure(messageOf(e), e) });
   const post = (address: string, route: string, token: string | null, body: unknown) =>
     http.request("POST", `${address}${route}`, token, body);
+  /** A summary's live-mesh fields: the advertised caps when known, and whether the peer can be proxied to live. */
+  const liveFieldsOf = (hostId: string, live: boolean) => {
+    const caps = liveCaps.get(hostId);
+    return { ...(caps === undefined ? {} : { liveCapabilities: [...caps] }), live };
+  };
   const list = (): PeerSummary[] => {
     const linked = host.db.peers();
     const out: PeerSummary[] = linked.map((p) => ({
@@ -225,6 +270,13 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
       threads: [...host.peerBook.threadsOf(p.hostId)],
       update: host.peerBook.updateOf(p.hostId),
       access: network.accessOf(p.hostId),
+      ...liveFieldsOf(
+        p.hostId,
+        isReachable(p) &&
+          network.accessOf(p.hostId) === "full" &&
+          !network.isRemoved("host", p.hostId) &&
+          liveCapable(liveCaps.get(p.hostId)),
+      ),
     }));
     for (const p of host.peerBook.discovered)
       if (p.hostId !== host.environmentId && !linked.some((peer) => peer.hostId === p.hostId))
@@ -238,6 +290,8 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
           threads: [...host.peerBook.threadsOf(p.hostId)],
           update: host.peerBook.updateOf(p.hostId),
           access: network.accessOf(p.hostId),
+          // Only a direct link is proxied to (single-hop), so a discovered host is never live from here.
+          ...liveFieldsOf(p.hostId, false),
         });
     // One that joined without a way back, or was replaced at its address, is a member all the same: shown, to be removed.
     if (network.own() === "full")
@@ -278,12 +332,46 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
       threads: [...host.peerBook.threadsOf(peer.hostId)],
       update: host.peerBook.updateOf(peer.hostId),
       access: network.accessOf(peer.hostId),
+      ...liveFieldsOf(
+        peer.hostId,
+        isReachable(peer) &&
+          network.accessOf(peer.hostId) === "full" &&
+          !network.isRemoved("host", peer.hostId) &&
+          liveCapable(liveCaps.get(peer.hostId)),
+      ),
     };
   const senderOf = (caller: Identity): string | null => {
     if (caller.device === null) return null;
     return (
       host.db.peers().find((p) => p.returnDeviceId === caller.device)?.hostId ?? host.db.hostOfDevice(caller.device)
     );
+  };
+  const isTrustedFull = (hostId: string): boolean => network.own() === "full" && network.trusts(hostId);
+  /**
+   * Where and how this host may proxy to `hostId`: a direct link to a trusted Full member, from a Full host itself.
+   * The stored address is re-validated through `normalizePeerOrigin`, so a row written by anything else can never
+   * aim a bearer token somewhere new.
+   */
+  const meshPeer = (hostId: string): { readonly address: string; readonly token: string } | null => {
+    if (!isTrustedFull(hostId)) return null;
+    const peer = host.db.peer(hostId);
+    if (peer === null || peer.token === "") return null;
+    let address: string;
+    try {
+      address = Effect.runSync(normalizePeerOrigin(peer.address));
+    } catch {
+      return null;
+    }
+    return { address, token: peer.token };
+  };
+  /** Records what a sync said of a host's live capabilities. Whether it changed. */
+  const recordLiveCaps = (hostId: string, caps: readonly string[] | undefined): boolean => {
+    if (caps === undefined || caps.length === 0) return false;
+    const sorted = [...new Set(caps)].sort();
+    const before = liveCaps.get(hostId);
+    if (before !== undefined && before.length === sorted.length && before.every((cap, at) => cap === sorted[at])) return false;
+    liveCaps.set(hostId, sorted);
+    return true;
   };
   const replaceReturn = (id: string, device: string) => {
     const old = host.db.peer(id)?.returnDeviceId;
@@ -416,6 +504,7 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
     network.clear();
     blocked.clear();
     deadTokens.clear();
+    liveCaps.clear();
     publish();
   };
 
@@ -535,6 +624,7 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
         }
         // A controlled peer may only speak about itself: its name, address, machine, update, own devices and threads.
         peersChanged = host.peerBook.recordMachine(sender, incoming.fromMachine) || peersChanged;
+        peersChanged = recordLiveCaps(sender, incoming.liveCapabilities) || peersChanged;
         const own = reported({ devices: incoming.devices, threads: incoming.threads, update: incoming.fromUpdate ?? null });
         peersChanged = host.peerBook.recordClients(sender, own.devices) || peersChanged;
         peersChanged = host.peerBook.recordUpdate(sender, own.update) || peersChanged;
@@ -549,6 +639,7 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
             if (address === null) continue;
             named.add(p.hostId);
             peersChanged = host.peerBook.recordMachine(p.hostId, p.machine) || peersChanged;
+            peersChanged = recordLiveCaps(p.hostId, p.liveCapabilities) || peersChanged;
             const its = reported({ devices: p.clients, threads: p.threads, update: p.update ?? null });
             if (p.reachable || its.devices.length > 0)
               peersChanged = host.peerBook.recordClients(p.hostId, its.devices) || peersChanged;
@@ -580,7 +671,7 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
           const peer = host.db.peer(id);
           if (peer === null) return yield* failure("Peer not found.");
           const trimmed = network.accessOf(id) === "controlled";
-          const reply = yield* post(peer.address, "/sync/v2", peer.token, shared.build(trimmed)).pipe(
+          const reply = yield* post(peer.address, "/sync/v2", peer.token, buildPayload(trimmed)).pipe(
             Effect.flatMap((raw) => decode(raw, decodeSync)),
             Effect.tapError((e) =>
               Effect.sync(() => {
@@ -1337,7 +1428,7 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
       const sender = senderOf(caller);
       if (path === "/sync" || path === "/sync/v2") {
         // Who it is and no more: neither sessions nor devices go out, and nothing it says is taken in.
-        if (onlyLinking(sender)) return { status: 200, body: shared.build(true) };
+        if (onlyLinking(sender)) return { status: 200, body: buildPayload(true) };
         const decoded = yield* decode(body, decodeSync).pipe(Effect.mapError((e) => refuse("bad_request", e.message)));
         const { senderThreadsChanged } = yield* apply({ ...decoded, fromEnvironmentId: sender ?? "" });
         // Pull updated session replicas right away instead of waiting for our own 15 s peer sweep.
@@ -1346,7 +1437,7 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
           if (storedPeer !== null) needs.pullReplicas?.(storedPeer);
         }
         // One that this very sync, or the owner meanwhile, lowered or removed hears that and no more.
-        return { status: 200, body: shared.build(sender !== null && (senderOf(caller) !== sender || !network.trusts(sender))) };
+        return { status: 200, body: buildPayload(sender !== null && (senderOf(caller) !== sender || !network.trusts(sender))) };
       }
       if (path === "/peer-unlink") {
         const id = text(at(body, "environmentId"));
@@ -1491,6 +1582,13 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
       return rec.left ? Effect.void : Effect.andThen(Effect.sync(() => host.fork(sendFarewells)), push(null));
     }).pipe(Effect.ensuring(Effect.sync(scheduleMesh))),
     syncPeer,
+    build: () => buildPayload(),
+    meshPeer,
+    trustedPeerOrigin: (hostId) => meshPeer(hostId)?.address ?? null,
+    peerTokenForB: (hostId) => meshPeer(hostId)?.token ?? null,
+    isTrustedFull,
+    peerSender: senderOf,
+    inboundPeerTokenHash: (token) => (host.auth.check(token)?.device ? hashToken(token) : null),
     schedulePush,
     recordChange: shared.recordChange,
     start,

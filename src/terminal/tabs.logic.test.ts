@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { createTerminalTabs, HOME_SCOPE } from "./tabs.logic";
+import { createTerminalTabs, HOME_SCOPE, surfaceKeyOf } from "./tabs.logic";
 
 describe("terminal tabs", () => {
   it("closes the tab whose shell exits, activating the tab that took its place", () => {
@@ -194,5 +194,77 @@ describe("terminal tabs", () => {
       cwd: "C:\\work\\app\\subfolder",
       hostId: "pty-1",
     });
+  });
+
+  it("gives every tab a stable clientTerminalId, regenerated only when its shell is replaced", () => {
+    const tabs = createTerminalTabs();
+    const { add, restart } = tabs.getState();
+    const first = add("session", "/repo", null);
+    add("session", "/other", null);
+    const [one, two] = tabs.getState().scopes.session!.tabs;
+    expect(one!.clientTerminalId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(one!.clientTerminalId).not.toBe(two!.clientTerminalId);
+
+    // Nothing about a plain re-read changes it.
+    expect(tabs.getState().scopes.session!.tabs[0]!.clientTerminalId).toBe(one!.clientTerminalId);
+
+    restart(first);
+    const [replaced, untouched] = tabs.getState().scopes.session!.tabs;
+    expect(replaced!.key).not.toBe(first);
+    expect(replaced!.cwd).toBe("/repo");
+    expect(replaced!.clientTerminalId).not.toBe(one!.clientTerminalId);
+    expect(untouched!.clientTerminalId).toBe(two!.clientTerminalId);
+  });
+
+  it("marks an explicitly closed tab's surface as closing, and no other", () => {
+    const tabs = createTerminalTabs();
+    const { add, attach, close, isClosing } = tabs.getState();
+    const first = add("session", "/repo", "host-a");
+    const second = add("session", "/repo", "host-a");
+    attach(first, "pty-1");
+    attach(second, "pty-2");
+    const firstTab = tabs.getState().scopes.session!.tabs[0]!;
+    const secondTab = tabs.getState().scopes.session!.tabs[1]!;
+
+    close(first);
+
+    expect(isClosing(surfaceKeyOf(firstTab, "session"))).toBe(true);
+    expect(isClosing(surfaceKeyOf(secondTab, "session"))).toBe(false);
+  });
+
+  it("marks the old surface as closing when a tab moves folder or host, with a fresh clientTerminalId", () => {
+    const tabs = createTerminalTabs();
+    const { add, attach, follow, followHosts, isClosing } = tabs.getState();
+    const only = add("session", "/repo", "host-a");
+    attach(only, "pty-1");
+    const before = tabs.getState().scopes.session!.tabs[0]!;
+
+    // The first hearing only records the folder; the second one moves the shell.
+    follow({ session: "/repo" });
+    follow({ session: "/other" });
+
+    const moved = tabs.getState().scopes.session!.tabs[0]!;
+    expect(isClosing(surfaceKeyOf(before, "session"))).toBe(true);
+    expect(isClosing(surfaceKeyOf(moved, "session"))).toBe(false);
+    expect(moved.clientTerminalId).not.toBe(before.clientTerminalId);
+
+    followHosts({ session: "host-b" });
+
+    const rehomed = tabs.getState().scopes.session!.tabs[0]!;
+    expect(isClosing(surfaceKeyOf(moved, "session"))).toBe(true);
+    expect(isClosing(surfaceKeyOf(rehomed, "session"))).toBe(false);
+    expect(rehomed.clientTerminalId).not.toBe(moved.clientTerminalId);
+  });
+
+  it("marks every surface of a closed session as closing", () => {
+    const tabs = createTerminalTabs();
+    const { add, follow, isClosing } = tabs.getState();
+    add("session", "/repo", null);
+    add("session", "/repo", null);
+    const held = tabs.getState().scopes.session!.tabs;
+
+    follow({ session: null });
+
+    for (const tab of held) expect(isClosing(surfaceKeyOf(tab, "session"))).toBe(true);
   });
 });

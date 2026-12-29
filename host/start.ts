@@ -44,7 +44,9 @@ import type { LspPool } from "./lsp/pool.ts";
 import { createMcp, SESSION_OFF_META } from "./mcp/launch.ts";
 import { writeConfig } from "./mcp/config.ts";
 import { SHORT_WAIT, toolsOff } from "./mcp/features.ts";
-import { createPeers, transport } from "./peers/peers.ts";
+import { createMeshLive } from "./peers/live.ts";
+import { createPeers, normalizePeerOrigin, transport } from "./peers/peers.ts";
+import { createMeshProxy, NonceGuard } from "./peers/proxy.ts";
 import { createReplication } from "./peers/replication.ts";
 import { isSharedSetting } from "./peers/sync.ts";
 import { homeDir, pathKey } from "./platform/paths.ts";
@@ -61,6 +63,7 @@ import { createLocalExecutor, updateMethods, type LocalExecutor } from "./rpc/up
 import { talkMethods, threadMethods } from "./rpc/session-methods.ts";
 import { createSkillMethods } from "./rpc/skill-methods.ts";
 import { worktreeMethods } from "./rpc/worktree-methods.ts";
+import type { Dispatch } from "./server/client.ts";
 import { serve, type ServerNeeds } from "./server/http.ts";
 import { servesTailnetHttps, serveHttps, TAILNET_PORT, tailscaleInfo } from "./server/tailscale.ts";
 import { consumeResumeOnStartup, queueStopped } from "./session/queue-state.ts";
@@ -420,6 +423,61 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       );
       terminals = opened;
 
+      // The live cross-device mesh (`peer-proxy-v1` / `peer-live-v1`), wired by ports: this host is A for its clients'
+      // `mesh.call`/`mesh.subscribe`, and B for a linked peer's. Dispatch is the one `makeDispatch` below makes, read
+      // through a holder because the mesh area it must contain is itself part of that dispatch.
+      let proxyDispatch: Dispatch | null = null;
+      const proofNonces = new NonceGuard();
+      const clientIdOf = (deviceId: string | null): string =>
+        deviceId === null ? "" : (host.db.devices().find((device) => device.id === deviceId)?.clientId ?? "");
+      const meshLive = createMeshLive({
+        sourceHostId: host.environmentId,
+        events: host.events,
+        ownAccess: () => peers.access(),
+        peerFor: (hostId) => peers.meshPeer(hostId),
+        peerSender: (caller) => peers.peerSender(caller),
+        isTrustedFull: (hostId) => peers.isTrustedFull(hostId),
+        clientIdOf,
+        nonces: proofNonces,
+        fork,
+        detachConnection: (connection) => opened.detachOf(connection),
+        closeConnection: (connection) => (languageServers === null ? Effect.void : languageServers.closeOf(connection)),
+        clearViewing: (connection) => host.presence.clearViewing(connection),
+      });
+      const meshProxy = createMeshProxy({
+        sourceHostId: host.environmentId,
+        ownAccess: () => peers.access(),
+        peerFor: (hostId) => peers.meshPeer(hostId),
+        normalizeOrigin: (raw) => {
+          try {
+            return Effect.runSync(normalizePeerOrigin(raw));
+          } catch {
+            return null;
+          }
+        },
+        clientIdOf,
+        liveIdFor: (client, targetHostId, explicit) => meshLive.liveIdFor(client, targetHostId, explicit),
+        dispatch: () => proxyDispatch,
+        refusal: (caller) => peers.refusal("/peer-proxy", caller),
+        peerSender: (caller) => peers.peerSender(caller),
+        isTrustedFull: (hostId) => peers.isTrustedFull(hostId),
+        liveClientFor: (liveId, sourceHostId, scopes) => meshLive.liveClientFor(liveId, sourceHostId, scopes),
+        releaseClient: (connection) => {
+          host.presence.clearViewing(connection);
+          // Belt and braces beside the one-off terminal refusal in the proxy: whatever a one-off virtual
+          // client managed to open is detached, never left bound to a connection with no socket.
+          fork(opened.detachOf(connection));
+        },
+        nonces: proofNonces,
+      });
+      const meshArea: Area = (client, method, params) =>
+        Effect.suspend(() => {
+          if (method === "mesh.call") return meshProxy.call(client, params);
+          if (method === "mesh.subscribe") return meshLive.subscribe(client, params);
+          if (method === "mesh.unsubscribe") return meshLive.unsubscribe(client, params);
+          return refuse("unsupported", `Unknown method ${method}.`);
+        });
+
       // The installer's host registers nothing but itself: a plain Node would start no app at sign-in.
       const autostart = (on: boolean): Effect.Effect<void, Failure> =>
         process.versions["electron"] === undefined
@@ -469,14 +527,18 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
         ["terminal", opened.area],
         ["update", updateMethods(host, { peers: hostNeeds.peers, execute })],
         ["lsp", (client, method, params) => Effect.flatMap(languageReady, (servers) => servers.call(method, params, client))],
+        ["mesh", meshArea],
       ]);
+
+      const dispatchAll = makeDispatch(host.db, areas);
+      proxyDispatch = dispatchAll;
 
       const server: ServerNeeds = {
         db: host.db,
         auth: host.auth,
         events: host.events,
         attachments: host.attachments,
-        dispatch: makeDispatch(host.db, areas),
+        dispatch: dispatchAll,
         fork,
         descriptor: () => descriptorOf(host, headless),
         connected: (connection, device) => host.presence.connect(connection, device),
@@ -486,8 +548,11 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
             host.presence.clearViewing(connection);
             host.updates.disconnect(connection);
             return Effect.andThen(
-              opened.closeOf(connection),
-              Effect.suspend(() => (languageServers === null ? Effect.void : languageServers.closeOf(connection))),
+              opened.detachOf(connection),
+              Effect.andThen(
+                meshLive.disconnect(connection),
+                Effect.suspend(() => (languageServers === null ? Effect.void : languageServers.closeOf(connection))),
+              ),
             );
           }),
         revocations: devicesEpoch,
@@ -499,6 +564,27 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
           if (path === "/session-sync" || path === "/session-sync/v2") return copies.peerHttp(caller, body);
           if (path === "/peer-bridge") return tools.peerHttp(caller, body);
           return peers.peer(path, caller, body);
+        },
+        peerProxy: (caller, tokenHash, body) => meshProxy.serve(caller, tokenHash, body),
+        peerLive: (socket, caller, tokenHash, stillPaired) => {
+          if (peers.refusal("/peer-live", caller) !== null) {
+            socket.close();
+            return;
+          }
+          meshLive.handleSocket(
+            {
+              send: (data) => socket.send(data),
+              close: () => socket.close(),
+              onMessage: (callback) => socket.on("message", (data) => callback(data instanceof Buffer ? data.toString("utf8") : "")),
+              onClose: (callback) => socket.on("close", () => callback()),
+              ...(socket.ping === undefined ? {} : { ping: () => socket.ping!() }),
+              ...(socket.onPong === undefined ? {} : { onPong: (callback: () => void) => socket.onPong!(callback) }),
+              ...(socket.terminate === undefined ? {} : { terminate: () => socket.terminate!() }),
+            },
+            caller,
+            tokenHash,
+            stillPaired,
+          );
         },
         image: (path) =>
           guardedImage(host.folders, path, isReservedFolder).pipe(Effect.mapError((error) => refuse("forbidden", error.message))),
@@ -638,6 +724,9 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
         const release = beginForcedShutdown();
         return stopSessions.pipe(
           Effect.tap((stopped) => (stopped ? Effect.void : Effect.logWarning("a session did not stop in time"))),
+          // Every PTY dies with the host, detached ones included, and their reaper timers with them. Closing the
+          // services scope would do it too; doing it here first keeps the countdown honest about what still runs.
+          Effect.andThen(opened.closeAll),
           Effect.andThen(close),
           Effect.ensuring(Effect.sync(release)),
         );

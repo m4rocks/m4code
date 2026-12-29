@@ -15,4 +15,8 @@ cwd: string | null, harness: Harness | null, model: string | null, effort: strin
  * An existing worktree of the project to start in (its folder name, or `main`), or the name for a new one, which
  * starts from `worktree_base`. Overrides `worktree`.
  */
-worktreeName?: string, worktreeBase?: WorktreeBase, };
+worktreeName?: string, worktreeBase?: WorktreeBase,
+/**
+ * Set by a durable client outbox so a replay after a drop returns the first result instead of creating twice.
+ */
+commandId?: string, };

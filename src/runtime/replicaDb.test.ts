@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { Replica } from "@/protocol/Replica";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
@@ -116,5 +116,286 @@ describe("offline replication", () => {
     ]);
     expect(localStorage.getItem(key)).toBeNull();
     expect(localStorage.getItem(`m4code.closes.${row.hostId}`)).not.toBeNull();
+  });
+});
+
+// --- Minimal in-memory IndexedDB fake for persistence tests ---
+// happy-dom provides no indexedDB. This fake covers only the surface replicaDb.ts uses:
+// open with version upgrades, transactions over one or more stores, get/getAll/put/delete/clear,
+// index and store cursors, and IDBKeyRange.only. Request callbacks fire as microtasks;
+// transaction completion fires as a macrotask so all request callbacks settle first.
+
+interface FakeCursor {
+  value: unknown;
+  delete: () => void;
+  continue: () => void;
+}
+
+class FakeRequest {
+  result: unknown = undefined;
+  error: Error | null = null;
+  onsuccess: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  onupgradeneeded: (() => void) | null = null;
+  onblocked: (() => void) | null = null;
+
+  succeed(result: unknown): void {
+    this.result = result;
+    queueMicrotask(() => this.onsuccess?.());
+  }
+}
+
+class FakeObjectStore {
+  readonly data = new Map<string, unknown>();
+  readonly indexes = new Map<string, string>();
+  readonly name: string;
+  readonly keyPath: string | string[];
+
+  constructor(name: string, keyPath: string | string[]) {
+    this.name = name;
+    this.keyPath = keyPath;
+  }
+
+  createIndex(name: string, keyPath: string): void {
+    this.indexes.set(name, keyPath);
+  }
+
+  private keyOf(value: unknown): string {
+    if (typeof this.keyPath === "string") {
+      return JSON.stringify((value as Record<string, unknown>)[this.keyPath]);
+    }
+    return JSON.stringify(this.keyPath.map((k) => (value as Record<string, unknown>)[k]));
+  }
+
+  get(key: unknown): FakeRequest {
+    const req = new FakeRequest();
+    req.succeed(this.data.get(JSON.stringify(key)));
+    return req;
+  }
+
+  getAll(): FakeRequest {
+    const req = new FakeRequest();
+    req.succeed([...this.data.values()]);
+    return req;
+  }
+
+  put(value: unknown): FakeRequest {
+    const req = new FakeRequest();
+    this.data.set(this.keyOf(value), value);
+    req.succeed(undefined);
+    return req;
+  }
+
+  delete(key: unknown): FakeRequest {
+    const req = new FakeRequest();
+    this.data.delete(JSON.stringify(key));
+    req.succeed(undefined);
+    return req;
+  }
+
+  clear(): FakeRequest {
+    const req = new FakeRequest();
+    this.data.clear();
+    req.succeed(undefined);
+    return req;
+  }
+
+  private cursorFor(entries: [string, unknown][], match: (value: unknown) => boolean): FakeRequest {
+    const req = new FakeRequest();
+    const data = this.data;
+    let i = 0;
+    const advance = (): void => {
+      while (i < entries.length) {
+        const [k, value] = entries[i]!;
+        if (match(value)) {
+          const cursor: FakeCursor = {
+            value,
+            delete: () => { data.delete(k); },
+            continue: () => { i++; queueMicrotask(advance); },
+          };
+          req.result = cursor;
+          queueMicrotask(() => req.onsuccess?.());
+          return;
+        }
+        i++;
+      }
+      req.result = null;
+      queueMicrotask(() => req.onsuccess?.());
+    };
+    queueMicrotask(advance);
+    return req;
+  }
+
+  index(name: string): { openCursor: (range: { only: unknown } | null) => FakeRequest } {
+    const keyPath = this.indexes.get(name)!;
+    return {
+      openCursor: (range) => {
+        const entries = [...this.data.entries()];
+        return this.cursorFor(entries, (value) =>
+          range === null || (value as Record<string, unknown>)[keyPath] === range.only);
+      },
+    };
+  }
+
+  openCursor(): FakeRequest {
+    return this.cursorFor([...this.data.entries()], () => true);
+  }
+}
+
+class FakeTransaction {
+  oncomplete: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  onabort: (() => void) | null = null;
+  error: Error | null = null;
+  private readonly db: FakeDatabase;
+  readonly storeNames: string[];
+
+  constructor(db: FakeDatabase, storeNames: string[]) {
+    this.db = db;
+    this.storeNames = storeNames;
+    // Complete after all microtask-based request callbacks have settled.
+    setTimeout(() => this.oncomplete?.(), 0);
+  }
+
+  objectStore(name: string): FakeObjectStore {
+    const store = this.db.stores.get(name);
+    if (!store) throw new Error(`Unknown object store: ${name}`);
+    return store;
+  }
+}
+
+class FakeDatabase {
+  readonly stores = new Map<string, FakeObjectStore>();
+  version: number;
+
+  constructor(version: number) {
+    this.version = version;
+  }
+
+  get objectStoreNames(): { contains: (name: string) => boolean } {
+    return { contains: (name) => this.stores.has(name) };
+  }
+
+  createObjectStore(name: string, opts: { keyPath: string | string[] }): FakeObjectStore {
+    const store = new FakeObjectStore(name, opts.keyPath);
+    this.stores.set(name, store);
+    return store;
+  }
+
+  transaction(storeNames: string | string[], _mode: string): FakeTransaction {
+    const names = Array.isArray(storeNames) ? storeNames : [storeNames];
+    return new FakeTransaction(this, names);
+  }
+}
+
+const fakeDatabases = new Map<string, FakeDatabase>();
+
+function installFakeIndexedDB(): void {
+  const g = globalThis as Record<string, unknown>;
+  g.indexedDB = {
+    open(name: string, version: number): FakeRequest {
+      const req = new FakeRequest();
+      queueMicrotask(() => {
+        let db = fakeDatabases.get(name);
+        const isUpgrade = !db || db.version < version;
+        if (!db) {
+          db = new FakeDatabase(version);
+          fakeDatabases.set(name, db);
+        } else if (isUpgrade) {
+          db.version = version;
+        }
+        req.result = db;
+        if (isUpgrade) req.onupgradeneeded?.();
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+  g.IDBKeyRange = { only: (value: unknown) => ({ only: value }) };
+}
+
+installFakeIndexedDB();
+
+/** Imports a fresh replicaDb module (resetting its cached dbPromise) against the fake IndexedDB. */
+async function freshReplicaDb(): Promise<typeof import("./replicaDb")> {
+  vi.resetModules();
+  return import("./replicaDb");
+}
+
+describe("replicaDb persistence", () => {
+  afterEach(() => {
+    fakeDatabases.clear();
+  });
+
+  it("upgrades v1 to v2: preserves replicas rows and creates the evictions store", async () => {
+    // Simulate an existing v1 database with only the replicas store and one row.
+    const v1 = new FakeDatabase(1);
+    const replicasStore = v1.createObjectStore("replicas", { keyPath: ["hostId", "id"] });
+    replicasStore.createIndex("hostId", "hostId");
+    replicasStore.data.set(JSON.stringify([row.hostId, row.id]), row);
+    fakeDatabases.set("m4code.replicas", v1);
+
+    const db = await freshReplicaDb();
+    const rows = await db.readReplicas();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ hostId: row.hostId, id: row.id });
+
+    // The upgrade created the evictions store alongside the existing replicas store.
+    const upgraded = fakeDatabases.get("m4code.replicas")!;
+    expect(upgraded.version).toBe(2);
+    expect(upgraded.stores.has("replicas")).toBe(true);
+    expect(upgraded.stores.has("evictions")).toBe(true);
+    // The pre-existing replicas row survived the upgrade.
+    expect(upgraded.stores.get("replicas")!.data.size).toBe(1);
+  });
+
+  it("writes, reads, and deletes evictions", async () => {
+    const db = await freshReplicaDb();
+    const eviction = {
+      key: replicaKey("buzzard", "session"),
+      hostId: "buzzard",
+      contentVersion: 3,
+      kind: "evicted" as const,
+      at: 12345,
+    };
+    await db.writeEviction(eviction);
+    expect(await db.readEvictions()).toEqual([eviction]);
+
+    // Writing the same key again replaces the row.
+    const updated = { ...eviction, contentVersion: 4, at: 12346 };
+    await db.writeEviction(updated);
+    expect(await db.readEvictions()).toEqual([updated]);
+
+    await db.deleteEviction(eviction.key);
+    expect(await db.readEvictions()).toEqual([]);
+  });
+
+  it("clears evictions by kind or all at once", async () => {
+    const db = await freshReplicaDb();
+    await db.writeEviction({ key: "k1", hostId: "h1", contentVersion: 1, kind: "evicted", at: 1 });
+    await db.writeEviction({ key: "k2", hostId: "h1", contentVersion: 2, kind: "failedCapture", at: 2 });
+    await db.writeEviction({ key: "k3", hostId: "h2", contentVersion: 3, kind: "evicted", at: 3 });
+
+    await db.clearEvictions("evicted");
+    const remaining = await db.readEvictions();
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]).toMatchObject({ key: "k2", kind: "failedCapture" });
+
+    await db.clearEvictions();
+    expect(await db.readEvictions()).toEqual([]);
+  });
+
+  it("deleteReplicas removes both replica rows and that host's evictions", async () => {
+    const db = await freshReplicaDb();
+    await db.writeReplicas([row]);
+    await db.writeEviction({ key: replicaKey("buzzard", "session"), hostId: "buzzard", contentVersion: 3, kind: "evicted", at: 1 });
+    await db.writeEviction({ key: replicaKey("other", "t"), hostId: "other", contentVersion: 1, kind: "evicted", at: 2 });
+
+    await db.deleteReplicas("buzzard");
+
+    expect(await db.readReplicas()).toEqual([]);
+    const evictions = await db.readEvictions();
+    expect(evictions).toHaveLength(1);
+    expect(evictions[0]).toMatchObject({ hostId: "other" });
   });
 });

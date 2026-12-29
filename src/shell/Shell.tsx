@@ -125,7 +125,10 @@ export function Shell() {
   }, []);
   useEffect(
     () =>
-      listenForOpenedNotices((id) => {
+      listenForOpenedNotices((id, hostId) => {
+        // The notice names the host that owns the session: route to it even before that host's list arrives.
+        // `select` overrides this with the listed owner once the thread is known.
+        if (hostId !== null) useAppStore.getState().setActiveSessionHost(hostId);
         useSelection.getState().select(id, true);
         if (narrowRef.current) setMobilePage("thread");
       }),
@@ -147,12 +150,10 @@ export function Shell() {
   const splitFits = useWindowMinWidth(leftWidth + splitMinWidth(split) + CHAT_MIN_WIDTH) && !narrow;
   const rightOpen = useShellLayout((state) => state.rightOpen);
   const rightShown = rightFits && rightOpen && split === null;
-  // A review can open from the context sheet even on a phone. Keep Monaco desktop-only.
-  const reviewing = useEditor((state) => {
-    const tab = state.tabs[state.active];
-    return tab?.kind === "diff" || tab?.kind === "checkpoint";
-  });
-  const splitActive = split !== null && !(narrow && split.kind === "editor" && !reviewing);
+  // A review can open from the context sheet even on a phone, and so can a file: on narrow the pane renders the
+  // read-only mobile viewer, so Monaco stays desktop-only inside EditorPane itself.
+  const tabOpen = useEditor((state) => (state.tabs[state.active] ?? state.tabs[state.tabs.length - 1]) !== undefined);
+  const splitActive = split !== null && !(narrow && split.kind === "editor" && !tabOpen);
 
   // Mount the terminal lazily on first open and keep it alive afterward so shells persist.
   const [terminalMounted, setTerminalMounted] = useState(terminalOpen || hasTerminalTabs);

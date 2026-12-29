@@ -55,7 +55,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
   const autoPaired = useRef(false);
   const [autoPairing, setAutoPairing] = useState(linkTarget !== null);
   const [busy, setBusy] = useState(linkTarget !== null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; hint?: string } | null>(null);
 
   // Strip `?host=` / `?code=` from the address bar once read so a pairing code does not sit in browser history.
   useEffect(() => {
@@ -94,7 +94,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
       setBusy(false);
       setAutoPairing(false);
       if (outcome.ok) onPaired(outcome.host);
-      else setError(outcome.message);
+      else setError({ message: outcome.message, hint: outcome.hint });
     });
 
   useEffect(() => {
@@ -183,8 +183,9 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
               </p>
             ) : mixedContentBlocked ? (
               <p className="text-xs text-warning">
-                Browsers block plain <code className="font-mono">http://</code> from an HTTPS page. Use your
-                desktop&apos;s <code className="font-mono">*.ts.net</code> HTTPS name instead.
+                Browsers block plain <code className="font-mono">http://</code> from an HTTPS page. On the desktop,
+                enable Tailscale HTTPS in m4code under Settings → Devices → Remote access, then enter its{" "}
+                <code className="font-mono">*.ts.net</code> HTTPS name here.
               </p>
             ) : normalized ? (
               <p className="truncate text-xs text-subtle-foreground">
@@ -246,10 +247,13 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
         </div>
 
         {error === null ? null : (
-          <p id="pairing-error" role="alert" className="flex items-start gap-2 rounded-lg bg-destructive-subtle px-3 py-2.5 text-sm text-destructive">
+          <div id="pairing-error" role="alert" className="flex items-start gap-2 rounded-lg bg-destructive-subtle px-3 py-2.5 text-sm text-destructive">
             <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
-            <span>{error}</span>
-          </p>
+            <div className="min-w-0">
+              <p>{error.message}</p>
+              {error.hint === undefined ? null : <p className="mt-1 text-xs leading-relaxed">{error.hint}</p>}
+            </div>
+          </div>
         )}
 
         <Button type="submit" disabled={!canSubmit} className="h-10 w-full gap-1.5">

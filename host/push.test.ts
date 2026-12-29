@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { encrypt, parseSubscription, payloadOf, push, type SentSubscription, vapid, verifyingKey } from "./push.ts";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
+
+import { encrypt, parseSubscription, payloadOf, push, type SentSubscription, vapid, verifyingKey, waitingBadge } from "./push.ts";
 import { Db } from "./store/db.ts";
 import type { PushSubscription } from "./store/devices.ts";
 
@@ -84,10 +86,49 @@ describe("a push message", () => {
   });
 
   it("carries at most 2000 bytes of text, cut at a character", () => {
-    const { body, title } = JSON.parse(payloadOf({ threadId: "t", title: "short", body: "é".repeat(2000), kind: "failed" }, "h")) as Record<string, string>;
+    const { body, title } = JSON.parse(payloadOf({ threadId: "t", title: "short", body: "é".repeat(2000), kind: "failed" }, "h", 0)) as Record<string, string>;
     expect([title, body]).toEqual(["short", "é".repeat(1000)]);
   });
+
+  it("names the host it came from and the sessions waiting on the user", () => {
+    expect(JSON.parse(payloadOf({ threadId: "t", title: "T", body: "B", kind: "needsYou" }, "host-1", 3))).toEqual({
+      title: "T",
+      body: "B",
+      threadId: "t",
+      kind: "needsYou",
+      hostId: "host-1",
+      badge: 3,
+    });
+  });
 });
+
+const BLANK_THREAD = {
+  projectId: null,
+  cwd: "/w",
+  title: "",
+  harness: "claude",
+  model: null,
+  effort: null,
+  permission: null,
+  status: "stopped",
+  statusReason: null,
+  createdAt: 0,
+  lastActivity: 0,
+  lastVisitedAt: null,
+  snoozedUntil: null,
+  pinnedAt: null,
+  closedAt: null,
+  parentId: null,
+  side: false,
+  worktree: null,
+  tokens: 0,
+  costUsd: null,
+  context: null,
+  position: null,
+  native: false,
+} as const;
+
+const thread = (fields: Partial<ThreadSummary> & { id: string }): ThreadSummary => ({ ...BLANK_THREAD, ...fields });
 
 describe("sending", () => {
   let folder: string;
@@ -119,5 +160,29 @@ describe("sending", () => {
     );
     expect(sent.toSorted()).toEqual(Object.keys(answers));
     expect(db.pushSubscriptions().map((kept) => kept.endpoint).toSorted()).toEqual(["https://b.example/down", "https://c.example/ok", "https://d.example/unreachable"]);
+  });
+
+  it("badges the count of top-level unclosed sessions that need the user, and names its host", async () => {
+    const browser = keys();
+    const auth = Buffer.alloc(16, 7);
+    const subscription = parsed(good({ p256dh: text(browser.open), auth: text(auth) }));
+    db.addDevice(subscription.endpoint, "phone", subscription.endpoint, ["read"], null);
+    db.savePushSubscription(subscription.endpoint, subscription);
+    db.insertThread(thread({ id: "waiting", status: "needsYou" }));
+    db.insertThread(thread({ id: "waiting-too", status: "needsYou" }));
+    db.insertThread(thread({ id: "closed", status: "needsYou" }));
+    db.setStamp("closed", "closed", 1);
+    db.insertThread(thread({ id: "child", status: "needsYou", parentId: "waiting" }));
+    db.insertThread(thread({ id: "idle", status: "idle" }));
+    expect(waitingBadge(db)).toBe(2);
+    let sent: Buffer | null = null;
+    await Effect.runPromise(
+      push(db, "host-1", { threadId: "waiting", title: "T", body: "B", kind: "needsYou" }, (_url, init) => {
+        sent = Buffer.from(init.body as Uint8Array);
+        return Promise.resolve({ status: 201 });
+      }),
+    );
+    const payload = JSON.parse(decrypt(sent!, browser, auth).toString()) as Record<string, unknown>;
+    expect(payload).toMatchObject({ hostId: "host-1", threadId: "waiting", badge: 2 });
   });
 });

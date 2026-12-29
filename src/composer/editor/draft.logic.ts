@@ -14,6 +14,11 @@ export function nextImageNumber(doc: JSONContent | undefined): number {
   return Math.max(0, ...attachmentsIn(doc).map(({ index }) => (typeof index === "number" ? index : 0))) + 1;
 }
 
+/** How many attachment badges a document holds, so a restored draft counts its chips from the first frame. */
+export function countAttachments(doc: JSONContent | undefined): number {
+  return attachmentsIn(doc).length;
+}
+
 /** Uploaded files as the editor's attachment badges, each followed by a space; images numbered from `firstImage`. */
 export function attachmentNodes(files: { attachment: Attachment; preview: string }[], firstImage: number): JSONContent[] {
   let next = firstImage;

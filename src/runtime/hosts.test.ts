@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { machineLabel, normalizeHostUrl, readHostedPairingParams, tailnetOf, useHosts } from "./hosts";
+import { displayHostName, machineLabel, normalizeHostUrl, readHostedPairingParams, tailnetOf, useHosts } from "./hosts";
 
 afterEach(() => {
   localStorage.clear();
@@ -119,5 +119,57 @@ describe("hosts", () => {
     expect(useHosts.getState().dismissedPeerIds).toEqual(["left", "c"]);
     useHosts.getState().removeHost("a", "revoked");
     expect(useHosts.getState().dismissedPeerIds).toEqual(["left", "c", "a"]);
+  });
+
+  it("renames a saved host with an alias, and clears it back to the host's own name", () => {
+    useHosts.getState().addHost({ id: "mac", name: "MacBook", url: "wss://mac.ts.net/ws", token: "tok-1" });
+    expect(displayHostName(useHosts.getState().hosts[0]!)).toBe("MacBook");
+
+    useHosts.getState().renameHost("mac", "  Work laptop  ");
+    expect(useHosts.getState().hosts[0]!.alias).toBe("Work laptop");
+    expect(displayHostName(useHosts.getState().hosts[0]!)).toBe("Work laptop");
+
+    // Empty and null both clear the alias.
+    useHosts.getState().renameHost("mac", "   ");
+    expect(useHosts.getState().hosts[0]!.alias).toBeUndefined();
+    useHosts.getState().renameHost("mac", "Work laptop");
+    useHosts.getState().renameHost("mac", null);
+    expect(useHosts.getState().hosts[0]!.alias).toBeUndefined();
+    expect(displayHostName(useHosts.getState().hosts[0]!)).toBe("MacBook");
+
+    // Renaming a host that is not saved is a no-op.
+    useHosts.getState().renameHost("gone", "Nope");
+    expect(useHosts.getState().hosts).toHaveLength(1);
+  });
+
+  it("caps a saved alias at 60 characters, like the device names pairing accepts", () => {
+    useHosts.getState().addHost({ id: "mac", name: "MacBook", url: "wss://mac.ts.net/ws", token: "tok-1" });
+
+    useHosts.getState().renameHost("mac", `  ${"x".repeat(100)}  `);
+
+    expect(useHosts.getState().hosts[0]!.alias).toBe("x".repeat(60));
+    expect(useHosts.getState().hosts[0]!.alias).toHaveLength(60);
+  });
+
+  it("keeps a saved alias when a welcome refreshes the host's row", () => {
+    useHosts.getState().addHost({ id: "mac", name: "MacBook", url: "wss://mac.ts.net/ws", token: "tok-1" });
+    useHosts.getState().renameHost("mac", "Work laptop");
+    // The runtime re-saves the host after its welcome, without knowing the alias.
+    useHosts.getState().addHost({ id: "mac", name: "macbook-pro", url: "wss://mac.ts.net/ws", token: "tok-1" });
+    expect(useHosts.getState().hosts[0]).toMatchObject({ id: "mac", name: "macbook-pro", alias: "Work laptop" });
+    expect(displayHostName(useHosts.getState().hosts[0]!)).toBe("Work laptop");
+  });
+
+  it("moves a saved host to a new Tailscale address and refuses one outside Tailscale", () => {
+    useHosts.getState().addHost({ id: "mac", name: "MacBook", url: "ws://100.64.0.5:8734/ws", token: "tok-1" });
+    const moved = useHosts.getState().updateHostUrl("mac", "my-mac.tailnet.ts.net");
+    expect(moved.wsUrl).toBe("wss://my-mac.tailnet.ts.net:8734/ws");
+    expect(useHosts.getState().hosts[0]).toMatchObject({ id: "mac", url: "wss://my-mac.tailnet.ts.net:8734/ws", token: "tok-1" });
+
+    // The Tailscale-only restriction is intact: LAN and public addresses are refused, and the saved row is untouched.
+    expect(() => useHosts.getState().updateHostUrl("mac", "192.168.1.42:8734")).toThrow(/not a Tailscale address/);
+    expect(() => useHosts.getState().updateHostUrl("mac", "https://example.com")).toThrow(/not a Tailscale address/);
+    expect(() => useHosts.getState().updateHostUrl("gone", "my-mac.tailnet.ts.net")).toThrow(/not saved/);
+    expect(useHosts.getState().hosts[0]!.url).toBe("wss://my-mac.tailnet.ts.net:8734/ws");
   });
 });

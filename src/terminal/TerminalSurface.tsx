@@ -10,6 +10,8 @@ import { cn } from "@/lib/utils";
 import type { Event } from "@/protocol/Event";
 import { api } from "@/runtime/api";
 import { subscribeHostEvents } from "@/runtime/boot";
+import { RpcError } from "@/runtime/rpc";
+import { findLiveRelay, useAppStore } from "@/runtime/store";
 import { appTakesKeyFromTerminal, isMac, keyOfCode } from "@/shell/commands/keybindings";
 
 import { linkTerminal } from "./links";
@@ -93,6 +95,17 @@ interface TerminalSurfaceProps {
   allowAppShortcuts?: boolean;
   /** Whether the host connection is currently open; dropping while running ends the terminal cleanly. */
   connected?: boolean;
+  /**
+   * The desktop host this terminal's PTY runs on, when known. One advertising `terminal-reattach-v1` keeps the
+   * PTY and its scrollback across reconnects: the surface reattaches instead of ending, and unmounting only
+   * detaches. Without it (or on an older host) the existing behaviour holds: a drop ends the terminal.
+   */
+  ownerHostId?: string | null;
+  /**
+   * Read on unmount: whether this surface's tab was explicitly closed or its shell replaced. A closed tab kills
+   * its PTY (`closeTerminal`); any other unmount on a reattach host only detaches it (`detachTerminal`).
+   */
+  isClosing?: () => boolean;
   ariaLabel?: string;
   className?: string;
 }
@@ -102,6 +115,11 @@ interface TerminalSurfaceProps {
  * and `HarnessTerminalDialog` so shells, harness installers and sign-in prompts share the exact same terminal
  * implementation, theme, font, clipboard, link handling, resize sync and early-output buffering. On a touch screen
  * it carries a row of the keys a soft keyboard lacks (`TerminalKeys`).
+ *
+ * When the terminal's host advertises `terminal-reattach-v1` (`ownerHostId`), a dropped socket no longer ends the
+ * terminal: the xterm and its scrollback stay up behind a "Reconnecting…" pill, keystrokes typed while down are
+ * dropped, and the surface reattaches with `terminal.attach` when the socket returns, resetting the scrollback
+ * first if the host truncated the replay.
  */
 export function TerminalSurface({
   open,
@@ -115,6 +133,8 @@ export function TerminalSurface({
   shouldFocus,
   allowAppShortcuts = false,
   connected = true,
+  ownerHostId = null,
+  isClosing,
   ariaLabel,
   className,
 }: TerminalSurfaceProps) {
@@ -123,6 +143,23 @@ export function TerminalSurface({
   const fitRef = useRef<FitAddon | null>(null);
   /** Ends the terminal that is running, if one is: the process exited, or its connection went. */
   const endRef = useRef<((code: number | null | "disconnected") => void) | null>(null);
+  /** Reattaches the running terminal after its socket came back, if the host keeps PTYs across sockets. */
+  const reattachRef = useRef<(() => void) | null>(null);
+  /**
+   * Records a disconnect that arrived while the `open` RPC was still in flight, which `end` could not act on
+   * yet (the terminal had no host id): the open handler reads it when the open answers.
+   */
+  const disconnectRef = useRef<(() => void) | null>(null);
+  /** Whether the host keeps this terminal's PTY across reconnects (`terminal-reattach-v1`). */
+  const reattach = useAppStore((state) => {
+    if (ownerHostId === null) return false;
+    if (state.environments[ownerHostId]?.welcome?.host.capabilities.includes("terminal-reattach-v1") ?? false) {
+      return true;
+    }
+    // A host reached only through a live relay has no welcome here: its capabilities ride in the relay's
+    // peer list, so a relayed terminal reattaches when that peer advertises support.
+    return findLiveRelay(ownerHostId, state.environments)?.peer.liveCapabilities?.includes("terminal-reattach-v1") ?? false;
+  });
   const touch = useMediaQuery("(pointer: coarse)");
   // Read by xterm's own listener as it types, and shown on the key.
   const ctrlRef = useRef(false);
@@ -133,7 +170,21 @@ export function TerminalSurface({
   };
 
   // Read when the terminal needs them, so a caller's new functions never start it over.
-  const props = { open, onOpen, onExit, onError, formatExit, formatError, shouldFocus, allowAppShortcuts, autoFocus };
+  const props = {
+    open,
+    onOpen,
+    onExit,
+    onError,
+    formatExit,
+    formatError,
+    shouldFocus,
+    allowAppShortcuts,
+    autoFocus,
+    connected,
+    reattach,
+    ownerHostId,
+    isClosing,
+  };
   const latest = useRef(props);
   useEffect(() => {
     latest.current = props;
@@ -166,7 +217,18 @@ export function TerminalSurface({
     /** The host's terminal, once `open` has answered. */
     let hostId: string | null = null;
     let exited = false;
-    const earlyOutput = new Map<string, string>();
+    /**
+     * A disconnect that arrived while `open` was still in flight: `end` could not act on it (no host id yet),
+     * so the open handler ends the terminal the moment the open answers, instead of binding to a dead PTY.
+     */
+    let pendingDisconnect = false;
+    /** The last output seq written to the xterm: duplicates (a replayed chunk, say) are dropped, not drawn twice. */
+    let lastSeq = 0;
+    /** While an attach is in flight, output waits here: a truncated replay must reset the scrollback first. */
+    let attaching = false;
+    const pending: { seq: number; data: string }[] = [];
+    let pendingExit: { code: number | null } | null = null;
+    const earlyOutput = new Map<string, { data: string; seq: number }>();
     const earlyExit = new Map<string, number | null>();
 
     const end = (code: number | null | "disconnected") => {
@@ -179,31 +241,126 @@ export function TerminalSurface({
     };
     endRef.current = end;
 
+    /** Notes a drop that `end` could not act on yet because the open RPC is still in flight. */
+    disconnectRef.current = () => {
+      if (hostId === null && !exited) pendingDisconnect = true;
+    };
+
+    /** The host no longer holds this terminal (it restarted, or the detached TTL expired): end it with a notice. */
+    const lost = (id: string) => {
+      if (exited) return;
+      exited = true;
+      api.forgetTerminal(id);
+      unsubscribe();
+      term.write("\r\n[this terminal is gone from the host — it may have restarted or expired]\r\n");
+      latest.current.onExit?.("disconnected", id);
+    };
+
+    /** Writes what buffered during an attach, in seq order, skipping anything already on screen. */
+    const flushPending = () => {
+      for (const chunk of pending.splice(0).sort((a, b) => a.seq - b.seq)) {
+        if (chunk.seq <= lastSeq) continue;
+        lastSeq = chunk.seq;
+        term.write(chunk.data);
+      }
+    };
+
+    /**
+     * Pulls the output missed while the socket was down, then resumes live. Replay events arrive before the
+     * attach answers, so they buffer until it does: only then is it known whether the scrollback must reset.
+     */
+    const reattachNow = () => {
+      const id = hostId;
+      if (id === null || exited || closed || attaching || !latest.current.reattach) return;
+      attaching = true;
+      pendingExit = null;
+      api
+        .attachTerminal(id, lastSeq)
+        .then((result) => {
+          attaching = false;
+          if (closed || exited) return;
+          if (result.truncated) {
+            // The host dropped the oldest output, so the scrollback has a hole: start it over from the replay.
+            term.reset();
+            lastSeq = result.fromSeq - 1;
+          }
+          flushPending();
+          lastSeq = Math.max(lastSeq, result.seq);
+          // The pane may have been resized while the socket was down.
+          if (result.cols !== term.cols || result.rows !== term.rows) {
+            void api.resizeTerminal(id, term.cols, term.rows).catch(ignoreHostFailure);
+          }
+          let code: number | null | undefined;
+          if (pendingExit !== null) code = pendingExit.code;
+          else if (result.exited) code = result.code ?? null;
+          pendingExit = null;
+          if (code !== undefined) end(code);
+        })
+        .catch((error: unknown) => {
+          attaching = false;
+          if (closed) return;
+          if (error instanceof RpcError && error.code === "not_found") {
+            pending.length = 0;
+            pendingExit = null;
+            lost(id);
+            return;
+          }
+          // The socket dropped again mid-attach: what arrived is still valid output, and the next reconnect
+          // retries the attach with the seq this surface has now reached.
+          flushPending();
+          const code = pendingExit?.code;
+          pendingExit = null;
+          if (code !== undefined && !exited) end(code);
+        });
+    };
+    reattachRef.current = reattachNow;
+
     // Subscribing before `open` buffers any output or fast exit that arrives before the RPC response returns.
     const unsubscribe = subscribeHostEvents((method: string, params: unknown) => {
+      if (method === "mesh.resync") {
+        // The relay remade its link to this terminal's host after a gap: reattach now to recover the missed
+        // scrollback instead of waiting for the next reconnect.
+        if ((params as { hostId?: unknown }).hostId === latest.current.ownerHostId) reattachNow();
+        return;
+      }
       if (method !== "event") return;
       const event = params as Event;
       if (event.type === "terminal") {
         if (hostId === null) {
-          const prev = earlyOutput.get(event.id) ?? "";
-          const combined = prev + event.data;
-          earlyOutput.set(
-            event.id,
-            combined.length > MAX_PENDING ? combined.slice(combined.length - MAX_PENDING) : combined,
-          );
+          const prev = earlyOutput.get(event.id) ?? { data: "", seq: 0 };
+          const combined = prev.data + event.data;
+          earlyOutput.set(event.id, {
+            data: combined.length > MAX_PENDING ? combined.slice(combined.length - MAX_PENDING) : combined,
+            seq: Math.max(prev.seq, event.seq ?? 0),
+          });
           return;
         }
-        if (event.id === hostId) term.write(event.data);
+        if (event.id !== hostId) return;
+        if (event.seq !== undefined && event.seq <= lastSeq) return;
+        if (attaching) {
+          if (event.seq !== undefined) pending.push({ seq: event.seq, data: event.data });
+          else term.write(event.data);
+          return;
+        }
+        if (event.seq !== undefined) lastSeq = event.seq;
+        term.write(event.data);
       } else if (event.type === "terminalExit") {
         if (hostId === null) {
           earlyExit.set(event.id, event.code);
           return;
         }
-        if (event.id === hostId) end(event.code);
+        if (event.id !== hostId) return;
+        if (attaching) {
+          pendingExit = { code: event.code };
+          return;
+        }
+        end(event.code);
       }
     });
 
     const typed = term.onData((chunk) => {
+      // Keys typed while the socket is down are dropped, never buffered and blasted into a prompt minutes later.
+      if (latest.current.reattach && !latest.current.connected) return;
       const input = ctrlRef.current ? withCtrl(chunk) : chunk;
       if (ctrlRef.current) {
         ctrlRef.current = false;
@@ -258,11 +415,23 @@ export function TerminalSurface({
           }
           latest.current.onOpen?.(id);
           const queued = earlyOutput.get(id);
-          if (queued !== undefined) term.write(queued);
+          if (queued !== undefined) {
+            term.write(queued.data);
+            lastSeq = Math.max(lastSeq, queued.seq);
+          }
           earlyOutput.clear();
           const code = earlyExit.get(id);
           earlyExit.clear();
           if (code !== undefined) end(code);
+          // A drop that arrived while this open was in flight could not end the terminal yet (it had no host
+          // id). On a host that keeps no PTY across sockets the shell this open spawned died with that socket,
+          // so end now rather than leave the surface bound to a dead PTY; on a reattach host the reattachNow
+          // below pulls whatever the shell drew meanwhile.
+          else if (pendingDisconnect && !latest.current.reattach) end("disconnected");
+          pendingDisconnect = false;
+          // On a reattach host, pull whatever the PTY drew before this surface was listening: a retried open
+          // can take over a shell that has already produced output.
+          reattachNow();
         })
         .catch((error: unknown) => {
           if (closed) return;
@@ -284,7 +453,18 @@ export function TerminalSurface({
       typed.dispose();
       resized.dispose();
       unsubscribe();
-      if (hostId !== null && !exited) void api.closeTerminal(hostId).catch(ignoreHostFailure);
+      reattachRef.current = null;
+      disconnectRef.current = null;
+      if (hostId !== null && !exited) {
+        if (latest.current.reattach) {
+          // An explicitly closed or replaced tab kills its PTY; any other unmount only detaches it, so the
+          // shell and its scrollback survive for a reattach.
+          if (latest.current.isClosing?.() === true) void api.closeTerminal(hostId).catch(ignoreHostFailure);
+          else void api.detachTerminal(hostId).catch(ignoreHostFailure);
+        } else {
+          void api.closeTerminal(hostId).catch(ignoreHostFailure);
+        }
+      }
       term.dispose();
       terminalRef.current = null;
       fitRef.current = null;
@@ -298,14 +478,37 @@ export function TerminalSurface({
     if (autoFocus || latest.current.shouldFocus?.()) terminalRef.current?.focus();
   }, [active, autoFocus]);
 
-  // The host closes a socket's PTYs when the socket drops, so reflect the disconnect in the terminal.
+  // The host closes a socket's PTYs when the socket drops, so reflect the disconnect in the terminal — unless
+  // the host keeps them (`terminal-reattach-v1`): then the surface stays alive and reattaches when the socket
+  // returns, having dropped any keys typed while it was down.
+  const wasConnected = useRef(connected);
   useEffect(() => {
-    if (!connected) endRef.current?.("disconnected");
-  }, [connected]);
+    const was = wasConnected.current;
+    wasConnected.current = connected;
+    if (!reattach) {
+      if (!connected) {
+        // A drop while the open RPC is still in flight cannot end the terminal yet (it has no host id):
+        // remember it so the open handler ends the surface the moment the open answers.
+        disconnectRef.current?.();
+        endRef.current?.("disconnected");
+      }
+      return;
+    }
+    if (connected && !was) reattachRef.current?.();
+  }, [connected, reattach]);
 
   return (
     <div aria-hidden={!active} className={cn("flex flex-col overflow-hidden bg-card", !active && "invisible", className)}>
-      <div ref={containerRef} aria-label={ariaLabel} className="min-h-0 flex-1 overflow-hidden px-2 py-1" />
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div ref={containerRef} aria-label={ariaLabel} className="min-h-0 flex-1 overflow-hidden px-2 py-1" />
+        {reattach && !connected ? (
+          <div className="pointer-events-none absolute inset-x-0 top-1 flex justify-center">
+            <span className="rounded-full border border-border bg-card px-2 py-0.5 text-xs text-muted-foreground shadow-sm">
+              Reconnecting…
+            </span>
+          </div>
+        ) : null}
+      </div>
       {touch ? (
         <TerminalKeys
           ctrl={ctrl}

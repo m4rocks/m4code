@@ -225,8 +225,12 @@ function stallingClient(address: string, token: string) {
       }
       if (buffer.length < at + length) break;
       const fin = buffer[0] & 0x80;
-      parts.push(Buffer.from(buffer.subarray(at, at + length)));
+      const opcode = buffer[0] & 0x0f;
+      const payload = Buffer.from(buffer.subarray(at, at + length));
       buffer = buffer.subarray(at + length);
+      // Skip WebSocket control frames (close=8, ping=9, pong=10); only parse text/continuation frames.
+      if (opcode >= 0x8) continue;
+      parts.push(payload);
       if (fin) messages.push(JSON.parse(Buffer.concat(parts.splice(0)).toString()));
     }
     waiting?.();

@@ -53,3 +53,12 @@ it("remembers what an edit started from until it is saved or dropped", () => {
   useEditor.getState().setDraft(key, null);
   expect(base()).toBeUndefined();
 });
+
+it("moves a file tab to the line it is reopened at, and leaves it otherwise", () => {
+  useEditor.getState().open({ ...file, line: 12 });
+  expect(useEditor.getState().tabs).toEqual([{ ...file, line: 12 }]);
+  expect(useEditor.getState().active).toBe(0);
+  // Reopening without a line keeps the tab exactly as it was, line included.
+  useEditor.getState().open(file);
+  expect(useEditor.getState().tabs).toEqual([{ ...file, line: 12 }]);
+});

@@ -1,10 +1,11 @@
 import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { Deferred, Effect, Exit, Fiber, Scope } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Scope } from "effect";
 import type { IPty } from "node-pty";
 
 import type { Event } from "@/protocol/Event";
+import type { TerminalInfo } from "@/protocol/TerminalInfo";
 
 import { messageOf, refuse, type RpcError } from "../base/errors.ts";
 import { v7 } from "../base/uuid.ts";
@@ -14,7 +15,7 @@ import { defaultShell } from "../platform/shell.ts";
 import type { Client } from "../server/client.ts";
 import * as d from "../store/decode.ts";
 import type { Area } from "../rpc/dispatch.ts";
-import { read, readId } from "../rpc/params.ts";
+import { read } from "../rpc/params.ts";
 
 export type TerminalEvent = Extract<Event, { type: "terminal" | "terminalExit" }>;
 
@@ -24,6 +25,16 @@ export interface TerminalNeeds {
   /** Done once the event is on its way to the client, so a slow one holds the program back. */
   readonly publish: (event: TerminalEvent, connection: string) => Effect.Effect<void>;
   readonly env?: () => NodeJS.ProcessEnv;
+  /** How long a detached terminal may run unattached before it is ended. */
+  readonly detachedTtlMs?: number;
+  /** How long an exited detachable terminal is kept so its owner can still attach and learn its code. */
+  readonly exitedRetentionMs?: number;
+  /** How much output a terminal keeps for a reattaching owner, in UTF-8 bytes. */
+  readonly maxScrollbackBytes?: number;
+  /** How many detached terminals one owner may leave behind at once. */
+  readonly maxDetachedPerOwner?: number;
+  /** How many live terminals the host runs at once. */
+  readonly maxTerminals?: number;
 }
 
 export interface Opening {
@@ -34,15 +45,36 @@ export interface Opening {
   readonly rows: number;
 }
 
+/** What `terminal.attach` answers, after the missed output has been sent as `replay` events. */
+export interface TerminalAttach {
+  readonly id: string;
+  readonly seq: number;
+  readonly cols: number;
+  readonly rows: number;
+  readonly exited: boolean;
+  readonly code?: number | null;
+  readonly truncated: boolean;
+  readonly fromSeq: number;
+}
+
+export interface OpenCommandOptions {
+  /** Whether the terminal survives its socket: interactive ones do, a harness dialog does not. */
+  readonly detachable?: boolean;
+}
+
 export interface Terminals {
   readonly area: Area;
   readonly hasSessions: () => boolean;
+  /** Ends every terminal attached to, or opened by, this connection, detachable or not. */
   readonly closeOf: (connection: string) => Effect.Effect<void>;
+  /** Lets this connection's detachable terminals run on without it; ends its non-detachable ones. */
+  readonly detachOf: (connection: string) => Effect.Effect<void>;
   readonly closeAll: Effect.Effect<void>;
   readonly openCommand: (
     client: Client,
     opening: Opening,
     onExit?: (code: number | null) => Effect.Effect<void>,
+    options?: OpenCommandOptions,
   ) => Effect.Effect<string, RpcError>;
 }
 
@@ -53,16 +85,68 @@ interface CursorState {
   fallback: boolean;
 }
 
+interface RingChunk {
+  seq: number;
+  data: string;
+  bytes: number;
+}
+
+interface Replay {
+  /** Chunks above this are (still) owed to the attacher; advances as they are sent. */
+  after: number;
+  /** The last seq the attacher had not seen when it asked: chunks above it are live, not replay. */
+  target: number;
+  readonly dest: string;
+  readonly done: Deferred.Deferred<void>;
+  readonly exitedBefore: boolean;
+}
+
 interface Session {
-  readonly owner: string;
+  readonly id: string;
+  /** Who may list, attach to and drive it, whatever socket they happen to be on. */
+  readonly ownerKey: string;
+  readonly originConnection: string;
+  attachedConnection: string | null;
+  readonly clientTerminalId: string | null;
+  readonly cwd: string;
+  cols: number;
+  rows: number;
   readonly pty: IPty;
   readonly scope: Scope.Closeable;
   readonly cursor: CursorState;
+  readonly detachable: boolean;
   closed: boolean;
+  exited: boolean;
+  code: number | null;
+  exitHandled: boolean;
+  exitAnnounced: boolean;
+  onExitFired: boolean;
+  paused: boolean;
+  createdAt: number;
+  lastActivityAt: number;
+  /** The last chunk seq handed out: every chunk of output takes the next one, starting at 1. */
+  seq: number;
+  ring: RingChunk[];
+  ringBytes: number;
+  /** The first kept chunk lost its front to the cap, so a replay from it starts mid-chunk. */
+  partialFront: boolean;
+  replay: Replay | null;
+  dataWake: Deferred.Deferred<void>;
+  attachWake: Deferred.Deferred<void>;
+  detachTimer: ReturnType<typeof setTimeout> | null;
+  tombstoneTimer: ReturnType<typeof setTimeout> | null;
   fiber: Fiber.Fiber<void> | null;
 }
 
 const missing = () => refuse("not_found", "No such terminal.");
+
+/**
+ * Who a terminal belongs to, across sockets: the origin a proxied call came from, else the device that
+ * paired, else the window of this machine. A reconnect is a new socket of the same owner, so its
+ * terminals are still its own; another device's are refused as though they were not there.
+ */
+export const ownerKeyOf = (client: Client): string =>
+  client.proxyOrigin ?? `direct:${client.identity.device ?? "local-window"}`;
 
 function folder(needs: TerminalNeeds, raw: string): Effect.Effect<string, RpcError> {
   return Effect.suspend(() => {
@@ -87,6 +171,17 @@ const CHUNK = 64 * 1024;
 const CURSOR_QUERY = "\u001b[6n";
 const CURSOR_ANSWER = "\u001b[1;1R";
 const CURSOR_WAIT = 500;
+
+/** Output kept per terminal for a reattaching owner, in UTF-8 bytes. */
+export const MAX_SCROLLBACK_BYTES = 1024 * 1024;
+/** How long a detached terminal may run unattached before the host ends it. */
+export const DETACHED_TTL_MS = 30 * 60_000;
+/** How long an exited terminal is kept so its owner can attach afterwards and learn its code. */
+export const EXITED_RETENTION_MS = 5 * 60_000;
+/** Detached terminals one owner may leave behind at once. */
+export const MAX_TERMINALS_PER_OWNER = 16;
+/** Live terminals the host runs at once. */
+export const MAX_TERMINALS = 32;
 
 /** Length of a cursor position report at the start of `input`, or 0 when it has none. */
 function cursorReportLength(input: string): number {
@@ -124,22 +219,199 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
   Effect.gen(function* () {
     const parent = yield* Scope.Scope;
     const sessions = new Map<string, Session>();
+    /** Openings claimed a slot but have not reached `sessions` yet: the caps count them with the live ones. */
+    let openingCount = 0;
+    /** `terminal.open` calls still spawning, by owner and clientTerminalId, so a concurrent retry joins the one opening. */
+    const openingByClient = new Map<string, Deferred.Deferred<Session, RpcError>>();
+    const detachedTtlMs = needs.detachedTtlMs ?? DETACHED_TTL_MS;
+    const exitedRetentionMs = needs.exitedRetentionMs ?? EXITED_RETENTION_MS;
+    const maxScrollbackBytes = needs.maxScrollbackBytes ?? MAX_SCROLLBACK_BYTES;
+    const maxDetachedPerOwner = needs.maxDetachedPerOwner ?? MAX_TERMINALS_PER_OWNER;
+    const maxTerminals = needs.maxTerminals ?? MAX_TERMINALS;
+
+    const notifyData = (session: Session): void => {
+      const wake = session.dataWake;
+      session.dataWake = Deferred.makeUnsafe<void>();
+      void Deferred.doneUnsafe(wake, Exit.void);
+    };
+    const notifyAttach = (session: Session): void => {
+      const wake = session.attachWake;
+      session.attachWake = Deferred.makeUnsafe<void>();
+      void Deferred.doneUnsafe(wake, Exit.void);
+    };
+    const cancelReplay = (session: Session): void => {
+      if (session.replay === null) return;
+      const replay = session.replay;
+      session.replay = null;
+      void Deferred.doneUnsafe(replay.done, Exit.void);
+    };
+    const resumePty = (session: Session): void => {
+      if (!session.paused) return;
+      session.paused = false;
+      try {
+        session.pty.resume();
+      } catch {
+        /* The child may already have gone. */
+      }
+    };
+    const firstSeqOf = (session: Session): number => session.ring[0]?.seq ?? session.seq + 1;
+    /** Whether what an attacher asked from is already gone: either dropped whole, or the kept first chunk lost its front. */
+    const truncatedFor = (session: Session, after: number): boolean => {
+      const first = firstSeqOf(session);
+      return after < first - 1 || (session.partialFront && after < first);
+    };
+
     const end = (id: string): Effect.Effect<void> =>
       Effect.suspend(() => {
         const session = sessions.get(id);
         if (session === undefined) return Effect.void;
         session.closed = true;
         sessions.delete(id);
+        if (session.detachTimer !== null) clearTimeout(session.detachTimer);
+        if (session.tombstoneTimer !== null) clearTimeout(session.tombstoneTimer);
+        session.detachTimer = null;
+        session.tombstoneTimer = null;
+        cancelReplay(session);
+        notifyAttach(session);
+        notifyData(session);
         return session.fiber === null ? Scope.close(session.scope, Exit.void) : Fiber.interrupt(session.fiber);
       });
     const closeAll = Effect.suspend(() => Effect.forEach([...sessions.keys()], end, { discard: true }));
     yield* Scope.addFinalizer(parent, closeAll);
 
-    const openCommand: Terminals["openCommand"] = (client, opening, onExit) =>
+    /** Run an ending later; a timer alone does not keep the host process alive. */
+    const runLater = (ms: number, effect: Effect.Effect<void>): ReturnType<typeof setTimeout> => {
+      const timer = setTimeout(() => void Effect.runPromise(effect).catch(() => undefined), ms);
+      timer.unref?.();
+      return timer;
+    };
+
+    /** Counts of live terminals, for the caps an opening is checked against. */
+    const liveCount = (): number => [...sessions.values()].filter((s) => !s.exited).length;
+    const detachedCountOf = (ownerKey: string): number =>
+      [...sessions.values()].filter((s) => s.ownerKey === ownerKey && !s.exited && s.attachedConnection === null).length;
+
+    /**
+     * Set (or reset) the reaper for a detached terminal. Driving it while detached pushes the deadline out, and the
+     * timer itself rechecks the last activity before ending anything, rescheduling for what is left of the ttl.
+     */
+    const armDetachTimer = (session: Session, ms: number = detachedTtlMs): void => {
+      if (session.detachTimer !== null) clearTimeout(session.detachTimer);
+      session.detachTimer = runLater(
+        ms,
+        Effect.suspend(() => {
+          session.detachTimer = null;
+          if (session.attachedConnection !== null || session.exited || session.closed) return Effect.void;
+          const elapsed = Date.now() - session.lastActivityAt;
+          if (elapsed < detachedTtlMs) {
+            armDetachTimer(session, detachedTtlMs - elapsed);
+            return Effect.void;
+          }
+          return end(session.id);
+        }),
+      );
+    };
+
+    /** Let the terminal run on with nobody attached: output keeps flowing into its ring, and a reaper is set. */
+    const detachNow = (session: Session): void => {
+      if (session.attachedConnection === null) return;
+      session.attachedConnection = null;
+      session.exitAnnounced = false;
+      cancelReplay(session);
+      resumePty(session);
+      notifyAttach(session);
+      if (!session.exited) armDetachTimer(session);
+    };
+
+    /** Take a socket's place on a terminal without replaying anything: it asks separately for what it missed. */
+    const attachQuiet = (session: Session, connection: string): void => {
+      if (session.attachedConnection !== connection) session.exitAnnounced = false;
+      session.attachedConnection = connection;
+      session.lastActivityAt = Date.now();
+      if (session.detachTimer !== null) clearTimeout(session.detachTimer);
+      session.detachTimer = null;
+      cancelReplay(session);
+      notifyAttach(session);
+    };
+
+    /** Attach a socket and queue the chunks past `after` for it, live ones after them. */
+    const attachWithReplay = (session: Session, connection: string, after: number): Deferred.Deferred<void> => {
+      const changed = session.attachedConnection !== connection;
+      session.attachedConnection = connection;
+      if (changed || session.exited) session.exitAnnounced = false;
+      session.lastActivityAt = Date.now();
+      if (session.detachTimer !== null) clearTimeout(session.detachTimer);
+      session.detachTimer = null;
+      cancelReplay(session);
+      const done = Deferred.makeUnsafe<void>();
+      session.replay = { after, target: session.seq, dest: connection, done, exitedBefore: session.exited };
+      notifyAttach(session);
+      return done;
+    };
+
+    /** Keep a chunk for a later attacher, dropping from the front — whole chunks, or whole characters off the first. */
+    const appendRing = (session: Session, seq: number, data: string): void => {
+      const bytes = Buffer.byteLength(data);
+      session.ring.push({ seq, data, bytes });
+      session.ringBytes += bytes;
+      while (session.ringBytes > maxScrollbackBytes && session.ring.length > 0) {
+        const first = session.ring[0]!;
+        const excess = session.ringBytes - maxScrollbackBytes;
+        if (first.bytes <= excess) {
+          session.ring.shift();
+          session.ringBytes -= first.bytes;
+          session.partialFront = false;
+        } else {
+          // Drop at least the excess, rounded up to whole code points so no surrogate is ever halved.
+          let units = 0;
+          let dropped = 0;
+          while (dropped < excess && units < first.data.length) {
+            const char = String.fromCodePoint(first.data.codePointAt(units)!);
+            units += char.length;
+            dropped += Buffer.byteLength(char);
+          }
+          first.data = first.data.slice(units);
+          first.bytes = Buffer.byteLength(first.data);
+          session.ringBytes -= dropped;
+          if (first.data === "") {
+            session.ring.shift();
+            session.partialFront = false;
+          } else {
+            session.partialFront = true;
+          }
+        }
+      }
+    };
+
+    /**
+     * Send one event to the attached socket, unless the attachment changes under it: then the chunk is
+     * already in the ring, and a replay owed to the new socket (or a later one) carries it there.
+     */
+    const publishRaced = (session: Session, event: TerminalEvent, dest: string): Effect.Effect<"sent" | "abandoned"> =>
       Effect.gen(function* () {
-        if (!client.identity.scopes.includes("terminal"))
-          return yield* refuse("forbidden", "This device may not terminal.open (needs the terminal scope).");
-        if (client.isGone()) return yield* missing();
+        const wake = session.attachWake;
+        return yield* Effect.raceFirst(
+          Effect.as(needs.publish(event, dest), "sent" as const),
+          Effect.as(Deferred.await(wake), "abandoned" as const),
+        );
+      });
+
+    interface SpawnOptions {
+      readonly onExit?: ((code: number | null) => Effect.Effect<void>) | undefined;
+      readonly detachable?: boolean | undefined;
+      readonly clientTerminalId?: string | null;
+    }
+
+    const spawnOpening = (
+      client: Client,
+      opening: Opening,
+      options: SpawnOptions,
+      releaseSlot: () => void,
+    ): Effect.Effect<Session, RpcError> =>
+      Effect.gen(function* () {
+        const ownerKey = ownerKeyOf(client);
+        const onExit = options.onExit;
+        const detachable = options.detachable ?? true;
         const scope = yield* Scope.fork(parent);
         // A sign-in or an installer needs the user's own PATH, which an app started from the Dock does not have.
         const env = childEnv(needs.env?.() ?? (onExit === undefined ? undefined : yield* loginPathEnv));
@@ -173,17 +445,46 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
           catch: (error) => refuse("failed", `${opening.program} could not be started: ${messageOf(error)}`),
         }).pipe(Effect.onError(() => Scope.close(scope, Exit.void)));
         const id = v7();
-        const cursor: CursorState = { seen: false, waiting: false, fallback: false };
-        const session: Session = { owner: client.connection, pty, scope, cursor, closed: false, fiber: null };
+        const session: Session = {
+          id,
+          ownerKey,
+          originConnection: client.connection,
+          attachedConnection: client.connection,
+          clientTerminalId: options.clientTerminalId ?? null,
+          cwd: opening.cwd,
+          cols: Math.max(1, opening.cols),
+          rows: Math.max(1, opening.rows),
+          pty,
+          scope,
+          cursor: { seen: false, waiting: false, fallback: false },
+          detachable,
+          closed: false,
+          exited: false,
+          code: null,
+          exitHandled: false,
+          exitAnnounced: false,
+          onExitFired: false,
+          paused: false,
+          createdAt: Date.now(),
+          lastActivityAt: Date.now(),
+          seq: 0,
+          ring: [],
+          ringBytes: 0,
+          partialFront: false,
+          replay: null,
+          dataWake: Deferred.makeUnsafe<void>(),
+          attachWake: Deferred.makeUnsafe<void>(),
+          detachTimer: null,
+          tombstoneTimer: null,
+          fiber: null,
+        };
         sessions.set(id, session);
+        // The slot is counted as a live session from here on, so the opening claim can be handed back.
+        releaseSlot();
+        const cursor = session.cursor;
         // What the client has not taken yet. The program is held back while it is a lot, as a terminal that is not read
-        // holds it back too.
+        // holds it back too — unless nobody is attached, when the ring buffer churns instead of wedging the program.
         let waiting = "";
-        let paused = false;
-        let exited = false;
-        let code: number | null = null;
-        let changed = Deferred.makeUnsafe<void>();
-        const notify = () => void Deferred.doneUnsafe(changed, Exit.void);
         let tail = "";
         const data = pty.onData((text) => {
           waiting += text;
@@ -194,24 +495,28 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
               cursor.waiting = true;
             } else tail = probe.slice(-CURSOR_QUERY.length + 1);
           }
-          if (!paused && waiting.length >= HOLD_BACK) {
-            paused = true;
+          if (session.attachedConnection !== null && !session.paused && waiting.length >= HOLD_BACK) {
+            session.paused = true;
             pty.pause();
           }
-          notify();
+          notifyData(session);
         });
         const exit = pty.onExit(({ exitCode }) => {
-          exited = true;
-          code = exitCode;
-          notify();
+          session.exited = true;
+          session.code = exitCode;
+          notifyData(session);
         });
         yield* Scope.addFinalizer(
           scope,
           Effect.gen(function* () {
             data.dispose();
             exit.dispose();
+            if (session.detachTimer !== null) clearTimeout(session.detachTimer);
+            if (session.tombstoneTimer !== null) clearTimeout(session.tombstoneTimer);
             sessions.delete(id);
-            if (!exited) {
+            // Wake anyone still awaiting a replay: the deliver loop that would finish it is going away with the scope.
+            cancelReplay(session);
+            if (!session.exited) {
               if (process.platform === "win32") yield* run("taskkill", ["/T", "/F", "/PID", String(pty.pid)]).pipe(Effect.ignore);
               else
                 yield* Effect.sync(() => {
@@ -231,29 +536,85 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
                 }
               });
             }
-            if (session.closed && onExit !== undefined) yield* onExit(null);
+            if (session.closed && onExit !== undefined && !session.onExitFired) {
+              session.onExitFired = true;
+              yield* onExit(null);
+            }
           }),
         );
-        const goOn = () => {
-          if (!paused) return;
-          paused = false;
-          pty.resume();
-        };
         const deliver = Effect.gen(function* () {
           for (;;) {
+            if (session.closed) return;
+            const replay = session.replay;
+            if (replay !== null && session.attachedConnection === replay.dest) {
+              const chunk = session.ring.find((c) => c.seq > replay.after && c.seq <= replay.target);
+              if (chunk !== undefined) {
+                const outcome = yield* publishRaced(
+                  session,
+                  { type: "terminal", id, data: chunk.data, seq: chunk.seq, replay: true },
+                  replay.dest,
+                );
+                if (outcome === "sent") replay.after = chunk.seq;
+                continue;
+              }
+              if (session.exited && replay.exitedBefore && !session.exitAnnounced) {
+                const outcome = yield* publishRaced(session, { type: "terminalExit", id, code: session.code, detached: true }, replay.dest);
+                if (outcome === "sent") session.exitAnnounced = true;
+                else continue;
+              }
+              session.replay = null;
+              yield* Deferred.succeed(replay.done, undefined).pipe(Effect.ignore);
+              continue;
+            }
             if (waiting !== "") {
-              const data = firstChunk(waiting);
-              waiting = waiting.slice(data.length);
-              if (waiting.length < HOLD_BACK / 4) goOn();
-              yield* needs.publish({ type: "terminal", id, data }, session.owner);
-            } else if (exited) {
-              yield* needs.publish({ type: "terminalExit", id, code }, session.owner);
-              sessions.delete(id);
-              if (onExit !== undefined) yield* onExit(code);
-              return;
+              const text = firstChunk(waiting);
+              waiting = waiting.slice(text.length);
+              if (waiting.length < HOLD_BACK / 4) resumePty(session);
+              session.seq += 1;
+              const seq = session.seq;
+              appendRing(session, seq, text);
+              session.lastActivityAt = Date.now();
+              const dest = session.attachedConnection;
+              if (dest === null) {
+                // Nobody is listening: churn the ring and let the program run, however much it writes.
+                resumePty(session);
+                continue;
+              }
+              const outcome = yield* publishRaced(session, { type: "terminal", id, data: text, seq }, dest);
+              if (outcome === "abandoned" && !session.closed && session.attachedConnection === dest && session.replay === null) {
+                // The attachment did not actually change under the send, so nothing will replay it: send it outright.
+                yield* needs.publish({ type: "terminal", id, data: text, seq }, dest);
+              }
+              continue;
+            }
+            if (session.exited) {
+              if (!session.exitHandled) {
+                session.exitHandled = true;
+                session.lastActivityAt = Date.now();
+                if (session.detachable) session.tombstoneTimer = runLater(exitedRetentionMs, end(id));
+                const dest = session.attachedConnection;
+                if (dest !== null && !session.exitAnnounced) {
+                  session.exitAnnounced = true;
+                  const outcome = yield* publishRaced(session, { type: "terminalExit", id, code: session.code }, dest);
+                  if (outcome === "abandoned") session.exitAnnounced = false;
+                }
+                if (onExit !== undefined && !session.onExitFired) {
+                  session.onExitFired = true;
+                  yield* onExit(session.code);
+                }
+                if (!session.detachable) {
+                  sessions.delete(id);
+                  return;
+                }
+                // A detachable terminal stays as a tombstone until its retention ends or its owner closes it.
+              }
             } else if (cursor.waiting) {
-              changed = Deferred.makeUnsafe<void>();
-              const answered = yield* Effect.timeoutOption(Deferred.await(changed), CURSOR_WAIT);
+              const dataWake = session.dataWake;
+              const attachWake = session.attachWake;
+              const answered = yield* Effect.timeoutOption(
+                Effect.raceFirst(Deferred.await(dataWake), Deferred.await(attachWake)),
+                CURSOR_WAIT,
+              );
               if (answered._tag === "None" && cursor.waiting) {
                 cursor.waiting = false;
                 cursor.fallback = true;
@@ -263,10 +624,11 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
                   /* The child may already have gone. */
                 }
               }
-            } else {
-              changed = Deferred.makeUnsafe<void>();
-              yield* Deferred.await(changed);
+              continue;
             }
+            const dataWake = session.dataWake;
+            const attachWake = session.attachWake;
+            yield* Effect.raceFirst(Deferred.await(dataWake), Deferred.await(attachWake));
           }
         });
         // On Windows node-pty reads for one second after the program ends, then drops the rest: whatever the pipe still
@@ -274,7 +636,7 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
         const drain = Effect.gen(function* () {
           for (;;) {
             yield* Effect.sleep(200);
-            if (paused && !isAlive(pty.pid)) goOn();
+            if (session.paused && !isAlive(pty.pid)) resumePty(session);
           }
         });
         session.fiber = yield* Effect.raceFirst(deliver, drain).pipe(
@@ -287,8 +649,54 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
           yield* end(id);
           return yield* missing();
         }
-        return id;
+        return session;
       });
+
+    /**
+     * Claim a cap slot in the same synchronous step that checks the caps, before the first await inside the opening
+     * (the login PATH, loading node-pty) can let a concurrent opening past them. The claim is handed back once the
+     * session is in the map, or by `ensuring` when the opening fails or is interrupted before that.
+     */
+    const spawnFor = (client: Client, opening: Opening, options: SpawnOptions = {}): Effect.Effect<Session, RpcError> =>
+      Effect.suspend(() => {
+        if (!client.identity.scopes.includes("terminal"))
+          return refuse("forbidden", "This device may not terminal.open (needs the terminal scope).");
+        if (client.isGone()) return missing();
+        const ownerKey = ownerKeyOf(client);
+        if (liveCount() + openingCount >= maxTerminals) return refuse("too_large", "Too many terminals are open.");
+        if (detachedCountOf(ownerKey) >= maxDetachedPerOwner)
+          return refuse("too_large", "Too many detached terminals are open for this device.");
+        openingCount += 1;
+        let counted = true;
+        const releaseSlot = (): void => {
+          if (!counted) return;
+          counted = false;
+          openingCount -= 1;
+        };
+        return spawnOpening(client, opening, options, releaseSlot).pipe(Effect.ensuring(Effect.sync(releaseSlot)));
+      });
+
+    const openCommand: Terminals["openCommand"] = (client, opening, onExit, options) =>
+      Effect.map(spawnFor(client, opening, { onExit, detachable: options?.detachable }), (session) => session.id);
+
+    /** The session only its owner may touch, if there is one: another owner's reads as though it were not there. */
+    const owned = (client: Client, id: string): Session | undefined => {
+      const session = sessions.get(id);
+      return session !== undefined && session.ownerKey === ownerKeyOf(client) ? session : undefined;
+    };
+
+    const infoOf = (session: Session): TerminalInfo => ({
+      id: session.id,
+      cwd: session.cwd,
+      cols: session.cols,
+      rows: session.rows,
+      attached: session.attachedConnection !== null,
+      exited: session.exited,
+      ...(session.exited ? { code: session.code } : {}),
+      createdAt: session.createdAt,
+      lastActivityAt: session.lastActivityAt,
+      seq: session.seq,
+    });
 
     const area: Area = (client, method, params) =>
       Effect.gen(function* () {
@@ -297,13 +705,103 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
             cwd: d.required(p, "cwd", d.string),
             cols: d.required(p, "cols", d.u16),
             rows: d.required(p, "rows", d.u16),
+            clientTerminalId: d.maybe(p, "clientTerminalId", d.string),
           }));
+          if (asked.clientTerminalId !== null) {
+            const ownerKey = ownerKeyOf(client);
+            const key = `${ownerKey}\0${asked.clientTerminalId}`;
+            // A retried opening takes the same terminal over, at the size now asked for, instead of spawning another.
+            const takeOver = (existing: Session) => {
+              attachQuiet(existing, client.connection);
+              existing.cols = Math.max(1, asked.cols);
+              existing.rows = Math.max(1, asked.rows);
+              try {
+                existing.pty.resize(existing.cols, existing.rows);
+              } catch {
+                /* It may already have gone. */
+              }
+              return { id: existing.id, seq: existing.seq, cols: existing.cols, rows: existing.rows };
+            };
+            for (;;) {
+              const existing = [...sessions.values()].find(
+                (s) => s.ownerKey === ownerKey && s.clientTerminalId === asked.clientTerminalId && !s.exited && !s.closed,
+              );
+              if (existing !== undefined) return takeOver(existing);
+              const pending = openingByClient.get(key);
+              if (pending === undefined) break;
+              // Another opening for this id is still on its way: join it instead of spawning a second terminal.
+              const opened = yield* Deferred.await(pending);
+              if (sessions.get(opened.id) === opened && !opened.closed && !opened.exited) return takeOver(opened);
+            }
+            const openingDeferred = Deferred.makeUnsafe<Session, RpcError>();
+            openingByClient.set(key, openingDeferred);
+            const spawned: { session: Session | null } = { session: null };
+            const opening = Effect.gen(function* () {
+              const cwd = yield* folder(needs, asked.cwd);
+              const custom = needs.shell()?.trim() || null;
+              const shell = custom === null ? yield* defaultShell(null) : { program: custom, args: [] };
+              const session = yield* spawnFor(
+                client,
+                { cwd, cols: asked.cols, rows: asked.rows, ...shell },
+                { detachable: true, clientTerminalId: asked.clientTerminalId },
+              );
+              spawned.session = session;
+              return { id: session.id, seq: session.seq, cols: session.cols, rows: session.rows };
+            });
+            return yield* opening.pipe(
+              Effect.onExit((exit) =>
+                Effect.suspend(() => {
+                  if (openingByClient.get(key) === openingDeferred) openingByClient.delete(key);
+                  if (spawned.session !== null) return Deferred.succeed(openingDeferred, spawned.session).pipe(Effect.ignore);
+                  const failure = Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : null;
+                  const error =
+                    failure !== null && failure._tag === "Some" ? failure.value : refuse("failed", "The terminal opening was interrupted.");
+                  return Deferred.fail(openingDeferred, error).pipe(Effect.ignore);
+                }),
+              ),
+            );
+          }
           const cwd = yield* folder(needs, asked.cwd);
           const custom = needs.shell()?.trim() || null;
           const shell = custom === null ? yield* defaultShell(null) : { program: custom, args: [] };
-          return { id: yield* openCommand(client, { ...asked, cwd, ...shell }) };
+          const session = yield* spawnFor(
+            client,
+            { cwd, cols: asked.cols, rows: asked.rows, ...shell },
+            { detachable: true, clientTerminalId: asked.clientTerminalId },
+          );
+          return { id: session.id, seq: session.seq, cols: session.cols, rows: session.rows };
         }
-        if (!["terminal.input", "terminal.resize", "terminal.close"].includes(method))
+        if (method === "terminal.list") {
+          yield* read(params, () => ({}));
+          const ownerKey = ownerKeyOf(client);
+          return [...sessions.values()].filter((s) => s.ownerKey === ownerKey).map(infoOf);
+        }
+        if (method === "terminal.attach") {
+          const asked = yield* read(params, (p) => ({
+            id: d.required(p, "id", d.string),
+            afterSeq: d.maybe(p, "afterSeq", d.u64),
+          }));
+          const session = owned(client, asked.id);
+          if (session === undefined || session.closed) return yield* missing();
+          const after = asked.afterSeq ?? 0;
+          const truncated = truncatedFor(session, after);
+          const fromSeq = truncated ? firstSeqOf(session) : after + 1;
+          const done = attachWithReplay(session, client.connection, after);
+          yield* Deferred.await(done);
+          if (sessions.get(session.id) !== session || session.closed) return yield* missing();
+          const result: TerminalAttach = {
+            id: session.id,
+            seq: session.seq,
+            cols: session.cols,
+            rows: session.rows,
+            exited: session.exited,
+            ...(session.exited ? { code: session.code } : {}),
+            truncated,
+            fromSeq,
+          };
+          return result;
+        }
+        if (!["terminal.input", "terminal.resize", "terminal.close", "terminal.detach"].includes(method))
           return yield* refuse("unsupported", `${method} is not available yet.`);
         const parsed = yield* read(params, (p) => ({
           id: d.required(p, "id", d.string),
@@ -312,12 +810,17 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
           rows: method === "terminal.resize" ? d.required(p, "rows", d.u16) : 1,
         }));
         const session = sessions.get(parsed.id);
-        if (session !== undefined && session.owner !== client.connection) return yield* missing();
+        if (session !== undefined && session.ownerKey !== ownerKeyOf(client)) return yield* missing();
         if (method === "terminal.close") {
-          yield* end(yield* readId(params));
+          if (session !== undefined) yield* end(parsed.id);
           return null;
         }
-        if (session === undefined) return yield* missing();
+        if (session === undefined || session.closed) return yield* missing();
+        if (method === "terminal.detach") {
+          if (session.attachedConnection === client.connection) detachNow(session);
+          return null;
+        }
+        if (session.exited) return yield* missing();
         let input = parsed.data;
         if (method === "terminal.input") {
           const report = cursorReportLength(input);
@@ -329,6 +832,12 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
             if (input === "") return null;
           }
         }
+        if (method === "terminal.resize") {
+          session.cols = Math.max(1, parsed.cols);
+          session.rows = Math.max(1, parsed.rows);
+        }
+        session.lastActivityAt = Date.now();
+        if (session.attachedConnection === null) armDetachTimer(session);
         yield* Effect.try({
           try: () =>
             method === "terminal.input"
@@ -345,15 +854,29 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
     return {
       area,
       openCommand,
-      hasSessions: () => sessions.size > 0,
+      hasSessions: () => [...sessions.values()].some((s) => !s.exited),
       closeAll,
       closeOf: (connection) =>
         Effect.suspend(() =>
           Effect.forEach(
-            [...sessions].filter(([, s]) => s.owner === connection).map(([id]) => id),
+            [...sessions]
+              .filter(([, s]) => s.attachedConnection === connection || s.originConnection === connection)
+              .map(([id]) => id),
             end,
             { discard: true },
           ),
         ),
+      detachOf: (connection) =>
+        Effect.suspend(() => {
+          const endings: Effect.Effect<void>[] = [];
+          for (const session of sessions.values()) {
+            if (session.detachable) {
+              if (session.attachedConnection === connection) detachNow(session);
+            } else if (session.attachedConnection === connection || session.originConnection === connection) {
+              endings.push(end(session.id));
+            }
+          }
+          return endings.length === 0 ? Effect.void : Effect.forEach(endings, (ending) => ending, { discard: true });
+        }),
     };
   });

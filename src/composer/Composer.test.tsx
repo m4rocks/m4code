@@ -18,6 +18,7 @@ import { useNewSessionTarget, startNewSession } from "@/sessions/newSession";
 import { registerCommand } from "@/shell/commands/registry";
 
 import { parseReferences } from "./editor/references.logic";
+import { injectIndexedDB } from "@/runtime/sendOutbox";
 import { Composer } from "./Composer";
 import { readDraft, resolveKeyIntent } from "./composer.logic";
 
@@ -83,6 +84,178 @@ function render(ui: ReactElement) {
 }
 
 vi.mock("./upload", () => ({ uploadAttachment: () => Promise.resolve({ id: "a1", name: "x", mime: "", bytes: 1 }) }));
+
+// --- Minimal in-memory IndexedDB fake ---
+// happy-dom provides no indexedDB, and every send now persists to the durable outbox before the draft clears. This
+// fake covers only the surface sendOutbox.ts uses: open with version upgrades, transactions, get/getAll/put/delete,
+// and index getAll by key. Request callbacks fire as microtasks; transaction completion fires as a macrotask.
+
+class FakeRequest {
+  result: unknown = undefined;
+  error: Error | null = null;
+  onsuccess: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  onupgradeneeded: (() => void) | null = null;
+  onblocked: (() => void) | null = null;
+
+  succeed(result: unknown): void {
+    this.result = result;
+    queueMicrotask(() => this.onsuccess?.());
+  }
+
+  fail(error: Error): void {
+    this.error = error;
+    queueMicrotask(() => this.onerror?.());
+  }
+}
+
+class FakeObjectStore {
+  readonly data = new Map<string, unknown>();
+  readonly indexes = new Map<string, string | string[]>();
+  readonly keyPath: string | string[];
+  failWrites = false;
+  tx: FakeTransaction | null = null;
+
+  constructor(keyPath: string | string[]) {
+    this.keyPath = keyPath;
+  }
+
+  createIndex(name: string, keyPath: string | string[]): void {
+    this.indexes.set(name, keyPath);
+  }
+
+  private static extract(value: unknown, keyPath: string | string[]): unknown {
+    if (typeof keyPath === "string") return (value as Record<string, unknown>)[keyPath];
+    return keyPath.map((key) => (value as Record<string, unknown>)[key]);
+  }
+
+  private keyOf(value: unknown): string {
+    return JSON.stringify(FakeObjectStore.extract(value, this.keyPath));
+  }
+
+  get(key: unknown): FakeRequest {
+    const req = new FakeRequest();
+    req.succeed(this.data.get(JSON.stringify(key)));
+    return req;
+  }
+
+  getAll(): FakeRequest {
+    const req = new FakeRequest();
+    req.succeed([...this.data.values()]);
+    return req;
+  }
+
+  put(value: unknown): FakeRequest {
+    const req = new FakeRequest();
+    const tx = this.tx;
+    if (this.failWrites) {
+      const error = new Error("put failed");
+      req.fail(error);
+      // A failed request aborts its transaction.
+      queueMicrotask(() => {
+        if (tx !== null) {
+          tx.error = error;
+          tx.onabort?.();
+        }
+      });
+      return req;
+    }
+    this.data.set(this.keyOf(value), value);
+    req.succeed(undefined);
+    return req;
+  }
+
+  delete(key: unknown): FakeRequest {
+    const req = new FakeRequest();
+    this.data.delete(JSON.stringify(key));
+    req.succeed(undefined);
+    return req;
+  }
+
+  index(name: string): { getAll: (query: unknown) => FakeRequest } {
+    const keyPath = this.indexes.get(name);
+    if (keyPath === undefined) throw new Error(`Unknown index: ${name}`);
+    return {
+      getAll: (query: unknown) => {
+        const req = new FakeRequest();
+        const wanted = JSON.stringify(query);
+        req.succeed(
+          [...this.data.values()].filter((value) => JSON.stringify(FakeObjectStore.extract(value, keyPath)) === wanted),
+        );
+        return req;
+      },
+    };
+  }
+}
+
+class FakeTransaction {
+  oncomplete: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  onabort: (() => void) | null = null;
+  error: Error | null = null;
+  private readonly db: FakeDatabase;
+
+  constructor(db: FakeDatabase, _storeNames: string[]) {
+    this.db = db;
+    // Complete after all microtask-based request callbacks have settled.
+    setTimeout(() => this.oncomplete?.(), 0);
+  }
+
+  objectStore(name: string): FakeObjectStore {
+    const store = this.db.stores.get(name);
+    if (!store) throw new Error(`Unknown object store: ${name}`);
+    store.tx = this;
+    return store;
+  }
+}
+
+class FakeDatabase {
+  readonly stores = new Map<string, FakeObjectStore>();
+  version: number;
+
+  constructor(version: number) {
+    this.version = version;
+  }
+
+  get objectStoreNames(): { contains: (name: string) => boolean } {
+    return { contains: (name) => this.stores.has(name) };
+  }
+
+  createObjectStore(name: string, opts: { keyPath: string | string[] }): FakeObjectStore {
+    const store = new FakeObjectStore(opts.keyPath);
+    this.stores.set(name, store);
+    return store;
+  }
+
+  transaction(storeNames: string | string[], _mode: string): FakeTransaction {
+    const names = Array.isArray(storeNames) ? storeNames : [storeNames];
+    return new FakeTransaction(this, names);
+  }
+}
+
+const fakeDatabases = new Map<string, FakeDatabase>();
+
+function makeFakeFactory(): { open: (name: string, version: number) => FakeRequest } {
+  return {
+    open(name: string, version: number): FakeRequest {
+      const req = new FakeRequest();
+      queueMicrotask(() => {
+        let db = fakeDatabases.get(name);
+        const isUpgrade = !db || db.version < version;
+        if (!db) {
+          db = new FakeDatabase(version);
+          fakeDatabases.set(name, db);
+        } else if (isUpgrade) {
+          db.version = version;
+        }
+        req.result = db;
+        if (isUpgrade) req.onupgradeneeded?.();
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+}
 
 function summary(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
   return {
@@ -181,6 +354,8 @@ function seed(overrides: Partial<ThreadSummary> = {}) {
 }
 
 beforeEach(() => {
+  fakeDatabases.clear();
+  injectIndexedDB(makeFakeFactory() as unknown as IDBFactory);
   sendMessage.mockReset().mockResolvedValue({ queued: false });
   searchFiles.mockReset().mockResolvedValue([]);
   createThread.mockReset();
@@ -275,7 +450,36 @@ describe("Composer", () => {
     expect(box.closest("[data-empty]")).not.toBeNull();
   });
 
-  it("puts a refused message back in the box, ahead of anything typed since", async () => {
+  it("keeps the draft when the outbox cannot persist the send", async () => {
+  seed();
+  const { projects, harnesses, threads } = useAppStore.getState();
+  useAppStore.setState({
+    environments: { h: { id: "h", name: "here", url: "", address: null, isLocal: true, status: "open", welcome: null, projects, threads, harnesses, usage: [], settings: null, peers: [] } },
+    threadHosts: { t1: "h" },
+    primaryHostId: "h",
+  });
+  renderComposer();
+  // The outbox write fails — quota exceeded, say. The draft must survive, because the row never landed.
+  await waitFor(() => expect(fakeDatabases.get("m4code.outbox")).toBeDefined());
+  const commands = fakeDatabases.get("m4code.outbox")?.stores.get("commands");
+  expect(commands).toBeDefined();
+  if (commands) commands.failWrites = true;
+  const errorToast = vi.spyOn(toast, "error").mockImplementation((() => "") as never);
+  try {
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "ship it");
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    await waitFor(() => expect(errorToast).toHaveBeenCalled());
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(editorOf(box).getText()).toBe("ship it");
+    expect(usePendingSends.getState().byThread.t1).toBeUndefined();
+  } finally {
+    errorToast.mockRestore();
+  }
+});
+
+it("puts a refused message back in the box, ahead of anything typed since", async () => {
     seed();
     let refuse: (error: Error) => void = () => undefined;
     sendMessage.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));

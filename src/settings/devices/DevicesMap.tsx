@@ -149,6 +149,8 @@ function hostDotTone(host: ScannedHost): BadgeNodeData["dotTone"] {
 }
 
 function hostSubtitle(host: ScannedHost): string {
+  // An unreachable host says why, rather than sitting greyed out with no explanation.
+  if (host.status !== "open" && host.lastError) return host.lastError;
   if (host.discovered && !host.reachable) return "not reachable";
   if (host.discovered) return host.viaHostName ? `via ${host.viaHostName}` : "discovered";
   if (host.status === "reconnecting") return "reconnecting…";

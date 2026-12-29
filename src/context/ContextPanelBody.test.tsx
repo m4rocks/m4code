@@ -4,10 +4,13 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
+import { NARROW_QUERY } from "@/hooks/useMediaQuery";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { useNewSessionTarget } from "@/sessions/newSession";
 import { useShellLayout } from "@/shell/layout";
+import { useTerminals } from "@/terminal/tabs.logic";
+import { Drawer, DrawerContent } from "@/ui/drawer";
 import { TooltipProvider } from "@/ui/tooltip";
 
 import { ContextPanelBody } from "./ContextPanelBody";
@@ -125,6 +128,7 @@ beforeEach(() => {
   );
   useSelection.setState({ threadId: null });
   useNewSessionTarget.setState({ hostId: null, projectId: null });
+  useTerminals.getState().reset();
   useAppStore.setState({
     threads: {},
     details: {},
@@ -140,7 +144,22 @@ beforeEach(() => {
   useShellLayout.setState({ split: null });
 });
 
+/** Answers `matches` for the narrow query only, leaving every other query to the environment's own matchMedia. */
+let restoreNarrow: (() => void) | null = null;
+function mockNarrow(matches: boolean): void {
+  const original = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    query === NARROW_QUERY
+      ? ({ matches, media: query, addEventListener: () => {}, removeEventListener: () => {} } as unknown as MediaQueryList)
+      : original.call(window, query)) as typeof window.matchMedia;
+  restoreNarrow = () => {
+    window.matchMedia = original;
+  };
+}
+
 afterEach(() => {
+  restoreNarrow?.();
+  restoreNarrow = null;
   cleanup();
 });
 
@@ -150,6 +169,22 @@ function draw() {
     <QueryClientProvider client={client}>
       <TooltipProvider>
         <ContextPanelBody />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+}
+
+/** Draws the panel inside the phone's context sheet, as `Shell` does on a narrow viewport. */
+function drawInSheet(onOpenChange: (open: boolean) => void) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <TooltipProvider>
+        <Drawer open onOpenChange={onOpenChange}>
+          <DrawerContent title="Session actions">
+            <ContextPanelBody />
+          </DrawerContent>
+        </Drawer>
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -165,6 +200,42 @@ describe("ContextPanelBody", () => {
     expect(screen.queryByText("Subagents")).toBeNull();
     expect(screen.queryByText("Context")).toBeNull();
         expect(screen.queryByText("Changes")).toBeNull();
+  });
+
+  it("toggles the session's terminal from the tools row", () => {
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({ threads: { t1: thread() }, details: { t1: { entries: [], state: state() } } });
+    draw();
+    expect(screen.getByRole("button", { name: "Editor" })).toBeTruthy();
+    const terminal = screen.getByRole("button", { name: "Terminal" });
+    fireEvent.click(terminal);
+    expect(useTerminals.getState().open.t1).toBe(true);
+    fireEvent.click(terminal);
+    expect(useTerminals.getState().open.t1).toBeUndefined();
+  });
+
+  it("offers the terminal but not the editor on a phone, and closes the sheet when the tap opens the terminal", () => {
+    mockNarrow(true);
+    const onOpenChange = vi.fn();
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({ threads: { t1: thread() }, details: { t1: { entries: [], state: state() } } });
+    drawInSheet(onOpenChange);
+    expect(screen.queryByRole("button", { name: "Editor" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
+    expect(useTerminals.getState().open.t1).toBe(true);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("keeps the sheet open when the tap closes an already open terminal", () => {
+    mockNarrow(true);
+    const onOpenChange = vi.fn();
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({ threads: { t1: thread() }, details: { t1: { entries: [], state: state() } } });
+    useTerminals.getState().setOpen("t1", true);
+    drawInSheet(onOpenChange);
+    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
+    expect(useTerminals.getState().open.t1).toBeUndefined();
+    expect(onOpenChange).not.toHaveBeenCalled();
   });
 
   it("offers Open in VS Code under More even when the editors probe returns nothing", async () => {

@@ -4,6 +4,8 @@ import type { Harness } from "@/protocol/Harness";
 import type { Entry } from "@/protocol/Entry";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 
+import type { OutboxRow } from "./sendOutbox";
+
 /**
  * Messages the user sent that the host has not shown yet, drawn at the end of the conversation the moment they are
  * sent, as t3code draws its optimistic messages. The host adds a message to the conversation only once its session
@@ -26,6 +28,14 @@ export interface PendingSend {
   origin?: QueuedMessage["origin"];
   /** The queued message the host made of it, once seen waiting there for the agent to read. */
   queuedId?: string;
+  /** Stable idempotency key for sends persisted in the durable offline outbox. */
+  commandId?: string;
+  /** Host the durable send targets, for offline status labels and retries. */
+  hostId?: string;
+  /** True while this send is still persisted locally in the offline outbox awaiting host acceptance. */
+  durable?: boolean;
+  /** Last transient error observed while waiting to flush to the host. */
+  failed?: string | null;
 }
 
 /** A new session being started from Home, before the host has made its thread. */
@@ -35,6 +45,9 @@ export interface StartingSession {
   harness: Harness;
   /** The agent's display name, for the "Starting …" line, as the session will name it. */
   name: string;
+  commandId?: string;
+  hostId?: string;
+  durable?: boolean;
 }
 
 interface PendingSends {
@@ -43,7 +56,23 @@ interface PendingSends {
   starting: StartingSession | null;
   add: (send: Omit<PendingSend, "id" | "at">) => string;
   /** Draws a new session's first message at once, under a provisional key, and shows its starting view. */
-  begin: (send: { text: string; after: number; harness: Harness; name: string }) => string;
+  begin: (send: {
+    text: string;
+    after: number;
+    harness: Harness;
+    name: string;
+    commandId?: string;
+    hostId?: string;
+    durable?: boolean;
+  }) => string;
+  /** Restores persisted offline outbox rows into optimistic bubbles / Home starting view on app boot. */
+  hydrate: (rows: ReadonlyArray<OutboxRow>) => void;
+  /** Marks a durable outbox send as accepted by the host so normal entry/queue settlement can take over. `after` moves a hydrated send past the entries the conversation held when it was accepted, so it cannot settle against an identical older message. */
+  markDispatched: (commandId: string, after?: number) => void;
+  /** Updates the last transient error on a durable outbox send. */
+  markError: (commandId: string, error: string | null) => void;
+  /** Removes a durable outbox send (on cancel or definitive host refusal). */
+  removeByCommandId: (commandId: string) => void;
   /** Hands a starting session's messages to the thread the host made; a finished start leaves Home. */
   land: (key: string, threadId: string) => void;
   /** Drops a refused start's bubble, and its starting view if it still owns Home. */
@@ -71,16 +100,118 @@ export const usePendingSends = create<PendingSends>((set) => ({
     }));
     return id;
   },
-  begin: ({ text, after, harness, name }) => {
+  begin: ({ text, after, harness, name, commandId, hostId, durable }) => {
     const key = nextId("starting");
     const id = nextId("pending");
-    const send: PendingSend = { id, threadId: key, text, after, at: Date.now() };
+    const send: PendingSend = { id, threadId: key, text, after, at: Date.now(), commandId, hostId, durable };
     set((state) => ({
       byThread: { ...state.byThread, [key]: [...(state.byThread[key] ?? []), send] },
-      starting: { key, harness, name },
+      starting: { key, harness, name, commandId, hostId, durable },
     }));
     return key;
   },
+  hydrate: (rows) =>
+    set((state) => {
+      if (rows.length === 0) return state;
+      const seen = new Set<string>();
+      for (const list of Object.values(state.byThread)) {
+        for (const send of list) if (send.commandId) seen.add(send.commandId);
+      }
+      const byThread = { ...state.byThread };
+      let starting = state.starting;
+      let changed = false;
+      for (const row of rows) {
+        if (seen.has(row.commandId)) continue;
+        seen.add(row.commandId);
+        if (row.method === "message.send" && row.threadId !== null) {
+          const text = typeof row.params.text === "string" ? row.params.text : "";
+          const send: PendingSend = {
+            id: nextId("pending"),
+            threadId: row.threadId,
+            text,
+            after: 0,
+            at: row.createdAt,
+            commandId: row.commandId,
+            hostId: row.hostId,
+            durable: true,
+            failed: row.lastError,
+          };
+          byThread[row.threadId] = [...(byThread[row.threadId] ?? []), send];
+          changed = true;
+        } else if (row.method === "threads.create" && row.provisionalKey !== null) {
+          const text = typeof row.params.prompt === "string" ? row.params.prompt : "";
+          const key = row.provisionalKey;
+          const send: PendingSend = {
+            id: nextId("pending"),
+            threadId: key,
+            text,
+            after: 0,
+            at: row.createdAt,
+            commandId: row.commandId,
+            hostId: row.hostId,
+            durable: true,
+            failed: row.lastError,
+          };
+          byThread[key] = [...(byThread[key] ?? []), send];
+          if (starting === null && row.harness && row.agentName) {
+            starting = {
+              key,
+              harness: row.harness,
+              name: row.agentName,
+              commandId: row.commandId,
+              hostId: row.hostId,
+              durable: true,
+            };
+          }
+          changed = true;
+        }
+      }
+      return changed ? { byThread, starting } : state;
+    }),
+  markDispatched: (commandId, after) =>
+    set((state) => {
+      let changed = false;
+      const byThread: Record<string, PendingSend[]> = {};
+      for (const [threadId, list] of Object.entries(state.byThread)) {
+        const next = list.map((send) => {
+          if (send.commandId !== commandId || !send.durable) return send;
+          changed = true;
+          return { ...send, durable: false, failed: null, ...(after === undefined ? {} : { after: Math.max(send.after, after) }) };
+        });
+        byThread[threadId] = next;
+      }
+      const starting =
+        state.starting?.commandId === commandId && state.starting.durable
+          ? ((changed = true), { ...state.starting, durable: false })
+          : state.starting;
+      return changed ? { byThread, starting } : state;
+    }),
+  markError: (commandId, error) =>
+    set((state) => {
+      let changed = false;
+      const byThread: Record<string, PendingSend[]> = {};
+      for (const [threadId, list] of Object.entries(state.byThread)) {
+        const next = list.map((send) => {
+          if (send.commandId !== commandId || send.failed === error) return send;
+          changed = true;
+          return { ...send, failed: error };
+        });
+        byThread[threadId] = next;
+      }
+      return changed ? { byThread } : state;
+    }),
+  removeByCommandId: (commandId) =>
+    set((state) => {
+      let changed = false;
+      const byThread: Record<string, PendingSend[]> = {};
+      for (const [threadId, list] of Object.entries(state.byThread)) {
+        const left = list.filter((send) => send.commandId !== commandId);
+        if (left.length !== list.length) changed = true;
+        if (left.length > 0) byThread[threadId] = left;
+      }
+      const starting = state.starting?.commandId === commandId ? ((changed = true), null) : state.starting;
+      return changed ? { byThread, starting } : state;
+    }),
   land: (key, threadId) =>
     set((state) => {
       const moved = state.byThread[key] ?? [];
@@ -160,6 +291,9 @@ export function settledSends(
     return false;
   };
   for (const send of pending) {
+    // A send still waiting in the durable offline outbox has not reached the host yet; never settle it against
+    // an older entry with identical text.
+    if (send.durable) continue;
     const text = send.text.trim();
     if (claim(send, (said) => said === text)) continue;
     const at = left.findIndex((message) => message.text.trim() === text);
@@ -168,6 +302,7 @@ export function settledSends(
     else if (message !== undefined) settled.set(send.id, "queue");
   }
   for (const send of pending) {
+    if (send.durable) continue;
     if (settled.has(send.id) || waiting.has(send.id) || claim(send, () => true)) continue;
     if (send.queuedId !== undefined) settled.set(send.id, "queue");
   }

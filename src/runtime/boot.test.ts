@@ -1,14 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
+import { localDrafts, readDraft, writeDraft } from "@/composer/composer.logic";
 import type { Platform, PlatformKind } from "@/platform";
 import type { Entry } from "@/protocol/Entry";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { Welcome } from "@/protocol/Welcome";
 
-import { createAwayClock, RESUME_RELOAD_AFTER_MS, startRuntime } from "./boot";
+import {
+  createAwayClock,
+  outboxReplayHandlers,
+  reconnectHost,
+  RESUME_RELOAD_AFTER_MS,
+  startRuntime,
+  subscribeHostEvents,
+} from "./boot";
 import { useHosts } from "./hosts";
-import { ProtocolMismatchError, type SocketLike } from "./rpc";
+import { usePendingSends } from "./pendingSends";
+import { Connection, ProtocolMismatchError, RpcError, type SocketLike } from "./rpc";
+import type { OutboxRow } from "./sendOutbox";
+import { forgetHost, rememberedHosts, rememberHost } from "./sessionCache";
 import { useSelection } from "./selection";
 import { useAppStore } from "./store";
 
@@ -23,6 +35,16 @@ const mocks = vi.hoisted(() => ({
   notify: vi.fn(),
   nudgeRelay: vi.fn(),
   info: vi.fn(),
+  error: vi.fn(),
+  listOutbox: vi.fn(),
+  replayHost: vi.fn(),
+  clearHostOutbox: vi.fn(),
+  meshSubscribe: vi.fn(),
+  meshUnsubscribe: vi.fn(),
+  hasProxiedTerminals: vi.fn(),
+  liveSubscription: vi.fn(),
+  unsubscribeLiveTarget: vi.fn(),
+  forgetLiveRelay: vi.fn(),
 }));
 
 vi.mock("@/runtime/api", () => ({
@@ -38,15 +60,26 @@ vi.mock("@/runtime/api", () => ({
   registerConnection: () => undefined,
   rekeyConnection: () => undefined,
   unregisterConnection: () => undefined,
+  meshSubscribe: (...args: unknown[]) => mocks.meshSubscribe(...args),
+  meshUnsubscribe: (...args: unknown[]) => mocks.meshUnsubscribe(...args),
+  hasProxiedTerminals: (...args: unknown[]) => mocks.hasProxiedTerminals(...args),
+  liveSubscription: (...args: unknown[]) => mocks.liveSubscription(...args),
+  unsubscribeLiveTarget: (...args: unknown[]) => mocks.unsubscribeLiveTarget(...args),
+  forgetLiveRelay: (...args: unknown[]) => mocks.forgetLiveRelay(...args),
 }));
 
 vi.mock("@/platform", () => ({ getPlatform: () => mocks.getPlatform() }));
 vi.mock("./lazyToast", () => ({
   lazyToast: {
     info: (title: string, options?: unknown) => mocks.info(title, options),
-    error: () => undefined,
+    error: (title: string, options?: unknown) => mocks.error(title, options),
     message: () => undefined,
   },
+}));
+vi.mock("./sendOutbox", () => ({
+  listOutbox: () => mocks.listOutbox(),
+  replayHost: (hostId: string, handlers: unknown) => mocks.replayHost(hostId, handlers),
+  clearHostOutbox: (hostId: string) => mocks.clearHostOutbox(hostId),
 }));
 vi.mock("./relay", () => ({
   startRelay: () => () => {},
@@ -219,7 +252,20 @@ beforeEach(() => {
   mocks.notify.mockReset();
   mocks.nudgeRelay.mockReset();
   mocks.info.mockReset();
+  mocks.error.mockReset();
+  mocks.listOutbox.mockReset().mockResolvedValue([]);
+  mocks.replayHost.mockReset().mockResolvedValue(undefined);
+  mocks.clearHostOutbox.mockReset().mockResolvedValue(undefined);
+  mocks.meshSubscribe.mockReset().mockResolvedValue({ subscriptionId: "sub-1", bootId: "b", seq: 1, liveId: "live-1" });
+  mocks.meshUnsubscribe.mockReset();
+  mocks.hasProxiedTerminals.mockReset().mockReturnValue(false);
+  mocks.liveSubscription.mockReset().mockReturnValue(null);
+  mocks.unsubscribeLiveTarget.mockReset();
+  mocks.forgetLiveRelay.mockReset();
   useSelection.setState({ threadId: null });
+  usePendingSends.setState({ byThread: {}, starting: null });
+  useComposerDraft.setState({ pending: {}, handoff: {} });
+  window.localStorage.clear();
   useHosts.setState({ hosts: [], dismissedPeerIds: [], pendingJoins: [], vouched: {}, controlled: [] });
   useAppStore.setState({
     status: "connecting",
@@ -571,6 +617,114 @@ describe("runtime wiring", () => {
     stop();
   });
 
+  it("routes a relay's mesh.event to the target host's conversation and to event listeners", async () => {
+    const { socket, stop } = await attach("browser");
+    socket.open();
+    await settle();
+    const heard: Array<[string, unknown, string]> = [];
+    const unsubscribe = subscribeHostEvents((method, params, hostId) => heard.push([method, params, hostId]));
+    useAppStore.getState().openThread("t9");
+    useAppStore.setState({ threadHosts: { t9: "env-9" } });
+    const entry = { type: "entry", threadId: "t9", index: 0, entry: { User: "hi" } };
+
+    socket.receive({
+      jsonrpc: "2.0",
+      method: "mesh.event",
+      params: { hostId: "env-9", subscriptionId: "sub-1", event: entry },
+    });
+    await settle();
+
+    expect(useAppStore.getState().details.t9?.entries).toEqual([{ User: "hi" }]);
+    expect(heard).toContainEqual(["event", entry, "env-9"]);
+    // No environment is fabricated for a host this client is not connected to.
+    expect(useAppStore.getState().environments["env-9"]).toBeUndefined();
+    unsubscribe();
+    stop();
+  });
+
+  it("leaves a relay's workspace summaries out of the store rather than fabricating an environment", async () => {
+    const { socket, stop } = await attach("browser");
+    socket.open();
+    await settle();
+
+    socket.receive({
+      jsonrpc: "2.0",
+      method: "mesh.event",
+      params: {
+        hostId: "env-9",
+        subscriptionId: "sub-1",
+        event: { type: "thread", seq: 1, thread: detail("t9", []).summary },
+      },
+    });
+    await settle();
+
+    expect(useAppStore.getState().environments["env-9"]).toBeUndefined();
+    stop();
+  });
+
+  it("refreshes the open threads of the host a relay resynced, and no other host's", async () => {
+    const { socket, stop } = await attach("browser");
+    socket.open();
+    await settle();
+    useAppStore.getState().openThread("t9");
+    useAppStore.setState({ threadHosts: { t9: "env-9" } });
+    mocks.getThread.mockClear();
+
+    socket.receive({ jsonrpc: "2.0", method: "mesh.resync", params: { hostId: "env-9", subscriptionId: "sub-1" } });
+    await settle();
+    expect(mocks.getThread).toHaveBeenCalledWith("t9");
+
+    mocks.getThread.mockClear();
+    socket.receive({ jsonrpc: "2.0", method: "mesh.resync", params: { hostId: "env-other", subscriptionId: "sub-1" } });
+    await settle();
+    expect(mocks.getThread).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("forwards a relay's mesh.resync to host event listeners as a notice of the target host", async () => {
+    const { socket, stop } = await attach("browser");
+    socket.open();
+    await settle();
+    const heard: Array<[string, unknown, string]> = [];
+    const unsubscribe = subscribeHostEvents((method, params, hostId) => heard.push([method, params, hostId]));
+
+    socket.receive({ jsonrpc: "2.0", method: "mesh.resync", params: { hostId: "env-9", subscriptionId: "sub-1" } });
+    await settle();
+
+    // Terminal surfaces holding a relayed PTY of that host hear it and reattach to recover missed scrollback.
+    expect(heard).toContainEqual(["mesh.resync", { hostId: "env-9", subscriptionId: "sub-1" }, "env-9"]);
+    unsubscribe();
+    stop();
+  });
+
+  it("starts again after a failed start instead of replaying the cached rejection", async () => {
+    vi.stubGlobal("WebSocket", function () {
+      return new FakeSocket();
+    });
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+    mocks.getPlatform.mockReset();
+    mocks.getPlatform.mockRejectedValueOnce(new Error("no platform")).mockResolvedValue(fakePlatform("browser"));
+    useHosts.setState({ hosts: [] });
+    try {
+      await expect(startRuntime()).rejects.toThrow("no platform");
+      // A transient boot failure must not poison every later call: the next start runs fresh.
+      const runtime = await startRuntime();
+      expect(runtime.platform.kind).toBe("browser");
+      runtime.stop();
+    } finally {
+      vi.unstubAllGlobals();
+      useHosts.setState({ hosts: [] });
+    }
+  });
+
+  it("drops relay subscriptions for a host once its direct connection welcomes us", async () => {
+    const { socket, stop } = await attach("browser");
+    socket.open();
+    await settle();
+    expect(mocks.unsubscribeLiveTarget).toHaveBeenCalledWith("env-1");
+    stop();
+  });
+
   it("closes and clears stale state when the host uses another protocol", async () => {
     const { socket, stop } = await attach("browser");
     socket.open();
@@ -586,6 +740,7 @@ describe("runtime wiring", () => {
     expect(useAppStore.getState().status).toBe("offline");
     expect(useAppStore.getState().welcome).toBeNull();
     expect(useAppStore.getState().environments["env-1"]).toMatchObject({ status: "offline", welcome: null, projects: [], threads: {} });
+    expect(useAppStore.getState().environments["env-1"]?.lastError).toContain("protocol");
     consoleError.mockRestore();
     stop();
   });
@@ -618,6 +773,291 @@ describe("a paired host", () => {
     expect(shown()).toBe("idle");
 
     stop();
+  });
+});
+
+describe("connectivity events", () => {
+  it("connects a saved peer host directly on boot even when the first saved host never answers", async () => {
+    const sockets: FakeSocket[] = [];
+    const opened: string[] = [];
+    vi.stubGlobal("WebSocket", function (url: string) {
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      opened.push(new URL(url).host);
+      return socket;
+    });
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+    mocks.getPlatform.mockResolvedValue(fakePlatform("browser"));
+    useHosts.setState({
+      hosts: [
+        { id: "env-1", name: "studio", url: "ws://studio:8734/ws", token: "t" },
+        { id: "env-2", name: "buzzard", url: "ws://buzzard:8734/ws", token: "t" },
+      ],
+    });
+    // Only the second host answers its hello; the first host's socket dies while connecting.
+    mocks.hello.mockResolvedValueOnce({
+      ...welcome(),
+      host: { ...welcome().host, environmentId: "env-2", hostName: "buzzard" },
+      threads: [detail("t2", []).summary],
+    });
+    const runtime = await startRuntime();
+    try {
+      sockets[0]!.close();
+      sockets[1]!.open();
+      await settle();
+
+      // The peer host is fully usable on its own: open, welcomed, and its sessions listed.
+      expect(useAppStore.getState().environments["env-1"]?.status).toBe("reconnecting");
+      expect(useAppStore.getState().environments["env-2"]?.status).toBe("open");
+      expect(useAppStore.getState().environments["env-2"]?.welcome?.host.hostName).toBe("buzzard");
+      expect(useAppStore.getState().threads.t2).toBeDefined();
+      expect(useAppStore.getState().threadHosts.t2).toBe("env-2");
+      expect(useAppStore.getState().status).toBe("open");
+
+      // Reconnecting the down host opens a socket for it alone, leaving the connected host's socket alone.
+      const buzzardSockets = opened.filter((host) => host === "buzzard:8734").length;
+      reconnectHost("env-1");
+      expect(opened.filter((host) => host === "studio:8734").length).toBeGreaterThan(1);
+      expect(opened.filter((host) => host === "buzzard:8734")).toHaveLength(buzzardSockets);
+
+      // The retried host comes up on its own and welcome clears nothing on the host already open.
+      sockets[sockets.length - 1]!.open();
+      await settle();
+      expect(useAppStore.getState().environments["env-1"]?.status).toBe("open");
+      expect(useAppStore.getState().environments["env-2"]?.status).toBe("open");
+      expect(useAppStore.getState().threads.t2).toBeDefined();
+    } finally {
+      runtime.stop();
+      useHosts.setState({ hosts: [] });
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reads every remote host offline as soon as the browser fires offline", async () => {
+    const { socket, stop } = await attach("browser");
+    socket.open();
+    await settle();
+    expect(useAppStore.getState().environments["env-1"]?.status).toBe("open");
+
+    window.dispatchEvent(new Event("offline"));
+    // Not after the silence limit: the connection's status listener sets the environment synchronously.
+    expect(useAppStore.getState().environments["env-1"]?.status).toBe("offline");
+    expect(useAppStore.getState().environments["env-1"]?.lastError).toBe("Cannot reach this computer.");
+    stop();
+  });
+
+  it("notes the hello round-trip on the connection and replays the host's outbox after the welcome", async () => {
+    const noteHello = vi.spyOn(Connection.prototype, "noteHelloMs");
+    let pnow = 1_000;
+    const perfNow = vi.spyOn(performance, "now").mockImplementation(() => pnow);
+    mocks.hello.mockImplementationOnce(() => {
+      // The host takes 250ms to answer its hello.
+      pnow = 1_250;
+      return Promise.resolve(welcome());
+    });
+    const { socket, stop } = await attach("browser");
+    try {
+      // Nothing has welcomed us yet, so nothing has replayed.
+      expect(mocks.replayHost).not.toHaveBeenCalled();
+      socket.open();
+      await settle();
+      expect(noteHello).toHaveBeenCalledWith(250);
+      expect(mocks.replayHost).toHaveBeenCalledTimes(1);
+      expect(mocks.replayHost).toHaveBeenCalledWith("env-1", expect.any(Object));
+    } finally {
+      perfNow.mockRestore();
+      noteHello.mockRestore();
+      stop();
+    }
+  });
+
+  it("throttles repeated focus events into a single connection check", async () => {
+    const sent: string[] = [];
+    const origSend = FakeSocket.prototype.send;
+    FakeSocket.prototype.send = function (this: FakeSocket, data?: string) {
+      if (typeof data === "string") sent.push(data);
+      return origSend.call(this);
+    };
+    let now = 100_000;
+    const dateNow = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const { socket, stop } = await attach("browser");
+    const checkPings = () =>
+      sent
+        .map((raw) => JSON.parse(raw) as { id?: unknown; method?: string })
+        .filter((frame) => frame.method === "ping" && typeof frame.id === "string");
+    try {
+      socket.open();
+      await settle();
+
+      window.dispatchEvent(new Event("focus"));
+      expect(checkPings()).toHaveLength(1);
+      socket.receive({ jsonrpc: "2.0", id: checkPings()[0]!.id, result: "pong" });
+
+      // A wake storm of focus events inside the throttle window sends no further check.
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("focus"));
+      expect(checkPings()).toHaveLength(1);
+
+      // Once the window has passed, the next focus checks again.
+      now += 2_500;
+      window.dispatchEvent(new Event("focus"));
+      expect(checkPings()).toHaveLength(2);
+      socket.receive({ jsonrpc: "2.0", id: checkPings()[1]!.id, result: "pong" });
+    } finally {
+      FakeSocket.prototype.send = origSend;
+      visibility.mockRestore();
+      dateNow.mockRestore();
+      stop();
+    }
+  });
+
+  it("reconnects a down host on focus without resetting its backoff clock", async () => {
+    const sockets: FakeSocket[] = [];
+    vi.stubGlobal("WebSocket", function () {
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      return socket;
+    });
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+    let now = 100_000;
+    const dateNow = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    mocks.getPlatform.mockResolvedValue(fakePlatform("browser"));
+    useHosts.setState({ hosts: [{ id: "env-1", name: "studio", url: "ws://studio:8734/ws", token: "t" }] });
+    const runtime = await startRuntime();
+    try {
+      sockets[0]!.open();
+      await settle();
+      expect(useAppStore.getState().environments["env-1"]?.status).toBe("open");
+
+      // The host drops; the connection backs off rather than giving up at once.
+      now += 10_000;
+      sockets[0]!.close();
+      expect(useAppStore.getState().environments["env-1"]?.status).toBe("reconnecting");
+
+      // A focus event reconnects at once, but on the same backoff clock: the attempt counter is not reset.
+      window.dispatchEvent(new Event("focus"));
+      expect(sockets).toHaveLength(2);
+      sockets[1]!.close();
+      now += 7_000;
+      window.dispatchEvent(new Event("focus"));
+      expect(sockets).toHaveLength(3);
+      sockets[2]!.close();
+      // Three failed attempts on a clock that started at the first drop read offline now; a reset clock would
+      // still be on its first attempt and read reconnecting.
+      expect(useAppStore.getState().environments["env-1"]?.status).toBe("offline");
+    } finally {
+      visibility.mockRestore();
+      dateNow.mockRestore();
+      runtime.stop();
+      useHosts.setState({ hosts: [] });
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("outbox replay handlers", () => {
+  const row = (patch: Partial<OutboxRow>): OutboxRow => ({
+    commandId: "cmd-1",
+    hostId: "env-1",
+    method: "message.send",
+    params: {},
+    threadId: "t1",
+    provisionalKey: null,
+    doc: null,
+    files: [],
+    createdAt: 1,
+    attempts: 0,
+    lastError: null,
+    ...patch,
+  });
+  const doc = (text: string) => ({
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  });
+
+  it("marks a sent message dispatched, leaving the thread and the selection alone", () => {
+    usePendingSends
+      .getState()
+      .add({ threadId: "t1", text: "hi", after: 0, commandId: "cmd-1", hostId: "env-1", durable: true });
+    outboxReplayHandlers().onSent(row({}), { ok: true });
+    const sends = usePendingSends.getState().byThread.t1 ?? [];
+    expect(sends).toHaveLength(1);
+    expect(sends[0]).toMatchObject({ commandId: "cmd-1", durable: false });
+    expect(useSelection.getState().threadId).toBeNull();
+    expect(mocks.error).not.toHaveBeenCalled();
+  });
+
+  it("lands a sent threads.create on the thread the host made and follows it from Home", () => {
+    const key = usePendingSends
+      .getState()
+      .begin({ text: "start", after: 0, harness: "claude", name: "Claude", commandId: "cmd-2", hostId: "env-1", durable: true });
+    const created = detail("t-new", []).summary;
+    outboxReplayHandlers().onSent(
+      row({ commandId: "cmd-2", method: "threads.create", threadId: null, provisionalKey: key }),
+      created,
+    );
+    // Selecting it marks it read, so only its identity is compared, not the whole summary.
+    expect(useAppStore.getState().threads["t-new"]).toMatchObject({ id: "t-new", title: "Thread t-new" });
+    expect(usePendingSends.getState().starting).toBeNull();
+    expect(usePendingSends.getState().byThread[key]).toBeUndefined();
+    expect(usePendingSends.getState().byThread["t-new"]?.[0]).toMatchObject({
+      commandId: "cmd-2",
+      threadId: "t-new",
+      durable: false,
+    });
+    expect(useSelection.getState().threadId).toBe("t-new");
+  });
+
+  it("marks a deferred row's error on its pending send", () => {
+    usePendingSends
+      .getState()
+      .add({ threadId: "t1", text: "hi", after: 0, commandId: "cmd-6", hostId: "env-1", durable: true });
+    outboxReplayHandlers().onDeferred?.(row({ commandId: "cmd-6" }), new Error("socket dropped"));
+    expect(usePendingSends.getState().byThread.t1?.[0]?.failed).toBe("socket dropped");
+  });
+
+  it("puts a refused message back in its thread's saved draft when that thread is not on screen", () => {
+    useAppStore.getState().applyEnvironmentEvent("env-1", { type: "thread", seq: 0, thread: detail("t1", []).summary });
+    usePendingSends
+      .getState()
+      .add({ threadId: "t1", text: "refused words", after: 0, commandId: "cmd-3", hostId: "env-1", durable: true });
+    writeDraft(localDrafts(), "t1", "typed since");
+    outboxReplayHandlers().onRefused(row({ commandId: "cmd-3", doc: doc("refused words") }), new RpcError("host said no", "unknown"));
+    expect(usePendingSends.getState().byThread.t1).toBeUndefined();
+    const saved = readDraft(localDrafts(), "t1");
+    // The refused document goes back in front of what was typed since.
+    expect(saved).toContain("refused words");
+    expect(saved).toContain("typed since");
+    expect(saved.indexOf("refused words")).toBeLessThan(saved.indexOf("typed since"));
+    expect(mocks.error).toHaveBeenCalledWith("Could not send the message", { description: "host said no" });
+  });
+
+  it("puts a refused send back in the new-session box when its thread is gone", () => {
+    // The thread was deleted while the send was queued, and Home is on screen.
+    outboxReplayHandlers().onRefused(row({ commandId: "cmd-4", threadId: "t-gone", doc: doc("orphaned") }), new RpcError("gone", "unknown"));
+    const pending = useComposerDraft.getState().pending[NEW_SESSION_DRAFT] ?? [];
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({ kind: "message", doc: doc("orphaned") });
+    expect(mocks.error).toHaveBeenCalledWith("Could not send the message", { description: "gone" });
+  });
+
+  it("abandons a refused start and returns its document to the saved new-session draft", () => {
+    const key = usePendingSends
+      .getState()
+      .begin({ text: "start", after: 0, harness: "claude", name: "Claude", commandId: "cmd-5", hostId: "env-1", durable: true });
+    // Another session is on screen, so the document goes to the saved draft the Home composer reads.
+    useAppStore.getState().applyEnvironmentEvent("env-1", { type: "thread", seq: 0, thread: detail("t1", []).summary });
+    useSelection.setState({ threadId: "t1" });
+    outboxReplayHandlers().onRefused(
+      row({ commandId: "cmd-5", method: "threads.create", threadId: null, provisionalKey: key, doc: doc("first words") }),
+      new RpcError("no capacity", "unknown"),
+    );
+    expect(usePendingSends.getState().starting).toBeNull();
+    expect(usePendingSends.getState().byThread[key]).toBeUndefined();
+    expect(readDraft(localDrafts(), null)).toContain("first words");
+    expect(mocks.error).toHaveBeenCalledWith("Could not start the session", { description: "no capacity" });
   });
 });
 
@@ -685,5 +1125,47 @@ describe("createAwayClock", () => {
     now += RESUME_RELOAD_AFTER_MS - 1_000;
     expect(away.visible(true)).toBe(true);
     expect(away.visible(true)).toBe(false);
+  });
+});
+
+describe("session cache pruning", () => {
+  it("prunes a forgotten host's cached sessions without wiping its durable outbox", async () => {
+    vi.useFakeTimers();
+    try {
+      const sockets: FakeSocket[] = [];
+      vi.stubGlobal("WebSocket", function () {
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        return socket;
+      });
+      vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+      mocks.getPlatform.mockReset().mockResolvedValue(fakePlatform("browser"));
+      useHosts.setState({ hosts: [{ id: "env-1", name: "studio", url: "ws://studio:8734/ws", token: "t" }] });
+      const runtime = await startRuntime();
+      sockets[0]!.open();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(useAppStore.getState().environments["env-1"]?.welcome).not.toBeNull();
+
+      // The first save (2s after the welcome settled the environment list) remembers env-1.
+      await vi.advanceTimersByTimeAsync(2_100);
+      // A host this client remembers from an earlier session, now named by no host list and no peer list.
+      rememberHost("env-prune", "buzzard", []);
+      expect(rememberedHosts()["env-prune"]).toBeDefined();
+
+      // Any environments change schedules the next save, which prunes the forgotten host from the cache...
+      useAppStore.getState().upsertEnvironment({ id: "env-1", status: "open" });
+      mocks.clearHostOutbox.mockClear();
+      await vi.advanceTimersByTimeAsync(2_100);
+
+      expect(rememberedHosts()["env-prune"]).toBeUndefined();
+      // ...but its unsent messages survive a flickering peer list: only an explicit disconnect wipes them.
+      expect(mocks.clearHostOutbox).not.toHaveBeenCalledWith("env-prune");
+      forgetHost("env-prune");
+      runtime.stop();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      useHosts.setState({ hosts: [] });
+    }
   });
 });

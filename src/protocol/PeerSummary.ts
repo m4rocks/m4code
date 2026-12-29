@@ -20,4 +20,13 @@ update?: UpdateState | null,
 /**
  * What it may do in the network. A host from before access levels says nothing, which means `full`.
  */
-access?: NetworkAccess, };
+access?: NetworkAccess,
+/**
+ * The live-mesh capabilities it advertised in its last sync (`peer-proxy-v1`, `peer-live-v1`, …), when known.
+ */
+liveCapabilities?: string[],
+/**
+ * Whether live cross-device proxy calls and event streaming can reach it now: trusted Full, reachable, and
+ * advertising both `peer-proxy-v1` and `peer-live-v1`.
+ */
+live?: boolean, };

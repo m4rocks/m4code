@@ -79,6 +79,8 @@ export const harnessMethods = (host: Host, needs: HarnessNeeds): Area => {
           maintenance.invalidate(harness);
           host.fork(after(code));
         }),
+      // A harness dialog keeps the old socket-bound life: it ends with its socket, and its exit fires once there.
+      { detachable: false },
     );
 
   const size = (p: d.Fields) => ({ cols: d.maybe(p, "cols", d.u16), rows: d.maybe(p, "rows", d.u16) });

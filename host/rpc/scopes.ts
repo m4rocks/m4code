@@ -83,6 +83,9 @@ const ORCHESTRATES: ReadonlySet<string> = new Set([
 ]);
 
 export function scopeOf(method: string): Scope {
+  // Reaching a linked peer is a read here; the inner method still needs its own scope, checked on this host before
+  // signing and again on the peer, so `mesh.*` is only the gate to the crossing.
+  if (method.startsWith("mesh.")) return "read";
   if (method.startsWith("replicas.") || ORCHESTRATES.has(method)) return "orchestrate";
   if (method.startsWith("terminal.")) return "terminal";
   return READS.has(method) ? "read" : "write";
