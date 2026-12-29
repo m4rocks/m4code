@@ -12,6 +12,7 @@ import { COLUMN, GUTTER } from "./column";
 import { suggestionsFromEntries } from "./markdown/suggestions.logic";
 import { turnIsRunning } from "./timeline/status.logic";
 import { ChatTimeline } from "./timeline/ChatTimeline";
+import { SessionProgress } from "./dock/ProgressDock";
 import { QueueDock } from "./dock/QueueDock";
 import { SuggestionsDock } from "./dock/SuggestionsDock";
 
@@ -68,6 +69,7 @@ export function ChatView({ threadId }: { threadId: string }) {
           </div>
         </div>
       ) : null}
+      {!offline && <SessionProgress key={threadId} threadId={threadId} state={state} entries={entries} />}
       <div className="shrink-0">
         <Composer threadId={threadId} />
       </div>

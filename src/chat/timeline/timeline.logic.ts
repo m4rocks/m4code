@@ -56,6 +56,7 @@ const KNOWN_M4CODE_TOOLS = new Set([
   "set_model",
   "ask_user",
   "ask_user_async",
+  "update_progress",
   "architecture_map",
   "architecture_lookup",
   "lsp_diagnostics",

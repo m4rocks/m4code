@@ -1,5 +1,7 @@
 /** m4code's tools as `tools/list` describes them. */
 import { HARNESSES } from "../store/wire.ts";
+import { MAX_PROGRESS_ITEMS, MAX_PROGRESS_TEXT, PROGRESS_STATUSES } from "./progress.ts";
+import { PROGRESS_TOOL } from "./tool-names.ts";
 
 export interface Tool {
   readonly name: string;
@@ -37,6 +39,31 @@ const ownTools = (): Tool[] =>
       ],
     ] as const
   ).map(([name, description, id]) => ({ ...tool(name, description, { id: text(id) }, ["id"]), _meta: upfront }));
+
+const progressTools = (): Tool[] => [
+  {
+    ...tool(
+      PROGRESS_TOOL,
+      "Before multi-step work, publish a checklist. Mark the current step in_progress and update it as work advances. Send the full list each time. [] clears it. Skip if a native checklist is visible.",
+      {
+        items: {
+          type: "array",
+          maxItems: MAX_PROGRESS_ITEMS,
+          items: {
+            type: "object",
+            properties: {
+              text: { type: "string", minLength: 1, maxLength: MAX_PROGRESS_TEXT },
+              status: { type: "string", enum: PROGRESS_STATUSES },
+            },
+            required: ["text", "status"],
+          },
+        },
+      },
+      ["items"],
+    ),
+    _meta: upfront,
+  },
+];
 
 const modelTools = (): Tool[] => [
   tool(
@@ -377,6 +404,7 @@ export const WORKSPACE = tool(
 /** Every tool a session might be given, in the order they are listed. */
 export const allTools = (targets: readonly string[]): Tool[] => [
   ...ownTools(),
+  ...progressTools(),
   ...modelTools(),
   ...interactiveTools(),
   ...architectureTools(),

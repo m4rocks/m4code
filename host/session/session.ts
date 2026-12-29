@@ -606,6 +606,16 @@ export class Session {
           if (waiting !== undefined) waiting.asker = { kind: "message" };
           return;
         }
+        case "progress":
+          // A queued tool call must never overwrite the next turn's plan.
+          if (command.reply.isClosed || this.#interrupted || this.#brief !== null || this.#turn === null || command.startedAt !== this.#turnStartedAt) {
+            command.reply.send(false);
+            return;
+          }
+          this.#thread.plan = command.plan;
+          this.#publishState();
+          command.reply.send(true);
+          return;
         case "snapshot":
           // What is owed goes out first, so the snapshot and the events after it agree on where the thread is.
           this.#publishState();
@@ -1015,6 +1025,7 @@ export class Session {
       // What the rows below the cut still owe goes out first, so the cut lands after it.
       this.#flushPublish();
       this.#thread.entries.length = Math.min(this.#thread.entries.length, length);
+      this.#thread.plan = [];
       for (const index of this.#origins.keys()) if (index >= length) this.#origins.delete(index);
       this.#owed.unsavedFrom(length);
       this.#save();
@@ -1291,6 +1302,9 @@ export class Session {
       this.#save();
       if (!this.#automaticCompaction) host.clearHeld(id);
       this.#setStatus("working", null);
+      // Internal prompts, deferred answers and usage-limit retries continue the same task.
+      const continuation = message.origin?.kind === "answer" || message.origin?.kind === "limitResume";
+      if (own && !hidden && !compacts && !continuation) this.#thread.plan = [];
       this.#publishState();
       if (!slash && !hidden && this.#brief === null && !this.#isReadOnlyWorker) yield* this.#checkpoint(from, message.text);
       const turn = this.#beginTurn(from);
@@ -1710,6 +1724,8 @@ export class Session {
     if (this.#turn !== null || fromChild || !isNewWork(update) || !protocol.worksUnprompted || !this.#canSteer) return false;
     this.#host.clearHeld(this.#id);
     const from = this.#thread.entries.length;
+    // Work the agent took up itself starts without the last turn's plan.
+    this.#thread.plan = [];
     this.#beginTurn(from).hold = { result: { stopReason: "end_turn" }, from, heard: this.#now(), closed: false };
     this.#idleDue = null;
     this.#setCacheDeadline(null);

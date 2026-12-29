@@ -39,6 +39,8 @@ export interface BridgeRequest {
   readonly from: string;
   readonly tool: string;
   readonly args: unknown;
+  /** When the helper filed the request, before the host polls for it. */
+  readonly createdAt?: number;
   /** Unix seconds after which nobody is waiting for the answer. */
   readonly deadline: number;
 }
@@ -70,7 +72,8 @@ const parsed = (raw: string): unknown => {
 };
 
 function fileRequest(data: string, from: string, tool: string, args: unknown, patienceMs: number): BridgeRequest {
-  const request = { id: v7(), from, tool, args, deadline: Math.floor((Date.now() + patienceMs) / 1000) };
+  const createdAt = Date.now();
+  const request = { id: v7(), from, tool, args, createdAt, deadline: Math.floor((createdAt + patienceMs) / 1000) };
   writeAtomic(file(data, "req", request.id), JSON.stringify(request));
   return request;
 }
@@ -136,7 +139,8 @@ function requestIn(raw: string): BridgeRequest | null {
     at(value, "deadline"),
   ];
   if (id === null || from === null || tool === null || typeof deadline !== "number") return null;
-  return { id, from, tool, args: at(value, "args") ?? null, deadline };
+  const createdAt = at(value, "createdAt");
+  return { id, from, tool, args: at(value, "args") ?? null, deadline, ...(typeof createdAt === "number" ? { createdAt } : {}) };
 }
 
 /** Answers nobody collected (the asker gave up or died) are deleted after a while. */

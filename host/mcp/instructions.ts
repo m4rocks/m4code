@@ -2,7 +2,7 @@
 import type { McpProfile } from "../session/ports.ts";
 import { isOff, MCP_ONLY, PREFER_OWN_TOOLS, SHORT_WAIT } from "./features.ts";
 import * as words from "./texts.ts";
-import { BRIDGE_TOOLS } from "./tool-names.ts";
+import { BRIDGE_TOOLS, PROGRESS_TOOL } from "./tool-names.ts";
 
 /** Guidance for the first prompt. `hasTargets`: the session can start subagents. */
 export function promptGuidance(off: readonly string[], profile: McpProfile, hasTargets: boolean): string {
@@ -22,6 +22,7 @@ export function promptGuidance(off: readonly string[], profile: McpProfile, hasT
     return text;
   }
   let text = words.MODEL_ROUTING + words.PREFER_M4CODE + words.SKILL_TRIGGERING;
+  if (!isOff(off, PROGRESS_TOOL)) text += words.PROGRESS_INSTRUCTIONS;
   if (!isOff(off, "ask_user")) text += off.includes(SHORT_WAIT) ? words.CHOICES_ASYNC : words.CHOICES;
   if (hasTargets && !isOff(off, "delegate")) text += words.DELEGATION;
   if (!isOff(off, "list_worktrees")) text += " Use list_worktrees to check the current worktree and find existing ones.";
@@ -76,7 +77,7 @@ export function sessionInstructions(
   // let the agent get the workspace and individual tool details from the server on demand.
   if (off.includes(MCP_ONLY) && profile === "main") {
     const worktree = isOff(off, "switch_worktree") ? "" : " Skip vibe:worktree.";
-    return `You are in m4code. Use search_tool_functions to find mcp_m4code tools by name before choosing a workflow.${worktree} ${promptGuidance(off, profile, hasTargets)}`;
+    return `First find mcp_m4code tools with search_tool_functions.${worktree} ${promptGuidance(off, profile, hasTargets)}`;
   }
   const text = instructions(off, profile, hasTargets);
   if (workspace === null) return text;

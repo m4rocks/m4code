@@ -888,3 +888,95 @@ describe("ChatTimeline", () => {
     }
   });
 });
+
+describe("session progress", () => {
+  afterEach(() => useAppStore.setState({ threads: {} }));
+
+  it("shows the current objective before tools start and keeps hidden prompts out of the checklist", () => {
+    const state = { ...detail.state, pending: [], queued: [] };
+    const show = (User: string) => useAppStore.getState().setDetails("t1", { ...detail, entries: [{ User }], state });
+    show("Fix **the parser**\nMore details");
+    renderChat();
+    expect(screen.getByRole("button", { name: "Now · Fix the parser" })).toBeTruthy();
+    act(() => show("[m4code notice] Internal text"));
+    expect(screen.getByRole("button", { name: "Now · Working…" })).toBeTruthy();
+  });
+
+  it("keeps a checklist without model updates and switches to the supplied plan in place", () => {
+    const state = { ...detail.state, pending: [], queued: [], turns: [{ entryIndex: 2, startedAt: 1000, endedAt: null }] };
+    const tool = (id: string, title: string, status: "Done" | "Running" | "Failed" | "Ended"): Entry => ({
+      Tool: { id, title, status, kind: "read", locations: [], content: [], subagent: null },
+    });
+    const entries = [
+      { User: "Old task" }, tool("old", "Old read", "Done"), { User: "Fix the parser" },
+      tool("m4code:start:1", "Starting agent", "Done"),
+      tool("1", "Inspect tokenizer", "Done"), tool("2", "Stopped read", "Ended"),
+      tool("3", "Missing file", "Failed"), tool("4", "Read parser", "Running"),
+    ];
+    useAppStore.getState().setDetails("t1", { ...detail, entries, state });
+    renderChat();
+    const button = screen.getByRole("button", { name: "Now · Read parser" });
+    fireEvent.click(button);
+    const list = screen.getByRole("list", { name: "Session progress" });
+    expect(Array.from(list.children, (row) => row.textContent)).toEqual([
+      "In progress — Read parser", "Failed — Missing file", "Stopped — Stopped read", "Completed — Inspect tokenizer",
+    ]);
+    const plan = [{ text: "Check tokenizer", status: "in_progress" }];
+    act(() => useAppStore.getState().setDetails("t1", { ...detail, entries, state: { ...state, plan } }));
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(list.textContent).toBe("In progress — Check tokenizer");
+    act(() => useAppStore.getState().setDetails("t1", { ...detail, entries, state }));
+    expect(list.children).toHaveLength(4);
+    act(() => useAppStore.getState().setDetails("t1", {
+      ...detail, entries, state: { ...state, turnStartedAt: null }, summary: { ...detail.summary, status: "idle" },
+    }));
+    expect(screen.queryByRole("list", { name: "Session progress" })).toBeNull();
+  });
+
+  it("tracks the current task and stays open until the last nested worker settles", () => {
+    const plan = [
+      { text: "Read code", status: "completed" },
+      { text: "Write fix", status: "in_progress" },
+      { text: "Check changes", status: "pending" },
+    ];
+    const state = { ...detail.state, pending: [], queued: [], plan };
+    useAppStore.getState().setDetails("t1", { ...detail, state });
+    renderChat();
+    const toggle = screen.getByRole("button", { name: /1 of 3 tasks complete Write fix/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(screen.getByRole("list", { name: "Session progress" }).children).toHaveLength(3);
+    const child = { ...detail.summary, id: "worker", parentId: "t1", status: "idle" as const };
+    const nested = { ...detail.summary, id: "nested", parentId: "worker", title: "Test parser" };
+    act(() => {
+      useAppStore.setState(({ threads }) => ({ threads: { ...threads, worker: child, nested } }));
+      useAppStore.getState().setDetails("t1", {
+        ...detail, summary: { ...detail.summary, status: "idle" },
+        state: { ...state, turnStartedAt: null, plan: plan.map((item) => ({ ...item, status: "completed" })) },
+      });
+    });
+    expect(screen.getByRole("button", { name: /3 of 3 tasks complete Progress 1 subagent/ })).toBeTruthy();
+    expect(screen.getByText("Test parser")).toBeTruthy();
+    act(() => useAppStore.setState(({ threads }) => ({
+      threads: { ...threads, nested: { ...nested, status: "failed" } },
+    })));
+    expect(screen.queryByRole("button", { name: /tasks complete/ })).toBeNull();
+  });
+
+  it("shows active workers without a plan and ignores side chats and closed workers", () => {
+    const worker = { ...detail.summary, parentId: "t1", id: "helper", title: "Inspect tokenizer" };
+    useAppStore.setState(({ threads }) => ({
+      threads: {
+        ...threads, helper: worker,
+        side: { ...worker, id: "side", side: true },
+        closed: { ...worker, id: "closed", closedAt: 12 },
+      },
+    }));
+    renderChat();
+    expect(screen.getByRole("button", { name: /Inspect tokenizer 1 subagent/ })).toBeTruthy();
+    act(() => useAppStore.setState(({ threads }) => ({
+      threads: { ...threads, helper: { ...worker, status: "idle" } },
+    })));
+    expect(screen.queryByRole("button", { name: /Inspect tokenizer 1 subagent/ })).toBeNull();
+  });
+});

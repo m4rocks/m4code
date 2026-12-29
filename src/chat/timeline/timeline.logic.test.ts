@@ -31,6 +31,7 @@ describe("m4code MCP tool titles", () => {
       ["m4code: lsp_diagnostics", "LSP diagnostics"],
       ["m4code_read_code_session", "Read code session"],
       ["m4code.lsp_hover", "LSP hover"],
+      ["m4code_update_progress", "Update progress"],
       ["m4code/run_check", "Run check"],
     ];
 

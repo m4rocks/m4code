@@ -41,13 +41,13 @@ export function stepLine(step: ActivityStep, cwd: string | null): string {
   }
 }
 
+export function toolFailed(call: ToolCall): boolean {
+  return call.status === "Failed" || (toolAction(call.kind) === "execute" && (call.details?.exit_code ?? 0) !== 0);
+}
+
 /** How many steps failed: a failed tool call, or a command that exited with an error. */
 export function failedSteps(steps: ActivityStep[]): number {
-  return steps.filter(
-    (step) =>
-      step.kind === "tool" &&
-      (step.call.status === "Failed" || (toolAction(step.call.kind) === "execute" && (step.call.details?.exit_code ?? 0) !== 0)),
-  ).length;
+  return steps.filter((step) => step.kind === "tool" && toolFailed(step.call)).length;
 }
 
 /** What a finished turn did, in a few words (`edited 2 files, ran 12 commands`); null when there is nothing to count. */

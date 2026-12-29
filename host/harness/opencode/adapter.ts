@@ -19,7 +19,7 @@ import {
   signedInAs,
   withEnv,
 } from "../adapter.ts";
-import { sharedCapabilities, supported, type Terms, unsupported } from "../capabilities.ts";
+import { sharedCapabilities, supported, type Terms } from "../capabilities.ts";
 import { compactionNews, compactionUpdate } from "../compaction.ts";
 import { inlineConfig, parseConfig } from "../inline-config.ts";
 import { find, noLaunchArgs, noProbeEnv, sessionSteering, stdioMcp, subagentServer } from "../subagents.ts";
@@ -268,7 +268,8 @@ export const opencode: Adapter = {
     compaction: supported(TERMS, "opencode::managed_compaction_config"),
     usage: supported(TERMS, "opencode::go_usage"),
     textGeneration: supported(TERMS, "opencode::text_generation_launch"),
-    plans: unsupported("OpenCode does not emit structured plan updates over ACP.", TERMS),
+    // OpenCode uses the shared MCP checklist in place of native ACP plan events.
+    plans: supported(TERMS, "progress::update_progress"),
   },
   steering: "active",
   steeringInterruptsTools: false,

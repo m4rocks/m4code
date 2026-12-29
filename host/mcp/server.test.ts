@@ -7,12 +7,12 @@ import type { McpProfile } from "../session/ports.ts";
 import { tempDir } from "../git/test-repo.ts";
 import { HARNESSES } from "../store/wire.ts";
 import { configPath, writeConfig } from "./config.ts";
-import { allowedTools, isAvailable, toolsOff } from "./features.ts";
+import { allowedTools, isAvailable, MCP_ONLY, toolsOff } from "./features.ts";
 import type { Answer } from "./files.ts";
 import { promptGuidance, sessionInstructions } from "./instructions.ts";
 import { type Launch, serve } from "./server.ts";
 import { DELEGATION } from "./texts.ts";
-import { isNamedTool, isOwnTool, m4codeToolName, UNASKED_TOOLS } from "./tool-names.ts";
+import { isNamedTool, isOwnTool, m4codeToolName, PROGRESS_TOOL, UNASKED_TOOLS } from "./tool-names.ts";
 import { allTools } from "./tools.ts";
 import { workspace } from "./workspace.ts";
 
@@ -145,6 +145,36 @@ test("delegate is loaded upfront, and m4code's tools are preferred", () => {
   expect(allTools(["claude"]).map((t) => t.name)).not.toContain("offload_fix");
 });
 
+test("update_progress is available to main sessions even with session tools off", async () => {
+  const off = ["sessions", MCP_ONLY];
+  const [started, listed] = await talk([initialize, list], { off });
+  expect(started?.result?.instructions).toContain(PROGRESS_TOOL);
+  expect(listed?.result?.tools?.find((tool) => tool.name === PROGRESS_TOOL)).toMatchObject({
+    _meta: { "anthropic/alwaysLoad": true },
+    inputSchema: {
+      required: ["items"],
+      properties: {
+        items: {
+          type: "array", maxItems: 50,
+          items: {
+            required: ["text", "status"],
+            properties: {
+              text: { type: "string", minLength: 1, maxLength: 200 },
+              status: { type: "string", enum: ["pending", "in_progress", "completed"] },
+            },
+          },
+        },
+      },
+    },
+  });
+  expect(isOwnTool("mcp__m4code__update_progress")).toBe(true);
+  for (const profile of ["subagent", "readonly_worker"] as const) {
+    expect(isAvailable(off, profile, PROGRESS_TOOL, false)).toBe(false);
+    expect(promptGuidance(off, profile, false)).not.toContain(PROGRESS_TOOL);
+  }
+  expect(promptGuidance([PROGRESS_TOOL], "main", false)).not.toContain(PROGRESS_TOOL);
+});
+
 test("m4code's own tools are known by the titles harnesses give them, and run_check is never one that runs unasked", () => {
   for (const title of [
     "m4code: set_model",
@@ -229,6 +259,7 @@ test("features that are off hide their tools and keep their calls from the host"
   expect(readdirSync(data)).toEqual([]);
   expect(allowedTools(["github", "sessions", "model"])).toEqual(
     [
+      "update_progress",
       "ask_user",
       "ask_user_async",
       "architecture_map",

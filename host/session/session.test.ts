@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import type { Entry } from "@/protocol/Entry";
 
+import { OneShot } from "../base/one-shot.ts";
 import { Titles } from "../core/titles.ts";
 import { type Adapter, EMPTY_PLAN } from "../harness/adapter.ts";
 import { HANGS, makeBench, testAdapter, warmBench, WARM_BENCH_TIMEOUT } from "./bench.ts";
@@ -22,6 +23,12 @@ afterEach(async () => {
 
 /** What the conversation says, without the line that a harness started. */
 const said = (entries: Entry[]) => entries.filter((entry) => !("Tool" in entry && entry.Tool.title.startsWith("Starting ")));
+
+/** The plan in the last state published to clients, or undefined when none was. */
+const publishedPlan = (b: Made) => {
+  const state = b.published.findLast((event) => event.type === "state");
+  return state?.type === "state" ? state.state.plan : undefined;
+};
 
 const MODEL_SESSION = {
   sessionId: "s1",
@@ -87,6 +94,68 @@ describe("a turn", () => {
     expect(b.db.thread(thread.id)).toMatchObject({ tokens: 15 });
     expect(b.db.checkpoints(thread.id)).toMatchObject([{ ordinal: 1, gitRef: "refs/test", entryIndex: 0, prompt: "hello" }]);
     expect(b.db.turnSpans(thread.id)).toMatchObject([{ entryIndex: 0 }]);
+  });
+
+  it("publishes the agent's plan live, keeps it at the turn's end, and clears it for the next turn", async () => {
+    const b = bench();
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    b.agent.update({
+      sessionUpdate: "plan",
+      entries: [
+        { content: "Read code", status: "in_progress" },
+        { content: "Write fix", status: "pending" },
+      ],
+    });
+    await b.settle();
+    expect(publishedPlan(b)).toEqual([
+      { text: "Read code", status: "in_progress" },
+      { text: "Write fix", status: "pending" },
+    ]);
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+    await b.settle();
+    expect(publishedPlan(b)).toHaveLength(2);
+    b.send(thread.id, "second");
+    await b.settle();
+    expect(b.agent.promptText(1)).toMatch(/^second/);
+    expect(publishedPlan(b)).toEqual([]);
+    b.agent.update({ sessionUpdate: "plan", entries: [{ content: "New plan", status: "pending" }] });
+    await b.settle();
+    expect(publishedPlan(b)).toEqual([{ text: "New plan", status: "pending" }]);
+    b.agent.prompts[1]?.answer({ stopReason: "end_turn" });
+    await b.settle();
+    expect(publishedPlan(b)).toEqual([{ text: "New plan", status: "pending" }]);
+  });
+
+  it("keeps the task across continuations, protects it during a brief and drops it on rewind", async () => {
+    const b = bench();
+    const { id } = b.add();
+    b.send(id, "go");
+    await b.settle();
+    b.agent.update({ sessionUpdate: "plan", entries: [{ content: "Review", status: "in_progress" }] });
+    await b.settle();
+    for (const kind of ["answer", "limitResume"] as const) {
+      b.agent.prompts.at(-1)!.answer({ stopReason: "end_turn" });
+      await b.settle();
+      b.send(id, "continue", { origin: { kind } });
+      await b.settle();
+      expect(publishedPlan(b)).toEqual([{ text: "Review", status: "in_progress" }]);
+    }
+    b.agent.prompts.at(-1)!.answer({ stopReason: "end_turn" });
+    await b.settle();
+    b.session(id).send({ type: "brief", reply: new OneShot<string>() });
+    await b.settle();
+    const state = b.published.findLast((event) => event.type === "state");
+    if (state?.type !== "state" || state.state.turnStartedAt === null) throw new Error("No running brief");
+    const reply = new OneShot<boolean>();
+    b.session(id).send({ type: "progress", startedAt: state.state.turnStartedAt, plan: [], reply });
+    await b.settle();
+    expect(await Effect.runPromise(reply.wait)).toBe(false);
+    expect(publishedPlan(b)).toHaveLength(1);
+    b.session(id).send({ type: "truncate", length: 0 });
+    await b.settle();
+    expect(publishedPlan(b)).toEqual([]);
   });
 
   it("publishes streamed words together, every 40 ms, and saves them within 250", async () => {

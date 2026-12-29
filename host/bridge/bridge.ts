@@ -11,12 +11,14 @@ import type { SubagentTools } from "../agents/subagents.ts";
 import type { Architecture } from "../architecture/architecture.ts";
 import { type Failure, failure } from "../base/errors.ts";
 import { at, count, isObject, text } from "../base/json.ts";
+import { OneShot } from "../base/one-shot.ts";
 import { firstChars } from "../base/text.ts";
 import { Checks, runCheck } from "../checks/checks.ts";
 import type { Host } from "../host.ts";
 import type { LspPool } from "../lsp/pool.ts";
 import { profileAllows } from "../mcp/features.ts";
 import { type Answer, answerRequest, type BridgeRequest, CANCEL, DETACH_ASK, GATED_TOOLS, takeRequests } from "../mcp/files.ts";
+import { progressPlan } from "../mcp/progress.ts";
 import { LSP_TOOLS, SUBAGENT_TOOLS } from "../mcp/tool-names.ts";
 import type { PeerTransport } from "../peers/peers.ts";
 import type { Identity } from "../server/auth.ts";
@@ -135,6 +137,18 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
       case "architecture_map":
       case "architecture_lookup":
         return needs.architecture.tool(asking, tool, args);
+      case "update_progress": {
+        const plan = progressPlan(args);
+        if (plan instanceof Error) return Effect.fail(plan);
+        const running = host.sessions.running(asking);
+        const startedAt = host.live.state(asking).turnStartedAt;
+        if (!running || startedAt === null || (request.createdAt !== undefined && request.createdAt < startedAt)) {
+          return Effect.fail(failure("No active turn to update."));
+        }
+        const reply = new OneShot<boolean>();
+        if (!running.send({ type: "progress", startedAt, plan, reply })) return Effect.fail(failure("The turn ended."));
+        return reply.wait.pipe(Effect.flatMap((ok) => ok ? Effect.succeed("Updated.") : Effect.fail(failure("The turn ended."))));
+      }
       case "ask_user_async":
         return ask.askLater(asking, args);
     }

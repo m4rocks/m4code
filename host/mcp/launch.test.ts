@@ -69,6 +69,7 @@ test("Vibe gets the guidance through its MCP tool group, outside the user's mess
   expect(instructions.length).toBeLessThanOrEqual(4000);
   expect(instructions).toContain("search_tool_functions");
   expect(instructions).toContain("vibe:worktree");
+  expect(instructions).toContain("update_progress");
   expect(instructions).toContain(mcp.promptGuidance([], "main", true));
 });
 

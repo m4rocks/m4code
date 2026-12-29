@@ -28,8 +28,10 @@ const next = async (data: string): Promise<BridgeRequest> =>
 
 test("a request is handed out once and answered, and stale files are cleaned up", async () => {
   const data = tempDir();
+  const before = Date.now();
   const asked = askHost(data, "code:c1", "list_code_sessions", { n: 1 });
   const taken = await next(data);
+  expect(taken.createdAt).toBeGreaterThanOrEqual(before);
   expect(taken).toMatchObject({ from: "code:c1", tool: "list_code_sessions", args: { n: 1 } });
   expect(await takeRequests(data)).toEqual([]);
   answerRequest(data, taken.id, { ok: true, text: "two sessions" });

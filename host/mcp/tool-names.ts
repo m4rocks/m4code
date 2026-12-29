@@ -3,6 +3,9 @@
 /** Tools the model uses to tell m4code something about itself; none of them reads or starts another session. */
 export const OWN_TOOLS = ["link_session", "unlink_session"] as const;
 
+/** Reports the plan for multi-step work to the host, which shows it in the session's progress dock. */
+export const PROGRESS_TOOL = "update_progress";
+
 /** Tools that change this session's model; m4code answers them, whatever the harness. */
 export const MODEL_TOOLS = ["list_models", "set_model"] as const;
 
@@ -42,6 +45,7 @@ export const WORKSPACE_TOOL = "workspace_context";
 /** Every tool of m4code's own that runs without asking, in the order they are allowed. */
 export const UNASKED_TOOLS: readonly string[] = [
   ...OWN_TOOLS,
+  PROGRESS_TOOL,
   ...MODEL_TOOLS,
   ...INTERACTIVE_TOOLS,
   ...ARCHITECTURE_TOOLS,

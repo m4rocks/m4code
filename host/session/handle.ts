@@ -4,6 +4,7 @@ import type { Entry } from "@/protocol/Entry";
 import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import type { PendingRequest } from "@/protocol/PendingRequest";
 import type { Permission } from "@/protocol/Permission";
+import type { PlanItem } from "@/protocol/PlanItem";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import type { ThreadState } from "@/protocol/ThreadState";
 
@@ -49,6 +50,7 @@ export type SessionCommand =
   | { readonly type: "ask"; readonly shown: PendingRequest; readonly asker: Asker }
   /** An `ask_user` question whose tool stopped waiting: it stays open and its answer goes out as the user's message. */
   | { readonly type: "defer"; readonly requestId: string }
+  | { readonly type: "progress"; readonly startedAt: number; readonly plan: PlanItem[]; readonly reply: OneShot<boolean> }
   | { readonly type: "snapshot"; readonly reply: OneShot<Snapshot> }
   /** Rename the live session in its harness, where the harness can. `fromPrompt` marks a title settled from the first
    * prompt, which only an agent that opted in is told. */

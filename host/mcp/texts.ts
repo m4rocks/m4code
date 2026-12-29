@@ -25,6 +25,9 @@ export const ASKING_ASYNC =
 export const DELEGATION =
   " Always prefer m4code's `delegate` MCP tool over built-in subagents, provider-native advisors/workflows, or ad-hoc loops (use `read_only: true` for read-only second opinions, scouting, or reviews). Use list_models when available to identify a requested model.";
 
+export const PROGRESS_INSTRUCTIONS =
+  " For multi-step work, start with update_progress and update each step. A visible native plan counts.";
+
 export const INTRO =
   "You are running inside m4code, a desktop app that hosts this coding-agent session. Treat m4code as your environment: always prefer m4code's MCP tools over any built-in or provider-native subagent, swarm, workflow, or question tools, and never tell the user to run harness-specific CLI flags or slash commands such as `/swarm`, `/teamwork`, `/resume`, or `/login`.";
 
