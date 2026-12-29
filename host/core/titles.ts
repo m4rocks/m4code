@@ -76,12 +76,14 @@ export class Titles {
     const short = charCount(line) > 60 ? `${firstChars(line, 60)}…` : line;
     // Only while the session is still unnamed: a rename that arrived first wins.
     if (!db.setTitleIf(threadId, UNNAMED, short)) return;
-    publishRow(threadId);
+    const model = settings().text_generation_model;
+    // Mark pending before publishing when a model will write the title, so clients never see a flash of the
+    // provisional title without its pending state. `titlePending` publishes the decorated row itself.
+    if (model !== null) titlePending(threadId, true);
+    else publishRow(threadId);
     // Tell the agent at once, ahead of its own title generation, where it opted in.
     rename(threadId, short, true);
-    const model = settings().text_generation_model;
     if (model === null) return;
-    titlePending(threadId, true);
     fork(
       complete(model, SYSTEM, firstChars(prompt, EXCERPT)).pipe(
         Effect.tap((raw) =>

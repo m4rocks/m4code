@@ -6,8 +6,9 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
-import { refuse } from "../base/errors.ts";
+import { failure, refuse } from "../base/errors.ts";
 import { OneShot } from "../base/one-shot.ts";
 import { unsupported } from "../harness/capabilities.ts";
 import type { Entry } from "@/protocol/Entry";
@@ -183,6 +184,73 @@ describe("a new session", () => {
     expect(await h.call(h.client(), "projects.add", { path: "/" })).toMatchObject({ code: "bad_request" });
     expect(await h.call(h.client(), "threads.create", { ...NOTHING, cwd: h.folder, attachments: ["gone"] })).toMatchObject({ code: "not_found" });
     expect(h.host.db.threads()).toEqual([]);
+  });
+
+  it("names the session from its first prompt at once, with the title pending until a model answers", async () => {
+    const reply = new OneShot<string>();
+    let completions = 0;
+    const h = await testHost({
+      outside: {
+        complete: () => {
+          completions += 1;
+          return Effect.map(reply.wait, (title) => title ?? "");
+        },
+      },
+    });
+    h.host.settings.set([["text_generation_model", { harness: "claude", id: "small" }]], false);
+    const made = (await h.call(h.client(), "threads.create", { ...NOTHING, cwd: h.folder, prompt: "fix the login page" })) as ThreadSummary;
+    // The provisional title and the pending mark are in the returned row from the start, not after the agent boots.
+    expect(made.title).toBe("fix the login page");
+    expect(made.titlePending).toBe(true);
+    expect(h.host.db.thread(made.id)?.title).toBe("fix the login page");
+    // Every published row before the model answers carries the provisional title and pending state (no un-pending flash).
+    const rows = () => h.events.flatMap((event) => (event.type === "thread" && event.thread.id === made.id ? [event.thread] : []));
+    expect(rows().length).toBeGreaterThan(0);
+    for (const row of rows()) expect(row).toMatchObject({ title: "fix the login page", titlePending: true });
+    // Let the agent boot and take the first turn: sendTurn's maybeTitle must not trigger a second completion.
+    await expect.poll(() => h.agents[0]?.prompts.length).toBe(1);
+    expect(completions).toBe(1);
+    // When the model answers, the title is replaced and the pending mark clears.
+    reply.send("Login page fix");
+    await expect.poll(() => h.host.db.thread(made.id)?.title).toBe("Login page fix");
+    await expect.poll(() => rows().at(-1)?.titlePending).toBeUndefined();
+    expect(completions).toBe(1);
+  });
+
+  it("clears the pending mark and keeps the provisional title when title generation fails", async () => {
+    const h = await testHost({ outside: { complete: () => Effect.fail(failure("boom")) } });
+    h.host.settings.set([["text_generation_model", { harness: "claude", id: "small" }]], false);
+    const made = (await h.call(h.client(), "threads.create", { ...NOTHING, cwd: h.folder, prompt: "fix the login page" })) as ThreadSummary;
+    expect(made.title).toBe("fix the login page");
+    const rows = () => h.events.flatMap((event) => (event.type === "thread" && event.thread.id === made.id ? [event.thread] : []));
+    await expect.poll(() => rows().at(-1)?.titlePending).toBeUndefined();
+    expect(h.host.db.thread(made.id)?.title).toBe("fix the login page");
+  });
+
+  it("leaves a slash command or a hidden first prompt untitled at creation", async () => {
+    const h = await testHost({ outside: { complete: () => Effect.succeed("Model title") } });
+    h.host.settings.set([["text_generation_model", { harness: "claude", id: "small" }]], false);
+    const slash = (await h.call(h.client(), "threads.create", { ...NOTHING, cwd: h.folder, prompt: "/compact" })) as ThreadSummary;
+    expect(slash.title).toBe("New session");
+    expect(slash.titlePending).toBeUndefined();
+    const hidden = (await h.call(h.client(), "threads.create", { ...NOTHING, cwd: h.folder, prompt: "[m4code notice] hello" })) as ThreadSummary;
+    expect(hidden.title).toBe("New session");
+    expect(hidden.titlePending).toBeUndefined();
+  });
+
+  it("cuts the provisional title from the first prompt even with no model to refine it", async () => {
+    const h = await testHost();
+    // No text_generation_model: the short title is set, but nothing is pending.
+    const made = (await h.call(h.client(), "threads.create", { ...NOTHING, cwd: h.folder, prompt: "fix the login page" })) as ThreadSummary;
+    expect(made.title).toBe("fix the login page");
+    expect(made.titlePending).toBeUndefined();
+  });
+
+  it("keeps New session when no first prompt came with the creation", async () => {
+    const h = await testHost();
+    const made = (await h.call(h.client(), "threads.create", { ...NOTHING, cwd: h.folder })) as ThreadSummary;
+    expect(made.title).toBe("New session");
+    expect(made.titlePending).toBeUndefined();
   });
 });
 

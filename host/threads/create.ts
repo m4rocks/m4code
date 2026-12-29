@@ -14,6 +14,7 @@ import { refuse, type RpcError } from "../base/errors.ts";
 import { v7 } from "../base/uuid.ts";
 import { newThread } from "../core/sessions.ts";
 import { detect, isMain, mainCheckout } from "../git/info.ts";
+import { isHiddenPrompt } from "../harness/thread/prompt.ts";
 import type { Host } from "../host.ts";
 import { gitBranch } from "../platform/git-branch.ts";
 import { isSameOrUnder } from "../platform/paths.ts";
@@ -154,6 +155,12 @@ export const createThread = (host: Host, wanted: NewSession): Effect.Effect<Thre
     // A harness known signed out takes no new message until its sign-in is read again, before a session is created.
     if (says) yield* host.harnesses.refuseSignedOut(wanted.harness ?? host.settings.current.harness);
     const thread = yield* storeThread(host, wanted);
-    openThread(host, thread, says ? newMessage(prompt, { attachments, ...(origin === undefined ? {} : { origin }) }) : null);
-    return thread;
+    // Name the session from its first prompt now, not when the booted agent sends it: the client shows the provisional
+    // title and its pending mark from the start, instead of "New session" while the agent starts. The guards are the
+    // ones sendTurn uses before calling maybeTitle; fromPrompt's own checks cover the rest (already named, no model).
+    if (says && !prompt.startsWith("/") && !isHiddenPrompt(prompt)) host.titles.fromPrompt(thread.id, prompt);
+    // Re-read so the published and returned row carries the provisional title and pending state from fromPrompt.
+    const fresh = host.live.decorate(host.db.thread(thread.id) ?? thread);
+    openThread(host, fresh, says ? newMessage(prompt, { attachments, ...(origin === undefined ? {} : { origin }) }) : null);
+    return fresh;
   });

@@ -302,6 +302,9 @@ test("every start and every new message leaves a line in the parent, resumed or 
   const { h, call, spawn } = await setup();
   const parent = parentOf(h);
   const child = await spawn(parent);
+  // The child is named from its first prompt at creation, before its agent boots.
+  const spawned = child.thread().title;
+  expect(spawned).toBe("audit the auth code");
   await call(parent, "delegate_send", { id: child.id, prompt: "also the tests" });
   child.agent.prompts[0]?.answer({ stopReason: "end_turn" });
   await vi.waitFor(() => expect(child.agent.prompts).toHaveLength(2), WAIT);
@@ -311,7 +314,7 @@ test("every start and every new message leaves a line in the parent, resumed or 
   const name = child.thread().title;
   const lines = h.host.db.entries(parent.id).flatMap((entry) => ("Notice" in entry ? [[entry.Notice.text, entry.Notice.threadId]] : []));
   expect(lines).toEqual([
-    ["Spawned subagent New session (Claude Code).", child.id],
+    [`Spawned subagent ${spawned} (Claude Code).`, child.id],
     [`Messaged subagent ${name} (Claude Code).`, child.id],
     [`Resumed subagent ${name} (Claude Code).`, child.id],
   ]);

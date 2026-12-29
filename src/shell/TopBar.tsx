@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils";
 import { IconButton } from "@/ui/button";
 import { usePlatform } from "@/platform/usePlatform";
 import { useSelection } from "@/runtime/selection";
+import { useSessionChanges } from "@/runtime/sessionChanges";
 import { placeName } from "@/sessions/sessionList.logic";
 import { useAppStore } from "@/runtime/store";
 import { toggleTerminal, useTerminalOpen } from "@/terminal/tabs.logic";
@@ -100,6 +101,7 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
   const leftHiddenBySplit = hidesLeft(split);
 
   const thread = useAppStore((state) => (activeThreadId ? state.threads[activeThreadId] : undefined));
+  const changing = useSessionChanges((state) => (activeThreadId ? state.changing[activeThreadId] : undefined));
   const mac = platform?.platformName === "macos";
   // The bar starts right of the session list or its rail, which keep macOS's window buttons; with both gone, the bar does.
   const sidebarShown = !narrow && leftOpen && !leftHiddenBySplit;
@@ -161,10 +163,10 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
         <span
           className={cn(
             "min-w-0 shrink truncate text-base leading-5 font-semibold text-foreground",
-            // The provisional title shimmers while the model's is still being written, muted like the "Working"
-            // phrase: in dark mode the shimmer's highlight is --foreground, invisible on foreground-coloured text.
-            // Not on the terminal pane's own label.
-            mobilePane !== "terminal" && thread?.titlePending === true && "shimmer text-muted-foreground",
+            // A title still being written — a regeneration, or the provisional one until the model's arrives — draws
+            // the same skeleton as the list's rows, so the provisional text never shows. Not on the terminal pane's
+            // own label, nor with no session open.
+            mobilePane !== "terminal" && thread !== undefined && (thread.titlePending === true || changing?.includes("title")) && "skeleton",
           )}
         >
           {title}

@@ -81,15 +81,16 @@ it("shows the last-opened session unread on a phone, where the list covers it", 
   expect(render(<SessionRow {...shared} />).container.innerHTML).not.toMatch(/unread/i);
 });
 
-it("shimmers the provisional title only while the model's title is pending", () => {
+it("draws the provisional title as a skeleton, like a regeneration, only while the model's title is pending", () => {
   const props = { renaming: false, projectName: "app", hostName: null, hostId: null, hostAway: null, onEndRename: vi.fn() };
   const { container, unmount } = render(<SessionRow {...props} thread={{ ...thread, titlePending: true }} />);
-  const title = container.querySelector(".shimmer");
+  const title = container.querySelector(".skeleton");
   expect(title?.textContent).toBe("Session one");
-  // Muted, so the shimmer's dark-mode highlight (--foreground) still contrasts with the base colour.
-  expect(title?.className).toContain("text-muted-foreground");
+  // As wide as the title it stands for, not as the line, and no shimmering text left over.
+  expect(title?.className).not.toContain("flex-1");
+  expect(container.querySelector(".shimmer")).toBeNull();
   unmount();
-  expect(render(<SessionRow {...props} thread={thread} />).container.querySelector(".shimmer")).toBeNull();
+  expect(render(<SessionRow {...props} thread={thread} />).container.querySelector(".skeleton")).toBeNull();
 });
 
 it("opens an unread reply at its start again from a phone's list, not from the row beside the conversation", () => {
