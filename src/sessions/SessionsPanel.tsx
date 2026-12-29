@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
 import { usePlatform } from "@/platform/usePlatform";
 import { useSelection } from "@/runtime/selection";
-import { useAppStore } from "@/runtime/store";
+import { orderEnvironments, useAppStore, type EnvironmentState } from "@/runtime/store";
 import { SessionList } from "@/sessions/SessionList";
 import { startNewSession } from "@/sessions/newSession";
 import { APP_SHORTCUTS, formatShortcut } from "@/shell/commands/keybindings";
@@ -12,8 +12,23 @@ import { runCommand } from "@/shell/commands/registry";
 import { UpdateIndicator } from "@/shell/UpdateIndicator";
 import { Button, IconButton } from "@/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/ui/input-group";
+import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 
 import { UsageButton, UsageFooter } from "./UsageFooter";
+
+/** The dot and word a host's connection state gets in the new-session picker. */
+function hostDot(status: EnvironmentState["status"]): string {
+  if (status === "open") return "bg-state-open";
+  if (status === "connecting" || status === "reconnecting") return "bg-warning";
+  return "bg-muted-foreground/50";
+}
+
+function hostStatusWord(status: EnvironmentState["status"]): string {
+  if (status === "open") return "Connected";
+  if (status === "connecting") return "Connecting…";
+  if (status === "reconnecting") return "Reconnecting…";
+  return "Offline";
+}
 
 /**
  * The sessions panel: search beside Settings and the update indicator, "New session", the unified session list
@@ -37,6 +52,9 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
   const mac = platform?.platformName === "macos";
 
   const phone = onOpenSession !== undefined;
+  const environments = useAppStore((state) => state.environments);
+  const hosts = useMemo(() => orderEnvironments(environments), [environments]);
+  const [hostPickerOpen, setHostPickerOpen] = useState(false);
   const search = (
     <InputGroup className={cn("no-drag min-w-0 flex-1 border-transparent shadow-none", phone ? "h-11 rounded-full bg-card" : "h-8 rounded-md bg-row-hover")}>
       <InputGroupAddon align="inline-start" className={phone ? "pl-4" : "pl-2.5"}>
@@ -81,6 +99,12 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
     startNewSession(null);
     onOpenSession?.();
   };
+  const newSessionOn = (hostId: string) => {
+    // An explicit host choice sticks, so the Home composer keeps targeting the picked computer.
+    startNewSession(null, hostId);
+    setHostPickerOpen(false);
+    onOpenSession?.();
+  };
 
   if (phone) {
     return (
@@ -96,9 +120,34 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
         </div>
         <div className="flex shrink-0 items-center gap-2 px-3 pt-1.5 pb-2">
           {search}
-          <Button type="button" aria-label="New session" title="New session" onClick={newSession} className="size-11 shrink-0 rounded-full p-0">
-            <SquarePen aria-hidden className="size-5" />
-          </Button>
+          {hosts.length >= 2 ? (
+            <Popover open={hostPickerOpen} onOpenChange={setHostPickerOpen}>
+              <PopoverTrigger asChild>
+                <Button type="button" aria-label="New session" title="New session" className="size-11 shrink-0 rounded-full p-0">
+                  <SquarePen aria-hidden className="size-5" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-64 p-2">
+                <p className="px-2 pt-1 pb-1.5 text-2sm text-subtle-foreground">New session on…</p>
+                {hosts.map((host) => (
+                  <button
+                    key={host.id}
+                    type="button"
+                    onClick={() => newSessionOn(host.id)}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm outline-none hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-ring"
+                  >
+                    <span aria-hidden className={cn("size-2 shrink-0 rounded-full", hostDot(host.status))} />
+                    <span className="min-w-0 flex-1 truncate">{host.name}</span>
+                    <span className="shrink-0 text-xs text-subtle-foreground">{hostStatusWord(host.status)}</span>
+                  </button>
+                ))}
+              </PopoverContent>
+            </Popover>
+          ) : (
+            <Button type="button" aria-label="New session" title="New session" onClick={newSession} className="size-11 shrink-0 rounded-full p-0">
+              <SquarePen aria-hidden className="size-5" />
+            </Button>
+          )}
         </div>
       </div>
     );

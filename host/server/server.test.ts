@@ -115,9 +115,10 @@ describe("pairing", () => {
     for (let n = 0; n < 8; n++) auth.openInvite(null);
     paired(auth.redeem(code, "phone", null));
     const crowded = new Auth(db);
-    const codes = Array.from({ length: MAX_OPEN_CODES + 1 }, () => crowded.openPairing().code);
+    const codes = Array.from({ length: MAX_OPEN_CODES }, () => crowded.openPairing().code);
     expect(crowded.openInvite(null)).toBeNull();
-    expect(crowded.redeem(codes[0]!, "phone", null)).toHaveProperty("message");
+    expect(() => crowded.openPairing()).toThrow(/Too many pairing codes are already open/);
+    paired(crowded.redeem(codes[0]!, "phone", null));
     paired(crowded.redeem(codes.at(-1)!, "phone", null));
   });
 

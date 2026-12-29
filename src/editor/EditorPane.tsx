@@ -1,6 +1,7 @@
 import { PanelLeft, X } from "lucide-react";
 
 import { LazyBoundary } from "@/components/LazyBoundary";
+import { useNarrow } from "@/hooks/useMediaQuery";
 import { lazyPart } from "@/lib/lazyPart";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/runtime/store";
@@ -11,6 +12,7 @@ import { IconButton } from "@/ui/button";
 
 import { ImageTab } from "./tabs/ImageTab";
 import { DiffTab } from "./tabs/DiffTab";
+import { MobileFileView } from "./tabs/MobileFileView";
 import { EditorEmptyState } from "./EditorEmptyState";
 import { EditorTabs } from "./EditorTabs";
 import { FileTree } from "./FileTree";
@@ -28,6 +30,7 @@ const FileTab = lazyPart(() => import("./tabs/FileTab").then((module) => module.
  * the pane itself is closed.
  */
 export function EditorPane() {
+  const narrow = useNarrow();
   const tabs = useEditor((store) => store.tabs);
   const active = useEditor((store) => store.active);
   const treeShown = useEditor((store) => store.tree);
@@ -56,11 +59,20 @@ export function EditorPane() {
     null;
   const tab = tabs[active] ?? tabs[tabs.length - 1];
 
-  // A review takes the pane's whole width: its own files are what there is to pick from.
-  const review = tab !== undefined && tab.kind !== "file";
-  const tree = treeShown && !review;
+  // A review takes the pane's whole width: its own files are what there is to pick from. So does a file on a
+  // phone, where the pane renders the read-only mobile viewer and the tree would leave no room for the text.
+  const solo = tab !== undefined && (tab.kind !== "file" || narrow);
+  const tree = treeShown && !solo;
 
-  const file = tab?.kind === "file" ? <FileTab key={tabKey(tab)} tab={tab} root={root} /> : null;
+  // Monaco never mounts on a narrow viewport: a file opens in the read-only mobile viewer instead.
+  const file =
+    tab?.kind === "file" ? (
+      narrow ? (
+        <MobileFileView key={tabKey(tab)} tab={tab} />
+      ) : (
+        <FileTab key={tabKey(tab)} tab={tab} root={root} />
+      )
+    ) : null;
 
   return (
     <div data-editor-pane className="flex h-full min-h-0 overflow-hidden bg-card">
@@ -71,7 +83,7 @@ export function EditorPane() {
       )}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <div className="flex h-9 shrink-0 items-stretch bg-card-header">
-          <div className={cn("flex shrink-0 items-center pl-1.5", review && "hidden")}>
+          <div className={cn("flex shrink-0 items-center pl-1.5", solo && "hidden")}>
             <IconButton
               data-touch="off"
               label="Toggle files"

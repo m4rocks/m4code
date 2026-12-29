@@ -152,7 +152,7 @@ describe("Connection", () => {
     connection.close();
   });
 
-  it("re-runs a socket-bound open fresh after a drop instead of replaying its receipt", async () => {
+  it("re-runs a socket-bound sign-in fresh after a drop, but keeps a terminal open's receipt", async () => {
     vi.useFakeTimers();
     const { connection, sockets } = connect();
     sockets[0].open();
@@ -169,20 +169,45 @@ describe("Connection", () => {
     reopened.open();
 
     const [resentOpen, resentSignIn, resentRename] = reopened.frames();
-    // The host killed the dropped socket's PTYs, so the receipt would hand back a dead terminal id:
-    // these go out without their commandId and the host runs them fresh on the new socket.
+    // A detachable PTY survives its socket, so the open's receipt still hands back a live terminal: it keeps
+    // its commandId and the host replays the first result instead of spawning a second shell.
     expect(resentOpen?.method).toBe("terminal.open");
-    expect(resentOpen?.params.commandId).toBeUndefined();
+    expect(resentOpen?.params.commandId).toBe(openFrame?.params.commandId);
     expect(resentOpen?.params.cwd).toBe("/work");
+    // A harness sign-in dies with its socket, so it goes out without its commandId and runs fresh.
     expect(resentSignIn?.method).toBe("harness.signIn");
     expect(resentSignIn?.params.commandId).toBeUndefined();
     // Any other mutation keeps its commandId, so the host still deduplicates it.
     expect(resentRename?.method).toBe("threads.rename");
     expect(resentRename?.params.commandId).toBe(renameFrame?.params.commandId);
 
-    // The fresh answer resolves the original caller with the new, live terminal id.
-    reopened.receive({ jsonrpc: "2.0", id: resentOpen?.id, result: { id: "tty-new" } });
-    await expect(opened).resolves.toEqual({ id: "tty-new" });
+    // The replayed receipt resolves the original caller with the same, still-live terminal id.
+    reopened.receive({ jsonrpc: "2.0", id: resentOpen?.id, result: { id: "tty-1" } });
+    await expect(opened).resolves.toEqual({ id: "tty-1" });
+
+    connection.close();
+    vi.useRealTimers();
+  });
+
+  it("discards a terminal.attach on drop instead of replaying it with a stale afterSeq", async () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    sockets[0].open();
+
+    const attach = connection.request("terminal.attach", { id: "tty", afterSeq: 7 });
+    void connection.request("threads.rename", { id: "a", title: "one" }).catch(() => undefined);
+    const [attachFrame] = sockets[0].frames();
+    // No commandId: the surface's own reconnect handler drives the reattach with the afterSeq it holds then.
+    expect(attachFrame?.params.commandId).toBeUndefined();
+
+    sockets[0].close();
+
+    await expect(attach).rejects.toThrow("Device disconnected.");
+
+    vi.advanceTimersByTime(1_000);
+    const reopened = sockets[1];
+    reopened.open();
+    expect(reopened.frames().map((frame) => frame.method)).toEqual(["threads.rename"]);
 
     connection.close();
     vi.useRealTimers();

@@ -80,6 +80,42 @@ describe("PairingScreen", () => {
     expect(onPaired).not.toHaveBeenCalled();
   });
 
+  it("shows what to check next when the host cannot be reached", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("fetch failed")));
+    const onPaired = vi.fn();
+
+    render(<PairingScreen url="ws://100.64.0.5:8734/ws" onPaired={onPaired} />);
+    fireEvent.change(screen.getByLabelText("Pairing code"), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Cannot reach the host.");
+    expect(alert.textContent).toContain("Tailscale is connected on both devices");
+    expect(onPaired).not.toHaveBeenCalled();
+  });
+
+  it("says to update m4code when the host speaks another protocol", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(respond(426, {})));
+
+    render(<PairingScreen url={URL} onPaired={() => undefined} />);
+    fireEvent.change(screen.getByLabelText("Pairing code"), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Update m4code on this device or the host.");
+  });
+
+  it("explains how to enable Tailscale HTTPS when the page blocks a plain http:// host", () => {
+    // An HTTPS page, which a plain ws:// host on the tailnet cannot be reached from.
+    vi.stubGlobal("location", { protocol: "https:", href: "https://code.m4.rocks/" });
+
+    render(<PairingScreen url="ws://100.64.0.5:8734/ws" onPaired={() => undefined} />);
+    fireEvent.change(screen.getByLabelText("Pairing code"), { target: { value: "123456" } });
+
+    expect(screen.getByText(/enable Tailscale HTTPS in m4code under Settings → Devices → Remote access/)).toBeTruthy();
+    expect(connectButton().disabled).toBe(true);
+  });
+
   it("keeps the button shut until six digits are typed", () => {
     render(<PairingScreen url={URL} onPaired={() => undefined} />);
     expect(connectButton().disabled).toBe(true);

@@ -41,6 +41,7 @@ const boot = vi.hoisted(() => ({
   connectSavedHost: vi.fn(),
   disconnectHost: vi.fn(async () => undefined),
   reconnectHost: vi.fn(() => true),
+  reconfigureHost: vi.fn(),
 }));
 
 vi.mock("@/runtime/boot", () => boot);
@@ -109,6 +110,7 @@ function env(overrides: Partial<EnvironmentState> & Pick<EnvironmentState, "id" 
     settings: {},
     peers: [],
     access: "full",
+    lastError: null,
     ...overrides,
   };
 }
@@ -208,11 +210,25 @@ beforeEach(() => {
   boot.connectSavedHost.mockReset();
   boot.disconnectHost.mockReset().mockResolvedValue(undefined);
   boot.reconnectHost.mockReset().mockReturnValue(true);
+  boot.reconfigureHost.mockReset();
   setHosts();
 
   vi.spyOn(api, "syncPeers").mockResolvedValue([]);
   vi.spyOn(api, "devices").mockResolvedValue([]);
   vi.spyOn(api, "peers").mockImplementation(async (hostId) => useAppStore.getState().environments[hostId ?? ""]?.peers ?? []);
+  vi.spyOn(api, "platformChecks").mockResolvedValue({
+    tools: [],
+    tailscale: { installed: true, connected: true, dnsName: null, ipv4: null, httpsUrl: null, httpsError: null },
+    editors: [],
+  });
+  vi.spyOn(api, "enableTailscaleHttps").mockResolvedValue({
+    installed: true,
+    connected: true,
+    dnsName: null,
+    ipv4: null,
+    httpsUrl: "https://alpha.ts.net:8734",
+    httpsError: null,
+  });
   pairDevice = vi.spyOn(api, "pairDevice").mockImplementation(async (_hostId, access = "full") => ({
     code: access === "full" ? "111111" : "222222",
     expiresAt: Date.now() + 60_000,
@@ -681,5 +697,98 @@ describe("DevicesSection device network", () => {
     ).toBeTruthy();
     fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke" }));
     await waitFor(() => expect(revokeDevice).toHaveBeenCalledWith("d1", "a"));
+  });
+
+  it("shows why an offline host is unreachable instead of sitting greyed out", async () => {
+    renderSection({
+      envs: [
+        env({ id: "a", name: "Alpha", isLocal: true }),
+        env({ id: "b", name: "Bravo", status: "offline", lastError: "Cannot reach this computer." }),
+      ],
+      hostId: "a",
+      kind: "desktop",
+    });
+    expect(await screen.findByText("Cannot reach this computer.")).toBeTruthy();
+  });
+
+  it("turns the no-QR dead end into an Enable HTTPS action", async () => {
+    pairDevice.mockImplementation(async () => ({
+      code: "111111",
+      expiresAt: Date.now() + 60_000,
+      url: "http://100.64.0.5:8734",
+    }));
+    renderSection({ envs: [env({ id: "a", name: "Alpha", isLocal: true })], hostId: "a", kind: "desktop" });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add a device" }));
+
+    expect(await screen.findByText(/Remote access needs HTTPS to pair a phone by scanning\./)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Enable HTTPS" }));
+    await waitFor(() => expect(api.enableTailscaleHttps).toHaveBeenCalledWith("a"));
+  });
+
+  it("warns when Tailscale HTTPS is broken and offers to enable it", async () => {
+    vi.mocked(api.platformChecks).mockResolvedValue({
+      tools: [],
+      tailscale: {
+        installed: true,
+        connected: true,
+        dnsName: "alpha.tailnet.ts.net",
+        ipv4: "100.64.0.5",
+        httpsUrl: null,
+        httpsError: "serve: certificate error",
+      },
+      editors: [],
+    });
+    renderSection({ envs: [env({ id: "a", name: "Alpha", isLocal: true })], hostId: "a", kind: "desktop" });
+
+    expect(await screen.findByText("serve: certificate error")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Enable HTTPS" }));
+    await waitFor(() => expect(api.enableTailscaleHttps).toHaveBeenCalledWith("a"));
+  });
+
+  it("renames a saved host with an alias that shows at once", async () => {
+    setHosts({ hosts: [{ id: "b", name: "Bravo", url: "ws://100.64.0.5:8734/ws", token: "t" }] });
+    renderSection({
+      envs: [env({ id: "a", name: "Alpha", isLocal: true }), env({ id: "b", name: "Bravo" })],
+      hostId: "a",
+      kind: "desktop",
+    });
+    await screen.findByText("Bravo");
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Bravo" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename…" }));
+
+    fireEvent.change(await screen.findByLabelText("Display name"), { target: { value: "Work Mac" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(useHosts.getState().hosts[0]?.alias).toBe("Work Mac"));
+    // The card and the mounted environment show the alias without waiting for a welcome.
+    expect(await screen.findByText("Work Mac")).toBeTruthy();
+    expect(useAppStore.getState().environments["b"]?.name).toBe("Work Mac");
+  });
+
+  it("moves a saved host to a new Tailscale address and refuses one outside Tailscale", async () => {
+    setHosts({ hosts: [{ id: "b", name: "Bravo", url: "ws://100.64.0.5:8734/ws", token: "t" }] });
+    renderSection({
+      envs: [env({ id: "a", name: "Alpha", isLocal: true }), env({ id: "b", name: "Bravo" })],
+      hostId: "a",
+      kind: "desktop",
+    });
+    await screen.findByText("Bravo");
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Bravo" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Edit address…" }));
+
+    const input = await screen.findByLabelText("Host address");
+    // A LAN address is refused with the reason, and nothing moves.
+    fireEvent.change(input, { target: { value: "192.168.1.42:8734" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(/not a Tailscale address/)).toBeTruthy();
+    expect(useHosts.getState().hosts[0]!.url).toBe("ws://100.64.0.5:8734/ws");
+    expect(boot.reconfigureHost).not.toHaveBeenCalled();
+
+    // A Tailscale name normalizes, saves, and moves the live connection at once.
+    fireEvent.change(input, { target: { value: "bravo.tailnet.ts.net" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(useHosts.getState().hosts[0]!.url).toBe("wss://bravo.tailnet.ts.net:8734/ws"));
+    expect(boot.reconfigureHost).toHaveBeenCalledWith("b");
   });
 });

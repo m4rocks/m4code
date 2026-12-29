@@ -21,6 +21,7 @@ function env(id: string, name: string, status: EnvironmentState["status"] = "ope
     usage: [],
     settings: null,
     peers: [],
+    lastError: null,
   };
 }
 
@@ -193,5 +194,37 @@ describe("buildNetworkSnapshot", () => {
       5000,
     );
     expect(snapshot.clients).toEqual([]);
+  });
+
+  it("carries why a host is unreachable, from its own environment or a linked peer's report", () => {
+    const peer = (hostId: string, lastError: string | null): PeerSummary => ({
+      hostId,
+      hostName: hostId,
+      address: "",
+      linked: true,
+      reachable: false,
+      lastReachedAt: null,
+      lastError,
+      viaHostId: null,
+      machine: null,
+      clients: [],
+      threads: [],
+    });
+    const snapshot = buildNetworkSnapshot([
+      { env: { ...env("a", "Alpha", "offline"), lastError: "Cannot reach this computer." }, devices: null, peers: [] },
+      {
+        env: env("b", "Bravo"),
+        devices: null,
+        peers: [peer("c", "Tailscale is off"), peer("a", "a peer's stale claim"), peer("d", "the lid is closed")],
+      },
+      { env: env("d", "Delta", "offline"), devices: null, peers: [] },
+    ]);
+    // The host's own error wins over what a peer claims about it.
+    expect(snapshot.hosts.find((host) => host.id === "a")?.lastError).toBe("Cannot reach this computer.");
+    // A discovered peer explains itself.
+    expect(snapshot.hosts.find((host) => host.id === "c")?.lastError).toBe("Tailscale is off");
+    // A connected host that is down says nothing itself; the linked peer's report fills the gap.
+    expect(snapshot.hosts.find((host) => host.id === "d")?.lastError).toBe("the lid is closed");
+    expect(snapshot.hosts.find((host) => host.id === "b")?.lastError).toBeNull();
   });
 });

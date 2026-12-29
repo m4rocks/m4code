@@ -11,7 +11,9 @@ import { scopeOf } from "./scopes.ts";
 export type Area = (client: Client, method: string, params: unknown) => Effect.Effect<unknown, RpcError>;
 
 /** Per-keystroke calls (a terminal's, a language server's) keep no receipt: it would be a row for each character typed. */
-const NO_RECEIPT: ReadonlySet<string> = new Set(["terminal.input", "terminal.resize", "lsp.send"]);
+const NO_RECEIPT: ReadonlySet<string> = new Set([
+  "terminal.input", "terminal.resize", "terminal.attach", "terminal.detach", "terminal.list", "lsp.send",
+]);
 
 /** The id a changing call carries so that a retry gets the first result. */
 function receiptId(method: string, params: unknown): string | null {

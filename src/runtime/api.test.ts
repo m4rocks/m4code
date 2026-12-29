@@ -59,6 +59,111 @@ describe("protocol negotiation", () => {
   });
 });
 
+describe("terminal routing", () => {
+  it("opens with a clientTerminalId and latches the terminal to its host", async () => {
+    const local = fakeConnection();
+    const remote = fakeConnection();
+    registerConnection("local", local.connection, { url: "", token: null, primary: true });
+    registerConnection("remote", remote.connection, { url: "", token: null });
+    useAppStore.setState({ primaryHostId: "local" });
+    local.request.mockResolvedValue({ id: "tty-1", seq: 4, cols: 80, rows: 24 });
+
+    const opened = await api.openTerminal("/work", 80, 24, "local", "client-1");
+
+    expect(opened).toEqual({ id: "tty-1", seq: 4, cols: 80, rows: 24 });
+    expect(local.request).toHaveBeenCalledWith("terminal.open", {
+      cwd: "/work",
+      cols: 80,
+      rows: 24,
+      clientTerminalId: "client-1",
+    });
+
+    // Input follows the latched host even when another host has become the active one.
+    useAppStore.setState({ activeSessionHostId: "remote" });
+    await api.terminalInput("tty-1", "ls\r");
+    expect(local.request).toHaveBeenCalledWith("terminal.input", { id: "tty-1", data: "ls\r" });
+    expect(remote.request).not.toHaveBeenCalled();
+  });
+
+  it("omits clientTerminalId when none is given", async () => {
+    const local = fakeConnection();
+    registerConnection("local", local.connection, { url: "", token: null, primary: true });
+    useAppStore.setState({ primaryHostId: "local" });
+    local.request.mockResolvedValue({ id: "tty-1" });
+
+    await api.openTerminal("/work", 80, 24, "local");
+
+    expect(local.request).toHaveBeenCalledWith("terminal.open", { cwd: "/work", cols: 80, rows: 24 });
+  });
+
+  it("attaches on the terminal's own host with afterSeq, and re-latches the routing", async () => {
+    const local = fakeConnection();
+    const remote = fakeConnection();
+    registerConnection("local", local.connection, { url: "", token: null, primary: true });
+    registerConnection("remote", remote.connection, { url: "", token: null });
+    useAppStore.setState({ primaryHostId: "local" });
+    local.request.mockResolvedValue({ id: "tty-1" });
+    await api.openTerminal("/work", 80, 24, "local");
+    local.request.mockClear();
+    useAppStore.setState({ activeSessionHostId: "remote" });
+    local.request.mockResolvedValue({
+      id: "tty-1",
+      seq: 9,
+      cols: 80,
+      rows: 24,
+      exited: false,
+      truncated: true,
+      fromSeq: 5,
+    });
+
+    const result = await api.attachTerminal("tty-1", 4);
+
+    expect(result).toMatchObject({ id: "tty-1", seq: 9, truncated: true, fromSeq: 5 });
+    expect(local.request).toHaveBeenCalledWith("terminal.attach", { id: "tty-1", afterSeq: 4 });
+    expect(remote.request).not.toHaveBeenCalled();
+
+    // Still latched to the opening host afterwards.
+    await api.terminalInput("tty-1", "x");
+    expect(local.request).toHaveBeenCalledWith("terminal.input", { id: "tty-1", data: "x" });
+  });
+
+  it("keeps the routing across a detach and forgets it only on close", async () => {
+    const local = fakeConnection();
+    const remote = fakeConnection();
+    registerConnection("local", local.connection, { url: "", token: null, primary: true });
+    registerConnection("remote", remote.connection, { url: "", token: null });
+    useAppStore.setState({ primaryHostId: "local" });
+    local.request.mockResolvedValue({ id: "tty-1" });
+    await api.openTerminal("/work", 80, 24, "local");
+
+    await api.detachTerminal("tty-1");
+    expect(local.request).toHaveBeenCalledWith("terminal.detach", { id: "tty-1" });
+
+    // A detach is not a close: the terminal still routes to the host that owns it.
+    useAppStore.setState({ activeSessionHostId: "remote" });
+    await api.terminalInput("tty-1", "x");
+    expect(local.request).toHaveBeenCalledWith("terminal.input", { id: "tty-1", data: "x" });
+    expect(remote.request).not.toHaveBeenCalled();
+
+    await api.closeTerminal("tty-1");
+    expect(local.request).toHaveBeenCalledWith("terminal.close", { id: "tty-1" });
+
+    // Forgotten: the next call falls back to the active session's host.
+    await api.terminalInput("tty-1", "y");
+    expect(remote.request).toHaveBeenCalledWith("terminal.input", { id: "tty-1", data: "y" });
+  });
+
+  it("lists the terminals of the asked host", async () => {
+    const local = fakeConnection();
+    registerConnection("local", local.connection, { url: "", token: null, primary: true });
+    useAppStore.setState({ primaryHostId: "local" });
+    local.request.mockResolvedValue([{ id: "tty-1", cwd: "/work" }]);
+
+    await expect(api.listTerminals("local")).resolves.toEqual([{ id: "tty-1", cwd: "/work" }]);
+    expect(local.request).toHaveBeenCalledWith("terminal.list", {});
+  });
+});
+
 describe("durable send options", () => {
   const thread: CreateThread = {
     cwd: null,

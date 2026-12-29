@@ -862,3 +862,43 @@ describe("network access in the store", () => {
     expect(store.getState().threads["t-through-a"]).toBeUndefined();
   });
 });
+
+describe("environment errors and names", () => {
+  beforeEach(() => {
+    useHosts.setState({ hosts: [], dismissedPeerIds: [], pendingJoins: [], vouched: {}, controlled: [] });
+  });
+
+  it("records why an environment failed, and clears it once the host is open or welcomes us", () => {
+    const store = createAppStore();
+    store.getState().upsertEnvironment({ id: "env-1", name: "studio", status: "reconnecting" });
+    expect(store.getState().environments["env-1"]?.lastError).toBeNull();
+
+    store.getState().setEnvironmentError("env-1", "Pairing was revoked on that machine.");
+    expect(store.getState().environments["env-1"]?.lastError).toBe("Pairing was revoked on that machine.");
+
+    // A host that opens again has no failure left to explain.
+    store.getState().setEnvironmentStatus("env-1", "open");
+    expect(store.getState().environments["env-1"]?.lastError).toBeNull();
+
+    store.getState().setEnvironmentError("env-1", "host.hello failed");
+    store.getState().applyEnvironmentWelcome("env-1", welcome());
+    expect(store.getState().environments["env-1"]?.lastError).toBeNull();
+
+    // Setting an error on a host that is not mounted is a no-op.
+    store.getState().setEnvironmentError("env-gone", "nope");
+    expect(store.getState().environments["env-gone"]).toBeUndefined();
+  });
+
+  it("lists a saved host under its alias, and under its own name once the alias is cleared", () => {
+    const store = createAppStore();
+    useHosts.getState().addHost({ id: "env-1", name: "studio", url: "wss://studio.ts.net/ws", token: "t" });
+    useHosts.getState().renameHost("env-1", "Work laptop");
+
+    store.getState().applyEnvironmentWelcome("env-1", welcome());
+    expect(store.getState().environments["env-1"]?.name).toBe("Work laptop");
+
+    useHosts.getState().renameHost("env-1", null);
+    store.getState().applyEnvironmentWelcome("env-1", welcome());
+    expect(store.getState().environments["env-1"]?.name).toBe("studio");
+  });
+});

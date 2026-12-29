@@ -4,7 +4,6 @@ import { create } from "zustand";
 import type { JSONContent } from "@tiptap/react";
 
 import { useEditor } from "@/editor/editorStore";
-import { NARROW_QUERY } from "@/hooks/useMediaQuery";
 import { messageOf } from "@/lib/errors";
 import { getPlatform } from "@/platform";
 import type { Checkpoint } from "@/protocol/Checkpoint";
@@ -54,15 +53,12 @@ export function linkBase(threadId: string | null): { cwd: string | null; hostId:
   return id === null ? { cwd: null, hostId: undefined } : { cwd: threads[id]?.cwd ?? null, hostId: threadHosts[id] };
 }
 
-export function openFile(path: string, hostId?: string): void {
-  if (typeof window !== "undefined" && window.matchMedia(NARROW_QUERY).matches) {
-    toast.info("Open files on desktop");
-    return;
-  }
-  // The editor pane can be collapsed; a location or a checkpoint is only useful with the pane showing.
+export function openFile(path: string, hostId?: string, line?: number): void {
+  // The editor pane can be collapsed; a location or a checkpoint is only useful with the pane showing. On a phone
+  // the pane renders the read-only mobile viewer instead of Monaco; EditorPane decides by width.
   const layout = useShellLayout.getState();
   if (layout.split?.kind !== "editor") layout.openSplit({ kind: "editor" });
-  useEditor.getState().open({ kind: "file", path, hostId });
+  useEditor.getState().open({ kind: "file", path, hostId, line });
 }
 
 /**

@@ -19,7 +19,7 @@ import { without } from "@/lib/utils";
 
 import { appendTo } from "./eventBatch";
 import type { ConnectionStatus } from "./rpc";
-import { reachableSocketUrl, useHosts } from "./hosts";
+import { reachableSocketUrl, displayHostName, useHosts } from "./hosts";
 import { inDisputeIn, isHeadless, peerListIgnoredIn, type PeerClaim } from "./networkState";
 import { pendingCloseApplies, pendingCloses, rememberedHosts, replicas, replicaFor, type RememberedHost } from "./sessionCache";
 
@@ -64,6 +64,8 @@ export interface EnvironmentState {
   claims?: Record<string, PeerClaim>;
   /** When this host's socket became open, or null while it is not open. */
   openSince?: number | null;
+  /** Why this host is unreachable or failing, when one is known; cleared once it connects and welcomes us. */
+  lastError?: string | null;
   /** App update state reported by this host's desktop shell (or null when unknown). */
   update?: UpdateState | null;
   /** Per-process host boot token and latest workspace sequence number for conditional `host.hello`. */
@@ -126,6 +128,7 @@ export interface AppState {
   upsertEnvironment: (env: Partial<EnvironmentState> & { id: string }) => void;
   removeEnvironment: (id: string) => void;
   setEnvironmentStatus: (hostId: string, status: ConnectionStatus) => void;
+  setEnvironmentError: (id: string, error: string | null) => void;
   applyEnvironmentWelcome: (
     hostId: string,
     welcome: Welcome,
@@ -203,6 +206,7 @@ function emptyEnvironment(id: string): EnvironmentState {
     access: "full",
     claims: {},
     openSince: null,
+    lastError: null,
     update: null,
   };
 }
@@ -528,14 +532,23 @@ export function createAppStore() {
         if (current.status === status && !added && (status !== "open" || current.openSince != null)) return {};
         const openSince =
           status === "open" ? (current.status === "open" ? (current.openSince ?? Date.now()) : Date.now()) : null;
+        // A host that is open again has no failure left to explain.
+        const lastError = status === "open" ? null : current.lastError;
         // A dispute lasts only while both of its hosts are connected.
-        const seen = visiblePeers({ ...state.environments, [hostId]: { ...current, status, openSince } });
+        const seen = visiblePeers({ ...state.environments, [hostId]: { ...current, status, openSince, lastError } });
         return projectEnvironments(
           state,
           seen.environments,
           // A host now among the environments is no longer a remote one.
           { threads: added || seen.changed || hostOffline(current.status) !== hostOffline(status), projects: false },
         );
+      }),
+
+    setEnvironmentError: (id, error) =>
+      set((state) => {
+        const env = state.environments[id];
+        if (env === undefined || env.lastError === error) return {};
+        return { environments: { ...state.environments, [id]: { ...env, lastError: error } } };
       }),
 
     applyEnvironmentWelcome: (hostId, welcome, meta) =>
@@ -546,10 +559,12 @@ export function createAppStore() {
         const keepWorkspace = welcome.threadsUnchanged === true && existing.welcome !== null;
         const access = welcome.access ?? "full";
         const openSince = existing.status === "open" ? (existing.openSince ?? Date.now()) : null;
+        // A user-chosen alias on the saved host overrides the name the host reports for itself.
+        const saved = useHosts.getState().hosts.find((host) => host.id === realId || host.id === hostId);
         const updatedBase: EnvironmentState = {
           ...existing,
           id: realId,
-          name: welcome.host.hostName || existing.name,
+          name: displayHostName({ name: welcome.host.hostName || existing.name, alias: saved?.alias }),
           url: meta?.url ?? existing.url,
           address: welcome.host.address ?? meta?.address ?? existing.address,
           isLocal,
@@ -561,6 +576,7 @@ export function createAppStore() {
           settings: welcome.settings,
           access,
           openSince,
+          lastError: null,
           update: welcome.update ?? null,
           bootId: welcome.bootId ?? null,
           lastSeq: welcome.seq,

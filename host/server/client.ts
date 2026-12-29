@@ -16,6 +16,8 @@ export interface Client {
   lazyImages: boolean;
   /** Whether the socket has closed: what a call opened for it must not outlive it. */
   readonly isGone: () => boolean;
+  /** The proxied origin a relayed call came from, when one did: terminal ownership follows it instead of the device. */
+  readonly proxyOrigin?: string;
 }
 
 /** Answers one call. */

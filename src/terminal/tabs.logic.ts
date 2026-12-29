@@ -23,6 +23,11 @@ export interface TerminalTab {
   key: string;
   /** The host's terminal id, null until `terminal.open` answers. */
   hostId: string | null;
+  /**
+   * The id this client sends with `terminal.open`, so a retried open takes over this tab's shell instead of
+   * spawning a second one. Regenerated whenever the tab's shell is replaced (a new folder, host or restart).
+   */
+  clientTerminalId: string;
   title: string;
   /** The folder the shell started in. */
   cwd: string;
@@ -78,6 +83,11 @@ export interface TerminalTabsState {
   followHosts: (owners: Record<string, string | null>, cwds?: Record<string, string | null>) => void;
   /** Whether `key`'s shell should take the keyboard now: once after the user opened, picked or added it. */
   takeFocus: (key: string) => boolean;
+  /**
+   * Whether the surface with this key (`surfaceKeyOf`) was explicitly closed or replaced: its unmount kills the
+   * PTY, where any other unmount only detaches it on a host that supports `terminal-reattach-v1`.
+   */
+  isClosing: (surfaceKey: string) => boolean;
   reset: () => void;
 }
 
@@ -99,6 +109,14 @@ export function scopeIn(state: Pick<TerminalTabsState, "scopes">, scope: string)
 /** Every tab in every scope: the pane keeps them all mounted, so a session's shells survive switching away. */
 export function allTabs(state: Pick<TerminalTabsState, "scopes">): TerminalTab[] {
   return Object.values(state.scopes).flatMap((scope) => scope.tabs);
+}
+
+/**
+ * The React key of a tab's terminal surface. A new folder or host changes it, remounting the xterm — which is how
+ * the old shell ends — so the closing set is keyed by it, not by the tab key a moved tab keeps.
+ */
+export function surfaceKeyOf(tab: TerminalTab, scope: string): string {
+  return `${tab.key}:${tab.cwd}:${scope}:${tab.ownerHostId ?? ""}`;
 }
 
 /** The lowest `Terminal n` no tab is using, so closing one and opening another keeps the strip readable. */
@@ -151,6 +169,8 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
   let followed: Record<string, string> = {};
   // The tab the user just asked for. Showing a session's open terminal by switching to it does not take the keyboard.
   let focusKey: string | null = null;
+  // Surfaces explicitly closed or replaced: their unmount kills the PTY rather than only detaching it.
+  const closing = new Set<string>();
   return create<TerminalTabsState>()((set, get) => {
     const setOpenScopes = (open: Record<string, true>) => {
       set({ open });
@@ -175,6 +195,7 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
         const tab: TerminalTab = {
           key,
           hostId: null,
+          clientTerminalId: crypto.randomUUID(),
           title: nextTitle(current.tabs.map((existing) => existing.title)),
           cwd,
           ownerHostId,
@@ -189,6 +210,8 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
         const found = Object.entries(get().scopes).find(([, scope]) => scope.tabs.some((tab) => tab.key === key));
         if (found === undefined) return;
         const [id, held] = found;
+        const closed = held.tabs.find((tab) => tab.key === key);
+        if (closed !== undefined) closing.add(surfaceKeyOf(closed, id));
         const tabs = held.tabs.filter((tab) => tab.key !== key);
         const wasActive = held.activeKey === key;
         const activeKey = wasActive ? neighbourOf(held.tabs.map((tab) => tab.key), key) : held.activeKey;
@@ -218,13 +241,23 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
       restart: (key) => {
         counter += 1;
         const next = `terminal-${counter}`;
+        const found = Object.entries(get().scopes).find(([, scope]) => scope.tabs.some((tab) => tab.key === key));
+        if (found !== undefined) {
+          const [id, held] = found;
+          const replaced = held.tabs.find((tab) => tab.key === key);
+          if (replaced !== undefined) closing.add(surfaceKeyOf(replaced, id));
+        }
         focusKey = next;
         set((state) => ({
           scopes: mapScopes(
             state.scopes,
             (tab) => tab.key === key,
             (scope) => ({
-              tabs: scope.tabs.map((tab) => (tab.key === key ? { ...tab, key: next, hostId: null, ended: false } : tab)),
+              tabs: scope.tabs.map((tab) =>
+                tab.key === key
+                  ? { ...tab, key: next, hostId: null, ended: false, clientTerminalId: crypto.randomUUID() }
+                  : tab,
+              ),
               activeKey: scope.activeKey === key ? next : scope.activeKey,
             }),
           ),
@@ -262,6 +295,7 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
           const scopes = { ...get().scopes };
           const open = { ...get().open };
           for (const id of gone) {
+            for (const tab of scopes[id]?.tabs ?? []) closing.add(surfaceKeyOf(tab, id));
             delete scopes[id];
             delete open[id];
           }
@@ -275,10 +309,15 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
             const scope = scopes[id];
             if (scope === undefined) continue;
             // A new folder is a new shell: the old one ends when its xterm sees the tab's folder change.
+            for (const tab of scope.tabs) {
+              if (tab.cwd === before) closing.add(surfaceKeyOf(tab, id));
+            }
             scopes[id] = {
               ...scope,
               tabs: scope.tabs.map((tab) =>
-                tab.cwd === before ? { ...tab, cwd: after, hostId: null, ended: false } : tab,
+                tab.cwd === before
+                  ? { ...tab, cwd: after, hostId: null, ended: false, clientTerminalId: crypto.randomUUID() }
+                  : tab,
               ),
             };
           }
@@ -299,7 +338,15 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
               if (tab.ownerHostId === owner) return tab;
               changed = true;
               // A new host is a new shell: the old one ends when its xterm sees the tab's host change.
-              return { ...tab, ownerHostId: owner, cwd: newCwd ?? tab.cwd, hostId: null, ended: false };
+              closing.add(surfaceKeyOf(tab, id));
+              return {
+                ...tab,
+                ownerHostId: owner,
+                cwd: newCwd ?? tab.cwd,
+                hostId: null,
+                ended: false,
+                clientTerminalId: crypto.randomUUID(),
+              };
             });
             if (tabs.some((tab, i) => tab !== scope.tabs[i])) {
               scopes[id] = { ...scope, tabs };
@@ -315,9 +362,12 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
         return true;
       },
 
+      isClosing: (surfaceKey) => closing.has(surfaceKey),
+
       reset: () => {
         followed = {};
         focusKey = null;
+        closing.clear();
         set({ scopes: {} });
         setOpenScopes({});
       },

@@ -12,6 +12,7 @@ import {
   HOME_SCOPE,
   preferredCwd,
   scopeIn,
+  surfaceKeyOf,
   useCurrentScope,
   toggleTerminal,
   useTerminalOpen,
@@ -26,8 +27,10 @@ import { TerminalSurface } from "./TerminalSurface";
  *
  * A shell lives exactly as long as its tab: hiding the pane in `PaneLayout` collapses the panel and leaves the
  * xterms, and the processes behind them, alone. A tab's close button ends its shell, and a shell that exits
- * closes its tab. One lost with its connection stays on screen, ended, scrollback and all, until closed or replaced
- * by a new shell.
+ * closes its tab. One lost with its connection stays on screen, ended, scrollback and all, until closed or
+ * replaced by a new shell. On a host advertising `terminal-reattach-v1` a dropped connection does not end the
+ * shell at all — the surface reattaches — and unmounting a tab that was not explicitly closed or replaced only
+ * detaches its PTY, leaving it running for a reattach.
  */
 
 function TerminalView({
@@ -39,16 +42,18 @@ function TerminalView({
   scope: string;
   active: boolean;
 }) {
-  const { key, cwd, ownerHostId: owner } = tab;
+  const { key, cwd, clientTerminalId, ownerHostId: owner } = tab;
+  const surfaceKey = surfaceKeyOf(tab, scope);
   const connected = useAppStore((s) => (owner ? s.environments[owner]?.status : s.status) === "open");
   return (
     <>
       <TerminalSurface
-        key={`${key}:${cwd}:${scope}:${owner ?? ""}`}
+        key={surfaceKey}
         open={({ cols, rows }) => {
           // The shell runs on the host of the session it belongs to, which need not be the one on screen: a session in
-          // the background that moves into a worktree opens its shell again there.
-          return api.openTerminal(cwd, cols, rows, owner).then((opened) => opened.id);
+          // the background that moves into a worktree opens its shell again there. The clientTerminalId makes the
+          // open idempotent, so a retry after a drop takes over this tab's shell instead of spawning a second one.
+          return api.openTerminal(cwd, cols, rows, owner, clientTerminalId).then((opened) => opened.id);
         }}
         onOpen={(hostId) => useTerminals.getState().attach(key, hostId)}
         onExit={(code, hostId) => {
@@ -61,6 +66,8 @@ function TerminalView({
         shouldFocus={() => useTerminals.getState().takeFocus(key)}
         allowAppShortcuts
         connected={connected}
+        ownerHostId={owner}
+        isClosing={() => useTerminals.getState().isClosing(surfaceKey)}
         className="absolute inset-0"
       />
       {tab.ended && active ? (

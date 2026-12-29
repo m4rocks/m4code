@@ -23,6 +23,7 @@ import {
   desktopLinkName,
   deviceNameFromUserAgent,
   displayHostAddress,
+  displayHostName,
   isLoopbackHost,
   normalizeHostUrl,
   pageCanReach,
@@ -115,11 +116,11 @@ const hostEvents = createEventBatcher(
 );
 
 function helloFailed(entry: MountedHost, error: unknown, context: string): void {
+  const store = useAppStore.getState();
   if (error instanceof ProtocolMismatchError) {
     entry.connection.close();
     hostEvents.drop(entry.realId);
     if (entry.slotId !== entry.realId) hostEvents.drop(entry.slotId);
-    const store = useAppStore.getState();
     store.removeEnvironment(entry.realId);
     store.upsertEnvironment({
       id: entry.realId,
@@ -128,9 +129,16 @@ function helloFailed(entry: MountedHost, error: unknown, context: string): void 
       isLocal: entry.isLocal,
       status: "offline",
     });
+    store.setEnvironmentError(
+      entry.realId,
+      `This client uses protocol ${PROTOCOL_VERSION}, but the host uses ${error.hostVersion}.`,
+    );
     lazyToast.error("Update m4code", {
       description: `This client uses protocol ${PROTOCOL_VERSION}, but the host uses ${error.hostVersion}.`,
     });
+  } else {
+    // Say why the host is not coming up, until it connects and welcomes us again.
+    store.setEnvironmentError(entry.realId, messageOf(error));
   }
   console.error(`${context} failed`, error);
 }
@@ -545,6 +553,14 @@ function mountHost(
         .catch((error: unknown) => helloFailed(entry, error, "host.hello"));
       return;
     }
+    if (status === "offline") {
+      // A host that gave up says why, unless a specific failure already did. A mere reconnecting blip stays
+      // quiet so the banner's grace period can hide it.
+      const env = useAppStore.getState().environments[entry.realId];
+      if (env !== undefined && !env.lastError) {
+        useAppStore.getState().setEnvironmentError(entry.realId, "Cannot reach this computer.");
+      }
+    }
     // It may have moved. The desktops linked to it said so in a peer list that came while this socket was still trying,
     // and send no other until something changes, so what they last said is read again now that it gave up.
     if (!entry.isLocal && status === "offline") {
@@ -558,6 +574,7 @@ function mountHost(
       void isUnpaired(entry.url, entry.token)
         .then((refused) => {
           if (!refused || findMounted(entry.realId) !== entry) return;
+          useAppStore.getState().setEnvironmentError(entry.realId, "Pairing was revoked on that machine.");
           // It may have been off while this client was removed and paired again: then its network lets it back in here.
           const renew = useHosts.getState().renewableIds.includes(entry.realId);
           if (!renew) {
@@ -592,7 +609,8 @@ function mountHost(
     }
     if (method !== "event") return;
     const event = params as Event;
-    if ("seq" in event) entry.early?.push(event);
+    // `terminal` carries an optional `seq` now; only events with a required one wait for the welcome.
+    if ("seq" in event && event.type !== "terminal") entry.early?.push(event);
     hostEvents.push(entry.realId, event);
     if (event.type === "peers") {
       // Apply the claims first so a dispute they start keeps both sides' peer lists out of auto-connect.
@@ -619,7 +637,7 @@ export function connectSavedHost(host: SavedHost): void {
     if (existing.url === host.url && existing.token === host.token) return;
     unmountHost(existing);
   }
-  mountHost(platform, { ...host, isLocal: false });
+  mountHost(platform, { id: host.id, name: displayHostName(host), url: host.url, token: host.token, isLocal: false });
 }
 
 /** Lets go of a host's socket, leaving its sessions listed. */
@@ -643,11 +661,29 @@ function unmountHost(entry: MountedHost): void {
 }
 
 /** Triggers an immediate reconnect on a mounted host whose socket is offline or backing off. */
-export function reconnectHost(hostId: string): boolean {
+export function reconnectHost(hostId: string): void {
   const entry = findMounted(hostId);
-  if (!entry) return false;
+  if (!entry) return;
+  // A user-asked reconnect overrides any quiet retry backoff this host earned.
+  peerBackoff.delete(entry.realId);
+  peerBackoff.delete(entry.slotId);
   entry.connection.connect();
-  return true;
+}
+
+/**
+ * Moves a saved host's live connection to the address `updateHostUrl` just saved: the old socket is let go and a
+ * fresh one opened against the new URL, while the host's listed sessions stay on screen through the switch.
+ */
+export function reconfigureHost(hostId: string): void {
+  const saved = useHosts.getState().hosts.find((host) => host.id === hostId);
+  if (saved === undefined) return;
+  const entry = findMounted(hostId);
+  if (entry !== undefined) {
+    if (entry.isLocal) return;
+    dropConnection(entry);
+  }
+  peerBackoff.delete(hostId);
+  connectSavedHost(saved);
 }
 
 /**
@@ -770,7 +806,9 @@ async function start(): Promise<Runtime> {
       isLocal: true,
     });
   }
-  for (const saved of useHosts.getState().hosts) mountHost(platform, { ...saved, isLocal: false });
+  for (const saved of useHosts.getState().hosts) {
+    mountHost(platform, { id: saved.id, name: displayHostName(saved), url: saved.url, token: saved.token, isLocal: false });
+  }
   if (mounted.size === 0) {
     useAppStore.setState({ status: "offline" });
   }

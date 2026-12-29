@@ -4,10 +4,12 @@ import {
   ArrowUpDown,
   Link2,
   List,
+  Lock,
   LogOut,
   Monitor,
   MoreHorizontal,
   Network,
+  Pencil,
   Plus,
   QrCode as QrCodeIcon,
   RefreshCw,
@@ -33,8 +35,8 @@ import type { ClientKind } from "@/protocol/ClientKind";
 import type { NetworkAccess } from "@/protocol/NetworkMember";
 import type { Pairing } from "@/protocol/Pairing";
 import { api } from "@/runtime/api";
-import { connectDiscoveredPeer, disconnectHost, reconnectHost } from "@/runtime/boot";
-import { machineLabel, normalizeHostUrl, tailnetOf, useHosts } from "@/runtime/hosts";
+import { connectDiscoveredPeer, disconnectHost, reconfigureHost, reconnectHost } from "@/runtime/boot";
+import { displayHostAddress, displayHostName, machineLabel, normalizeHostUrl, tailnetOf, useHosts, type SavedHost } from "@/runtime/hosts";
 import {
   fullHost,
   removeFromNetwork,
@@ -55,6 +57,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/ui/dropdown-menu";
+import { Input } from "@/ui/input";
 import { Segmented } from "@/ui/segmented";
 import { Spinner } from "@/ui/spinner";
 
@@ -187,8 +190,10 @@ const ADD_DEVICE_ACCESS_OPTIONS: readonly AccessOption[] = [
   },
 ];
 
-function PairingPanel({ pairing, access }: { pairing: Pairing; access: NetworkAccess }) {
+function PairingPanel({ pairing, access, hostId }: { pairing: Pairing; access: NetworkAccess; hostId: string }) {
   const phoneLink = pairingLink(pairing.url, pairing.code);
+  const [enablingHttps, setEnablingHttps] = useState(false);
+  const [httpsError, setHttpsError] = useState<string | null>(null);
   const machine = /^https?:\/\//.test(pairing.url) ? machineLabel(pairing.url) : null;
   const full = access === "full";
   const machineName =
@@ -212,8 +217,34 @@ function PairingPanel({ pairing, access }: { pairing: Pairing; access: NetworkAc
               </span>
             </>
           ) : (
-            <div className="flex size-44 items-center rounded-lg bg-inset p-3 text-center text-xs text-muted-foreground">
-              Remote access needs HTTPS to pair a phone by scanning.
+            <div className="flex size-44 flex-col items-center justify-center gap-2 rounded-lg bg-inset p-3 text-center text-xs text-muted-foreground">
+              <span>Remote access needs HTTPS to pair a phone by scanning.</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={enablingHttps}
+                className="h-7 gap-1.5 px-2.5 text-xs"
+                onClick={() => {
+                  setEnablingHttps(true);
+                  setHttpsError(null);
+                  void api
+                    .enableTailscaleHttps(hostId)
+                    .then(() =>
+                      toast.success("HTTPS enabled", { description: "New pairing codes will include a scannable link." }),
+                    )
+                    .catch((err: unknown) => setHttpsError(messageOf(err)))
+                    .finally(() => setEnablingHttps(false));
+                }}
+              >
+                {enablingHttps ? <Spinner className="size-3.5" /> : <Lock aria-hidden className="size-3.5" />}
+                Enable HTTPS
+              </Button>
+              {httpsError !== null && (
+                <p role="alert" className="text-xs text-destructive">
+                  {httpsError}
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -300,7 +331,7 @@ function PairingCode({
           </Button>
         </div>
       ) : (
-        <PairingPanel pairing={pairing} access={effectiveAccess} />
+        <PairingPanel pairing={pairing} access={effectiveAccess} hostId={hostId} />
       )}
     </>
   );
@@ -350,6 +381,98 @@ function AccessEditDialog({
   );
 }
 
+/** Renames a saved host on this device only: an alias over the name the computer reports for itself. */
+function RenameHostDialog({ host, saved, onClose }: { host: ScannedHost; saved: SavedHost; onClose: () => void }) {
+  const [value, setValue] = useState(saved.alias ?? "");
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Rename {host.name}</DialogTitle>
+        <DialogDescription>
+          A name only this device shows. Leave it empty to use the computer's own name again.
+        </DialogDescription>
+      </DialogHeader>
+      <Input
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        placeholder={host.name}
+        aria-label="Display name"
+        autoFocus
+      />
+      <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+        <Button type="button" variant="ghost" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button
+          type="button"
+          onClick={() => {
+            useHosts.getState().renameHost(saved.id, value);
+            // Show the new name at once on the mounted host, without waiting for its next welcome.
+            const env = useAppStore.getState().environments[saved.id];
+            if (env !== undefined) {
+              const alias = useHosts.getState().hosts.find((entry) => entry.id === saved.id)?.alias;
+              useAppStore
+                .getState()
+                .upsertEnvironment({ id: env.id, name: displayHostName({ name: env.welcome?.host.hostName || env.name, alias }) });
+            }
+            onClose();
+          }}
+        >
+          Save
+        </Button>
+      </div>
+    </>
+  );
+}
+
+/** Moves a saved host to a new address; anything outside Tailscale (and loopback) is refused with the reason. */
+function EditAddressDialog({ host, saved, onClose }: { host: ScannedHost; saved: SavedHost; onClose: () => void }) {
+  const [value, setValue] = useState(displayHostAddress(saved.url));
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Edit address for {host.name}</DialogTitle>
+        <DialogDescription>
+          A Tailscale address (`*.ts.net`, a `100.` tailnet IP) or loopback. The connection moves there at once.
+        </DialogDescription>
+      </DialogHeader>
+      <Input
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        aria-label="Host address"
+        autoFocus
+      />
+      {error !== null && (
+        <p role="alert" className="text-[13px] text-destructive">
+          {error}
+        </p>
+      )}
+      <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+        <Button type="button" variant="ghost" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button
+          type="button"
+          onClick={() => {
+            try {
+              useHosts.getState().updateHostUrl(saved.id, value);
+            } catch (err) {
+              setError(messageOf(err));
+              return;
+            }
+            reconfigureHost(saved.id);
+            onClose();
+            toast.success(`Connecting to ${host.name} at the new address`);
+          }}
+        >
+          Save
+        </Button>
+      </div>
+    </>
+  );
+}
+
 export function DevicesSection(scope: DeviceScope) {
   const { envs, hostId } = scope;
   const settings = useAppStore((state) => hostId && state.environments[hostId] ? state.environments[hostId].settings : state.settings);
@@ -393,7 +516,10 @@ export function DevicesSection(scope: DeviceScope) {
   const [pairingState, setPairingState] = useState<Paired | null>(null);
   const [networkJoinTarget, setNetworkJoinTarget] = useState<NetworkJoinTarget | null>(null);
   const [accessEditHost, setAccessEditHost] = useState<ScannedHost | null>(null);
+  const [renameTarget, setRenameTarget] = useState<ScannedHost | null>(null);
+  const [addressTarget, setAddressTarget] = useState<ScannedHost | null>(null);
   const pendingJoins = useHosts((state) => state.pendingJoins);
+  const savedHosts = useHosts((state) => state.hosts);
   const pendingJoinIds = useMemo(() => new Set(pendingJoins.map((join) => join.hostId)), [pendingJoins]);
   const unjoined = useMemo(
     () => unjoinedHosts(Object.fromEntries(envs.map((env) => [env.id, env])), undefined, pendingJoins),
@@ -401,6 +527,32 @@ export function DevicesSection(scope: DeviceScope) {
   );
 
   const selfLabel = deviceNameFromUserAgent(navigator.userAgent);
+
+  // A saved host's user-chosen alias overrides the name the computer reports, everywhere it is listed here.
+  const displayName = (id: string, fallback: string): string =>
+    displayHostName({ name: fallback, alias: savedHosts.find((host) => host.id === id)?.alias });
+  const renameSaved = renameTarget === null ? undefined : savedHosts.find((host) => host.id === renameTarget.id);
+  const addressSaved = addressTarget === null ? undefined : savedHosts.find((host) => host.id === addressTarget.id);
+
+  // Tailscale HTTPS trouble on the scoped host is worth surfacing before the user hits a dead end.
+  const checksQuery = useQuery({
+    queryKey: ["platform", "checks", hostId ?? null],
+    queryFn: () => api.platformChecks(hostId),
+    staleTime: 30_000,
+  });
+  const httpsError = checksQuery.data?.tailscale.httpsError ?? null;
+  const [enablingHttps, setEnablingHttps] = useState(false);
+  const enableHttps = () => {
+    setEnablingHttps(true);
+    void api
+      .enableTailscaleHttps(hostId)
+      .then(() => {
+        toast.success("HTTPS enabled");
+        void queryClient.invalidateQueries({ queryKey: ["platform", "checks"] });
+      })
+      .catch((err: unknown) => toast.error("Could not enable HTTPS", { description: messageOf(err) }))
+      .finally(() => setEnablingHttps(false));
+  };
 
   const rescanNetwork = () => void queryClient.invalidateQueries({ queryKey: ["network-device-map"] });
 
@@ -527,7 +679,11 @@ export function DevicesSection(scope: DeviceScope) {
     const showDisconnect = host.connected && !host.isLocal && (!canManage || !envs.some((env) => env.isLocal));
     // A Controlled only computer sees no peers, and still is in a network.
     const canLeave = host.isLocal && ((hostEnv?.peers.length ?? 0) > 0 || hostEnv?.access === "controlled");
-    const hasOverflow = canPair || canManage || showDisconnect || canLeave;
+    // A saved remote host can be renamed on this device and moved to a new address.
+    const saved = savedHosts.find((entry) => entry.id === host.id);
+    const canEditSaved = saved !== undefined && !host.isLocal;
+    const hasOtherActions = canPair || canManage || showDisconnect || canLeave;
+    const hasOverflow = hasOtherActions || canEditSaved;
 
     const disconnectItem = (
       <DropdownMenuItem onClick={() => setPendingAction({ kind: "disconnect", host })}>
@@ -538,7 +694,7 @@ export function DevicesSection(scope: DeviceScope) {
     const overflowMenu = hasOverflow ? (
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button type="button" size="icon-compact" variant="ghost" className="text-muted-foreground" aria-label={`Actions for ${host.name}`}>
+          <Button type="button" size="icon-compact" variant="ghost" className="text-muted-foreground" aria-label={`Actions for ${displayName(host.id, host.name)}`}>
             <MoreHorizontal className="size-4" />
           </Button>
         </DropdownMenuTrigger>
@@ -595,6 +751,29 @@ export function DevicesSection(scope: DeviceScope) {
               </DropdownMenuItem>
             </>
           )}
+          {canEditSaved && saved !== undefined && (
+            <>
+              {hasOtherActions && <DropdownMenuSeparator />}
+              <DropdownMenuItem
+                onClick={() => {
+                  setSelected(null);
+                  setRenameTarget(host);
+                }}
+              >
+                <Pencil className="size-3.5" />
+                Rename…
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => {
+                  setSelected(null);
+                  setAddressTarget(host);
+                }}
+              >
+                <Link2 className="size-3.5" />
+                Edit address…
+              </DropdownMenuItem>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     ) : null;
@@ -606,19 +785,24 @@ export function DevicesSection(scope: DeviceScope) {
         dotClass={
           host.status === "open" ? "bg-state-open" : connecting || host.status === "reconnecting" ? "bg-warning" : "bg-muted-foreground/50"
         }
-        name={host.name}
+        name={displayName(host.id, host.name)}
         tags={[!disputed.has(host.id) && <HostAccessBadge key="access" hostId={host.id} />, host.isLocal && "this computer"]}
         status={hostStatusText(host)}
         detail={
-          <span className="flex flex-wrap items-center gap-1.5">
-            {host.address && (
-              <span className="flex min-w-0 max-w-full items-center gap-1.5">
-                <code className="truncate font-mono text-2sm">{host.address}</code>
-                <CopyButton value={host.address} label="Copy address" className={cn(copyClass, "max-md:-my-2")} />
-              </span>
+          <>
+            <span className="flex flex-wrap items-center gap-1.5">
+              {host.address && (
+                <span className="flex min-w-0 max-w-full items-center gap-1.5">
+                  <code className="truncate font-mono text-2sm">{host.address}</code>
+                  <CopyButton value={host.address} label="Copy address" className={cn(copyClass, "max-md:-my-2")} />
+                </span>
+              )}
+              {paired > 0 && <span className="text-subtle-foreground">{paired} paired</span>}
+            </span>
+            {host.status !== "open" && host.lastError !== null && (
+              <span className="mt-0.5 block text-2sm text-warning">{host.lastError}</span>
             )}
-            {paired > 0 && <span className="text-subtle-foreground">{paired} paired</span>}
-          </span>
+          </>
         }
         actions={primaryButton}
         menu={overflowMenu}
@@ -687,10 +871,13 @@ export function DevicesSection(scope: DeviceScope) {
   };
 
   const hostName = (id: string) =>
-    snapshot.hosts.find((host) => host.id === id)?.name ??
-    envs.find((env) => env.id === id)?.name ??
-    useHosts.getState().hosts.find((host) => host.id === id)?.name ??
-    id;
+    displayName(
+      id,
+      snapshot.hosts.find((host) => host.id === id)?.name ??
+        envs.find((env) => env.id === id)?.name ??
+        useHosts.getState().hosts.find((host) => host.id === id)?.name ??
+        id,
+    );
   const bannerItems: { hostId: string; name: string; anchorId?: string; pending: boolean }[] = [];
   for (const entry of unjoined) {
     bannerItems.push({
@@ -709,6 +896,25 @@ export function DevicesSection(scope: DeviceScope) {
   return (
     <div className="mx-4 flex min-h-0 flex-1 flex-col gap-3 md:mx-6">
       <AccessConflictNotice conflict={conflicts[0] ?? null} onRemoved={rescanNetwork} />
+      {httpsError !== null && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--panel-radius)] bg-card px-4 py-3"
+        >
+          <p className="min-w-0 text-sm leading-snug text-warning">{httpsError}</p>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={enablingHttps}
+            onClick={enableHttps}
+            className="h-7 gap-1.5 px-2.5 text-xs"
+          >
+            {enablingHttps ? <Spinner className="size-3.5" /> : <Lock aria-hidden className="size-3.5" />}
+            Enable HTTPS
+          </Button>
+        </div>
+      )}
       <div className="rounded-[var(--panel-radius)] bg-card">
         <FlagRow
           settings={settings}
@@ -825,6 +1031,31 @@ export function DevicesSection(scope: DeviceScope) {
           )}
         </DialogContent>
       </Dialog>
+
+      {renameTarget !== null && renameSaved !== undefined && (
+        <Dialog open onOpenChange={(open) => !open && setRenameTarget(null)}>
+          <DialogContent className="sm:max-w-sm">
+            <RenameHostDialog
+              key={renameTarget.id}
+              host={renameTarget}
+              saved={renameSaved}
+              onClose={() => setRenameTarget(null)}
+            />
+          </DialogContent>
+        </Dialog>
+      )}
+      {addressTarget !== null && addressSaved !== undefined && (
+        <Dialog open onOpenChange={(open) => !open && setAddressTarget(null)}>
+          <DialogContent className="sm:max-w-sm">
+            <EditAddressDialog
+              key={addressTarget.id}
+              host={addressTarget}
+              saved={addressSaved}
+              onClose={() => setAddressTarget(null)}
+            />
+          </DialogContent>
+        </Dialog>
+      )}
 
       <JoinNetworkDialog
         target={networkJoinTarget}

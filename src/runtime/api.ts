@@ -24,6 +24,7 @@ import type { SkillInfo } from "@/protocol/SkillInfo";
 import type { SkillsUpdateResult } from "@/protocol/SkillsUpdateResult";
 import type { SystemChecks } from "@/protocol/SystemChecks";
 import type { TailscaleCheck } from "@/protocol/TailscaleCheck";
+import type { TerminalInfo } from "@/protocol/TerminalInfo";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { UpdateActionResult, UpdateState, UpdateTarget } from "@/protocol/UpdateState";
@@ -62,6 +63,10 @@ const hotData = import.meta.hot?.data as
   | undefined;
 
 const connections: Map<string, ConnectionEntry> = hotData?.connections ?? new Map();
+/**
+ * The host each terminal id lives on, latched when it opens and kept across disconnects: a detachable PTY
+ * survives its socket, so only an explicit close or exit (not a dropped connection) forgets the routing.
+ */
 const terminalHosts: Map<string, string> = hotData?.terminalHosts ?? new Map();
 let defaultHostId: string | null = hotData?.defaultHostId ?? null;
 
@@ -257,6 +262,19 @@ export interface SendOptions {
 export interface SendMessageOptions extends SendOptions {
   /** The host to send to, when it is not the thread's recorded owner (an outbox replay names its row's host). */
   hostId?: string | null;
+}
+
+/** What `terminal.attach` answers, after the missed output has been sent as replay events. */
+export interface TerminalAttachResult {
+  id: string;
+  seq: number;
+  cols: number;
+  rows: number;
+  exited: boolean;
+  code?: number | null;
+  /** The host dropped the oldest kept output, so a replay starts mid-scrollback at `fromSeq`. */
+  truncated: boolean;
+  fromSeq: number;
 }
 
 export const api = {
@@ -461,12 +479,45 @@ export const api = {
   deleteUnlistedWorktree: (folder: string, hostId?: string | null) =>
     callForSession<string>("worktrees.deleteUnlisted", { folder }, hostId),
 
-  openTerminal: async (cwd: string, cols: number, rows: number, hostId?: string | null) => {
+  /**
+   * Opens a shell on the host that owns the folder. `clientTerminalId` makes the open idempotent: a retried open
+   * (after a drop, say) takes over the terminal it already spawned instead of starting a second one. Hosts before
+   * `terminal-reattach-v1` answer just `{ id }`.
+   */
+  openTerminal: async (
+    cwd: string,
+    cols: number,
+    rows: number,
+    hostId?: string | null,
+    clientTerminalId?: string,
+  ) => {
     const resolved = hostId ?? activeSessionHostId();
-    const res = await call<{ id: string }>("terminal.open", { cwd, cols, rows }, resolved);
+    const res = await call<{ id: string; seq?: number; cols?: number; rows?: number }>(
+      "terminal.open",
+      { cwd, cols, rows, ...(clientTerminalId !== undefined ? { clientTerminalId } : {}) },
+      resolved,
+    );
     if (resolved) terminalHosts.set(res.id, resolved);
     return res;
   },
+  /** Reattaches to a terminal that outlived its socket, replaying the output past `afterSeq`. */
+  attachTerminal: async (id: string, afterSeq?: number) => {
+    const owner = terminalHosts.get(id) ?? activeSessionHostId();
+    const res = await call<TerminalAttachResult>(
+      "terminal.attach",
+      { id, ...(afterSeq !== undefined ? { afterSeq } : {}) },
+      owner,
+    );
+    // Re-latch the routing: the terminal is alive on this host whatever socket it is attached to.
+    if (owner) terminalHosts.set(id, owner);
+    return res;
+  },
+  /** Lets a terminal run on without its socket, keeping its PTY and scrollback for a later attach. */
+  detachTerminal: (id: string) =>
+    call<null>("terminal.detach", { id }, terminalHosts.get(id) ?? activeSessionHostId()),
+  /** Every terminal the host runs for this client, attached or detached. */
+  listTerminals: (hostId?: string | null) =>
+    call<TerminalInfo[]>("terminal.list", {}, hostId ?? activeSessionHostId()),
   terminalInput: (id: string, data: string) =>
     call<null>("terminal.input", { id, data }, terminalHosts.get(id) ?? activeSessionHostId()),
   resizeTerminal: (id: string, cols: number, rows: number) =>

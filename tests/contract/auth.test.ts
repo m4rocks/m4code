@@ -66,14 +66,15 @@ describe("pairing", () => {
     expect(await guess(first)).toEqual([403, closed]);
   });
 
-  test("several codes stay open at once, at most four, the oldest going first", async () => {
+  test("four codes the user opened all stay open; a fifth is refused, and the first is not evicted", async () => {
     const fresh = await Host.start();
     const client = await fresh.connect();
     const codes: string[] = [];
-    for (let i = 0; i < 5; i++) codes.push((await client.call("devices.pair")).code);
+    for (let i = 0; i < 4; i++) codes.push((await client.call("devices.pair")).code);
+    // Every open code is one the user is reading off a screen, so a fifth is refused rather than silently killing one.
+    await refuses(client.call("devices.pair"), "conflict", /^Too many pairing codes are already open/);
     const redeem = (value: string) => fresh.fetch("/pair", { method: "POST", token: null, headers: { "content-type": "application/json" }, body: JSON.stringify({ code: value, name: "x" }) });
-    expect((await redeem(codes[0])).status).toBe(403);
-    for (const value of codes.slice(1)) expect((await redeem(value)).status).toBe(200);
+    for (const value of codes) expect((await redeem(value)).status).toBe(200);
   });
 
   test("codes for peers never push out a code the user is reading, and stop at four", async () => {

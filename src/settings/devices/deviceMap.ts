@@ -22,6 +22,8 @@ export interface ScannedHost {
   viaHostId: string | null;
   viaHostName: string | null;
   access: NetworkAccess;
+  /** Why it is unreachable or failing, when one is known. */
+  lastError: string | null;
 }
 
 /** One host a client is paired with, as the device that host lists it under. */
@@ -119,7 +121,10 @@ function loadDeviceMapCache(): NetworkScanSnapshot | null {
       return null;
     }
     if (Date.now() - parsed.scannedAt > CACHE_TTL_MS) return null;
-    return parsed as NetworkScanSnapshot;
+    return {
+      ...parsed,
+      hosts: parsed.hosts.map((host) => ({ ...host, lastError: host.lastError ?? null })),
+    } as NetworkScanSnapshot;
   } catch {
     return null;
   }
@@ -170,6 +175,7 @@ export function buildNetworkSnapshot(
       viaHostId: null,
       viaHostName: null,
       access: env.access ?? env.welcome?.access ?? "full",
+      lastError: env.lastError ?? null,
     });
     hostNamesLower.add(env.name.trim().toLowerCase());
   }
@@ -204,6 +210,7 @@ export function buildNetworkSnapshot(
           viaHostId: peer.viaHostId ?? env.id,
           viaHostName: env.name,
           access: peer.access ?? "full",
+          lastError: peer.lastError ?? null,
         });
       }
 
@@ -211,6 +218,10 @@ export function buildNetworkSnapshot(
         const host = hostMap.get(peer.hostId);
         if (host !== undefined) host.access = "controlled";
       }
+
+      // A host that is down says nothing itself; a linked peer's report may say why it is unreachable.
+      const known = hostMap.get(peer.hostId);
+      if (known !== undefined && known.lastError === null && peer.lastError) known.lastError = peer.lastError;
 
       if (peer.hostId !== env.id) {
         const [a, b] = env.id < peer.hostId ? [env.id, peer.hostId] : [peer.hostId, env.id];

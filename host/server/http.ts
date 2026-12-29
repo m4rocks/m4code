@@ -268,7 +268,7 @@ class HostServer {
   async #route(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = new URL(request.url ?? "/", "http://host");
     const { pathname: path, searchParams } = url;
-    const gets = path === "/.well-known/m4code/host" || path === "/ws" || path === "/files/image" || /^\/attachments\/[^/]+$/.test(path);
+    const gets = path === "/.well-known/m4code/host" || path === "/.well-known/m4code/auth" || path === "/ws" || path === "/files/image" || /^\/attachments\/[^/]+$/.test(path);
     const posts = path === "/desktop-update" || path === "/attachments" || path === "/pair" || PEER_PATHS.has(path);
     if (!gets && !posts) throw new Refused(404, "");
     const method = request.method === "HEAD" ? "GET" : request.method;
@@ -280,6 +280,14 @@ class HostServer {
     switch (path) {
       case "/.well-known/m4code/host":
         return await json(request, response, 200, this.#needs.descriptor());
+      case "/.well-known/m4code/auth":
+        // A client asking whether its token still stands, where a refused socket upgrade says nothing: 204 for any
+        // paired identity, whatever its scopes, and the 401 identify refuses with for a missing, bad or revoked token.
+        // No scope is checked and no query token is read: a bearer header counts from any origin, the cookie only from
+        // this host's own, exactly as the other protected reads.
+        identify(this.#needs.auth, request, null);
+        response.writeHead(204).end();
+        return;
       case "/ws":
         this.#admit(request);
         throw new Refused(400, "This address takes WebSocket connections only.");

@@ -70,17 +70,21 @@ export function isMutating(method: string): boolean {
 
 /**
  * Methods that never carry a `commandId`. Terminal and language server traffic is one request per keystroke: the
- * host has nothing to deduplicate, and would keep a result for each.
+ * host has nothing to deduplicate, and would keep a result for each. `terminal.attach` is here for a different
+ * reason: a reattach is driven by the surface's own reconnect handler with the `afterSeq` it holds then, so a
+ * stale one replayed blindly after a drop would replay the wrong range.
  */
-const UNREPEATABLE = new Set(["terminal.input", "terminal.resize", "lsp.send", "peers.invite"]);
+const UNREPEATABLE = new Set(["terminal.input", "terminal.resize", "terminal.attach", "lsp.send", "peers.invite"]);
 
 /**
- * Methods whose result hands back a PTY owned by the calling socket. The host kills those PTYs when the socket
- * drops, so replaying the `commandId` receipt after a reconnect would return the id of a dead terminal. Requeued
- * calls to these methods go out without their `commandId`, so the host runs them fresh on the new socket and
- * answers with a live id — which is what every caller reads off the resolved promise.
+ * Methods whose result hands back a resource owned by the calling socket. The host ends those when the socket
+ * drops, so replaying the `commandId` receipt after a reconnect would hand back a dead one. Requeued calls to
+ * these methods go out without their `commandId`, so the host runs them fresh on the new socket and answers with
+ * a live one — which is what every caller reads off the resolved promise. `terminal.open` is deliberately not
+ * here: a detachable PTY survives its socket, and `clientTerminalId` makes a retried open idempotent, so both
+ * the replayed receipt and a fresh run answer with a live terminal.
  */
-const SOCKET_BOUND = new Set(["terminal.open", "harness.install", "harness.signIn"]);
+const SOCKET_BOUND = new Set(["harness.install", "harness.signIn"]);
 
 /** Whether a request gets a `commandId`, so a retry after a drop replays the first result instead of rerunning. */
 export function needsCommandId(method: string): boolean {

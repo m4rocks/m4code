@@ -8,9 +8,9 @@ import { expect, test } from "vite-plus/test";
 import type { Client } from "../server/client.ts";
 import { createTerminals, type TerminalEvent, type TerminalNeeds, type Terminals } from "./terminals.ts";
 
-const socket = (connection: string, scopes = ["terminal"], gone = false): Client => ({
+const socket = (connection: string, scopes = ["terminal"], gone = false, device: string = connection): Client => ({
   connection,
-  identity: { device: null, scopes },
+  identity: { device, scopes },
   subscriptions: new Set(),
   appends: false,
   lazyImages: false,
@@ -363,3 +363,340 @@ test("a program that writes more than a slow client takes is held back, and noth
     rmSync(dir, { recursive: true, force: true });
   }
 }, 180_000);
+
+/** Poll a in-memory check until it holds, as a slow machine starting a program may take a while. */
+const waitFor = (check: () => boolean) =>
+  Effect.gen(function* () {
+    for (let i = 0; i < 600; i++) {
+      if (check()) return;
+      yield* Effect.sleep(50);
+    }
+    expect.fail("timed out waiting");
+  });
+
+const wellFormed = (text: string): boolean => {
+  for (let at = 0; at < text.length; ) {
+    const points = text.codePointAt(at)!;
+    if (points >= 0xd800 && points <= 0xdfff) return false;
+    at += points > 0xffff ? 2 : 1;
+  }
+  return true;
+};
+
+test("a detached terminal keeps outputting, attach replays what was missed, then live output resumes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "terminal-"));
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const seen: { owner: string; event: TerminalEvent }[] = [];
+          const holder: { terminals: Terminals | null } = { terminals: null };
+          const terminals = yield* createTerminals({
+            allows: () => true,
+            shell: () => null,
+            env: () => ({ HOME: dir, USERPROFILE: dir }),
+            publish: withCursor(holder, (event, owner) => Effect.sync(() => void seen.push({ owner, event }))),
+          });
+          holder.terminals = terminals;
+          const id = yield* terminals.openCommand(socket("a"), {
+            cwd: dir,
+            program: process.execPath,
+            args: [
+              "-e",
+              "process.stdin.resume();process.stdin.on('data',d=>{process.stdout.write('got:'+d.toString().trim()+'\\n')});setInterval(()=>{},1000)",
+            ],
+            cols: 80,
+            rows: 24,
+          });
+          const textOf = (owner: string, replay?: boolean) =>
+            seen
+              .filter(
+                (s) =>
+                  s.owner === owner &&
+                  s.event.type === "terminal" &&
+                  (replay === undefined || (replay ? s.event.replay === true : s.event.replay !== true)),
+              )
+              .map((s) => (s.event.type === "terminal" ? s.event.data : ""))
+              .join("");
+          const lastSeqOf = (owner: string) =>
+            Math.max(
+              0,
+              ...seen.filter((s) => s.owner === owner && s.event.type === "terminal").map((s) => (s.event.type === "terminal" ? (s.event.seq ?? 0) : 0)),
+            );
+          yield* terminals.area(socket("a"), "terminal.input", { id, data: "one\r\n" });
+          yield* waitFor(() => textOf("a").includes("got:one"));
+          const seenAtDetach = lastSeqOf("a");
+          expect(seenAtDetach).toBeGreaterThan(0);
+
+          // The socket goes away: the process runs on, and a fresh socket of the same device drives it.
+          yield* terminals.detachOf("a");
+          const reconnected = socket("a2", ["terminal"], false, "a");
+          yield* terminals.area(reconnected, "terminal.input", { id, data: "two\r\n" });
+          // The list is the only witness while detached: its seq moves as output churns the ring.
+          let listed: { seq: number; attached: boolean }[] = [];
+          for (let i = 0; i < 600 && (listed[0]?.seq ?? 0) <= seenAtDetach; i++) {
+            listed = (yield* terminals.area(reconnected, "terminal.list", {})) as typeof listed;
+            if ((listed[0]?.seq ?? 0) > seenAtDetach) break;
+            yield* Effect.sleep(50);
+          }
+          expect(listed).toMatchObject([{ id, attached: false, exited: false }]);
+          expect(listed[0]!.seq).toBeGreaterThan(seenAtDetach);
+          expect(textOf("a")).not.toContain("got:two");
+
+          const attached = (yield* terminals.area(reconnected, "terminal.attach", {
+            id,
+            afterSeq: seenAtDetach,
+          })) as { seq: number; truncated: boolean; fromSeq: number; exited: boolean };
+          expect(attached.truncated).toBe(false);
+          expect(attached.fromSeq).toBe(seenAtDetach + 1);
+          expect(attached.exited).toBe(false);
+          expect(textOf("a2", true)).toContain("got:two");
+          const replaySeqs = seen
+            .filter((s) => s.owner === "a2" && s.event.type === "terminal" && s.event.replay)
+            .map((s) => (s.event.type === "terminal" ? s.event.seq : undefined));
+          expect(replaySeqs.length).toBeGreaterThan(0);
+          expect([...replaySeqs].sort((x, y) => (x ?? 0) - (y ?? 0))).toEqual(replaySeqs);
+
+          yield* terminals.area(reconnected, "terminal.input", { id, data: "three\r\n" });
+          yield* waitFor(() => textOf("a2", false).includes("got:three"));
+          const live = seen.filter((s) => s.owner === "a2" && s.event.type === "terminal" && !s.event.replay);
+          expect(Math.max(...live.map((s) => (s.event.type === "terminal" ? (s.event.seq ?? 0) : 0)))).toBeGreaterThan(attached.seq);
+
+          yield* terminals.area(reconnected, "terminal.close", { id });
+          expect(yield* terminals.area(reconnected, "terminal.list", {})).toEqual([]);
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("the scrollback ring wraps without splitting a character and says it truncated", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "terminal-"));
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const seen: { owner: string; event: TerminalEvent }[] = [];
+          const holder: { terminals: Terminals | null } = { terminals: null };
+          const terminals = yield* createTerminals({
+            allows: () => true,
+            shell: () => null,
+            env: () => ({ HOME: dir, USERPROFILE: dir }),
+            maxScrollbackBytes: 128,
+            publish: withCursor(holder, (event, owner) => Effect.sync(() => void seen.push({ owner, event }))),
+          });
+          holder.terminals = terminals;
+          const id = yield* terminals.openCommand(socket("a"), {
+            cwd: dir,
+            program: process.execPath,
+            args: ["-e", "process.stdout.write('😀'.repeat(200)+'ENDMARKER');setInterval(()=>{},1000)"],
+            cols: 80,
+            rows: 24,
+          });
+          const liveText = () =>
+            seen
+              .filter((s) => s.event.type === "terminal")
+              .map((s) => (s.event.type === "terminal" ? s.event.data : ""))
+              .join("");
+          yield* waitFor(() => liveText().includes("ENDMARKER"));
+
+          const reconnected = socket("a2", ["terminal"], false, "a");
+          const attached = (yield* terminals.area(reconnected, "terminal.attach", { id })) as {
+            truncated: boolean;
+            fromSeq: number;
+            seq: number;
+          };
+          expect(attached.truncated).toBe(true);
+          expect(attached.fromSeq).toBeGreaterThanOrEqual(1);
+          const replayText = seen
+            .filter((s) => s.owner === "a2" && s.event.type === "terminal" && s.event.replay)
+            .map((s) => (s.event.type === "terminal" ? s.event.data : ""))
+            .join("");
+          expect(replayText.endsWith("ENDMARKER")).toBe(true);
+          expect(Buffer.byteLength(replayText)).toBeLessThanOrEqual(128);
+          expect(replayText).not.toContain("\ufffd");
+          expect(wellFormed(replayText)).toBe(true);
+          yield* terminals.area(reconnected, "terminal.close", { id });
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("a retried open takes the same terminal, and another device cannot see or touch it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "terminal-"));
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const terminals = yield* createTerminals({
+            allows: () => true,
+            shell: () => process.execPath,
+            env: () => ({ HOME: dir, USERPROFILE: dir }),
+            publish: () => Effect.void,
+          });
+          const opened = { cwd: dir, cols: 80, rows: 24, clientTerminalId: "tab-1" };
+          const first = (yield* terminals.area(socket("a"), "terminal.open", opened)) as { id: string; seq: number; cols: number; rows: number };
+          expect(first).toMatchObject({ seq: 0, cols: 80, rows: 24 });
+          expect(first.id).toBeTruthy();
+          const retried = (yield* terminals.area(socket("a2", ["terminal"], false, "a"), "terminal.open", opened)) as { id: string };
+          expect(retried.id).toBe(first.id);
+          const mine = (yield* terminals.area(socket("a"), "terminal.list", {})) as { id: string }[];
+          expect(mine.map((t) => t.id)).toEqual([first.id]);
+
+          const other = (yield* terminals.area(socket("b"), "terminal.open", opened)) as { id: string };
+          expect(other.id).not.toBe(first.id);
+          const others = (yield* terminals.area(socket("b"), "terminal.list", {})) as { id: string }[];
+          expect(others.map((t) => t.id)).toEqual([other.id]);
+          for (const method of ["terminal.attach", "terminal.input", "terminal.resize", "terminal.detach", "terminal.close"]) {
+            const refused = yield* terminals.area(socket("b"), method, { id: first.id, data: "x", cols: 1, rows: 1 }).pipe(Effect.result);
+            expect(refused).toMatchObject({ _tag: "Failure", failure: { code: "not_found", message: "No such terminal." } });
+          }
+          yield* terminals.area(socket("a"), "terminal.close", { id: first.id });
+          yield* terminals.area(socket("b"), "terminal.close", { id: other.id });
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("a detached terminal idle past its reaper is ended, and attaching in time saves it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "terminal-"));
+  const sleep = { program: process.execPath, args: ["-e", "setInterval(()=>{},1000)"], cols: 80, rows: 24 };
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const expiring = yield* createTerminals({
+            allows: () => true,
+            shell: () => null,
+            env: () => ({ HOME: dir, USERPROFILE: dir }),
+            detachedTtlMs: 120,
+            publish: () => Effect.void,
+          });
+          const gone = yield* expiring.openCommand(socket("a"), { cwd: dir, ...sleep });
+          yield* expiring.detachOf("a");
+          expect(expiring.hasSessions()).toBe(true);
+          yield* waitFor(() => !expiring.hasSessions());
+          expect(yield* expiring.area(socket("a"), "terminal.list", {})).toEqual([]);
+          expect(yield* expiring.area(socket("a"), "terminal.attach", { id: gone }).pipe(Effect.result)).toMatchObject({
+            _tag: "Failure",
+            failure: { code: "not_found" },
+          });
+
+          const saved = yield* createTerminals({
+            allows: () => true,
+            shell: () => null,
+            env: () => ({ HOME: dir, USERPROFILE: dir }),
+            detachedTtlMs: 400,
+            publish: () => Effect.void,
+          });
+          const kept = yield* saved.openCommand(socket("a"), { cwd: dir, ...sleep });
+          yield* saved.detachOf("a");
+          yield* Effect.sleep(50);
+          yield* saved.area(socket("a2", ["terminal"], false, "a"), "terminal.attach", { id: kept });
+          yield* Effect.sleep(600);
+          expect(saved.hasSessions()).toBe(true);
+          expect(yield* saved.area(socket("a"), "terminal.list", {})).toMatchObject([{ id: kept, attached: true, exited: false }]);
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("a non-detachable command is ended when its socket goes, its exit firing once, even mid-delivery", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "terminal-"));
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const entered = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          const events: TerminalEvent[] = [];
+          const exits: (number | null)[] = [];
+          const holder: { terminals: Terminals | null } = { terminals: null };
+          const terminals = yield* createTerminals({
+            allows: () => true,
+            shell: () => null,
+            env: () => ({ HOME: dir, USERPROFILE: dir }),
+            publish: withCursor(holder, (event) =>
+              Effect.gen(function* () {
+                yield* Deferred.succeed(entered, undefined);
+                yield* Deferred.await(release);
+                events.push(event);
+              }),
+            ),
+          });
+          holder.terminals = terminals;
+          yield* terminals.openCommand(
+            socket("a"),
+            {
+              cwd: dir,
+              program: process.execPath,
+              args: ["-e", "process.stdout.write('hello');setInterval(()=>{},1000)"],
+              cols: 80,
+              rows: 24,
+            },
+            (code) => Effect.sync(() => void exits.push(code)),
+            { detachable: false },
+          );
+          yield* Deferred.await(entered);
+          expect(events).toEqual([]);
+          yield* terminals.detachOf("b");
+          expect(terminals.hasSessions()).toBe(true);
+          yield* terminals.detachOf("a");
+          expect(terminals.hasSessions()).toBe(false);
+          expect(exits).toEqual([null]);
+          yield* Deferred.succeed(release, undefined);
+          expect(events).toEqual([]);
+          expect(exits).toEqual([null]);
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("the caps refuse openings past the host total and the owner's detached count", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "terminal-"));
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const terminals = yield* createTerminals({
+            allows: () => true,
+            shell: () => process.execPath,
+            env: () => ({ HOME: dir, USERPROFILE: dir }),
+            maxTerminals: 2,
+            maxDetachedPerOwner: 1,
+            publish: () => Effect.void,
+          });
+          const open = (client: Client) => terminals.area(client, "terminal.open", { cwd: dir, cols: 80, rows: 24 });
+          const first = (yield* open(socket("a"))) as { id: string };
+          const second = (yield* open(socket("a"))) as { id: string };
+          expect(yield* open(socket("a")).pipe(Effect.result)).toMatchObject({ _tag: "Failure", failure: { code: "too_large" } });
+
+          yield* terminals.area(socket("a"), "terminal.detach", { id: first.id });
+          yield* terminals.area(socket("a"), "terminal.close", { id: second.id });
+          // One detached may stay behind; a second opening may not start while it does.
+          expect(yield* open(socket("a")).pipe(Effect.result)).toMatchObject({ _tag: "Failure", failure: { code: "too_large" } });
+
+          yield* terminals.area(socket("a2", ["terminal"], false, "a"), "terminal.attach", { id: first.id });
+          const third = (yield* open(socket("a"))) as { id: string };
+          expect(third.id).toBeTruthy();
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);

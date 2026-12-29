@@ -17,10 +17,18 @@ export interface SavedHost {
   id: string;
   /** Human-readable label shown for sessions and pickers (the remote machine's hostName or address). */
   name: string;
+  /** User-chosen display name; overrides `name` wherever the host is listed while it is non-empty. */
+  alias?: string;
   /** Normalized WebSocket endpoint, e.g. `ws://100.64.0.5:8734/ws` or `wss://mac.tailnet.ts.net/ws`. */
   url: string;
   /** Bearer token minted by `POST /pair`. */
   token: string;
+}
+
+/** The name a host is listed under: its user-chosen alias when it has one, else its own name. */
+export function displayHostName(host: { name: string; alias?: string }): string {
+  const alias = host.alias?.trim();
+  return alias ? alias : host.name;
 }
 
 const STORAGE_KEY = "m4code.hosts";
@@ -224,15 +232,23 @@ function load(): StoredHosts {
   const parsed = readStoredJson(STORAGE_KEY) as Partial<StoredHosts> | null;
   return {
     hosts: Array.isArray(parsed?.hosts)
-      ? parsed.hosts.filter(
-          (entry) =>
-            typeof entry?.id === "string" &&
-            typeof entry.name === "string" &&
-            typeof entry.url === "string" &&
-            typeof entry.token === "string" &&
-            entry.url.length > 0 &&
-            entry.token.length > 0,
-        )
+      ? parsed.hosts
+          .filter(
+            (entry) =>
+              typeof entry?.id === "string" &&
+              typeof entry.name === "string" &&
+              typeof entry.url === "string" &&
+              typeof entry.token === "string" &&
+              entry.url.length > 0 &&
+              entry.token.length > 0,
+          )
+          .map((entry) => ({
+            id: entry.id,
+            name: entry.name,
+            url: entry.url,
+            token: entry.token,
+            ...(typeof entry.alias === "string" && entry.alias.trim() ? { alias: entry.alias } : {}),
+          }))
       : [],
     dismissedPeerIds: Array.isArray(parsed?.dismissedPeerIds)
       ? parsed.dismissedPeerIds.filter((id) => typeof id === "string" && id.length > 0)
@@ -272,6 +288,13 @@ export interface HostsState extends StoredHosts {
   addHost: (host: SavedHost) => void;
   /** `revoked` is for a computer that signed this client out: pairing with the network again brings it back. */
   removeHost: (id: string, dismiss?: boolean | "revoked") => void;
+  /** Sets a user-chosen display name; null or empty clears it so the host's own name shows again. */
+  renameHost: (id: string, alias: string | null) => void;
+  /**
+   * Moves a saved host to a new address, normalized like a typed one (Tailscale and loopback only).
+   * Throws when the address is invalid or the host is not saved here.
+   */
+  updateHostUrl: (id: string, rawUrl: string) => { httpBaseUrl: string; wsUrl: string; displayHost: string };
   /** This client was paired with `id` by hand: computers that signed it out earlier may be connected to again. */
   pairedByHand: (id: string) => void;
   undismissPeer: (id: string) => void;
@@ -309,10 +332,44 @@ export const useHosts = create<HostsState>()((set, get) => {
     ...load(),
 
     addHost: (host) => {
+      // A welcome refreshes the saved row; a user-chosen alias on it survives that refresh.
+      const previous = get().hosts.find((entry) => entry.id === host.id);
+      const alias = host.alias === undefined ? previous?.alias : host.alias;
       const rest = get().hosts.filter((entry) => entry.id !== host.id && entry.url !== host.url);
-      const hosts = [...rest, host];
+      const saved: SavedHost = alias === undefined ? host : { ...host, alias };
+      const hosts = [...rest, saved];
       const dismissedPeerIds = get().dismissedPeerIds.filter((id) => id !== host.id);
       update({ hosts, dismissedPeerIds, revokedPeerIds: get().revokedPeerIds.filter((id) => id !== host.id), renewableIds: get().renewableIds.filter((id) => id !== host.id) });
+    },
+
+    renameHost: (id, alias) => {
+      const trimmed = (alias ?? "").trim();
+      const current = get().hosts.find((entry) => entry.id === id);
+      if (current === undefined) return;
+      const next = trimmed ? trimmed : undefined;
+      if (current.alias === next) return;
+      update({
+        hosts: get().hosts.map((entry) => {
+          if (entry.id !== id) return entry;
+          const renamed = { ...entry };
+          if (next === undefined) delete renamed.alias;
+          else renamed.alias = next;
+          return renamed;
+        }),
+      });
+    },
+
+    updateHostUrl: (id, rawUrl) => {
+      const normalized = normalizeHostUrl(rawUrl);
+      if (normalized === null) {
+        throw new Error(`"${rawUrl.trim()}" is not a Tailscale address this app can reach.`);
+      }
+      const current = get().hosts.find((entry) => entry.id === id);
+      if (current === undefined) throw new Error("That computer is not saved on this device.");
+      if (current.url !== normalized.wsUrl) {
+        update({ hosts: get().hosts.map((entry) => (entry.id === id ? { ...entry, url: normalized.wsUrl } : entry)) });
+      }
+      return normalized;
     },
 
     removeHost: (id, dismiss = false) => {

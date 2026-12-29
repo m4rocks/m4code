@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto
 
 import type { NetworkAccess } from "@/protocol/NetworkMember";
 
-import { type Failure, failure } from "../base/errors.ts";
+import { type Failure, failure, refuse } from "../base/errors.ts";
 import { firstBytes } from "../base/text.ts";
 import { v7 } from "../base/uuid.ts";
 import type { Db } from "../store/db.ts";
@@ -123,12 +123,15 @@ export class Auth {
     this.#open = [];
   }
 
-  /** Open pairing with a fresh code the user asked for, beside any still open. */
+  /** Open pairing with a fresh code the user asked for, beside any still open. When every place is taken an invite
+   * code gives way, but a code the user is reading never does: with only those open, the ask is refused rather than
+   * silently killing a code off a screen. Expired and spent codes are pruned first, so they never block a fresh one. */
   openPairing(access: NetworkAccess = "full"): OpenCode {
     this.#prune();
     if (this.#open.length >= MAX_OPEN_CODES) {
       const invite = this.#open.findIndex((open) => !open.manual);
-      this.#open.splice(Math.max(invite, 0), 1);
+      if (invite < 0) throw refuse("conflict", "Too many pairing codes are already open. Wait for one to be used or to expire.");
+      this.#open.splice(invite, 1);
     }
     return this.#openCode(true, null, access);
   }

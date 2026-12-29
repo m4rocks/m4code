@@ -11,7 +11,7 @@ import type { UpdateCommand, UpdateState, UpdateTarget } from "@/protocol/Update
 import type { Welcome } from "@/protocol/Welcome";
 
 import { firstBytes } from "../base/text.ts";
-import { type Failure, refuse, type RpcError } from "../base/errors.ts";
+import { type Failure, refuse, RpcError } from "../base/errors.ts";
 import { CAPABILITIES, PROTOCOL_VERSION, versionRefusal } from "../base/protocol.ts";
 import { VERSION } from "../base/version.ts";
 import { devicesOf } from "../core/devices.ts";
@@ -233,7 +233,10 @@ export const deviceMethods =
           if (access === "controlled" && needs.peers.access() === "controlled") {
             return yield* refuse("forbidden", "This computer is Controlled only.");
           }
-          const { code, expiresAt } = auth.openPairing(access);
+          const { code, expiresAt } = yield* Effect.try({
+            try: () => auth.openPairing(access),
+            catch: (error) => (error instanceof RpcError ? error : refuse("failed", String(error))),
+          });
           return { code, expiresAt, url: host.network.address() ?? `m4code://pair?host=${host.environmentId}&code=${code}` };
         }
         case "devices.revoke": {

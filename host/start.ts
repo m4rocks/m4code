@@ -486,7 +486,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
             host.presence.clearViewing(connection);
             host.updates.disconnect(connection);
             return Effect.andThen(
-              opened.closeOf(connection),
+              opened.detachOf(connection),
               Effect.suspend(() => (languageServers === null ? Effect.void : languageServers.closeOf(connection))),
             );
           }),
@@ -638,6 +638,9 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
         const release = beginForcedShutdown();
         return stopSessions.pipe(
           Effect.tap((stopped) => (stopped ? Effect.void : Effect.logWarning("a session did not stop in time"))),
+          // Every PTY dies with the host, detached ones included, and their reaper timers with them. Closing the
+          // services scope would do it too; doing it here first keeps the countdown honest about what still runs.
+          Effect.andThen(opened.closeAll),
           Effect.andThen(close),
           Effect.ensuring(Effect.sync(release)),
         );

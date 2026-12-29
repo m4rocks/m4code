@@ -91,11 +91,58 @@ describe("terminals", () => {
     expect(client.events.some((e) => e.type === "terminalExit" && e.id === id)).toBe(false);
   });
 
-  test("a socket that goes takes its terminals with it", async () => {
-    const other = await host.connect();
-    const { id } = await open(other);
-    await other.close();
-    await eventually("the terminal to end", () => client.call("terminal.input", { id, data: "" }).then(() => false, () => true));
+  test("a socket that goes leaves its terminal running: reattach replays the missed output, then live resumes", async () => {
+    const first = await host.connect();
+    const { id } = await open(first);
+    await first.call("terminal.input", { id, data: echo("before-gone") });
+    await printed(first, id, "before-gone");
+    const seqAtGone = Math.max(
+      0,
+      ...first.events.filter((e) => e.type === "terminal" && e.id === id).map((e) => e.seq ?? 0),
+    );
+    await first.close();
+
+    // The process runs on without its socket: output it makes now is missed output, kept in the scrollback.
+    await client.call("terminal.input", { id, data: echo("while-gone") });
+    const pending = await eventually("the missed output to be kept", async () => {
+      const list = (await client.call("terminal.list", {})) as { id: string; seq: number; attached: boolean }[];
+      const found = list.find((t) => t.id === id);
+      return found !== undefined && found.seq > seqAtGone ? found : undefined;
+    });
+    expect(pending.attached).toBe(false);
+
+    const attached = await client.call("terminal.attach", { id, afterSeq: seqAtGone });
+    expect(attached).toMatchObject({ id, exited: false, truncated: false });
+    expect(attached.seq).toBeGreaterThan(seqAtGone);
+    expect(
+      client.events.some((e) => e.type === "terminal" && e.id === id && e.replay === true && e.data.includes("while-gone")),
+    ).toBe(true);
+
+    // Live output resumes on the new socket, and the list shows the terminal attached to it.
+    await client.call("terminal.input", { id, data: echo("after-back") });
+    await printed(client, id, "after-back");
+    const list = (await client.call("terminal.list", {})) as { id: string; attached: boolean }[];
+    expect(list.find((t) => t.id === id)?.attached).toBe(true);
+
+    // Explicitly detaching leaves the process alive and unattached until reattached.
+    expect(await client.call("terminal.detach", { id })).toBeNull();
+    const detachedList = (await client.call("terminal.list", {})) as { id: string; attached: boolean; exited: boolean }[];
+    expect(detachedList.find((t) => t.id === id)).toMatchObject({ attached: false, exited: false });
+    await client.call("terminal.attach", { id });
+    expect(((await client.call("terminal.list", {})) as { id: string; attached: boolean }[]).find((t) => t.id === id)?.attached).toBe(true);
+
+    // A different device owns none of it: it neither lists nor touches the terminal.
+    const paired = await host.pair("terminal-owner-check");
+    const phone = await host.connect({}, paired.token);
+    const phoneList = (await phone.call("terminal.list", {})) as { id: string }[];
+    expect(phoneList.some((t) => t.id === id)).toBe(false);
+    await refuses(phone.call("terminal.attach", { id }), "not_found", "No such terminal.");
+    await refuses(phone.call("terminal.input", { id, data: "x" }), "not_found", "No such terminal.");
+    await phone.close();
+
+    await client.call("terminal.close", { id });
+    const gone = (await client.call("terminal.list", {})) as { id: string }[];
+    expect(gone.some((t) => t.id === id)).toBe(false);
     await refuses(client.call("terminal.input", { id, data: "x" }), "not_found", "No such terminal.");
   });
 

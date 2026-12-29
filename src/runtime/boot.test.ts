@@ -8,7 +8,7 @@ import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { Welcome } from "@/protocol/Welcome";
 
-import { createAwayClock, outboxReplayHandlers, RESUME_RELOAD_AFTER_MS, startRuntime } from "./boot";
+import { createAwayClock, outboxReplayHandlers, reconnectHost, RESUME_RELOAD_AFTER_MS, startRuntime } from "./boot";
 import { useHosts } from "./hosts";
 import { usePendingSends } from "./pendingSends";
 import { Connection, ProtocolMismatchError, RpcError, type SocketLike } from "./rpc";
@@ -606,6 +606,7 @@ describe("runtime wiring", () => {
     expect(useAppStore.getState().status).toBe("offline");
     expect(useAppStore.getState().welcome).toBeNull();
     expect(useAppStore.getState().environments["env-1"]).toMatchObject({ status: "offline", welcome: null, projects: [], threads: {} });
+    expect(useAppStore.getState().environments["env-1"]?.lastError).toContain("protocol");
     consoleError.mockRestore();
     stop();
   });
@@ -642,6 +643,62 @@ describe("a paired host", () => {
 });
 
 describe("connectivity events", () => {
+  it("connects a saved peer host directly on boot even when the first saved host never answers", async () => {
+    const sockets: FakeSocket[] = [];
+    const opened: string[] = [];
+    vi.stubGlobal("WebSocket", function (url: string) {
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      opened.push(new URL(url).host);
+      return socket;
+    });
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+    mocks.getPlatform.mockResolvedValue(fakePlatform("browser"));
+    useHosts.setState({
+      hosts: [
+        { id: "env-1", name: "studio", url: "ws://studio:8734/ws", token: "t" },
+        { id: "env-2", name: "buzzard", url: "ws://buzzard:8734/ws", token: "t" },
+      ],
+    });
+    // Only the second host answers its hello; the first host's socket dies while connecting.
+    mocks.hello.mockResolvedValueOnce({
+      ...welcome(),
+      host: { ...welcome().host, environmentId: "env-2", hostName: "buzzard" },
+      threads: [detail("t2", []).summary],
+    });
+    const runtime = await startRuntime();
+    try {
+      sockets[0]!.close();
+      sockets[1]!.open();
+      await settle();
+
+      // The peer host is fully usable on its own: open, welcomed, and its sessions listed.
+      expect(useAppStore.getState().environments["env-1"]?.status).toBe("reconnecting");
+      expect(useAppStore.getState().environments["env-2"]?.status).toBe("open");
+      expect(useAppStore.getState().environments["env-2"]?.welcome?.host.hostName).toBe("buzzard");
+      expect(useAppStore.getState().threads.t2).toBeDefined();
+      expect(useAppStore.getState().threadHosts.t2).toBe("env-2");
+      expect(useAppStore.getState().status).toBe("open");
+
+      // Reconnecting the down host opens a socket for it alone, leaving the connected host's socket alone.
+      const buzzardSockets = opened.filter((host) => host === "buzzard:8734").length;
+      reconnectHost("env-1");
+      expect(opened.filter((host) => host === "studio:8734").length).toBeGreaterThan(1);
+      expect(opened.filter((host) => host === "buzzard:8734")).toHaveLength(buzzardSockets);
+
+      // The retried host comes up on its own and welcome clears nothing on the host already open.
+      sockets[sockets.length - 1]!.open();
+      await settle();
+      expect(useAppStore.getState().environments["env-1"]?.status).toBe("open");
+      expect(useAppStore.getState().environments["env-2"]?.status).toBe("open");
+      expect(useAppStore.getState().threads.t2).toBeDefined();
+    } finally {
+      runtime.stop();
+      useHosts.setState({ hosts: [] });
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("reads every remote host offline as soon as the browser fires offline", async () => {
     const { socket, stop } = await attach("browser");
     socket.open();
@@ -651,6 +708,7 @@ describe("connectivity events", () => {
     window.dispatchEvent(new Event("offline"));
     // Not after the silence limit: the connection's status listener sets the environment synchronously.
     expect(useAppStore.getState().environments["env-1"]?.status).toBe("offline");
+    expect(useAppStore.getState().environments["env-1"]?.lastError).toBe("Cannot reach this computer.");
     stop();
   });
 

@@ -51,6 +51,7 @@ import { toggleTerminal, useTerminalOpen } from "@/terminal/tabs.logic";
 import { isSubagentActive, subagentsForThread, type SubagentItem } from "@/subagent/subagent.logic";
 import { Button } from "@/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
+import { useDrawer } from "@/ui/drawer";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 import { Panel, PanelLabel, PanelRow, PanelRows } from "@/ui/panel";
 import { Spinner } from "@/ui/spinner";
@@ -132,6 +133,7 @@ function Tool({ icon: Icon, label, name = label, shortcut = null, busy = false, 
 /** What opens beside the conversation, in one row; what is used less is behind its last button. */
 function Tools({ cwd, hostId }: { cwd: string | null; hostId: string | null }) {
   const narrow = useNarrow();
+  const drawer = useDrawer();
   const threadId = useSelection((s) => s.threadId);
   const terminalOpen = useTerminalOpen();
   const split = useShellLayout((s) => s.split);
@@ -149,12 +151,17 @@ function Tools({ cwd, hostId }: { cwd: string | null; hostId: string | null }) {
     <Panel className="p-1.5">
       <div role="toolbar" aria-label="Tools" className="grid auto-cols-fr grid-flow-col gap-0.5">
         {!narrow && (
-          <>
-            <Tool icon={FileCode} label="Editor" shortcut={formatShortcut(APP_SHORTCUTS.editor)} active={split?.kind === "editor"}
-              disabled={cwd === null} onClick={() => toggle({ kind: "editor" })} />
-            <Tool icon={SquareTerminal} label="Terminal" shortcut={formatShortcut(APP_SHORTCUTS.terminal)} active={terminalOpen} onClick={toggleTerminal} />
-          </>
+          <Tool icon={FileCode} label="Editor" shortcut={formatShortcut(APP_SHORTCUTS.editor)} active={split?.kind === "editor"}
+            disabled={cwd === null} onClick={() => toggle({ kind: "editor" })} />
         )}
+        <Tool icon={SquareTerminal} label="Terminal" shortcut={formatShortcut(APP_SHORTCUTS.terminal)} active={terminalOpen}
+          onClick={() => {
+            toggleTerminal();
+            // A phone's terminal takes the conversation's place under the context sheet: opening it from the sheet
+            // closes the sheet, the way a split pane does, so the shell is visible at once. `useDrawer` answers only
+            // inside the phone's sheet, never in the docked column or the desktop overlay.
+            if (!terminalOpen) drawer?.setOpen(false);
+          }} />
         <Tool icon={GitPullRequest} label="GitHub" active={split?.kind === "github"} disabled={cwd === null} onClick={() => toggle({ kind: "github", cwd })} />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

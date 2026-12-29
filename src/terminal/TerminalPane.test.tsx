@@ -11,13 +11,18 @@ import { TerminalPane } from "./TerminalPane";
 
 const { mocks } = vi.hoisted(() => ({
   mocks: {
-    openTerminal: vi.fn((_cwd: string, _cols: number, _rows: number, _owner?: string | null) =>
-      Promise.resolve({ id: "host-1" }),
+    openTerminal: vi.fn(
+      (_cwd: string, _cols: number, _rows: number, _owner?: string | null, _clientTerminalId?: string) =>
+        Promise.resolve({ id: "host-1" }),
     ),
     terminalInput: vi.fn(() => Promise.resolve(null)),
     resizeTerminal: vi.fn(() => Promise.resolve(null)),
     forgetTerminal: vi.fn(),
     closeTerminal: vi.fn(() => Promise.resolve(null)),
+    detachTerminal: vi.fn(() => Promise.resolve(null)),
+    attachTerminal: vi.fn(() =>
+      Promise.resolve({ id: "host-1", seq: 0, cols: 80, rows: 24, exited: false, truncated: false, fromSeq: 1 }),
+    ),
   },
 }));
 
@@ -77,6 +82,8 @@ vi.mock("@/runtime/api", async (importOriginal) => {
       resizeTerminal: mocks.resizeTerminal,
       forgetTerminal: mocks.forgetTerminal,
       closeTerminal: mocks.closeTerminal,
+      detachTerminal: mocks.detachTerminal,
+      attachTerminal: mocks.attachTerminal,
     },
   };
 });
@@ -94,6 +101,7 @@ function environment(id: string, projects: Project[]): EnvironmentState {
     isLocal: id === "local",
     status: "open",
     welcome: null,
+    lastError: null,
     projects,
     threads: {},
     harnesses: [],
@@ -101,6 +109,14 @@ function environment(id: string, projects: Project[]): EnvironmentState {
     settings: null,
     peers: [],
   };
+}
+
+/** An environment whose host advertises `terminal-reattach-v1`. */
+function reattachEnvironment(id: string, projects: Project[]): EnvironmentState {
+  return {
+    ...environment(id, projects),
+    welcome: { host: { capabilities: ["terminal-reattach-v1"] } },
+  } as unknown as EnvironmentState;
 }
 
 beforeAll(() => {
@@ -122,7 +138,21 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  mocks.openTerminal.mockClear();
+  // mockReset, not mockClear: a test's mockImplementation must not leak into the next test.
+  mocks.openTerminal.mockReset();
+  mocks.openTerminal.mockResolvedValue({ id: "host-1" });
+  mocks.attachTerminal.mockReset();
+  mocks.attachTerminal.mockResolvedValue({
+    id: "host-1",
+    seq: 0,
+    cols: 80,
+    rows: 24,
+    exited: false,
+    truncated: false,
+    fromSeq: 1,
+  });
+  mocks.closeTerminal.mockClear();
+  mocks.detachTerminal.mockClear();
   useSelection.setState({ threadId: null });
   useNewSessionTarget.setState({
     hostId: null,
@@ -181,7 +211,7 @@ describe("TerminalPane", () => {
     await screen.findByRole("tab", { name: "Terminal 1" });
 
     await waitFor(() =>
-      expect(mocks.openTerminal).toHaveBeenCalledWith("/work/app", 80, 24, "local"),
+      expect(mocks.openTerminal).toHaveBeenCalledWith("/work/app", 80, 24, "local", expect.any(String)),
     );
   });
 
@@ -203,7 +233,7 @@ describe("TerminalPane", () => {
 
     // The first shell opens on the primary host, in its folder.
     await waitFor(() =>
-      expect(mocks.openTerminal).toHaveBeenCalledWith("C:\\work\\app", 80, 24, "local"),
+      expect(mocks.openTerminal).toHaveBeenCalledWith("C:\\work\\app", 80, 24, "local", expect.any(String)),
     );
     expect(mocks.openTerminal).toHaveBeenCalledTimes(1);
 
@@ -212,7 +242,7 @@ describe("TerminalPane", () => {
 
     // The old shell is closed and a new one opens on the new host, in the new host's folder.
     await waitFor(() =>
-      expect(mocks.openTerminal).toHaveBeenCalledWith("/Users/dev/app", 80, 24, "remote"),
+      expect(mocks.openTerminal).toHaveBeenCalledWith("/Users/dev/app", 80, 24, "remote", expect.any(String)),
     );
     expect(mocks.openTerminal).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(mocks.closeTerminal).toHaveBeenCalledWith("term-local-1"));
@@ -235,7 +265,7 @@ describe("TerminalPane", () => {
     await screen.findByRole("tab", { name: "Terminal 1" });
 
     await waitFor(() =>
-      expect(mocks.openTerminal).toHaveBeenCalledWith("/work/app", 80, 24, "local"),
+      expect(mocks.openTerminal).toHaveBeenCalledWith("/work/app", 80, 24, "local", expect.any(String)),
     );
     expect(mocks.openTerminal).toHaveBeenCalledTimes(1);
 
@@ -265,7 +295,7 @@ describe("TerminalPane", () => {
     await screen.findByRole("tab", { name: "Terminal 1" });
 
     await waitFor(() =>
-      expect(mocks.openTerminal).toHaveBeenCalledWith("/work/app", 80, 24, "local"),
+      expect(mocks.openTerminal).toHaveBeenCalledWith("/work/app", 80, 24, "local", expect.any(String)),
     );
     expect(mocks.openTerminal).toHaveBeenCalledTimes(1);
 
@@ -274,5 +304,71 @@ describe("TerminalPane", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(mocks.openTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("kills the PTY when a tab is explicitly closed on a reattach host", async () => {
+    useAppStore.setState({
+      primaryHostId: "local",
+      environments: { local: reattachEnvironment("local", [project("p-local", "/work/app")]) },
+    });
+    render(<TerminalPane />);
+    await screen.findByRole("tab", { name: "Terminal 1" });
+    // The surface has its host terminal id once the post-open attach has gone out.
+    await waitFor(() => expect(mocks.attachTerminal).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("button", { name: "Close Terminal 1" }));
+
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "Terminal 1" })).toBeNull());
+    expect(mocks.closeTerminal).toHaveBeenCalledWith("host-1");
+    expect(mocks.detachTerminal).not.toHaveBeenCalled();
+  });
+
+  it("detaches a running shell when the whole pane unmounts on a reattach host", async () => {
+    useAppStore.setState({
+      primaryHostId: "local",
+      environments: { local: reattachEnvironment("local", [project("p-local", "/work/app")]) },
+    });
+    const { unmount } = render(<TerminalPane />);
+    await screen.findByRole("tab", { name: "Terminal 1" });
+    await waitFor(() => expect(mocks.attachTerminal).toHaveBeenCalled());
+
+    unmount();
+
+    expect(mocks.detachTerminal).toHaveBeenCalledWith("host-1");
+    expect(mocks.closeTerminal).not.toHaveBeenCalled();
+  });
+
+  it("kills a replaced shell and opens the new one with a fresh clientTerminalId on a reattach host", async () => {
+    let nextId = 0;
+    mocks.openTerminal.mockImplementation((_cwd, _cols, _rows, owner) =>
+      Promise.resolve({ id: `term-${owner}-${++nextId}` }),
+    );
+    useAppStore.setState({
+      primaryHostId: "local",
+      environments: {
+        local: reattachEnvironment("local", [project("p-local", "C:\\work\\app")]),
+        remote: reattachEnvironment("remote", [project("p-remote", "/Users/dev/app")]),
+      },
+    });
+    render(<TerminalPane />);
+    await screen.findByRole("tab", { name: "Terminal 1" });
+    await waitFor(() =>
+      expect(mocks.openTerminal).toHaveBeenCalledWith("C:\\work\\app", 80, 24, "local", expect.any(String)),
+    );
+
+    // The user picks the other desktop: the old shell is replaced, not left running detached.
+    useNewSessionTarget.getState().setHost("remote");
+
+    await waitFor(() =>
+      expect(mocks.openTerminal).toHaveBeenCalledWith("/Users/dev/app", 80, 24, "remote", expect.any(String)),
+    );
+    await waitFor(() => expect(mocks.closeTerminal).toHaveBeenCalledWith("term-local-1"));
+    expect(mocks.detachTerminal).not.toHaveBeenCalled();
+
+    // A replaced shell gets a fresh clientTerminalId, so the open cannot take over the old PTY.
+    const clientIds = mocks.openTerminal.mock.calls.map((call) => call[4]);
+    expect(clientIds[0]).toBeTruthy();
+    expect(clientIds[1]).toBeTruthy();
+    expect(clientIds[1]).not.toBe(clientIds[0]);
   });
 });
