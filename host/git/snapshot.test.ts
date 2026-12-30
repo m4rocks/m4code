@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -63,8 +64,9 @@ describe("snapshots", () => {
     const r = await repo();
     await commitAll(r, "init");
     const head = (await sh(r, "rev-parse", "HEAD")).trim();
-    for (const name of ["s1-3/1", "s2/1"]) await sh(r, "update-ref", `refs/m4code/${name}`, head);
-    for (let i = 100; i < 201; i++) await sh(r, "update-ref", `refs/m4code/s1/${i}`, head);
+    const names = ["s1-3/1", "s2/1", ...Array.from({ length: 101 }, (_, i) => `s1/${100 + i}`)];
+    // One git call for all of them: a process per ref takes many seconds on Windows.
+    execFileSync("git", ["update-ref", "--stdin"], { cwd: r, input: names.map((name) => `create refs/m4code/${name} ${head}\n`).join("") });
     await run(take(r, "s1"));
     const left = async () => (await sh(r, "for-each-ref", "--format=%(refname)", "refs/m4code")).split("\n").filter(Boolean);
     const own = (await left()).filter((name) => name.startsWith("refs/m4code/s1/"));
