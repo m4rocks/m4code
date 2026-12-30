@@ -1,4 +1,4 @@
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
@@ -109,5 +109,16 @@ describe("SessionRail", () => {
     expect(selected).not.toBeNull();
     const sheetLeft = document.getElementById("main")!.getBoundingClientRect().left;
     expect(Math.abs(sheetLeft - selected!.getBoundingClientRect().right)).toBeLessThan(0.5);
+  });
+
+  it("marks pinned sessions and separates them from the others", () => {
+    seed([thread("one", { pinnedAt: NOW }), thread("two", { createdAt: NOW - 60_000 })], "one");
+    useShellLayout.setState({ ...DEFAULT_LAYOUT, leftOpen: true, split: { kind: "editor" } });
+    renderRail();
+
+    expect(screen.getByRole("button", { name: "Session one, pinned" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Session two" })).toBeTruthy();
+    expect(document.querySelectorAll("svg.lucide-pin")).toHaveLength(1);
+    expect(screen.getByRole("separator", { name: "End of pinned sessions" })).toBeTruthy();
   });
 });

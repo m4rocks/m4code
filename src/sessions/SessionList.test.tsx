@@ -110,7 +110,7 @@ afterEach(() => {
 });
 
 describe("the session list", () => {
-  it("lists every session in one list, pinned first, each naming its project", () => {
+  it("lists every session in one list, pinned first with a pin and a group separator", () => {
     seed([
       thread({ id: "fresh", title: "Fresh", lastActivity: NOW - MINUTE }),
       thread({ id: "pinned", title: "Pinned", lastActivity: NOW - 5 * HOUR, pinnedAt: NOW - DAY_MS }),
@@ -119,6 +119,40 @@ describe("the session list", () => {
 
     expect(listedIds()).toEqual(["pinned", "fresh"]);
     expect(screen.getAllByText("app")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: /^Pinned,.*pinned/ })).toBeTruthy();
+    expect(document.querySelector('[data-session-id="pinned"] svg.lucide-pin')).not.toBeNull();
+    expect(document.querySelector('[data-session-id="fresh"] svg.lucide-pin')).toBeNull();
+    expect(screen.getByRole("separator", { name: "End of pinned sessions" })).toBeTruthy();
+  });
+
+  it("draws no group separator when only one pinned group is visible", () => {
+    seed([
+      thread({ id: "pinned-1", pinnedAt: NOW - 2 * MINUTE }),
+      thread({ id: "pinned-2", pinnedAt: NOW - MINUTE }),
+    ]);
+    const first = render(<SessionList />);
+    expect(screen.queryByRole("separator")).toBeNull();
+    first.unmount();
+
+    seed([thread({ id: "fresh-1" }), thread({ id: "fresh-2" })]);
+    render(<SessionList />);
+    expect(screen.queryByRole("separator")).toBeNull();
+  });
+
+  it("draws the group separator only when a filter leaves both groups visible", () => {
+    seed([
+      thread({ id: "pinned", title: "Pinned match", pinnedAt: NOW - MINUTE }),
+      thread({ id: "fresh", title: "Fresh match" }),
+      thread({ id: "other", title: "Other" }),
+    ]);
+    const both = render(<SessionList query="match" />);
+    expect(listedIds()).toEqual(["pinned", "fresh"]);
+    expect(screen.getByRole("separator", { name: "End of pinned sessions" })).toBeTruthy();
+    both.unmount();
+
+    render(<SessionList query="pinned" />);
+    expect(listedIds()).toEqual(["pinned"]);
+    expect(screen.queryByRole("separator")).toBeNull();
   });
 
   it("keeps two projects' sessions in one list, newest started first", () => {

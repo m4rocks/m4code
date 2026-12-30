@@ -51,6 +51,18 @@ function row(renaming: boolean) {
 beforeEach(() => useSelection.setState({ threadId: null }));
 afterEach(cleanup);
 
+it("marks a pinned session with an icon and in its accessible name, and an unpinned one with neither", () => {
+  const props = { renaming: false, projectName: "app", hostName: null, hostId: null, hostAway: null, onEndRename: vi.fn() };
+  const pinned = render(<SessionRow {...props} thread={{ ...thread, pinnedAt: 1 }} />);
+  expect(screen.getByRole("button", { name: /^Session one, idle, Claude Code, pinned,/ })).toBeTruthy();
+  expect(pinned.container.querySelector("svg.lucide-pin")).not.toBeNull();
+  pinned.unmount();
+
+  const unpinned = render(<SessionRow {...props} thread={thread} />);
+  expect(screen.getByRole("button", { name: /^Session one, idle, Claude Code,/ }).getAttribute("aria-label")).not.toContain("pinned");
+  expect(unpinned.container.querySelector("svg.lucide-pin")).toBeNull();
+});
+
 // `fireEvent` answers false when a handler prevented the key, which is what keeps the browser from typing a space or
 // pressing a button.
 it("leaves a space typed into the name being edited to the name", () => {

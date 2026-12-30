@@ -1,4 +1,5 @@
-import { useMemo } from "react";
+import { Pin } from "lucide-react";
+import { Fragment, useMemo } from "react";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { useSelection } from "@/runtime/selection";
@@ -8,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { ScrollArea } from "@/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/ui/tooltip";
 
+import { PinnedGroupSeparator } from "./PinnedGroupSeparator";
 import {
   activeSubagentParents,
   buildSessionList,
@@ -28,7 +30,7 @@ function RailItem({ thread, status }: { thread: SessionThread; status: SessionSt
       <TooltipTrigger asChild>
         <button
           type="button"
-          aria-label={thread.title}
+          aria-label={`${thread.title}${thread.pinnedAt !== null ? ", pinned" : ""}`}
           aria-current={selected ? "true" : undefined}
           onClick={() => useSelection.getState().select(thread.id)}
           className={cn(
@@ -39,6 +41,7 @@ function RailItem({ thread, status }: { thread: SessionThread; status: SessionSt
           <span className="flex items-center gap-1.5">
             <HarnessLogo harness={thread.harness} className="size-3" />
             <StatusIndicator thread={thread} status={status} open={selected} />
+            {thread.pinnedAt !== null ? <Pin aria-hidden className="ml-auto size-3 shrink-0 text-subtle-foreground" /> : null}
           </span>
           <span className={cn("line-clamp-3 text-xs leading-[1.3] wrap-anywhere", selected ? "text-foreground" : unread ? "font-semibold text-foreground" : "text-muted-foreground")}>{thread.title}</span>
         </button>
@@ -70,8 +73,11 @@ export function SessionRail() {
         viewportClassName="px-1.5 pt-2 pb-1"
       >
         <div className="flex flex-col gap-1">
-          {live.map((thread) => (
-            <RailItem key={thread.id} thread={thread} status={sessionStatus(thread, activeParents)} />
+          {live.map((thread, index) => (
+            <Fragment key={thread.id}>
+              <PinnedGroupSeparator threads={live} index={index} className="mx-1.5" />
+              <RailItem thread={thread} status={sessionStatus(thread, activeParents)} />
+            </Fragment>
           ))}
         </div>
       </ScrollArea>

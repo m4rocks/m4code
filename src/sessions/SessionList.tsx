@@ -3,7 +3,7 @@ import { restrictToParentElement, restrictToVerticalAxis } from "@dnd-kit/modifi
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { memo, useCallback, useDeferredValue, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useDeferredValue, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useComposerDraft } from "@/composer/composerDraft";
@@ -16,6 +16,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/ui/contex
 import { ScrollArea } from "@/ui/scroll-area";
 
 import { deleteSession, moveSession, runSessionMenuAction } from "./sessionActions";
+import { PinnedGroupSeparator } from "./PinnedGroupSeparator";
 import { SessionMenuEntries } from "./SessionMenu";
 import { buildSessionMenu } from "./sessionMenu.logic";
 import {
@@ -379,13 +380,15 @@ export function SessionList({
                 ) : (
                 <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
                     <div className="flex flex-col gap-1">
-                      {visible.map((thread) => (
-                        <SortableSession
-                          key={thread.id}
-                          thread={thread}
-                          disabled={thread.id === renamingThreadId}
-                          draw={draw}
-                        />
+                      {visible.map((thread, index) => (
+                        <Fragment key={thread.id}>
+                          <PinnedGroupSeparator threads={visible} index={index} className={cn("mx-2.5", dragging && "invisible")} />
+                          <SortableSession
+                            thread={thread}
+                            disabled={thread.id === renamingThreadId}
+                            draw={draw}
+                          />
+                        </Fragment>
                       ))}
                     </div>
                   </SortableContext>

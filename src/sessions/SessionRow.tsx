@@ -2,6 +2,7 @@ import {
   AlarmClock,
   MessageSquareX,
   MessageSquareReply,
+  Pin,
   CircleAlert,
   CircleDashed,
   CircleQuestionMark,
@@ -269,7 +270,7 @@ export const SessionRow = memo(function SessionRow({
 
   const describe =
     `${thread.title}, ${STATUS_LABEL[status]}, ${harnessLabel(thread.harness)}` +
-    `${unread ? ", unread" : ""}, ${timeLabel}${why ? `. ${why}` : ""}`;
+    `${thread.pinnedAt !== null ? ", pinned" : ""}${unread ? ", unread" : ""}, ${timeLabel}${why ? `. ${why}` : ""}`;
 
   // The row's menu is the list's right-click menu (`SessionList`), which finds the row by its `data-session-id`; the
   // row itself carries only its two triage actions.
@@ -375,7 +376,10 @@ export const SessionRow = memo(function SessionRow({
             {thread.title}
           </span>
         )}
-        <span className="ml-auto shrink-0 text-xs text-subtle-foreground tabular-nums">{timeValue}</span>
+        <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-subtle-foreground tabular-nums">
+          {thread.pinnedAt !== null ? <Pin aria-hidden className="size-3 shrink-0" /> : null}
+          <span>{timeValue}</span>
+        </span>
       </div>
 
       {hostName !== null && (
