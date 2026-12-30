@@ -10,7 +10,7 @@ Host notifications: `{"jsonrpc":"2.0","method":"event","params":<Event>}` (see `
 Each socket takes events as fast as it can read them. While one waits, a newer copy of the same entry, session row or
 thread state takes its place, so a slow client gets the latest rather than every step. An event that comes
 before the `Welcome` with a `seq` above `Welcome.seq` is newer than what the welcome says.
-Mutating methods accept an optional `commandId` (client-generated unique identifier); a retry with the same id, caller, method and parameters returns the first result, while reusing an id for a different request is refused with `conflict`.
+Mutating methods accept an optional `commandId` (client-generated unique identifier); a retry with the same id, caller, method and parameters returns the first result, while reusing an id for a different request is refused with `conflict`. `question.respond` keeps no receipt, since an answer can be a password; a question takes one answer, so a retry changes nothing.
 
 `HarnessInfo.signedOut` is set exactly when the harness's latest sign-in reading says `authenticated: false`; a `harnesses` event carries it. When a session, request or model lookup is turned away for authentication, the host drops the cached reading, re-reads the sign-in and republishes — an MCP server's 401 changes nothing, and only a reading that itself says signed out blocks. While `signedOut` is set, the user's own actions refuse new work for that harness with `unauthorized` and its sign-in hint, before anything is queued or a session is started: `threads.create` (with a first message), `message.send` (sent, steered or handed off), `threads.setHarness` and `threads.continueFresh`. Before refusing, the host re-reads the sign-in once (the user may have signed in outside m4code); a reading that says nothing never blocks. A harness whose adapter declares its sign-in `optional` (OpenCode runs free models with zero credentials) never shows `signedOut` and never blocks; its status is still read and shown in Settings. Signed-out harnesses are left out where the host picks agents that can run.
 
@@ -56,7 +56,7 @@ All types are in `src/protocol/*.ts` (hand-edited; shared by the host and the cl
 | `queue.remove` | `{ threadId, id }` | `null` |
 | `queue.sendNow` | `{ threadId, id }` | `null`. Promote the queued message if it is still waiting. |
 | `approval.respond` | `{ threadId, requestId, optionId: string \| null }` (null rejects) | `null` |
-| `question.respond` | `{ threadId, requestId, answers: Record<string, string \| string[] \| boolean> \| null }` | `null` |
+| `question.respond` | `{ threadId, requestId, answers: Record<string, string \| string[] \| boolean> \| null }` | `null`. The answer to a `Secret` field (`run_as_admin`, `run_with_secret`) goes to `sudo` or the one command it shows: the host never stores it or passes it to an agent, and a client must not keep or show it |
 | `projects.add` | `{ path }` | `Project` |
 | `projects.remove` | `{ id }` | `null` |
 | `projects.update` | `{ id, name?, trusted? }` | `null` |

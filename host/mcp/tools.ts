@@ -122,6 +122,37 @@ const interactiveTools = (): Tool[] =>
     _meta: upfront,
   }));
 
+const secretTools = (): Tool[] => [
+  {
+    ...tool(
+      "run_as_admin",
+      "Run one command as administrator (with sudo, or the administrator prompt of Windows). The user sees the exact command and gives the password on a private card or to Windows; neither you nor the command ever gets it. Returns the exit code and an excerpt of what the command printed. The command has no input and no terminal, so pass flags such as `-y`. The user is asked each time: join steps that belong together. Declining is final; don't look for another way.",
+      {
+        reason: text("Why it is needed, in one plain sentence the user can judge"),
+        command: { type: "array", items: { type: "string" }, minItems: 1, description: 'The program and its arguments without sudo, such as ["apt-get", "install", "-y", "jq"]. No shell reads it; for shell syntax use ["sh", "-c", "..."], or ["powershell", "-Command", "..."] on Windows' },
+        cwd: text("Optional folder inside the session workspace to run it in (default the workspace)"),
+      },
+      ["reason", "command"],
+    ),
+    _meta: upfront,
+  },
+  {
+    ...tool(
+      "run_with_secret",
+      "Run one command that needs a token, API key or other secret from the user. The user sees the exact command and types the secret on a private card; m4code keeps it in memory and runs the command with it. You never get the secret, nor what the command prints: only whether it worked, so check the result another way, without reading the secret back. The command has no terminal. The user is asked each time. Declining is final; don't look for another way. For an administrator password use run_as_admin.",
+      {
+        label: text("What the secret is, such as `npm publish token`"),
+        reason: text("Why it is needed, in one plain sentence the user can judge"),
+        command: { type: "array", items: { type: "string" }, minItems: 1, description: 'The program and its arguments, such as ["gh", "secret", "set", "NPM_TOKEN"]. It reads the secret from its standard input, unless `env` is given. No shell reads it. Never put the secret or a placeholder for it in here' },
+        env: text("Optional name of the environment variable to give it in instead, such as NODE_AUTH_TOKEN"),
+        cwd: text("Optional folder inside the session workspace to run it in (default the workspace)"),
+      },
+      ["label", "reason", "command"],
+    ),
+    _meta: upfront,
+  },
+];
+
 const architectureTools = (): Tool[] => [
   tool(
     "architecture_map",
@@ -407,6 +438,7 @@ export const allTools = (targets: readonly string[]): Tool[] => [
   ...progressTools(),
   ...modelTools(),
   ...interactiveTools(),
+  ...secretTools(),
   ...architectureTools(),
   ...lspTools(),
   ...checkTools(),

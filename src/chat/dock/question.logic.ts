@@ -1,5 +1,12 @@
 import type { ElicitationField } from "@/protocol/ElicitationField";
+import type { ElicitationKind } from "@/protocol/ElicitationKind";
 import type { PendingRequest } from "@/protocol/PendingRequest";
+
+export const isSecret = (kind: ElicitationKind): kind is Extract<ElicitationKind, { Secret: unknown }> =>
+  typeof kind === "object" && "Secret" in kind;
+
+export const asksSecret = (request: PendingRequest): boolean =>
+  request.kind === "question" && request.fields.some((field) => isSecret(field.kind));
 
 /**
  * The field a message typed under a question answers: the only one it asks, when it takes an answer of the user's own.
@@ -40,7 +47,8 @@ export function collectAnswers(
       if (field.kind === "Boolean") out[field.field] = false;
       continue;
     }
-    if (typeof value === "string" && value.trim().length === 0) continue;
+    // A password may be only spaces.
+    if (typeof value === "string" && (isSecret(field.kind) ? value : value.trim()).length === 0) continue;
     if (Array.isArray(value) && value.length === 0) continue;
     out[field.field] = value;
   }

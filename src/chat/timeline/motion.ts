@@ -39,6 +39,11 @@ export interface LeavingCard {
 export function leavingCard(id: string, card: HTMLElement): LeavingCard {
   const { top, height } = card.getBoundingClientRect();
   const look = card.cloneNode(true) as HTMLElement;
+  // A copied password box would hold the password, and show it if the user had it shown.
+  for (const input of look.querySelectorAll("input")) {
+    input.removeAttribute("value");
+    input.value = "";
+  }
   // It is a picture: nothing may find it, focus it or read it out.
   look.removeAttribute("data-pending-request");
   look.removeAttribute("tabindex");

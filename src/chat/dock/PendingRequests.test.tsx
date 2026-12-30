@@ -227,3 +227,42 @@ it("reads the question and answer back from an answer message, and nothing from 
   for (const other of ["Red", "> Colour?", "> Colour?\nRed", "> Colour?\n\n", ""]) expect(parseAnswerMessage(other)).toBeNull();
 });
 
+
+it("hides a secret while it is typed, and never shows or stores it once answered", () => {
+  const request = { id: "s", kind: "question" as const, title: "Password needed", fields: [{
+    title: "To install Docker", field: "answer", kind: { Secret: { command: "sudo sh -c 'curl x | sh'", folder: "/work/app", admin: true } }, options: [], note: null,
+  }] };
+  render(<PendingRequestCard threadId="t" requests={[request]} />);
+  expect(screen.getByText("To install Docker")).toBeTruthy();
+  // The whole command, since the password is also the permission to run it.
+  expect(screen.getByText("sudo sh -c 'curl x | sh'")).toBeTruthy();
+  expect(screen.getByText("In /work/app")).toBeTruthy();
+  const input = screen.getByLabelText<HTMLInputElement>("Password needed");
+  expect(input.type).toBe("password");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: /Submit/ }).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Show" }));
+  expect(input.type).toBe("text");
+  fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+  // Spaces can be a password, and are sent as typed.
+  fireEvent.change(input, { target: { value: "  " } });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: /Submit/ }).disabled).toBe(false);
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(respondQuestion).toHaveBeenCalledExactlyOnceWith("t", "s", { answer: "  " });
+
+  const settled = settledQuestion(request, { answer: "hunter2" })!;
+  expect(settled.detail).toBeNull();
+  const { container } = render(<SettledRequestCard threadId="t" entry={settled} />);
+  expect(container.textContent).toBe("Password enteredsudo sh -c 'curl x | sh'");
+  useResolvedRequests.getState().settle("t", settled);
+  expect(sessionStorage.getItem("m4code.settledRequests")).not.toContain("hunter2");
+});
+
+it("starts the next secret hidden after the last one was shown", () => {
+  const secret = (id: string) => ({ id, kind: "question" as const, title: "password", fields: [{
+    title: "To log in", field: "answer", kind: { Secret: { command: "ls", folder: "/", admin: false } }, options: [], note: null,
+  }] });
+  const { rerender } = render(<PendingRequestCard threadId="t" requests={[secret("one")]} />);
+  fireEvent.click(screen.getByRole("button", { name: "Show" }));
+  rerender(<PendingRequestCard threadId="t" requests={[secret("two")]} />);
+  expect(screen.getByLabelText<HTMLInputElement>("password").type).toBe("password");
+});

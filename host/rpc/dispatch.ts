@@ -15,10 +15,12 @@ export type Area = (client: Client, method: string, params: unknown) => Effect.E
 
 /** Per-keystroke calls (a terminal's, a language server's) keep no receipt: it would be a row for each character typed.
  * The `mesh.*` calls keep none here either: a relayed call's `commandId` lives in its inner params and is claimed
- * only on the peer that runs it, never on the host that relays it. */
+ * only on the peer that runs it, never on the host that relays it. `question.respond` can carry a password, which a
+ * stored hash of its parameters would let someone guess; a question takes one answer, so a retry changes nothing. */
 const NO_RECEIPT: ReadonlySet<string> = new Set([
   "terminal.input", "terminal.resize", "terminal.attach", "terminal.detach", "terminal.list", "lsp.send",
   "mesh.call", "mesh.subscribe", "mesh.unsubscribe",
+  "question.respond",
 ]);
 
 /** The id a changing call carries so that a retry gets the first result. */

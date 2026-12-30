@@ -2,7 +2,7 @@
  * Answers the calls agents make through m4code's MCP server, and those linked desktops forward. Answering here, in the
  * host, means a tool works with no window open and reaches across devices.
  */
-import { Cause, Effect, type Scope } from "effect";
+import { Cause, type Deferred, Effect, type Scope } from "effect";
 
 import type { PeerSummary } from "@/protocol/PeerSummary";
 
@@ -10,16 +10,17 @@ import { word } from "../agents/args.ts";
 import type { SubagentTools } from "../agents/subagents.ts";
 import type { Architecture } from "../architecture/architecture.ts";
 import { type Failure, failure } from "../base/errors.ts";
-import { at, count, isObject, text } from "../base/json.ts";
+import { at, count, isObject, list, text } from "../base/json.ts";
 import { OneShot } from "../base/one-shot.ts";
 import { firstChars } from "../base/text.ts";
 import { Checks, runCheck } from "../checks/checks.ts";
+import { runAsAdmin, runWithSecret, type SecretNeeds } from "../checks/with-secret.ts";
 import type { Host } from "../host.ts";
 import type { LspPool } from "../lsp/pool.ts";
 import { profileAllows } from "../mcp/features.ts";
 import { type Answer, answerRequest, type BridgeRequest, CANCEL, DETACH_ASK, GATED_TOOLS, takeRequests, verifyBridgeSecret } from "../mcp/files.ts";
 import { progressPlan, progressReply } from "../mcp/progress.ts";
-import { LSP_TOOLS, SUBAGENT_TOOLS } from "../mcp/tool-names.ts";
+import { LSP_TOOLS, SECRET_TOOLS, SUBAGENT_TOOLS } from "../mcp/tool-names.ts";
 import type { PeerTransport } from "../peers/peers.ts";
 import type { Identity } from "../server/auth.ts";
 import type { PeerAnswer } from "../server/http.ts";
@@ -37,6 +38,10 @@ import { reading } from "./sessions.ts";
 /** How often the request folder is read. */
 const TICK_MS = 200;
 
+/** Kept back from a `run_as_admin` or `run_with_secret` call, so that word of a command that ran out of time is still read: trying to end one
+ * that runs as administrator, and reading what it printed, each wait before they give up. */
+const SECRET_ENDING_MS = 15_000;
+
 export interface BridgeNeeds {
   readonly subagents: SubagentTools;
   readonly worktrees: Pick<WorktreeService, "describe" | "switchAfterTurn" | "deleteNamed">;
@@ -46,6 +51,8 @@ export interface BridgeNeeds {
   readonly transport: PeerTransport;
   /** This host's linked and discovered desktops, as `peers.list` answers them. */
   readonly peers: () => readonly PeerSummary[];
+  /** Stands in for the system's `sudo` in a test. */
+  readonly sudo?: string;
 }
 
 export interface Bridge {
@@ -182,6 +189,26 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
     );
   };
 
+  /** `run_as_admin` and `run_with_secret`. For an agent that would cancel the call the card stays, also when its turn ends, and
+   * the result comes as a message. */
+  const withSecret = (asking: string, request: BridgeRequest): Effect.Effect<string, Failure> => {
+    const windowMs = background.window(asking);
+    const work = (stop: Deferred.Deferred<void>, deadline: number) => {
+      const needed: SecretNeeds = {
+        ask: (asked, patienceMs) => ask.askSecret(asking, request.id, asked, patienceMs, stop, windowMs !== null),
+        approve: (asked, patienceMs) => ask.askAdmin(asking, asked, patienceMs, stop, windowMs !== null),
+        sudo: needs.sudo,
+      };
+      return (request.tool === "run_as_admin" ? runAsAdmin : runWithSecret)(host, needed, asking, request.args, deadline, stop);
+    };
+    if (windowMs !== null) {
+      const label = `${request.tool} \`${firstChars(list(at(request.args, "command")).join(" "), 240)}\``;
+      return background.run({ session: asking, id: request.id, key: [request.tool, sorted(request.args)], label, work }, windowMs);
+    }
+    const stop = checks.begin(asking, request.id);
+    return work(stop, request.deadline * 1000 - SECRET_ENDING_MS).pipe(Effect.ensuring(Effect.sync(() => checks.end(request.id))));
+  };
+
   /** Any other long call of an agent that would cancel it. */
   const longCall = (asking: string, request: BridgeRequest, windowMs: number, how: "stoppable" | "once allowed") =>
     background.run(
@@ -209,6 +236,7 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
     const no = refused(asking, request.tool);
     if (no !== null) return Effect.fail(no);
     if (request.tool === "ask_user") return ask.askUser(asking, request.args, request.deadline * 1000, request.id);
+    if ((SECRET_TOOLS as readonly string[]).includes(request.tool)) return withSecret(asking, request);
     if (request.tool === "run_check") return check(asking, request);
     const windowMs = background.window(asking);
     if (windowMs !== null) {

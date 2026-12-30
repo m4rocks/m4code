@@ -90,6 +90,8 @@ export function answerMessage(shown: PendingRequest, answers: Answers): string |
   if (shown.kind !== "question") return null;
   const chosen = shown.fields
     .map((field) => {
+      // Never into the conversation, whoever asked.
+      if (typeof field.kind === "object" && "Secret" in field.kind) return "";
       const parts: string[] = [];
       const answer = Object.hasOwn(answers, field.field) ? answers[field.field] : undefined;
       if (answer !== undefined) {

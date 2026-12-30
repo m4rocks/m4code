@@ -2,7 +2,7 @@ import { create } from "zustand";
 
 import type { PendingRequest } from "@/protocol/PendingRequest";
 
-import type { Answer } from "./question.logic";
+import { type Answer, isSecret } from "./question.logic";
 
 /**
  * A request the user has just settled, kept in the timeline where it occurred so the prompt does not vanish
@@ -15,6 +15,9 @@ export interface SettledRequest {
   outcome: "answered" | "allowed" | "declined";
   /** The option picked or the answer given, when it adds information beyond the outcome. */
   detail: string | null;
+  /** The command a password or key was asked for, and whether it was the administrator's. That it was typed says nothing of
+   * how the command went. */
+  secret?: { command: string; admin: boolean };
   /** Number of transcript entries present when this request was settled, for chronological placement. */
   afterEntry: number;
 }
@@ -88,12 +91,14 @@ export const useResolvedRequests = create<ResolvedRequests>()((set) => ({
     }),
 }));
 
-/** The answer a question was settled with, as one line: option labels where they exist, typed text as written. */
+/** The answer a question was settled with, as one line: option labels where they exist, typed text as written. A secret
+ * is left out, since this line is shown and stored. */
 function describeAnswers(request: PendingRequest, answers: Record<string, Answer>): string | null {
   if (request.kind !== "question") return null;
   const parts: string[] = [];
   for (const field of request.fields) {
     const chosen = answers[field.field];
+    if (isSecret(field.kind)) continue;
     const values = chosen === undefined ? [] : Array.isArray(chosen) ? chosen : [chosen];
     const labels = values.map((value) =>
       typeof value === "boolean"
@@ -114,12 +119,14 @@ export function settledQuestion(
   afterEntry = 0,
 ): SettledRequest | null {
   if (request.kind !== "question") return null;
+  const secret = request.fields.flatMap(({ kind }) => (isSecret(kind) ? [{ command: kind.Secret.command, admin: kind.Secret.admin }] : []))[0];
   return {
     id: request.id,
     kind: "question",
     title: request.title,
     outcome: answers === null ? "declined" : "answered",
     detail: answers === null ? null : describeAnswers(request, answers),
+    ...(secret === undefined ? {} : { secret }),
     afterEntry,
   };
 }

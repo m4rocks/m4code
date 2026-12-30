@@ -171,6 +171,7 @@ test("update_progress is available to main sessions even with session tools off"
   for (const profile of ["subagent", "readonly_worker"] as const) {
     expect(isAvailable(off, profile, PROGRESS_TOOL, false)).toBe(false);
     expect(promptGuidance(off, profile, false)).not.toContain(PROGRESS_TOOL);
+    expect(promptGuidance(off, profile, false)).toContain("must never reach you");
   }
   expect(promptGuidance([PROGRESS_TOOL], "main", false)).not.toContain(PROGRESS_TOOL);
 });
@@ -262,6 +263,8 @@ test("features that are off hide their tools and keep their calls from the host"
       "update_progress",
       "ask_user",
       "ask_user_async",
+      "run_as_admin",
+      "run_with_secret",
       "architecture_map",
       "architecture_lookup",
       "lsp_diagnostics",
@@ -325,6 +328,8 @@ test("worker profiles get only what they may use, and calls outside it never rea
       "start_code_session",
       "close_session",
       "ask_user",
+      "run_as_admin",
+      "run_with_secret",
       "delegate",
     ]) {
       expect(reached).not.toContain(tool);

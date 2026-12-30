@@ -12,9 +12,9 @@ import { type McpProfile, parseProfile } from "../session/ports.ts";
 import { HARNESSES } from "../store/wire.ts";
 import { CONFIG_ENV, readConfig } from "./config.ts";
 import { isAvailable } from "./features.ts";
-import { type Answer, askHost, writeAttachment } from "./files.ts";
+import { type Answer, askHost, SECRET_PATIENCE_MS, writeAttachment } from "./files.ts";
 import { sessionInstructions } from "./instructions.ts";
-import { CHECK_TOOLS, OWN_TOOLS, UNASKED_TOOLS, WORKSPACE_TOOL } from "./tool-names.ts";
+import { CHECK_TOOLS, OWN_TOOLS, SECRET_TOOLS, UNASKED_TOOLS, WORKSPACE_TOOL } from "./tool-names.ts";
 import { allTools, type Tool, WORKSPACE } from "./tools.ts";
 import { workspace } from "./workspace.ts";
 
@@ -232,7 +232,7 @@ export async function runMcp(): Promise<number> {
     workspace: env[WORKSPACE_ENV] ?? null,
     targets: targets === undefined ? null : list(targets),
     configFile: env[CONFIG_ENV] ?? null,
-    ask: (tool, args, signal) => askHost(data, `code:${record}`, tool, args, signal, undefined, secret),
+    ask: (tool, args, signal) => askHost(data, `code:${record}`, tool, args, signal, (SECRET_TOOLS as readonly string[]).includes(tool) ? SECRET_PATIENCE_MS : undefined, secret),
   });
   return 0;
 }

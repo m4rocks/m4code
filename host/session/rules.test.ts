@@ -41,6 +41,7 @@ describe("answers", () => {
     expect(answerMessage({ ...shown, fields }, { a: ["x", "y"], b: "z" })).toBe("> Which one?\n>\n> Pick\n\nx, y; z");
     expect(answerMessage({ ...shown, fields }, { a: true })).toBe("> Which one?\n>\n> Pick\n\ntrue");
     expect(answerMessage({ ...shown, fields }, { a: "", b: [] })).toBeNull();
+    expect(answerMessage({ ...shown, fields: [field("a", { kind: { Secret: { command: "ls", folder: "/", admin: false } } })] }, { a: "hunter2" })).toBeNull();
   });
 
   it("include the user's own words beside the options they chose", () => {

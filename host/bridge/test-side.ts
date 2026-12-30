@@ -38,8 +38,8 @@ export const requestOf = (asking: ThreadSummary | string, tool: string, args: un
   deadline: Math.floor(Date.now() / 1000) + seconds,
 });
 
-/** `cancels`: a session that stops or is interrupted cancels its checks, as in the host. */
-export async function side(transport?: PeerTransport, cancels = false): Promise<Side> {
+/** `cancels`: a session that stops or is interrupted cancels its checks, as in the host. `sudo` stands in for the system's. */
+export async function side(transport?: PeerTransport, cancels = false, sudo?: string): Promise<Side> {
   let subagents: SubagentTools | null = null;
   let made: Bridge | null = null;
   const tools = () => subagents!;
@@ -83,6 +83,7 @@ export async function side(transport?: PeerTransport, cancels = false): Promise<
       },
     },
     peers: () => peers,
+    ...(sudo === undefined ? {} : { sudo }),
   });
   made = bridge;
   const run = (asking: ThreadSummary | string, tool: string, args: unknown, seconds?: number) =>

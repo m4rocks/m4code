@@ -107,7 +107,7 @@ describe("a Codex launch", () => {
       model: "x",
       mcp_servers: {
         mine: {},
-        m4code: { command: "/bin/m4code", args: ["--mcp-title"], env: { M4CODE_RECORD: "r1" }, required: true, tool_timeout_sec: 330 },
+        m4code: { command: "/bin/m4code", args: ["--mcp-title"], env: { M4CODE_RECORD: "r1" }, required: true, tool_timeout_sec: 630 },
       },
     });
     expect(await run(mcpConfig("", tools))).toContain('"mcp_servers"');

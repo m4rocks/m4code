@@ -20,6 +20,7 @@ export function toJsonValue(kind: ElicitationKind, selected: readonly string[]):
   if (kind === "Text" || kind === "Choice") return first;
   if (kind === "MultiChoice") return selected;
   if (kind === "Boolean") return first === "true";
+  if ("Secret" in kind) return first;
   const typed = first.trim();
   const looksRight = kind.Number.whole ? /^[+-]?\d+$/ : /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
   // What is not a number goes as typed, so the agent can say what is wrong with it.
