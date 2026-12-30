@@ -6,6 +6,7 @@ import "@fontsource-variable/geist-mono";
 import "@/ui/theme.css";
 
 import { blocksBrowserMenu } from "@/lib/contextMenu";
+import { runLoopsOnBeat } from "@/lib/loopBeat";
 import { reloadIfStaleRelease } from "@/lib/staleRelease";
 import { startRuntime } from "@/runtime/boot";
 import { refreshReplicas } from "@/runtime/store";
@@ -33,6 +34,8 @@ if (matchMedia("(display-mode: standalone)").matches) {
 window.addEventListener("vite:preloadError", () => {
   void reloadIfStaleRelease();
 });
+
+runLoopsOnBeat();
 
 const root = document.getElementById("root");
 if (!root) throw new Error("index.html has no #root");
