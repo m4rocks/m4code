@@ -1,7 +1,9 @@
 import { Braces, FileCode, MessageSquare } from "lucide-react";
 import { useEffect, useRef } from "react";
 
+import { SessionIcon } from "@/components/InlineBadge";
 import { cn } from "@/lib/utils";
+import { useAppStore } from "@/runtime/store";
 import { Kbd } from "@/ui/kbd";
 import { ScrollArea } from "@/ui/scroll-area";
 import { Spinner } from "@/ui/spinner";
@@ -15,6 +17,12 @@ const SECTIONS: Record<MenuInsert["kind"], { heading: string; Icon: typeof FileC
   file: { heading: "Files", Icon: FileCode },
   symbol: { heading: "Symbols", Icon: Braces },
 };
+
+/** A session mention carries the mark of the session's harness, or the generic square when it is not in the store. */
+function SessionMark({ id }: { id: string }) {
+  const harness = useAppStore((state) => state.threads[id]?.harness);
+  return <SessionIcon harness={harness} size={14} className="shrink-0" fallbackClassName="size-3.5 shrink-0 text-muted-foreground" />;
+}
 
 /**
  * The slash and `@` menu, floating above the box. It is a listbox rather than a popover so the editor keeps focus:
@@ -97,7 +105,11 @@ export function ComposerMenu({
                         position === index ? "bg-accent text-accent-foreground" : "text-foreground",
                       )}
                     >
-                      {Icon ? <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" /> : null}
+                      {row.insert.kind === "session" ? (
+                        <SessionMark id={row.insert.id} />
+                      ) : Icon ? (
+                        <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                      ) : null}
                       <span
                         className={cn(
                           "truncate",

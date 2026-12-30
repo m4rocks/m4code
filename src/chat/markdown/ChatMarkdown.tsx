@@ -16,7 +16,7 @@ import { InThread, linkBase, openFile, useCopy } from "../actions";
 import { DrawingUi } from "../parts";
 import { stripSuggestionsFences } from "./suggestions.logic";
 import { getCachedHighlight, highlightCode } from "./highlight";
-import { githubItem, isLocalFileHref, linkTarget } from "./link.logic";
+import { faviconUrl, githubItem, isLocalFileHref, linkTarget } from "./link.logic";
 import { DATA_IMAGE, MarkdownImage } from "./MarkdownImage";
 import { isGenerativeUiLanguage, markdownBlocks } from "./markdown.logic";
 import { useNarrow } from "@/hooks/useMediaQuery";
@@ -145,6 +145,59 @@ function CodeFence({ children, allowGenerativeUi = true }: { children?: ReactNod
   );
 }
 
+function LinkFavicon({ href }: { href: string }) {
+  const src = faviconUrl(href);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  if (src === null || failedSrc === src) {
+    return <LinkIcon aria-hidden className="mr-1 inline size-[0.9em] align-[-0.1em]" />;
+  }
+  return (
+    <img
+      src={src}
+      alt=""
+      aria-hidden
+      referrerPolicy="no-referrer"
+      loading="lazy"
+      decoding="async"
+      draggable={false}
+      onError={() => setFailedSrc(src)}
+      className="mr-1 inline size-[0.9em] align-[-0.1em] rounded-xs object-contain"
+    />
+  );
+}
+
+/** Keeps a link's leading icon glued to a short leading prefix so wraps never orphan the icon without overflowing long tokens. */
+const LEAD_TOKEN = /^(\s*\S{1,12})([\s\S]*)$/;
+
+function glueIcon(icon: ReactNode, children: ReactNode): ReactNode {
+  if (typeof children === "string") {
+    const match = LEAD_TOKEN.exec(children);
+    if (match === null) return <>{icon}<Prose>{children}</Prose></>;
+    return (
+      <>
+        <span className="whitespace-nowrap">{icon}<Prose>{match[1]}</Prose></span>
+        {match[2] ? <Prose>{match[2]}</Prose> : null}
+      </>
+    );
+  }
+  const items = Children.toArray(children);
+  if (items.length === 0) return icon;
+  const [first, ...rest] = items;
+  if (typeof first === "string") {
+    const match = LEAD_TOKEN.exec(first);
+    if (match !== null) {
+      return (
+        <>
+          <span className="whitespace-nowrap">{icon}<Prose>{match[1]}</Prose></span>
+          {match[2] ? <Prose>{match[2]}</Prose> : null}
+          {rest.length > 0 ? <Prose>{rest}</Prose> : null}
+        </>
+      );
+    }
+  }
+  return <>{icon}<Prose>{children}</Prose></>;
+}
+
 const Anchor: NonNullable<Components["a"]> = ({ node: _node, href, children, ...props }) => {
   // A link with nowhere to go — another scheme, or a path with no conversation to resolve it against — reads as
   // plain text instead of a link that swallows the click.
@@ -152,15 +205,19 @@ const Anchor: NonNullable<Components["a"]> = ({ node: _node, href, children, ...
   if (target.kind === "none") {
     return <span className="text-foreground"><Prose>{children}</Prose></span>;
   }
-  const Icon = target.kind === "file" ? FileCode : LinkIcon;
+  const icon =
+    target.kind === "file" ? (
+      <FileCode aria-hidden className="mr-1 inline size-[0.9em] align-[-0.1em]" />
+    ) : (
+      <LinkFavicon href={target.href} />
+    );
   return (
     <a
       {...props}
       href={href}
       className="text-foreground underline underline-offset-2 hover:text-muted-foreground"
     >
-      <Icon aria-hidden className="mr-1 inline size-[0.9em] align-[-0.1em]" />
-      <Prose>{children}</Prose>
+      {glueIcon(icon, children)}
     </a>
   );
 };
@@ -221,7 +278,10 @@ const components: Components = {
   p: ({ node: _node, children, ...props }) => (
     <p className="my-4 leading-[1.6] first:mt-0 last:mb-0" {...props}><Prose>{children}</Prose></p>
   ),
-  a: Anchor,
+  a: (props) => {
+    const reference = referenceFromHref(props.href ?? "");
+    return reference === null ? <Anchor {...props} /> : <SentBadge reference={reference} />;
+  },
   strong: prose("strong"),
   em: prose("em"),
   ul: ({ node: _node, ...props }) => (
@@ -278,10 +338,6 @@ function SentBadge({ reference }: { reference: InlineReference }) {
 const sentComponents: Components = {
   ...components,
   pre: ({ node: _node, children }) => <CodeFence allowGenerativeUi={false}>{children}</CodeFence>,
-  a: (props) => {
-    const reference = referenceFromHref(props.href ?? "");
-    return reference === null ? <Anchor {...props} /> : <SentBadge reference={reference} />;
-  },
   blockquote: ({ children }) => {
     // The newlines markdown leaves between a quote's paragraphs would be lines of their own in the card, which keeps
     // the composer's plain-text quote's line breaks.
@@ -290,16 +346,12 @@ const sentComponents: Components = {
   },
 };
 
-/** Allow inline `data:image/` URLs and local files (`file://`, `C:/…`) alongside standard web URLs, for images and file links. */
+/** Allow inline `data:image/` URLs, reference links and local files (`file://`, `C:/…`) alongside standard web URLs. */
 function markdownUrlTransform(url: string): string {
+  if (referenceFromHref(url) !== null) return url;
   if (DATA_IMAGE.test(url)) return url;
   if (isLocalFileHref(url)) return url;
   return defaultUrlTransform(url);
-}
-
-/** The reference links of a sent message survive; every other address is checked as react-markdown always does. */
-function sentUrlTransform(url: string): string {
-  return referenceFromHref(url) === null ? markdownUrlTransform(url) : url;
 }
 
 /**
@@ -345,7 +397,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
 }) {
   const sent = sentIn !== null;
   const inThread = useContext(InThread);
-  const text = sent ? referenceLinks(source) : stripSuggestionsFences(source);
+  const text = sent ? referenceLinks(source) : referenceLinks(stripSuggestionsFences(source), { strictFiles: true });
   // One renderer per top-level block, each skipped while its text holds: a streaming reply re-parses only the block
   // still growing. react-markdown renders a fragment, so the blocks' elements stay direct children of this element and
   // its `first:` and `last:` spacing still applies.
@@ -380,7 +432,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
       <ReactMarkdown
         remarkPlugins={REMARK_PLUGINS}
         components={sent ? sentComponents : components}
-        urlTransform={sent ? sentUrlTransform : markdownUrlTransform}
+        urlTransform={markdownUrlTransform}
       >
         {text}
       </ReactMarkdown>

@@ -1,10 +1,10 @@
 import type { Modifier } from "@dnd-kit/core";
-import { MessageSquare } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
-import { InlineBadge } from "@/components/InlineBadge";
+import { InlineBadge, SessionIcon } from "@/components/InlineBadge";
 import { useComposerDraft } from "@/composer/composerDraft";
+import { useAppStore } from "@/runtime/store";
 
 // Escape during a drag only drops the drag: it must not also decline a request or stop a turn. Listening from the
 // time this is imported puts it ahead of the listeners that would, which all pass over a key already claimed.
@@ -21,6 +21,8 @@ window.addEventListener("keydown", (event) => {
 export function useDragToComposer(list: RefObject<HTMLElement | null>) {
   /** The title on the chip while the pointer is beside the list. Where it is changes on every move, so not as state. */
   const [chip, setChip] = useState<string | null>(null);
+  const [carriedId, setCarriedId] = useState<string | null>(null);
+  const harness = useAppStore((state) => (carriedId === null ? undefined : state.threads[carriedId]?.harness));
   const node = useRef<HTMLDivElement | null>(null);
   const pointer = useRef({ x: 0, y: 0 });
   const place = useCallback(() => {
@@ -42,12 +44,14 @@ export function useDragToComposer(list: RefObject<HTMLElement | null>) {
     carrying = false;
     useComposerDraft.getState().setDropTarget(null);
     setChip(null);
+    setCarriedId(null);
     return { left, target };
   }, []);
 
   const start = useCallback((id: string, title: string) => {
     stop.current?.();
     carrying = true;
+    setCarriedId(id);
     const move = (event: PointerEvent) => {
       const { clientX: x, clientY: y } = event;
       const box = list.current?.getBoundingClientRect();
@@ -78,8 +82,12 @@ export function useDragToComposer(list: RefObject<HTMLElement | null>) {
   const stay = useCallback<Modifier>(({ transform }) => (outside.current ? { ...transform, x: 0, y: 0 } : transform), []);
 
   const preview = chip === null ? null : createPortal(
-    <div ref={hold} aria-hidden className="pointer-events-none fixed top-0 left-0 z-50 rounded-sm bg-popover shadow-lg">
-      <InlineBadge icon={<MessageSquare aria-hidden />} label={chip} title={chip} />
+    <div ref={hold} aria-hidden className="pointer-events-none fixed top-0 left-0 z-50 rounded-md border border-border bg-popover px-2 py-1 text-sm shadow-lg">
+      <InlineBadge
+        icon={<SessionIcon harness={harness} size={14} />}
+        label={chip}
+        title={chip}
+      />
     </div>,
     document.body,
   );

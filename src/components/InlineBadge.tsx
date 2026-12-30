@@ -9,9 +9,13 @@ import {
   symbolReference,
   type InlineReference,
 } from "@/composer/editor/references.logic";
+import { isHarness } from "@/lib/harness";
 import { cn } from "@/lib/utils";
+import type { Harness } from "@/protocol/Harness";
 import { api } from "@/runtime/api";
+import { useAppStore } from "@/runtime/store";
 
+import { HarnessLogo } from "./HarnessLogo";
 import { ImageViewer } from "./ImageViewer";
 
 /**
@@ -20,9 +24,28 @@ import { ImageViewer } from "./ImageViewer";
  * more case in `badgeOf`.
  */
 
+/** A session's harness mark, or the generic square when the session is missing or carries an unknown harness. */
+export function SessionIcon({
+  harness,
+  size = 14,
+  className,
+  fallbackClassName,
+}: {
+  harness: unknown;
+  size?: number;
+  className?: string;
+  fallbackClassName?: string;
+}) {
+  if (typeof harness !== "string" || !isHarness(harness)) {
+    return <MessageSquare aria-hidden className={fallbackClassName} />;
+  }
+  return <HarnessLogo harness={harness} size={size} className={className} />;
+}
+
 /**
- * An inline badge: outlined so it reads apart from the text around it on any surface (the message box, the user's
- * muted bubble), an icon or a picture, a label, and the full reference as its tooltip. With `onOpen` it is a button.
+ * An inline badge: drawn as a standard link in the text around it (the message box, the user's muted bubble), an icon
+ * or a picture, a label, and the full reference as its tooltip. With `onOpen` it is a button. The underline sits on the
+ * label so the mark beside it stays clean.
  */
 export function InlineBadge({
   icon,
@@ -37,6 +60,9 @@ export function InlineBadge({
   selected?: boolean;
   onOpen?: () => void;
 }) {
+  const match = label.length > 12 ? /^(\s*\S{1,12})([\s\S]*)$/.exec(label) : null;
+  const first = match ? match[1] : label;
+  const rest = match ? match[2] : "";
   return (
     <span
       title={title}
@@ -51,13 +77,19 @@ export function InlineBadge({
         }
       }}
       className={cn(
-        "mx-px inline-flex max-w-[280px] items-center gap-1 rounded-sm border border-foreground/25 px-1.5 py-px align-baseline text-2sm leading-[1.4] font-medium text-foreground select-none",
-        onOpen && "cursor-pointer outline-none hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-ring",
-        selected && "border-ring ring-1 ring-ring/40",
+        "inline text-foreground select-none",
+        onOpen &&
+          "cursor-pointer outline-none hover:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring",
+        selected && "rounded-xs bg-accent/60 ring-1 ring-ring/40",
       )}
     >
-      <span className="flex shrink-0 items-center text-muted-foreground [&_svg]:size-3.5">{icon}</span>
-      <span className="truncate">{label}</span>
+      <span className="whitespace-nowrap">
+        <span className="mr-1 inline-flex items-center align-[-0.12em] [&_svg]:size-[0.95em]">
+          {icon}
+        </span>
+        <span className="underline underline-offset-2">{first}</span>
+      </span>
+      {rest ? <span className="underline underline-offset-2">{rest}</span> : null}
     </span>
   );
 }
@@ -67,7 +99,7 @@ function fileName(path: string): string {
   return cut === -1 ? path : path.slice(cut + 1);
 }
 
-function badgeOf(reference: InlineReference): { icon: ReactNode; label: string; title: string } {
+function badgeOf(reference: InlineReference, harness?: Harness): { icon: ReactNode; label: string; title: string } {
   switch (reference.kind) {
     case "file": {
       const at = lineLabel(reference.line, reference.endLine);
@@ -85,7 +117,7 @@ function badgeOf(reference: InlineReference): { icon: ReactNode; label: string; 
       };
     case "session":
       return {
-        icon: <MessageSquare aria-hidden />,
+        icon: <SessionIcon harness={harness} size={14} />,
         label: reference.title,
         title: sessionReference(reference.id, reference.title, reference.device),
       };
@@ -132,13 +164,18 @@ export function ReferenceBadge({
 }) {
   const [open, setOpen] = useState(false);
   const src = usePicture(picture);
-  const badge = badgeOf(reference);
+  const harness = useAppStore((state) => {
+    if (reference.kind !== "session") return undefined;
+    const candidate = state.threads[reference.id]?.harness;
+    return isHarness(candidate) ? candidate : undefined;
+  });
+  const badge = badgeOf(reference, harness);
   if (src === null) return <InlineBadge {...badge} selected={selected} />;
   return (
     <>
       <InlineBadge
         {...badge}
-        icon={<img src={src} alt="" className="size-3.5 rounded-xs object-cover" draggable={false} />}
+        icon={<img src={src} alt="" className="size-[0.95em] rounded-xs object-cover" draggable={false} />}
         selected={selected}
         onOpen={() => setOpen(true)}
       />

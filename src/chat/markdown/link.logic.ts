@@ -74,6 +74,31 @@ export function linkTarget(href: string, cwd: string | null): LinkTarget {
   return cwd === null ? { kind: "none" } : { kind: "file", path: joinPath(cwd, path) };
 }
 
+/** Private, loopback, raw-IP, and non-public hostnames must never be sent to an external favicon service or probed locally. */
+function isPublicHostname(hostname: string): boolean {
+  if (!hostname.includes(".")) return false;
+  if (hostname.startsWith("[") && hostname.endsWith("]")) return false;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)) return false;
+  for (const suffix of [".localhost", ".local", ".internal", ".lan", ".home", ".corp", ".arpa"]) {
+    if (hostname.endsWith(suffix)) return false;
+  }
+  return true;
+}
+
+/** The favicon a link's site should show, or null for non-http(s), local, private, or internal hosts. */
+export function faviconUrl(href: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return null;
+  }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.hostname === "") return null;
+  const host = url.hostname.toLowerCase();
+  if (!isPublicHostname(host)) return null;
+  return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=32`;
+}
+
 /** An issue or pull request URL, including links to its discussion or files. */
 export function githubItem(href: string): { repo: string; pull: boolean; number: number } | null {
   try {

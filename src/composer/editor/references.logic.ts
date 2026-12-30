@@ -1,3 +1,4 @@
+import { closesFence, fenceMarker } from "@/chat/markdown/markdown.logic";
 import { clipQuote } from "@/composer/composerDraft";
 
 import { lineLabel } from "../composer.logic";
@@ -65,20 +66,62 @@ export function referenceText(reference: InlineReference): string {
 const REFERENCE =
   /`([^`\n]+)` \(@([^\s()]+):(\d+)\)|`[^`\n]+`|the m4code session "(.*?)" \(id ([^;\s)]+)(?: on device "([^"\n]*)")?; read it with read_code_session\)|\[(image|file)(?: (\d+))?: ([^\]\n]+)\]|(?<![^\s(])@([^\s@`]+)/g;
 
-const FENCE = /(```[\s\S]*?(?:```|$))/;
+/** Whether a bare `@token` in prose looks like a real file path rather than an `@mention` or `@scope/package`. */
+function isStrictFilePath(path: string, hasLine: boolean): boolean {
+  if (hasLine) return true;
+  if (/^(?:\.\.?[\\/]|\/|[A-Za-z]:[\\/])/.test(path)) return true;
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  const base = cut === -1 ? path : path.slice(cut + 1);
+  return /^[^.].*\.[^.]+$/.test(base);
+}
+
+/** Splits markdown into alternating prose chunks and fenced code blocks (supporting backtick and tilde fences). */
+function splitFences(text: string): { text: string; fenced: boolean }[] {
+  const lines = text.split("\n");
+  const chunks: { text: string; fenced: boolean }[] = [];
+  let open: ReturnType<typeof fenceMarker> = null;
+  let buffer: string[] = [];
+  let bufferFenced = false;
+
+  const flush = () => {
+    if (buffer.length === 0) return;
+    chunks.push({ text: buffer.join("\n"), fenced: bufferFenced });
+    buffer = [];
+  };
+
+  for (const line of lines) {
+    const marker = fenceMarker(line);
+    const inFence = open !== null || marker !== null;
+    if (open === null) open = marker;
+    else if (closesFence(marker, open)) open = null;
+
+    if (buffer.length > 0 && bufferFenced !== inFence) {
+      // Keep the separating newline attached to the previous chunk so rejoining reproduces `text` verbatim.
+      buffer[buffer.length - 1] += "\n";
+      flush();
+    }
+    bufferFenced = inFence;
+    buffer.push(line);
+  }
+  flush();
+  return chunks;
+}
 
 /** A message split into its text and the references in it, in order. Fenced code is left as text. */
-export function parseReferences(text: string, { attachmentsOnly = false }: { attachmentsOnly?: boolean } = {}): (string | InlineReference)[] {
+export function parseReferences(
+  text: string,
+  { attachmentsOnly = false, strictFiles = false }: { attachmentsOnly?: boolean; strictFiles?: boolean } = {},
+): (string | InlineReference)[] {
   const out: (string | InlineReference)[] = [];
   const push = (part: string | InlineReference) => {
     const last = out.at(-1);
     if (typeof part === "string" && typeof last === "string") out[out.length - 1] = last + part;
     else if (part !== "") out.push(part);
   };
-  text.split(FENCE).forEach((chunk, index) => {
-    if (index % 2 === 1) {
+  for (const { text: chunk, fenced } of splitFences(text)) {
+    if (fenced) {
       push(chunk);
-      return;
+      continue;
     }
     let at = 0;
     for (const match of chunk.matchAll(REFERENCE)) {
@@ -99,7 +142,7 @@ export function parseReferences(text: string, { attachmentsOnly = false }: { att
         // A sentence's closing punctuation is not part of the path.
         const trail = /[.,;:!?)\]'"]+$/.exec(file)?.[0] ?? "";
         const reference = /^(.+?)(?::(\d+)(?:-(\d+))?)?$/.exec(file.slice(0, file.length - trail.length));
-        if (reference === null) push(whole);
+        if (reference === null || (strictFiles && !isStrictFilePath(reference[1]!, reference[2] !== undefined))) push(whole);
         else {
           const [, path, line, endLine] = reference;
           push({ kind: "file", path: path!, line: line === undefined ? null : Number(line), endLine: endLine === undefined ? null : Number(endLine) });
@@ -108,7 +151,7 @@ export function parseReferences(text: string, { attachmentsOnly = false }: { att
       } else push(whole);
     }
     push(chunk.slice(at));
-  });
+  }
   return out;
 }
 
@@ -131,8 +174,8 @@ export function withoutAttachments(text: string, names: string[]): string {
 const REFERENCE_SCHEME = "m4ref:";
 
 /** A sent message's markdown with each reference turned into a link the renderer draws as its badge. */
-export function referenceLinks(text: string): string {
-  return parseReferences(text)
+export function referenceLinks(text: string, options?: { strictFiles?: boolean }): string {
+  return parseReferences(text, options)
     .map((part) =>
       typeof part === "string"
         ? part
@@ -142,11 +185,33 @@ export function referenceLinks(text: string): string {
     .join("");
 }
 
-/** The reference a link from `referenceLinks` carries, or null for any other link. */
+const isStr = (v: unknown): v is string => typeof v === "string";
+const isNullableNum = (v: unknown): v is number | null => v === null || (typeof v === "number" && Number.isFinite(v));
+const isNullableStr = (v: unknown): v is string | null => v === null || typeof v === "string";
+
+/** The reference a link from `referenceLinks` carries, or null for any other or malformed link. */
 export function referenceFromHref(href: string): InlineReference | null {
   if (!href.startsWith(REFERENCE_SCHEME)) return null;
   try {
-    return JSON.parse(decodeURIComponent(href.slice(REFERENCE_SCHEME.length))) as InlineReference;
+    const raw: unknown = JSON.parse(decodeURIComponent(href.slice(REFERENCE_SCHEME.length)));
+    if (typeof raw !== "object" || raw === null) return null;
+    const obj = raw as Record<string, unknown>;
+    switch (obj.kind) {
+      case "file":
+        if (!isStr(obj.path) || !isNullableNum(obj.line) || !isNullableNum(obj.endLine)) return null;
+        return { kind: "file", path: obj.path, line: obj.line, endLine: obj.endLine };
+      case "symbol":
+        if (!isStr(obj.path) || typeof obj.line !== "number" || !Number.isFinite(obj.line) || !isStr(obj.name)) return null;
+        return { kind: "symbol", path: obj.path, line: obj.line, name: obj.name };
+      case "session":
+        if (!isStr(obj.id) || !isStr(obj.title) || !isNullableStr(obj.device)) return null;
+        return { kind: "session", id: obj.id, title: obj.title, device: obj.device };
+      case "attachment":
+        if (!isStr(obj.name) || !isStr(obj.mime) || !isNullableNum(obj.index)) return null;
+        return { kind: "attachment", name: obj.name, mime: obj.mime, index: obj.index };
+      default:
+        return null;
+    }
   } catch {
     return null;
   }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { githubItem, isLocalFileHref, linkTarget } from "./link.logic";
+import { faviconUrl, githubItem, isLocalFileHref, linkTarget } from "./link.logic";
 
 describe("linkTarget", () => {
   it("opens a Windows path the agent wrote whole, line suffix dropped", () => {
@@ -27,6 +27,36 @@ describe("isLocalFileHref", () => {
     expect(isLocalFileHref("C:/w/a.ts")).toBe(true);
     expect(isLocalFileHref("file:///w/a.ts")).toBe(true);
     expect(isLocalFileHref("javascript:alert(1)")).toBe(false);
+  });
+});
+
+describe("faviconUrl", () => {
+  it("uses the public favicon service for http(s) hostnames", () => {
+    expect(faviconUrl("https://example.com/docs/page?q=1#top")).toBe("https://www.google.com/s2/favicons?domain=example.com&sz=32");
+    expect(faviconUrl("http://Docs.Example.com:8080/a")).toBe("https://www.google.com/s2/favicons?domain=docs.example.com&sz=32");
+  });
+
+  it("returns null for loopback, local, internal, and raw IP hosts", () => {
+    for (const href of [
+      "http://localhost:3000/a",
+      "https://api.localhost/docs",
+      "https://confidential-project.internal/secret",
+      "http://printer.local/",
+      "http://intranet/dashboard",
+      "http://127.0.0.1:8080/x",
+      "https://0.0.0.0/x",
+      "http://[::1]:3000/x",
+      "http://192.168.1.20/x",
+      "https://[2001:db8::1]/x",
+    ]) {
+      expect(faviconUrl(href)).toBeNull();
+    }
+  });
+
+  it("returns null for invalid URLs and non-http(s) links", () => {
+    for (const href of ["not a url", "mailto:me@example.com", "file:///a.ts", "javascript:alert(1)", "ftp://example.com/a", ""]) {
+      expect(faviconUrl(href)).toBeNull();
+    }
   });
 });
 
