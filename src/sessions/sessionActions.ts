@@ -7,7 +7,7 @@ import { patchThreadOptimistic, removeThreadOptimistic, useAppStore } from "@/ru
 import { whileChanging } from "@/runtime/sessionChanges";
 import { call, report, setClosed, setSnoozed } from "@/runtime/writes";
 
-import { buildSessionList, type SessionThread } from "./sessionList.logic";
+import { buildSessionList, latestClosedSessionId, type SessionThread } from "./sessionList.logic";
 
 /**
  * The writes the session list makes. Triage covers pinning, settling, snoozing, reading and closing, so one
@@ -107,4 +107,12 @@ export function runSessionMenuAction(thread: SessionThread, entryId: string): vo
 /** Every listed session, in row order. Feeds `threads.next`. */
 export function orderedSessionIds(): string[] {
   return buildSessionList(Object.values(useAppStore.getState().threads), Date.now()).live.map((thread) => thread.id);
+}
+
+/** Reopens the most recently closed session and selects it; does nothing when the Closed shelf is empty. */
+export function reopenLastClosedSession(): void {
+  const id = latestClosedSessionId(Object.values(useAppStore.getState().threads), Date.now());
+  if (id === null) return;
+  useSelection.getState().select(id);
+  setClosed(id, false);
 }

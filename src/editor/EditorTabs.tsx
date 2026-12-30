@@ -6,6 +6,7 @@ import { useAppStore } from "@/runtime/store";
 import { cn } from "@/lib/utils";
 
 import { tabKey, tabSubtitle, tabTitle } from "./editor.logic";
+import { focusEditorPane } from "./editorCommands";
 import { useEditor, type EditorTab } from "./editorStore";
 
 function TabIcon({ tab }: { tab: EditorTab }) {
@@ -114,7 +115,10 @@ export function EditorTabs() {
         action="Discard"
         variant="destructive"
         cancel="Keep editing"
-        onConfirm={confirmClose}
+        onConfirm={() => {
+          confirmClose();
+          focusEditorPane();
+        }}
         onCancel={cancelClose}
       >
         The text you typed is not on disk. Save it first to keep it.

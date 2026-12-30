@@ -65,4 +65,10 @@ describe("tray and menu", () => {
     expect(menu).toContain('"editMenu"');
     expect(menu).not.toMatch(/zoomIn|zoomOut|resetZoom|viewMenu|toggleDevTools/);
   });
+
+  it("leaves Cmd+W to the renderer: the File menu closes the window on Cmd+Shift+W", () => {
+    const menu = menuTemplate("darwin", "m4code", false);
+    const file = menu?.find((item) => item.label === "File");
+    expect(file?.submenu).toEqual([{ role: "close", accelerator: "CmdOrCtrl+Shift+W" }]);
+  });
 });

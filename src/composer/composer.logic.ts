@@ -48,7 +48,11 @@ const MENU_KEYS = ["ArrowDown", "ArrowUp", "Tab", "Escape"];
  */
 export function resolveKeyIntent(press: KeyPress): KeyIntent {
   if (press.composing) return "none";
-  if (press.menu && MENU_KEYS.includes(press.key)) return "menu";
+  if (press.menu && MENU_KEYS.includes(press.key)) {
+    // Ctrl+Tab / Mod+Tab cycles sessions on desktop instead of accepting a suggestion.
+    if (press.key === "Tab" && press.modKey) return "none";
+    return "menu";
+  }
   if (press.key !== "Enter") return "none";
   if (press.menu) return "menu";
   if (press.shiftKey) return "newline";

@@ -18,7 +18,8 @@ export function menuTemplate(platform: NodeJS.Platform, name: string, dev: boole
         { role: "quit" },
       ],
     },
-    { label: "File", submenu: [{ role: "close" }] },
+    // Cmd+W belongs to the renderer, which closes tabs and sidebar sessions; Cmd+Shift+W closes the window.
+    { label: "File", submenu: [{ role: "close", accelerator: "CmdOrCtrl+Shift+W" }] },
     { role: "editMenu" },
     // No zoom items: the app keeps the content size it was left at.
     { label: "View", submenu: [{ role: "togglefullscreen" }, ...(dev ? [{ role: "toggleDevTools" } as const] : [])] },

@@ -1,6 +1,8 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import type { Platform } from "@/platform";
+import { PlatformProvider } from "@/platform/usePlatform";
 import { startNewSession } from "@/sessions/newSession";
 import { useAppStore, type EnvironmentState } from "@/runtime/store";
 
@@ -93,5 +95,70 @@ describe("SessionsPanel new session button", () => {
     expect(startNewSession).toHaveBeenCalledTimes(1);
     expect(startNewSession).toHaveBeenCalledWith(null, "b");
     expect(onOpenSession).toHaveBeenCalledTimes(1);
+  });
+});
+
+const MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15";
+const LINUX = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36";
+const originalUserAgent = navigator.userAgent;
+
+function onPlatform(userAgent: string): void {
+  Object.defineProperty(navigator, "userAgent", { value: userAgent, configurable: true });
+}
+
+function fakePlatform(kind: Platform["kind"], platformName: Platform["platformName"]): Platform {
+  return {
+    kind,
+    platformName,
+    connection: () => Promise.resolve({ url: "ws://host", token: null }),
+    openExternal: () => Promise.resolve(),
+    revealFolder: null,
+    notify: () => Promise.resolve(),
+    pickFolder: null,
+    window: null,
+  };
+}
+
+describe("SessionsPanel new session shortcut hint", () => {
+  afterEach(() => {
+    onPlatform(originalUserAgent);
+  });
+
+  it("shows the desktop chord on the sidebar button in the desktop window", () => {
+    onPlatform(LINUX);
+    render(
+      <PlatformProvider platform={fakePlatform("desktop", "windows")}>
+        <SessionsPanel />
+      </PlatformProvider>,
+    );
+    expect(within(screen.getByRole("button", { name: "New session" })).getByText("Ctrl+T")).toBeTruthy();
+    cleanup();
+
+    onPlatform(MAC);
+    render(
+      <PlatformProvider platform={fakePlatform("desktop", "macos")}>
+        <SessionsPanel />
+      </PlatformProvider>,
+    );
+    expect(within(screen.getByRole("button", { name: "New session" })).getByText("⌘T")).toBeTruthy();
+  });
+
+  it("shows the app chord on the sidebar button in a browser tab", () => {
+    onPlatform(LINUX);
+    render(
+      <PlatformProvider platform={fakePlatform("browser", "web")}>
+        <SessionsPanel />
+      </PlatformProvider>,
+    );
+    expect(within(screen.getByRole("button", { name: "New session" })).getByText("Ctrl+Alt+N")).toBeTruthy();
+    cleanup();
+
+    onPlatform(MAC);
+    render(
+      <PlatformProvider platform={fakePlatform("browser", "web")}>
+        <SessionsPanel />
+      </PlatformProvider>,
+    );
+    expect(within(screen.getByRole("button", { name: "New session" })).getByText("⌘⌥N")).toBeTruthy();
   });
 });

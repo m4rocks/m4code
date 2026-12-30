@@ -7,7 +7,7 @@ import { useSelection } from "@/runtime/selection";
 import { orderEnvironments, useAppStore, type EnvironmentState } from "@/runtime/store";
 import { SessionList } from "@/sessions/SessionList";
 import { startNewSession } from "@/sessions/newSession";
-import { APP_SHORTCUTS, formatShortcut } from "@/shell/commands/keybindings";
+import { APP_SHORTCUTS, DESKTOP_SHORTCUTS, formatShortcut } from "@/shell/commands/keybindings";
 import { runCommand } from "@/shell/commands/registry";
 import { UpdateIndicator } from "@/shell/UpdateIndicator";
 import { Button, IconButton } from "@/ui/button";
@@ -190,7 +190,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
         >
           <Plus aria-hidden className="size-3.5" />
           <span className="flex-1 text-left">New session</span>
-          <span aria-hidden className="text-xs tracking-widest text-subtle-foreground">{formatShortcut(APP_SHORTCUTS.newSession)}</span>
+          <span aria-hidden className="text-xs tracking-widest text-subtle-foreground">{formatShortcut(platform?.kind === "desktop" ? DESKTOP_SHORTCUTS.newSession : APP_SHORTCUTS.newSession)}</span>
         </button>
       </div>
 

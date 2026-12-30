@@ -13,7 +13,7 @@ import {
   CommandShortcut,
 } from "@/ui/command";
 
-import { formatShortcut } from "./keybindings";
+import { displayShortcut, formatShortcut } from "./keybindings";
 import { paletteSessions, sortedGroups } from "./palette.logic";
 import { commandList, runCommand, subscribeCommands } from "./registry";
 
@@ -68,19 +68,22 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
         )}
         {groups.map(([group, list]) => (
           <CommandGroup key={group} heading={group}>
-            {list.map((command) => (
-              <CommandItem
-                key={command.id}
-                value={`${command.title} ${command.id}`}
-                onSelect={() => {
-                  onOpenChange(false);
-                  runCommand(command.id);
-                }}
-              >
-                <span className="truncate">{command.title}</span>
-                {command.shortcut && <CommandShortcut>{formatShortcut(command.shortcut)}</CommandShortcut>}
-              </CommandItem>
-            ))}
+            {list.map((command) => {
+              const shortcut = displayShortcut(command);
+              return (
+                <CommandItem
+                  key={command.id}
+                  value={`${command.title} ${command.id}`}
+                  onSelect={() => {
+                    onOpenChange(false);
+                    runCommand(command.id);
+                  }}
+                >
+                  <span className="truncate">{command.title}</span>
+                  {shortcut && <CommandShortcut>{formatShortcut(shortcut)}</CommandShortcut>}
+                </CommandItem>
+              );
+            })}
           </CommandGroup>
         ))}
       </CommandList>

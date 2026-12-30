@@ -66,14 +66,7 @@ export function LiveElapsed({ startedAt }: { startedAt: number }) {
   return <>{formatDuration(Math.max(0, useNow(1000) - startedAt))}</>;
 }
 
-/** Whether a dialog, menu, listbox or overlay is open: it owns the keyboard, so a key there must never reach the conversation behind. */
-export function overlayOpen(): boolean {
-  return (
-    document.querySelector(
-      '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="backdrop"], [data-slot="dialog-overlay"]',
-    ) !== null
-  );
-}
+export { overlayOpen } from "@/ui/backdrop";
 
 /** Stands for generated UI that is still being written, or whose renderer is still loading. */
 export function DrawingUi() {

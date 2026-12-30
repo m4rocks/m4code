@@ -8,6 +8,7 @@ const ORDER = ["Sessions", "View", "Editor", "General", "Host", "Appearance"];
 export function sortedGroups(commands: readonly Command[]): [string, Command[]][] {
   const groups = new Map<string, Command[]>();
   for (const command of commands) {
+    if (command.hidden === true) continue;
     const key = command.group ?? "Commands";
     const list = groups.get(key);
     if (list) list.push(command);

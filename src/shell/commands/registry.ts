@@ -11,6 +11,10 @@ export interface Command {
   group?: string;
   /** A combo this helper understands, such as `mod+k` or `mod+shift+p`. */
   shortcut?: string;
+  /** Combos active only in the desktop window; the first is shown in the palette there. */
+  desktopShortcuts?: readonly string[];
+  /** Omits the command from the palette while its shortcuts still run. */
+  hidden?: boolean;
   /** When the shortcut applies; otherwise the key goes to whatever has focus. The palette still lists the command. */
   when?: () => boolean;
   run: () => void;

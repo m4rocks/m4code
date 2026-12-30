@@ -2,7 +2,9 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   activeSubagentParents,
+  latestClosedSessionId,
   placeName,
+  sessionAtSlot,
   sessionStatus,
   showsUnreadDot,
   type SessionThread,
@@ -195,5 +197,62 @@ describe("where a session works", () => {
     expect(placeName(thread("a", { projectId: "p" }), "One")).toBe("One");
     expect(placeName(thread("a", { projectId: "p" }), undefined)).toBe("app");
     expect(placeName(thread("a"), undefined)).toBe("No project");
+  });
+});
+
+describe("sessionAtSlot", () => {
+  it("returns null for an empty list and for slots outside 1..9", () => {
+    expect(sessionAtSlot([], 1)).toBeNull();
+    expect(sessionAtSlot([], 9)).toBeNull();
+    expect(sessionAtSlot(["a"], 0)).toBeNull();
+    expect(sessionAtSlot(["a"], -1)).toBeNull();
+    expect(sessionAtSlot(["a"], 10)).toBeNull();
+  });
+
+  it("picks the slot's session, or null past the end of a short list", () => {
+    const order = ["a", "b", "c"];
+    expect(sessionAtSlot(order, 1)).toBe("a");
+    expect(sessionAtSlot(order, 2)).toBe("b");
+    expect(sessionAtSlot(order, 3)).toBe("c");
+    expect(sessionAtSlot(order, 4)).toBeNull();
+    expect(sessionAtSlot(order, 8)).toBeNull();
+  });
+
+  it("jumps slot 9 to the last session, however many there are", () => {
+    expect(sessionAtSlot(["a", "b", "c"], 9)).toBe("c");
+    expect(sessionAtSlot(["a"], 9)).toBe("a");
+    const many = Array.from({ length: 12 }, (_, at) => `s${at + 1}`);
+    expect(sessionAtSlot(many, 1)).toBe("s1");
+    expect(sessionAtSlot(many, 8)).toBe("s8");
+    expect(sessionAtSlot(many, 9)).toBe("s12");
+  });
+});
+
+describe("latestClosedSessionId", () => {
+  it("returns null when no top-level session is closed", () => {
+    expect(latestClosedSessionId([], NOW)).toBeNull();
+    expect(latestClosedSessionId([thread("open")], NOW)).toBeNull();
+  });
+
+  it("returns the most recently closed session", () => {
+    const threads = [
+      thread("older", { closedAt: NOW - 1000 }),
+      thread("newer", { closedAt: NOW - 500 }),
+      thread("open"),
+    ];
+    expect(latestClosedSessionId(threads, NOW)).toBe("newer");
+    expect(latestClosedSessionId([...threads].reverse(), NOW)).toBe("newer");
+  });
+
+  it("ignores subagents, side chats, snoozed and open sessions", () => {
+    const threads = [
+      thread("top", { closedAt: NOW - 1000 }),
+      // Closed most recently of all, but a subagent lives under its parent, not on the shelf.
+      thread("subagent", { parentId: "top", closedAt: NOW }),
+      thread("side", { side: true, closedAt: NOW }),
+      thread("snoozed", { snoozedUntil: NOW + 60_000 }),
+      thread("open"),
+    ];
+    expect(latestClosedSessionId(threads, NOW)).toBe("top");
   });
 });

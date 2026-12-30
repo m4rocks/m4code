@@ -1473,6 +1473,29 @@ it("puts a refused message back in the box, ahead of anything typed since", asyn
     ).toBe("menu");
   });
 
+  it("lets Ctrl+Tab / Mod+Tab pass through when a mention or slash menu is open", () => {
+    expect(
+      resolveKeyIntent({
+        key: "Tab",
+        shiftKey: false,
+        modKey: true,
+        working: false,
+        composing: false,
+        menu: true,
+      }),
+    ).toBe("none");
+    expect(
+      resolveKeyIntent({
+        key: "Tab",
+        shiftKey: false,
+        modKey: false,
+        working: false,
+        composing: false,
+        menu: true,
+      }),
+    ).toBe("menu");
+  });
+
   it("guides users to set up an agent when starting a chat with no ready harness", () => {
     const openHarnesses = vi.fn();
     const off = registerCommand({ id: "settings.harnesses", title: "Manage coding agents", run: openHarnesses });

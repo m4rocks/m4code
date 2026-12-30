@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { registerCommand } from "./registry";
 import {
   APP_SHORTCUTS,
+  DESKTOP_SHORTCUTS,
   appTakesKeyFromTerminal,
+  commandShortcuts,
+  displayShortcut,
   formatShortcut,
   installKeybindings,
   isMac,
@@ -123,11 +126,13 @@ describe("the keys a focused shell keeps", () => {
 
 describe("combo and key names", () => {
   it("spells the combos the client registers", () => {
-    expect(parseCombo("mod+j")).toEqual({ key: "j", mod: true, shift: false, alt: false });
-    expect(parseCombo("mod+shift+p")).toEqual({ key: "p", mod: true, shift: true, alt: false });
-    expect(parseCombo("mod+alt+b")).toEqual({ key: "b", mod: true, shift: false, alt: true });
-    expect(parseCombo("mod+alt+arrowdown")).toEqual({ key: "arrowdown", mod: true, shift: false, alt: true });
-    expect(parseCombo("mod+,")).toEqual({ key: ",", mod: true, shift: false, alt: false });
+    expect(parseCombo("mod+j")).toEqual({ key: "j", mod: true, ctrl: false, shift: false, alt: false });
+    expect(parseCombo("mod+shift+p")).toEqual({ key: "p", mod: true, ctrl: false, shift: true, alt: false });
+    expect(parseCombo("mod+alt+b")).toEqual({ key: "b", mod: true, ctrl: false, shift: false, alt: true });
+    expect(parseCombo("mod+alt+arrowdown")).toEqual({ key: "arrowdown", mod: true, ctrl: false, shift: false, alt: true });
+    expect(parseCombo("mod+,")).toEqual({ key: ",", mod: true, ctrl: false, shift: false, alt: false });
+    expect(parseCombo("ctrl+tab")).toEqual({ key: "tab", mod: false, ctrl: true, shift: false, alt: false });
+    expect(parseCombo("ctrl+shift+tab")).toEqual({ key: "tab", mod: false, ctrl: true, shift: true, alt: false });
   });
 
   it("names typed keys by their code", () => {
@@ -155,6 +160,92 @@ describe("formatShortcut", () => {
     onPlatform(LINUX);
     expect(formatShortcut(APP_SHORTCUTS.palette)).toBe("Ctrl+Shift+P");
     expect(formatShortcut("mod+alt+arrowdown")).toBe("Ctrl+Alt+↓");
+  });
+
+  it("draws ctrl chords on both platforms", () => {
+    onPlatform(MAC);
+    expect(formatShortcut("ctrl+tab")).toBe("⌃Tab");
+    expect(formatShortcut("ctrl+shift+tab")).toBe("⌃⇧Tab");
+    onPlatform(LINUX);
+    expect(formatShortcut("ctrl+tab")).toBe("Ctrl+Tab");
+    expect(formatShortcut("ctrl+shift+tab")).toBe("Ctrl+Shift+Tab");
+  });
+});
+
+describe("browser-tab chords", () => {
+  it("matches ctrl+tab and ctrl+shift+tab on Linux", () => {
+    onPlatform(LINUX);
+    expect(matchesCombo(key({ key: "Tab", code: "Tab", ctrlKey: true }), "ctrl+tab")).toBe(true);
+    expect(matchesCombo(key({ key: "Tab", code: "Tab", ctrlKey: true, shiftKey: true }), "ctrl+shift+tab")).toBe(true);
+    expect(matchesCombo(key({ key: "Tab", code: "Tab", ctrlKey: true }), "ctrl+shift+tab")).toBe(false);
+    expect(matchesCombo(key({ key: "Tab", code: "Tab", ctrlKey: true, shiftKey: true }), "ctrl+tab")).toBe(false);
+  });
+
+  it("matches ctrl+tab and ctrl+shift+tab on macOS", () => {
+    onPlatform(MAC);
+    expect(matchesCombo(key({ key: "Tab", code: "Tab", ctrlKey: true }), "ctrl+tab")).toBe(true);
+    expect(matchesCombo(key({ key: "Tab", code: "Tab", ctrlKey: true, shiftKey: true }), "ctrl+shift+tab")).toBe(true);
+    // Command+Tab is the OS's, not the app's.
+    expect(matchesCombo(key({ key: "Tab", code: "Tab", metaKey: true }), "ctrl+tab")).toBe(false);
+  });
+
+  it("matches mod+shift+[ and mod+shift+]", () => {
+    onPlatform(LINUX);
+    expect(matchesCombo(key({ key: "{", code: "BracketLeft", ctrlKey: true, shiftKey: true }), "mod+shift+[")).toBe(true);
+    expect(matchesCombo(key({ key: "}", code: "BracketRight", ctrlKey: true, shiftKey: true }), "mod+shift+]")).toBe(true);
+    onPlatform(MAC);
+    expect(matchesCombo(key({ key: "{", code: "BracketLeft", metaKey: true, shiftKey: true }), "mod+shift+[")).toBe(true);
+    expect(matchesCombo(key({ key: "}", code: "BracketRight", metaKey: true, shiftKey: true }), "mod+shift+]")).toBe(true);
+  });
+
+  it("matches mod+1 through mod+9", () => {
+    onPlatform(LINUX);
+    for (let n = 1; n <= 9; n++) {
+      expect(matchesCombo(key({ key: String(n), code: `Digit${n}`, ctrlKey: true }), `mod+${n}`)).toBe(true);
+    }
+    onPlatform(MAC);
+    for (let n = 1; n <= 9; n++) {
+      expect(matchesCombo(key({ key: String(n), code: `Digit${n}`, metaKey: true }), `mod+${n}`)).toBe(true);
+    }
+  });
+});
+
+describe("desktop shortcuts", () => {
+  const command = {
+    id: "test.next",
+    title: "Next",
+    shortcut: "mod+alt+u",
+    desktopShortcuts: ["ctrl+tab", "mod+shift+]"] as readonly string[],
+    run: () => {},
+  };
+
+  it("are active only in the desktop window", () => {
+    // No `m4code` on window: a browser tab.
+    expect(commandShortcuts(command, false)).toEqual(["mod+alt+u"]);
+    expect(commandShortcuts(command, true)).toEqual(["ctrl+tab", "mod+shift+]", "mod+alt+u"]);
+  });
+
+  it("detects the desktop window from window.m4code", () => {
+    expect(commandShortcuts(command)).toEqual(["mod+alt+u"]);
+    Object.defineProperty(window, "m4code", { value: {}, configurable: true });
+    expect(commandShortcuts(command)).toEqual(["ctrl+tab", "mod+shift+]", "mod+alt+u"]);
+    delete (window as unknown as Record<string, unknown>)["m4code"];
+    expect(commandShortcuts(command)).toEqual(["mod+alt+u"]);
+  });
+
+  it("shows the first desktop shortcut in the palette on desktop, else the command's own", () => {
+    expect(displayShortcut(command, false)).toBe("mod+alt+u");
+    expect(displayShortcut(command, true)).toBe("ctrl+tab");
+    expect(displayShortcut({ id: "x", title: "X", shortcut: "mod+k", run: () => {} }, true)).toBe("mod+k");
+    expect(displayShortcut({ id: "x", title: "X", run: () => {} }, true)).toBeUndefined();
+  });
+
+  it("spells the desktop chords", () => {
+    expect(DESKTOP_SHORTCUTS.newSession).toBe("mod+t");
+    expect(DESKTOP_SHORTCUTS.closeSession).toBe("mod+w");
+    expect(DESKTOP_SHORTCUTS.reopenClosed).toBe("mod+shift+t");
+    expect(DESKTOP_SHORTCUTS.nextSession).toEqual(["ctrl+tab", "mod+shift+]"]);
+    expect(DESKTOP_SHORTCUTS.previousSession).toEqual(["ctrl+shift+tab", "mod+shift+["]);
   });
 });
 
@@ -186,5 +277,50 @@ describe("installKeybindings", () => {
     window.dispatchEvent(press);
     expect(press.defaultPrevented).toBe(false);
     uninstall();
+  });
+
+  it("blocks desktop shortcuts while a dialog overlay is open", () => {
+    onPlatform(LINUX);
+    Object.defineProperty(window, "m4code", { value: {}, configurable: true });
+    const run = vi.fn();
+    const off = registerCommand({ id: "test.desktop", title: "Desktop", desktopShortcuts: ["mod+t"], run });
+    const uninstall = installKeybindings();
+
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.appendChild(dialog);
+    try {
+      const blocked = key({ key: "t", code: "KeyT", ctrlKey: true });
+      window.dispatchEvent(blocked);
+      expect(run).not.toHaveBeenCalled();
+      expect(blocked.defaultPrevented).toBe(false);
+    } finally {
+      dialog.remove();
+      uninstall();
+      off();
+      delete (window as unknown as Record<string, unknown>)["m4code"];
+    }
+  });
+});
+
+describe("keyboard layouts and terminal desktop chords", () => {
+  it("matches AZERTY digits and Cyrillic letters by physical code while keeping Dvorak Latin letters on event.key", () => {
+    onPlatform(MAC);
+    expect(matchesCombo(key({ key: "&", code: "Digit1", metaKey: true }), "mod+1")).toBe(true);
+    onPlatform(LINUX);
+    expect(matchesCombo(key({ key: "е", code: "KeyT", ctrlKey: true }), "mod+t")).toBe(true);
+    expect(matchesCombo(key({ key: "t", code: "KeyK", ctrlKey: true }), "mod+t")).toBe(true);
+  });
+
+  it("lets Ctrl+Tab and Ctrl+Shift+Tab through from a focused terminal on desktop only", () => {
+    onPlatform(MAC);
+    expect(appTakesKeyFromTerminal(key({ key: "Tab", code: "Tab", ctrlKey: true }))).toBe(false);
+    Object.defineProperty(window, "m4code", { value: {}, configurable: true });
+    try {
+      expect(appTakesKeyFromTerminal(key({ key: "Tab", code: "Tab", ctrlKey: true }))).toBe(true);
+      expect(appTakesKeyFromTerminal(key({ key: "Tab", code: "Tab", ctrlKey: true, shiftKey: true }))).toBe(true);
+    } finally {
+      delete (window as unknown as Record<string, unknown>)["m4code"];
+    }
   });
 });

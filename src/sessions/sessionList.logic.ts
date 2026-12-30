@@ -200,6 +200,11 @@ export function buildSessionList(threads: readonly SessionThread[], now: number)
   };
 }
 
+/** The most recently closed top-level session, the one a reopen shortcut asks for; null when none is closed. */
+export function latestClosedSessionId(threads: readonly SessionThread[], now: number): string | null {
+  return buildSessionList(threads, now).shelves.find((shelf) => shelf.shelf === "closed")?.threads[0]?.id ?? null;
+}
+
 /** A session on its way out of the list: how it looked there, and the shelf it goes to. */
 export interface Departure {
   thread: SessionThread;
@@ -290,6 +295,16 @@ export function stepSessionId(order: readonly string[], currentId: string | null
   if (current === -1) return delta >= 0 ? order[0]! : order[order.length - 1]!;
   const next = (((current + delta) % order.length) + order.length) % order.length;
   return order[next]!;
+}
+
+/**
+ * The session a number key jumps to, as browser tabs do: 1..8 pick that place in the list, 9 the last one however
+ * many there are. Null when the list is empty, the slot is out of range, or the list has no session in that slot.
+ */
+export function sessionAtSlot(order: readonly string[], slot: number): string | null {
+  if (order.length === 0 || slot < 1 || slot > 9) return null;
+  if (slot === 9) return order[order.length - 1]!;
+  return order[slot - 1] ?? null;
 }
 
 export interface RelativeTime {

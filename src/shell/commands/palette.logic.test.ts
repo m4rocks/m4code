@@ -25,3 +25,9 @@ it("puts the groups in the order they are used and unknown ones last", () => {
   const groups = sortedGroups([command("a", "Other"), command("b", "View"), command("c", "Sessions"), command("d", "View")]);
   expect(groups.map(([name, list]) => [name, list.map((c) => c.id)])).toEqual([["Sessions", ["c"]], ["View", ["b", "d"]], ["Other", ["a"]]]);
 });
+
+it("omits hidden commands from the palette", () => {
+  const command = (id: string, hidden?: boolean) => ({ id, title: id, group: "View", hidden, run: () => {} });
+  const groups = sortedGroups([command("a"), command("b", true), command("c")]);
+  expect(groups.map(([name, list]) => [name, list.map((c) => c.id)])).toEqual([["View", ["a", "c"]]]);
+});

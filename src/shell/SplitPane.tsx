@@ -31,7 +31,7 @@ export function SplitPaneFrame({
   className?: string;
 }) {
   return (
-    <div className={cn("flex h-full min-h-0 flex-col overflow-hidden bg-card", className)}>
+    <div data-split-pane className={cn("flex h-full min-h-0 flex-col overflow-hidden bg-card", className)}>
       {header}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</div>
     </div>

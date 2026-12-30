@@ -1,19 +1,24 @@
+import { isDesktop } from "@/platform";
+import { overlayOpen } from "@/ui/backdrop";
+
 import { commandList, runCommand, type Command } from "./registry";
 
 /**
  * Keybindings for the command registry, on a plain `keydown` listener.
  *
  * `mod` is Command on macOS and Control elsewhere, and only that one: on a Mac Control is the terminal's and the
- * text field's modifier (Ctrl+E, Ctrl+K, Ctrl+B and Ctrl+P are readline and macOS editing keys), so an app
- * shortcut must not answer to it. Shortcuts are therefore `mod+shift` or `mod+alt` chords — on Windows and Linux,
- * where `mod` is Control, a bare Ctrl+P, Ctrl+E, Ctrl+K, Ctrl+B or Ctrl+W belongs to whatever has the caret, bash
- * included. The terminal's toggle is the one exception: `mod+j`, as in VS Code, which takes Ctrl+J (a second Enter)
- * from bash.
+ * text field's modifier (Ctrl+E, Ctrl+K, Ctrl+B and Ctrl+P are readline and macOS editing keys), so a cross-platform
+ * app shortcut must not answer to it. Cross-platform shortcuts are therefore `mod+shift` or `mod+alt` chords — on
+ * Windows and Linux, where `mod` is Control, a bare Ctrl+P, Ctrl+E, Ctrl+K, Ctrl+B or Ctrl+W belongs to whatever has
+ * the caret, bash included. The terminal's toggle is the one exception: `mod+j`, as in VS Code, which takes Ctrl+J
+ * (a second Enter) from bash. Browser-tab chords (`DESKTOP_SHORTCUTS`) are active only in the Electron desktop window
+ * when no overlay/dialog is open, and yield to focused terminals on Windows and Linux.
  */
 
 export interface Combo {
   key: string;
   mod: boolean;
+  ctrl: boolean;
   shift: boolean;
   alt: boolean;
 }
@@ -44,6 +49,7 @@ export function parseCombo(combo: string): Combo {
   return {
     key,
     mod: parts.includes("mod"),
+    ctrl: parts.includes("ctrl"),
     shift: parts.includes("shift"),
     alt: parts.includes("alt") || parts.includes("option"),
   };
@@ -78,19 +84,25 @@ export function keyOfCode(code: string): string | null {
 }
 
 /**
- * Whether the chord's key is this event's. Shift and Option rewrite `event.key` — Option+B is "∫" on macOS,
- * Shift+1 is "!" — so with either held only `event.code` can still name the key the shortcut asked for.
+ * Whether the chord's key is this event's. Shift and Option rewrite `event.key` (Option+B is "∫" on macOS, Shift+1 is
+ * "!"), AZERTY rewrites unshifted digits ("&" on Digit1), and non-ASCII layouts like Cyrillic rewrite Latin letters —
+ * so those read `event.code`, while Latin letters stay on `event.key` so Dvorak keeps working.
  */
 function keyMatches(event: KeyboardEvent, expected: string): boolean {
-  if (!event.shiftKey && !event.altKey) return event.key.toLowerCase() === expected;
   const code = keyOfCode(event.code);
-  return code !== null ? code === expected : event.key.toLowerCase() === expected;
+  if (event.shiftKey || event.altKey || /^[0-9]$/.test(expected)) {
+    return code !== null ? code === expected : event.key.toLowerCase() === expected;
+  }
+  const key = event.key.toLowerCase();
+  if (key === expected) return true;
+  if (event.key.length === 1 && event.key.charCodeAt(0) > 0x7f && code !== null) return code === expected;
+  return false;
 }
 
 /** Command is macOS's app modifier and Control everyone else's; neither takes the other's chords. */
-function modMatches(event: KeyboardEvent, mod: boolean): boolean {
-  if (isMac()) return event.metaKey === mod && !event.ctrlKey;
-  return event.ctrlKey === mod && !event.metaKey;
+function modMatches(event: KeyboardEvent, mod: boolean, ctrl: boolean): boolean {
+  if (isMac()) return event.metaKey === mod && event.ctrlKey === ctrl;
+  return event.ctrlKey === (mod || ctrl) && !event.metaKey;
 }
 
 export function matchesCombo(event: KeyboardEvent, combo: string): boolean {
@@ -111,7 +123,7 @@ export function matchesCombo(event: KeyboardEvent, combo: string): boolean {
   if (parsed.shift !== event.shiftKey) return false;
   if (parsed.alt !== event.altKey) return false;
   if (!keyMatches(event, parsed.key)) return false;
-  return modMatches(event, parsed.mod);
+  return modMatches(event, parsed.mod, parsed.ctrl);
 }
 
 /**
@@ -128,7 +140,8 @@ const TERMINAL_CHORDS: readonly string[] = [
 
 /** Whether a keystroke in a focused terminal belongs to the app rather than to the shell. */
 export function appTakesKeyFromTerminal(event: KeyboardEvent): boolean {
-  return TERMINAL_CHORDS.some((combo) => matchesCombo(event, combo));
+  if (TERMINAL_CHORDS.some((combo) => matchesCombo(event, combo))) return true;
+  return isDesktop() && (matchesCombo(event, "ctrl+tab") || matchesCombo(event, "ctrl+shift+tab"));
 }
 
 /** Keys whose names are words in a combo but are drawn as symbols. */
@@ -139,6 +152,7 @@ const KEY_LABELS: Record<string, string> = {
   arrowright: "→",
   escape: "Esc",
   enter: "↩",
+  tab: "Tab",
   " ": "Space",
 };
 
@@ -150,22 +164,45 @@ function keyLabel(key: string): string {
 export function formatShortcut(combo: string): string {
   const parsed = parseCombo(combo);
   if (isMac()) {
-    return `${parsed.mod ? "⌘" : ""}${parsed.shift ? "⇧" : ""}${parsed.alt ? "⌥" : ""}${keyLabel(parsed.key)}`;
+    return `${parsed.ctrl ? "⌃" : ""}${parsed.mod ? "⌘" : ""}${parsed.shift ? "⇧" : ""}${parsed.alt ? "⌥" : ""}${keyLabel(parsed.key)}`;
   }
   const parts: string[] = [];
-  if (parsed.mod) parts.push("Ctrl");
+  if (parsed.mod || parsed.ctrl) parts.push("Ctrl");
   if (parsed.shift) parts.push("Shift");
   if (parsed.alt) parts.push("Alt");
   parts.push(keyLabel(parsed.key));
   return parts.join("+");
 }
 
+/**
+ * Browser-tab chords for the sidebar, active only in the desktop window so a browser tab keeps its own.
+ * On Windows and Linux, Monaco claims Ctrl+Shift+[ and ] for folding while focused; Ctrl+Tab / Ctrl+Shift+Tab still cycle.
+ */
+export const DESKTOP_SHORTCUTS = {
+  newSession: "mod+t",
+  closeSession: "mod+w",
+  reopenClosed: "mod+shift+t",
+  nextSession: ["ctrl+tab", "mod+shift+]"] as readonly string[],
+  previousSession: ["ctrl+shift+tab", "mod+shift+["] as readonly string[],
+} as const;
+
+/** The combos active for a command: its desktop ones only in the desktop window, plus its own. */
+export function commandShortcuts(command: Command, desktop = isDesktop()): string[] {
+  return [...(desktop ? (command.desktopShortcuts ?? []) : []), ...(command.shortcut ? [command.shortcut] : [])];
+}
+
+/** The combo the palette draws for a command: the first desktop one there, else its own. */
+export function displayShortcut(command: Command, desktop = isDesktop()): string | undefined {
+  return (desktop ? command.desktopShortcuts?.[0] : undefined) ?? command.shortcut;
+}
+
 /** The command a keystroke asks for, or undefined when no registered shortcut matches it. */
 export function matchingCommand(event: KeyboardEvent): Command | undefined {
   if (event.repeat) return undefined;
+  const desktop = isDesktop() && !overlayOpen();
   return commandList().find(
     (command) =>
-      command.shortcut !== undefined && matchesCombo(event, command.shortcut) && (command.when?.() ?? true),
+      commandShortcuts(command, desktop).some((combo) => matchesCombo(event, combo)) && (command.when?.() ?? true),
   );
 }
 

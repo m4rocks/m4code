@@ -75,7 +75,7 @@ export function EditorPane() {
     ) : null;
 
   return (
-    <div data-editor-pane className="flex h-full min-h-0 overflow-hidden bg-card">
+    <div data-editor-pane tabIndex={-1} className="flex h-full min-h-0 overflow-hidden bg-card outline-none">
       {root === null || !tree ? null : (
         <div className="w-[220px] shrink-0 bg-card-header">
           <FileTree root={root} />

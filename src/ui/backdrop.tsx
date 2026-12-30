@@ -24,3 +24,13 @@ function Backdrop({ className, ...props }: React.ComponentProps<"button">) {
 }
 
 export { Backdrop }
+
+/** Whether a dialog, menu, listbox or overlay is open: it owns the keyboard, so a key there must never reach the app behind. */
+export function overlayOpen(): boolean {
+  if (typeof document === "undefined") return false;
+  return (
+    document.querySelector(
+      '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="backdrop"], [data-slot="dialog-overlay"]',
+    ) !== null
+  );
+}
