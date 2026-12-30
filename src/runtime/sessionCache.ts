@@ -26,7 +26,7 @@ export interface RememberedHost {
 export const replicas = new Map<string, Replica>();
 
 export function replicaKey(host: string, id: string): string {
-  return JSON.stringify([host, id]);
+  return `${host}\0${id}`;
 }
 
 export function replicaFor(host: string, id: string): Replica | undefined {

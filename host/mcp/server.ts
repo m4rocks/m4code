@@ -25,6 +25,7 @@ export const RECORD_ENV = "M4CODE_RECORD";
 export const TOOLS_OFF_ENV = "M4CODE_TOOLS_OFF";
 /** `main`, `subagent` or `readonly_worker`. Missing means `main`. */
 export const PROFILE_ENV = "M4CODE_MCP_PROFILE";
+export const SECRET_ENV = "M4CODE_BRIDGE_SECRET";
 export const WORKSPACE_ENV = "M4CODE_WORKSPACE";
 export const TARGETS_ENV = "M4CODE_SUBAGENT_TARGETS";
 export { CONFIG_ENV };
@@ -213,6 +214,7 @@ export async function serve(lines: AsyncIterable<string>, write: (line: string) 
 export async function runMcp(): Promise<number> {
   const env = process.env;
   const record = env[RECORD_ENV] ?? "";
+  const secret = env[SECRET_ENV] || undefined;
   const data = dataDir();
   const list = (words: string) =>
     words
@@ -230,7 +232,7 @@ export async function runMcp(): Promise<number> {
     workspace: env[WORKSPACE_ENV] ?? null,
     targets: targets === undefined ? null : list(targets),
     configFile: env[CONFIG_ENV] ?? null,
-    ask: (tool, args, signal) => askHost(data, `code:${record}`, tool, args, signal),
+    ask: (tool, args, signal) => askHost(data, `code:${record}`, tool, args, signal, undefined, secret),
   });
   return 0;
 }

@@ -33,9 +33,9 @@ const git = (folder: string, ...args: string[]) =>
 describe("who may call what", () => {
   it("reading a page is reading, and what changes something or runs a program is not", () => {
     for (const method of ["harness.config", "harness.models", "platform.editors", "github.items", "git.status", "skills.list", "threads.get"]) expect([method, scopeOf(method)]).toEqual([method, "read"]);
-    for (const method of ["github.change", "github.createIssue", "git.pull", "git.commit", "git.putFile", "skills.toggle", "message.send", "nonsense"]) expect([method, scopeOf(method)]).toEqual([method, "write"]);
-    // A device with only `write` may write files; it must not be able to make the host run one of them.
-    for (const method of ["harness.set", "harness.setModels", "platform.openEditor", "platform.reveal", "settings.set", "devices.pair", "peers.link", "peers.setAccess", "devices.revoke", "replicas.anything"]) expect([method, scopeOf(method)]).toEqual([method, "orchestrate"]);
+    for (const method of ["github.change", "github.createIssue", "git.pull", "git.commit", "git.putFile", "skills.toggle", "message.send"]) expect([method, scopeOf(method)]).toEqual([method, "write"]);
+    // A device with only `write` may write files; it must not be able to make the host run one of them. Unknown methods fail closed.
+    for (const method of ["harness.set", "harness.setModels", "platform.openEditor", "platform.reveal", "settings.set", "devices.pair", "peers.link", "peers.setAccess", "devices.revoke", "replicas.anything", "nonsense"]) expect([method, scopeOf(method)]).toEqual([method, "orchestrate"]);
     expect(scopeOf("terminal.spawn")).toBe("terminal");
   });
 
@@ -55,13 +55,14 @@ describe("who may call what", () => {
 });
 
 describe("a command that is sent again", () => {
-  it("returns the first result and does not run again", async () => {
+  it("returns the first result and does not run again, and refuses conflicting reuse", async () => {
     const h = await testHost();
     const { id } = h.add();
     const client = h.client();
     const rename = (title: string, commandId: string) => h.call(client, "threads.rename", { id, title, commandId });
     expect(await rename("one", "c1")).toBeNull();
-    expect(await rename("two", "c1")).toBeNull();
+    expect(await rename("one", "c1")).toBeNull();
+    expect(await rename("two", "c1")).toMatchObject({ code: "conflict" });
     expect(h.host.db.thread(id)?.title).toBe("one");
     await rename("two", "c2");
     expect(h.host.db.thread(id)?.title).toBe("two");

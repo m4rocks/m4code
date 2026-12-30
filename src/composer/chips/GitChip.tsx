@@ -44,7 +44,7 @@ interface WorktreeChoice {
 /** How long a folder's branches and worktrees stay cached after its last composer closes. */
 const KEEP = 30 * 60_000;
 
-const PILL = "inline-flex shrink-0 items-center gap-1 rounded-md bg-foreground/6 px-1.5 text-2xs leading-[18px] text-muted-foreground";
+const PILL = "inline-flex shrink-0 items-center gap-1 rounded-md bg-foreground/6 px-1.5 text-2xs leading-4.5 text-muted-foreground";
 
 /** A line in a list that is not a choice: what is being read, or why it could not be. */
 const NOTE = "px-2.5 py-2 text-2sm text-subtle-foreground";

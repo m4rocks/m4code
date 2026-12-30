@@ -16,6 +16,9 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 
 import { UsageButton, UsageFooter } from "./UsageFooter";
 
+const EMPTY_ENVIRONMENTS: Record<string, EnvironmentState> = {};
+const EMPTY_HOSTS: EnvironmentState[] = [];
+
 /** The dot and word a host's connection state gets in the new-session picker. */
 function hostDot(status: EnvironmentState["status"]): string {
   if (status === "open") return "bg-state-open";
@@ -40,8 +43,14 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
   const home = useSelection((state) => state.threadId === null);
   const [filter, setFilter] = useState("");
 
-  const waiting = useAppStore((state) =>
-    Object.values(state.threads).filter((thread) => thread.status === "needsYou" && thread.closedAt === null && !thread.side).length);
+  const waiting = useAppStore((state) => {
+    let count = 0;
+    for (const id in state.threads) {
+      const thread = state.threads[id]!;
+      if (thread.status === "needsYou" && thread.closedAt === null && !thread.side) count++;
+    }
+    return count;
+  });
   const [filtering, setFiltering] = useState(false);
   // The last one answered, the filter has nothing left to show and lets go.
   if (filtering && waiting === 0) setFiltering(false);
@@ -52,8 +61,8 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
   const mac = platform?.platformName === "macos";
 
   const phone = onOpenSession !== undefined;
-  const environments = useAppStore((state) => state.environments);
-  const hosts = useMemo(() => orderEnvironments(environments), [environments]);
+  const environments = useAppStore((state) => (phone ? state.environments : EMPTY_ENVIRONMENTS));
+  const hosts = useMemo(() => (phone ? orderEnvironments(environments) : EMPTY_HOSTS), [phone, environments]);
   const [hostPickerOpen, setHostPickerOpen] = useState(false);
   const search = (
     <InputGroup className={cn("no-drag min-w-0 flex-1 border-transparent shadow-none", phone ? "h-11 rounded-full bg-card" : "h-8 rounded-md bg-row-hover")}>

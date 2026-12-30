@@ -294,7 +294,7 @@ test("every way of not saying yes refuses", async () => {
 
   // Nobody to ask: no session running, or none m4code knows.
   expect(await s.refusal(s.h.add({ permission: "read-only" }), "start_code_session", args)).toBe(NOBODY);
-  expect(await s.refusal("nobody", "start_code_session", args)).toBe(NOBODY);
+  expect(await s.refusal("nobody", "start_code_session", args)).toBe("Unknown session.");
   expect(others(s.h, asking).filter((thread) => thread.title !== "Reader" && thread.permission === "auto")).toEqual([]);
 });
 

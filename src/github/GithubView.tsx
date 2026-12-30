@@ -339,6 +339,7 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
         // the unsent draft with it.
         if (takesTyping(e.target)) return;
         if (e.defaultPrevented) return;
+        e.preventDefault();
         if (activeNumber !== null) setSelected(null);
         else closeGithub();
       }}

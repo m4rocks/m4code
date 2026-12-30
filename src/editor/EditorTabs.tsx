@@ -1,4 +1,5 @@
 import { FileDiff, FileText, History, X } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useAppStore } from "@/runtime/store";
@@ -24,8 +25,16 @@ function TabIcon({ tab }: { tab: EditorTab }) {
  * one of those asks first rather than dropping what the reader typed.
  */
 export function EditorTabs() {
-  const environments = useAppStore((s) => s.environments);
   const tabs = useEditor((store) => store.tabs);
+  const hostNames = useAppStore(
+    useShallow((s) => {
+      const out: Record<string, string> = {};
+      for (const tab of tabs) {
+        if (tab.kind === "file" && tab.hostId) out[tab.hostId] = s.environments[tab.hostId]?.name ?? tab.hostId;
+      }
+      return out;
+    }),
+  );
   const active = useEditor((store) => store.active);
   const drafts = useEditor((store) => store.drafts);
   const activate = useEditor((store) => store.activate);
@@ -39,12 +48,13 @@ export function EditorTabs() {
   return (
     <>
       <div
+        role="group"
         aria-label="Open editors"
         className="flex min-w-0 flex-1 items-stretch overflow-x-auto bg-card-header"
       >
         {tabs.map((tab, index) => {
           const title = tabTitle(tab);
-          const subtitle = tab.kind === "file" && tab.hostId ? environments[tab.hostId]?.name ?? tab.hostId : tabSubtitle(tab);
+          const subtitle = tab.kind === "file" && tab.hostId ? hostNames[tab.hostId] ?? tab.hostId : tabSubtitle(tab);
           const dirty = tab.kind === "file" && drafts[tabKey(tab)] !== undefined;
           const isActive = index === active;
           return (
@@ -66,7 +76,7 @@ export function EditorTabs() {
                 onClick={() => activate(index)}
                 aria-current={isActive ? "true" : undefined}
                 title={subtitle === null ? title : `${title} — ${subtitle}`}
-                className="flex min-w-0 items-center gap-1.5 py-2 text-left text-xs outline-none"
+                className="flex min-w-0 items-center gap-1.5 rounded-sm py-2 text-left text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
               >
                 <TabIcon tab={tab} />
                 <span className="truncate">{title}</span>
@@ -84,10 +94,10 @@ export function EditorTabs() {
                 aria-label={`Close ${title}`}
                 title={`Close ${title}`}
                 onClick={() => requestClose(index)}
-                // The front tab always shows its own way out, so the pane's is not taken for it.
+                // The front tab always shows its own way out; hidden close buttons on inactive tabs ignore taps until hovered or focused.
                 className={cn(
-                  "flex size-5 shrink-0 items-center justify-center rounded-sm text-subtle-foreground transition-opacity outline-none hover:bg-secondary hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100",
-                  !isActive && "opacity-0",
+                  "flex size-5 shrink-0 items-center justify-center rounded-sm text-subtle-foreground transition-opacity outline-none hover:bg-secondary hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset group-hover:pointer-events-auto group-hover:opacity-100 [@media(pointer:coarse)]:size-7",
+                  !isActive && "pointer-events-none opacity-0",
                 )}
               >
                 <X aria-hidden className="size-3.5" />

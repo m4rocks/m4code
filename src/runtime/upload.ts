@@ -1,7 +1,7 @@
 import { getPlatform } from "@/platform";
 import type { Attachment } from "@/protocol/Attachment";
 
-import { getConnectionEndpoint } from "./api";
+import { resolveConnectionEndpoint } from "./endpoint";
 
 /** The host's HTTP origin from its WebSocket URL. */
 export function httpBase(wsUrl: string): string {
@@ -12,7 +12,7 @@ export function httpBase(wsUrl: string): string {
 
 /** One request to a host over HTTP, with its bearer token, or the page's own cookie where there is none. */
 async function hostFetch(path: string, refusal: string, hostId: string | null | undefined, init: { method?: string; headers?: Record<string, string>; body?: BodyInit } = {}): Promise<Response> {
-  const known = getConnectionEndpoint(hostId);
+  const known = resolveConnectionEndpoint(hostId);
   // Only a request that names no host may fall back to this machine's own.
   if (known === null && hostId != null) throw new Error(`the host ${refusal}: it is not connected`);
   const endpoint = known ?? (await (await getPlatform()).connection());

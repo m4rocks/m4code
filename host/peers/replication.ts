@@ -299,8 +299,24 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
           ...(parent === null ? {} : { continuedFrom: parent }),
         });
       }
-      if (peer === null)
-        for (const row of db.prepare("SELECT data FROM session_replicas").all()) add(replica(JSON.parse(d.string(row["data"]))));
+      if (peer === null) {
+        const metaRows = db
+          .prepare("SELECT owner, id, version, COALESCE(json_extract(data, '$.checkpoint.version'), 0) AS cp_version FROM session_replicas")
+          .all();
+        const readData = db.prepare("SELECT data FROM session_replicas WHERE owner=?1 AND id=?2");
+        for (const meta of metaRows) {
+          const owner = d.string(meta["owner"]);
+          const id = d.string(meta["id"]);
+          const versions = [Number(meta["version"]), Number(meta["cp_version"])] as const;
+          const mine = resultHeads[owner] ?? (Object.create(null) as Record<string, readonly [number, number]>);
+          mine[id] = versions;
+          resultHeads[owner] = mine;
+          const old = Object.hasOwn(known, owner) ? known[owner]?.[id] : undefined;
+          if (old?.[0] === versions[0] && old[1] === versions[1]) continue;
+          const full = readData.get(owner, id);
+          if (full !== undefined) rows.push(replica(JSON.parse(d.string(full["data"]))));
+        }
+      }
       const changes = db
         .prepare("SELECT data FROM close_changes")
         .all()

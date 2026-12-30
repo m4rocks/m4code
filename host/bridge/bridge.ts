@@ -17,7 +17,7 @@ import { Checks, runCheck } from "../checks/checks.ts";
 import type { Host } from "../host.ts";
 import type { LspPool } from "../lsp/pool.ts";
 import { profileAllows } from "../mcp/features.ts";
-import { type Answer, answerRequest, type BridgeRequest, CANCEL, DETACH_ASK, GATED_TOOLS, takeRequests } from "../mcp/files.ts";
+import { type Answer, answerRequest, type BridgeRequest, CANCEL, DETACH_ASK, GATED_TOOLS, takeRequests, verifyBridgeSecret } from "../mcp/files.ts";
 import { progressPlan, progressReply } from "../mcp/progress.ts";
 import { LSP_TOOLS, SUBAGENT_TOOLS } from "../mcp/tool-names.ts";
 import type { PeerTransport } from "../peers/peers.ts";
@@ -89,7 +89,7 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
    * anything that writes to the data folder can make.
    */
   const refused = (asking: string, tool: string): Failure | null => {
-    if (host.db.thread(asking) === null) return null;
+    if (host.db.thread(asking) === null) return failure("Unknown session.");
     const profile = parseProfile(host.db.threadMeta(asking)["mcpProfile"]);
     return profileAllows(profile, tool) ? null : failure(`This session may not use ${tool}.`);
   };
@@ -205,6 +205,7 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
    */
   const begin = (request: BridgeRequest): Effect.Effect<string, Failure> => {
     const asking = requester(request.from);
+    if (!verifyBridgeSecret(asking, request.secret)) return Effect.fail(failure("Invalid session credential."));
     const no = refused(asking, request.tool);
     if (no !== null) return Effect.fail(no);
     if (request.tool === "ask_user") return ask.askUser(asking, request.args, request.deadline * 1000, request.id);

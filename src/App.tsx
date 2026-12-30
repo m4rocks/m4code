@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { dropSearchParams } from "@/lib/url";
+import { hasKeys } from "@/lib/utils";
 import { getInitialPlatform, type Platform } from "@/platform";
 import { PlatformProvider } from "@/platform/usePlatform";
 import { connectSavedHost, startRuntime } from "@/runtime/boot";
@@ -22,7 +23,7 @@ export function App() {
   const narrow = useNarrow();
   const hosts = useHosts((state) => state.hosts);
   const settings = useAppStore((state) => state.settings);
-  const threadsCount = useAppStore((state) => Object.keys(state.threads).length);
+  const hasThreads = useAppStore((state) => hasKeys(state.threads));
 
   // A scanned pairing link for a desktop this browser has not saved yet, which pairs even beside saved ones.
   const [pairingLink, setPairingLink] = useState(() => {
@@ -45,7 +46,7 @@ export function App() {
         platform.kind === "desktop" &&
         settings !== null &&
         !settingFlag(settings, "client.setupDone", false) &&
-        threadsCount === 0));
+        !hasThreads));
 
   // Apply synced theme immediately whenever settings arrive from any connected host.
   useEffect(() => {

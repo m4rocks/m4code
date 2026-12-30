@@ -15,7 +15,26 @@ interface SentImage {
 }
 
 const STORAGE_KEY = "m4code.sentImages";
+const MAX_PREVIEWS = 100;
+const MAX_STORED_THREADS = 200;
 const previews = new Map<string, string>();
+let storedCache: Record<string, Record<string, string>> | null = null;
+let storedRawCache: string | null = null;
+
+function rememberPreview(id: string, url: string): void {
+  if (previews.has(id)) {
+    const prev = previews.get(id)!;
+    if (prev !== url && prev.startsWith("blob:")) URL.revokeObjectURL(prev);
+    previews.delete(id);
+  }
+  while (previews.size >= MAX_PREVIEWS) {
+    const oldest = previews.entries().next().value;
+    if (oldest === undefined) break;
+    previews.delete(oldest[0]);
+    if (oldest[1].startsWith("blob:")) URL.revokeObjectURL(oldest[1]);
+  }
+  previews.set(id, url);
+}
 
 export function imageKey(index: number, name: string): string {
   return `${index}:${name}`;
@@ -23,7 +42,12 @@ export function imageKey(index: number, name: string): string {
 
 function stored(): Record<string, Record<string, string>> {
   try {
-    return JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}") as Record<string, Record<string, string>>;
+    const raw = window.localStorage.getItem(STORAGE_KEY) ?? "{}";
+    if (storedCache !== null && raw === storedRawCache) return storedCache;
+    const parsed = JSON.parse(raw) as Record<string, Record<string, string>>;
+    storedRawCache = raw;
+    storedCache = parsed && typeof parsed === "object" ? parsed : {};
+    return storedCache;
   } catch {
     return {};
   }
@@ -53,13 +77,21 @@ export function rememberSentImages(threadId: string, doc: JSONContent): void {
   for (const { index, id, name, preview } of attachmentsIn(doc)) {
     if (typeof index !== "number" || typeof id !== "string") continue;
     found[imageKey(index, typeof name === "string" ? name : "")] = id;
-    if (typeof preview === "string" && preview !== "") previews.set(id, preview);
+    if (typeof preview === "string" && preview !== "") rememberPreview(id, preview);
   }
   if (Object.keys(found).length === 0) return;
-  const all = stored();
-  all[threadId] = { ...all[threadId], ...found };
+  const all = { ...stored() };
+  delete all[threadId];
+  all[threadId] = { ...stored()[threadId], ...found };
+  const keys = Object.keys(all);
+  if (keys.length > MAX_STORED_THREADS) {
+    for (const oldKey of keys.slice(0, keys.length - MAX_STORED_THREADS)) delete all[oldKey];
+  }
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(all));
+    const raw = JSON.stringify(all);
+    window.localStorage.setItem(STORAGE_KEY, raw);
+    storedRawCache = raw;
+    storedCache = all;
   } catch {
     // Without storage the pictures show until a reload, from the blobs kept above.
   }

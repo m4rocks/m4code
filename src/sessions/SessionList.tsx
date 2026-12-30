@@ -8,7 +8,7 @@ import { memo, useCallback, useDeferredValue, useMemo, useRef, useState, type Re
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useComposerDraft } from "@/composer/composerDraft";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { cn, without } from "@/lib/utils";
+import { cn, hasKeys, without } from "@/lib/utils";
 import { hostOffline, useAppStore, type HostAway } from "@/runtime/store";
 import { useSessionChanges } from "@/runtime/sessionChanges";
 import { Collapsible, CollapsibleContent } from "@/ui/collapsible";
@@ -166,7 +166,7 @@ export function SessionList({
   const threads = useMemo(() => (movedKey === "" ? known : movedKey.split("\u0000").reduce(without, known)), [known, movedKey]);
   const threadHosts = useAppStore((state) => state.threadHosts);
   const loaded = useAppStore(
-    (state) => state.welcome !== null || Object.keys(state.threads).length > 0 || state.projects.length > 0,
+    (state) => state.welcome !== null || hasKeys(state.threads) || state.projects.length > 0,
   );
   const envSignature = useAppStore((state) => {
     const entries = Object.values(state.environments).map(
@@ -223,7 +223,11 @@ export function SessionList({
 
   // The list moves with the clock only when a snooze runs out; each row keeps its own time (`useClock`).
   const placedAt = useClock((now) => placementTime(Object.values(threads), now));
-  const activeParents = useMemo(() => activeSubagentParents(threads), [threads]);
+  const activeParentsKey = useMemo(() => [...activeSubagentParents(threads)].sort().join("\u0000"), [threads]);
+  const activeParents = useMemo(
+    () => new Set(activeParentsKey === "" ? [] : activeParentsKey.split("\u0000")),
+    [activeParentsKey],
+  );
   const threadList = useDepartures(threads, placedAt);
   const { live, shelves } = useMemo(() => buildSessionList(threadList, placedAt), [threadList, placedAt]);
 

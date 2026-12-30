@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 
+import { takesTyping } from "@/lib/typing";
 import { cn } from "@/lib/utils";
 import { Backdrop } from "@/ui/backdrop";
 
@@ -20,10 +21,20 @@ export function RightOverlay({
   const panel = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (panel.current !== null && !panel.current.contains(document.activeElement)) {
+      panel.current.focus({ preventScroll: true });
+    }
+    return () => {
+      if (previous !== null && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, []);
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      // Escape inside the panel belongs to it first (e.g. the GitHub pane steps back with it).
       if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (event.target instanceof Node && panel.current?.contains(event.target)) return;
+      if (event.target instanceof Node && panel.current?.contains(event.target) && takesTyping(event.target)) return;
+      event.preventDefault();
       onClose();
     };
     window.addEventListener("keydown", onKey);
@@ -36,8 +47,12 @@ export function RightOverlay({
       <div
         key={size}
         ref={panel}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Side panel"
+        tabIndex={-1}
         className={cn(
-          "relative h-full w-full animate-in fade-in-0 slide-in-from-right-6 duration-200 max-md:slide-in-from-right-full max-md:duration-300 max-md:ease-out",
+          "relative h-full w-full animate-in fade-in-0 slide-in-from-right-6 outline-none duration-200 max-md:slide-in-from-right-full max-md:duration-300 max-md:ease-out",
           size === "full" ? "bg-card" : "max-w-[300px] rounded-l-[var(--sheet-radius)] bg-background pt-[var(--panel-gap)]",
         )}
       >

@@ -109,6 +109,7 @@ export function extractSuggestions(markdown: string): Suggestion[] {
 
 /** Removes fenced `suggestions` blocks from assistant markdown (including an open fence while streaming). */
 export function stripSuggestionsFences(markdown: string): string {
+  if (!markdown.includes("```") && !markdown.includes("~~~")) return markdown;
   if (!/(?:^|\n)[ \t]*(?:`{3,}|~{3,})[ \t]*(?:suggestions|followups|follow-ups|suggested-replies)\b/i.test(markdown)) {
     return markdown;
   }

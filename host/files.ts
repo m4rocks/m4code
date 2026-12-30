@@ -27,9 +27,34 @@ export function foldersFirst<T>(entries: readonly T[], isFolder: (entry: T) => b
     .map(({ entry }) => entry);
 }
 
+interface CachedListing {
+  readonly listing: Listing;
+  readonly limit: number;
+  readonly at: number;
+}
+
+const LIST_CACHE_TTL_MS = 15_000;
+const LIST_CACHE_MAX = 16;
+const listCache = new Map<string, CachedListing>();
+
+/** Drop cached project listings under `root` when files change on disk. */
+export function invalidateListing(root: string): void {
+  const norm = root.toLowerCase();
+  for (const key of listCache.keys()) {
+    if (key.toLowerCase() === norm || key.toLowerCase().startsWith(`${norm}/`) || key.toLowerCase().startsWith(`${norm}\\`)) {
+      listCache.delete(key);
+    }
+  }
+}
+
 /** List `root`, at most `limit` entries, skipping `.git` and git-ignored paths (including nested repos). */
 export async function list(root: string, limit: number, signal?: AbortSignal): Promise<Listing> {
   const real = await realpath(root).catch(() => root);
+  const now = Date.now();
+  const hit = listCache.get(real);
+  if (hit !== undefined && now - hit.at < LIST_CACHE_TTL_MS && (hit.limit === limit || (!hit.listing.atLimit && limit >= hit.limit))) {
+    return hit.listing;
+  }
   const repositories = new Map<string, IgnoreRules>();
   const rulesFor = (workdir: string) => {
     const rules = repositories.get(workdir) ?? ignoreRules(workdir);
@@ -67,7 +92,15 @@ export async function list(root: string, limit: number, signal?: AbortSignal): P
   try {
     const outer = discover(real)?.workdir;
     const nodes = await walk(real, outer ? rulesFor(outer) : null, false);
-    return { root: real, nodes, atLimit: budget === 0 };
+    const listing: Listing = { root: real, nodes, atLimit: budget === 0 };
+    if (!signal?.aborted) {
+      if (listCache.size >= LIST_CACHE_MAX) {
+        const oldest = listCache.keys().next().value;
+        if (oldest !== undefined) listCache.delete(oldest);
+      }
+      listCache.set(real, { listing, limit, at: Date.now() });
+    }
+    return listing;
   } finally {
     await Promise.all([...repositories.values()].map((rules) => rules.close()));
   }

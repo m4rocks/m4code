@@ -63,7 +63,7 @@ export function FileTree({ root }: { root: string }) {
       <EntryMenu root={root} entry={{ name: lastPathSegment(root), path: root, dir: true, ignored: false }} isRoot>
         <div className="min-h-0 flex-1">
           <ScrollArea className="h-full">
-            <div role="tree" className="pb-2">
+            <div className="pb-2">
               <Level root={root} path={null} depth={0} />
             </div>
           </ScrollArea>
@@ -82,11 +82,17 @@ function Level({ root, path, depth }: { root: string; path: string | null; depth
     staleTime: 10_000,
   });
   if (listing.isError) {
-    return <p className="px-3 py-1 text-xs text-destructive">{messageOf(listing.error)}</p>;
+    return <p className="px-3 py-1 text-xs text-destructive" style={indent(depth)}>{messageOf(listing.error)}</p>;
+  }
+  if (listing.isPending) {
+    return <p className="py-1 pr-2 text-xs text-subtle-foreground" style={indent(depth)}>Loading…</p>;
+  }
+  if (listing.data.length === 0) {
+    return <p className="py-1 pr-2 text-xs text-subtle-foreground" style={indent(depth)}>Empty folder</p>;
   }
   return (
     <>
-      {(listing.data ?? []).map((entry) =>
+      {listing.data.map((entry) =>
         entry.dir ? (
           <FolderNode key={entry.path} root={root} entry={entry} depth={depth} />
         ) : (
@@ -202,9 +208,9 @@ function EntryMenu({
 function FolderNode({ root, entry, depth }: { root: string; entry: DirEntry; depth: number }) {
   const [open, setOpen] = useState(false);
   return (
-    <div role="treeitem" aria-expanded={open} aria-selected={false}>
+    <div>
       <EntryMenu root={root} entry={entry}>
-        <button type="button" onClick={() => setOpen((was) => !was)} className={row} style={indent(depth)}>
+        <button type="button" aria-expanded={open} onClick={() => setOpen((was) => !was)} className={row} style={indent(depth)}>
           <ChevronRight
             aria-hidden
             className={cn("size-3.5 shrink-0 text-subtle-foreground transition-transform", open && "rotate-90")}
@@ -218,7 +224,7 @@ function FolderNode({ root, entry, depth }: { root: string; entry: DirEntry; dep
         </button>
       </EntryMenu>
       {open ? (
-        <div role="group">
+        <div>
           <Level root={root} path={entry.path} depth={depth + 1} />
         </div>
       ) : null}
@@ -235,8 +241,7 @@ function FileNode({ root, entry, depth }: { root: string; entry: DirEntry; depth
     <EntryMenu root={root} entry={entry}>
       <button
         type="button"
-        role="treeitem"
-        aria-selected={active}
+        aria-current={active ? "page" : undefined}
         onClick={() => useEditor.getState().open({ kind: "file", path: entry.path })}
         className={cn(row, active && "bg-row-active text-foreground")}
         // The chevron's 14px plus its gap, so a file lines up with its folder's name.

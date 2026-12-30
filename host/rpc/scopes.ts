@@ -82,11 +82,75 @@ const ORCHESTRATES: ReadonlySet<string> = new Set([
   "update.installAll",
 ]);
 
+/** The methods that write to workspaces, threads or git without running arbitrary host programs or changing trust. */
+const WRITES: ReadonlySet<string> = new Set([
+  "approval.respond",
+  "architecture.assign",
+  "architecture.derive",
+  "architecture.export",
+  "architecture.rename",
+  "files.copy",
+  "files.create",
+  "files.delete",
+  "files.rename",
+  "files.write",
+  "git.commit",
+  "git.createPr",
+  "git.generateMessage",
+  "git.pull",
+  "git.push",
+  "git.putFile",
+  "git.switch",
+  "github.change",
+  "github.checkout",
+  "github.createIssue",
+  "lsp.send",
+  "lsp.start",
+  "lsp.stop",
+  "message.send",
+  "projects.add",
+  "projects.remove",
+  "question.respond",
+  "queue.remove",
+  "queue.sendNow",
+  "skills.install",
+  "skills.installRepo",
+  "skills.toggle",
+  "skills.uninstall",
+  "skills.update",
+  "threads.attachGithub",
+  "threads.compact",
+  "threads.continueFresh",
+  "threads.create",
+  "threads.delete",
+  "threads.detachGithub",
+  "threads.fork",
+  "threads.interrupt",
+  "threads.linkSession",
+  "threads.regenerateTitle",
+  "threads.rename",
+  "threads.resumeAtReset",
+  "threads.rewind",
+  "threads.setHarness",
+  "threads.setOption",
+  "threads.setPermission",
+  "threads.setProject",
+  "threads.triage",
+  "threads.unlinkSession",
+  "threads.warm",
+  "worktrees.deleteUnlisted",
+  "worktrees.remove",
+  "worktrees.switch",
+]);
+
 export function scopeOf(method: string): Scope {
   // Reaching a linked peer is a read here; the inner method still needs its own scope, checked on this host before
   // signing and again on the peer, so `mesh.*` is only the gate to the crossing.
   if (method.startsWith("mesh.")) return "read";
   if (method.startsWith("replicas.") || ORCHESTRATES.has(method)) return "orchestrate";
   if (method.startsWith("terminal.")) return "terminal";
-  return READS.has(method) ? "read" : "write";
+  if (READS.has(method)) return "read";
+  if (WRITES.has(method)) return "write";
+  // Fail closed: any unlisted method requires the highest scope.
+  return "orchestrate";
 }

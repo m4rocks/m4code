@@ -422,4 +422,20 @@ export const MIGRATIONS: ReadonlyArray<readonly [name: string, sql: string]> = [
             saved_at INTEGER NOT NULL
         );
     `],
+  // Secondary indexes for hot queries and command-receipt request binding.
+  ["0024_indexes_and_receipt_binding", `
+        ALTER TABLE command_receipts ADD COLUMN method TEXT;
+        ALTER TABLE command_receipts ADD COLUMN caller TEXT;
+        ALTER TABLE command_receipts ADD COLUMN fingerprint TEXT;
+        CREATE INDEX IF NOT EXISTS runs_thread_id ON runs(thread_id, id);
+        CREATE INDEX IF NOT EXISTS runs_running ON runs(status) WHERE status = 'running';
+        CREATE INDEX IF NOT EXISTS queued_messages_thread_state ON queued_messages(thread_id, state, created_at);
+        CREATE INDEX IF NOT EXISTS queued_messages_queued ON queued_messages(state) WHERE state = 'queued';
+        CREATE INDEX IF NOT EXISTS threads_parent_activity ON threads(parent_id, last_activity DESC);
+        CREATE INDEX IF NOT EXISTS threads_active_status ON threads(status) WHERE status IN ('working', 'starting', 'needsYou', 'idle', 'limited');
+        CREATE INDEX IF NOT EXISTS threads_snoozed ON threads(snoozed_until) WHERE snoozed_until IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS command_receipts_thread ON command_receipts(thread_id);
+        CREATE INDEX IF NOT EXISTS attachments_thread ON attachments(thread_id);
+        CREATE INDEX IF NOT EXISTS events_at ON events(at);
+    `],
 ];

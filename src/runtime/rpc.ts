@@ -84,7 +84,7 @@ const UNREPEATABLE = new Set(["terminal.input", "terminal.resize", "terminal.att
  * here: a detachable PTY survives its socket, and `clientTerminalId` makes a retried open idempotent, so both
  * the replayed receipt and a fresh run answer with a live terminal.
  */
-const SOCKET_BOUND = new Set(["harness.install", "harness.signIn"]);
+const SOCKET_BOUND = new Set(["harness.install", "harness.signIn", "lsp.start"]);
 
 /** Whether a request gets a `commandId`, so a retry after a drop replays the first result instead of rerunning. */
 export function needsCommandId(method: string): boolean {

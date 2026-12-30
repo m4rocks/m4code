@@ -17,7 +17,6 @@ import { SubagentTools } from "./agents/subagents.ts";
 import { createArchitecture } from "./architecture/architecture.ts";
 import { createBridge } from "./bridge/bridge.ts";
 import { type Address, isLoopback, type Options, readOptions, showAddress } from "./core/options.ts";
-import { isBusy } from "./core/sessions.ts";
 import { DEV, lock } from "./datadir.ts";
 import * as logging from "./logging.ts";
 import { start as startProcess } from "./platform/command.ts";
@@ -254,8 +253,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
             maintenance: shared,
             adapters: () => ADAPTERS,
             configured: (harness) => executablePath(host.settings.current, harness),
-            busyCount: (harness) =>
-              host.db.threads().filter((thread) => thread.closedAt === null && thread.harness === harness && isBusy(thread.status)).length,
+            busyCount: (harness) => host.db.busyThreadCount(harness),
             onChange: (entry) => host.updates.setHarness(entry),
             onRemoved: (harness) => host.updates.removeHarness(harness),
             getState: (harness) => host.updates.harnessState(harness),
@@ -584,13 +582,14 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
           }
           meshLive.handleSocket(
             {
-              send: (data) => socket.send(data),
+              send: (data, onFlushed) => socket.send(data, onFlushed),
               close: () => socket.close(),
               onMessage: (callback) => socket.on("message", (data) => callback(data instanceof Buffer ? data.toString("utf8") : "")),
               onClose: (callback) => socket.on("close", () => callback()),
               ...(socket.ping === undefined ? {} : { ping: () => socket.ping!() }),
               ...(socket.onPong === undefined ? {} : { onPong: (callback: () => void) => socket.onPong!(callback) }),
               ...(socket.terminate === undefined ? {} : { terminate: () => socket.terminate!() }),
+              ...(socket.bufferedAmount === undefined ? {} : { bufferedAmount: () => socket.bufferedAmount!() }),
             },
             caller,
             tokenHash,

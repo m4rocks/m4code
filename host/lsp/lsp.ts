@@ -183,13 +183,14 @@ export const createLanguageServers = (host: LspRelayHost): Effect.Effect<Languag
 
         const frames: Buffer[] = [];
         for (const raw of messages) {
-          const message = structuredClone(raw);
-          const method = isObject(message) ? text(message["method"]) : null;
+          const method = isObject(raw) ? text(raw["method"]) : null;
+          let message: unknown = raw;
           if (method === "initialize") {
+            message = structuredClone(raw);
             rooted(message, server.root);
           } else if (method === "textDocument/didOpen" || method === "textDocument/didChange" || method === "textDocument/didClose") {
-            if (isObject(message) && isObject(message["params"]) && isObject(message["params"]["textDocument"])) {
-              const doc = message["params"]["textDocument"] as Record<string, unknown>;
+            if (isObject(raw) && isObject(raw["params"]) && isObject(raw["params"]["textDocument"])) {
+              const doc = raw["params"]["textDocument"] as Record<string, unknown>;
               const uri = text(doc["uri"]);
               if (uri !== null) {
                 let real = server.cased.get(uri);
@@ -200,7 +201,9 @@ export const createLanguageServers = (host: LspRelayHost): Effect.Effect<Languag
                     real = found;
                   }
                 }
-                if (real !== undefined) doc["uri"] = real;
+                if (real !== undefined && real !== uri) {
+                  message = { ...raw, params: { ...raw["params"], textDocument: { ...doc, uri: real } } };
+                }
               }
             }
             reactLanguage(message);

@@ -2,7 +2,7 @@ import type { NetworkAccess, NetworkMember } from "@/protocol/NetworkMember";
 
 import * as d from "../store/decode.ts";
 import type { Db } from "../store/db.ts";
-import { newer } from "./wire.ts";
+import { newer } from "./order.ts";
 
 /**
  * Who is in the network, and what each computer may do: every rule about trust between computers is here.

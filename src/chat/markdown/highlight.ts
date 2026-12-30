@@ -26,7 +26,9 @@ const ALIASES: Record<string, string> = {
 };
 
 const MAX_CACHED_BLOCKS = 400;
+const MAX_CACHED_CHARS = 2_000_000;
 const cache = new Map<string, string>();
+let cachedChars = 0;
 
 export interface HighlightRequest {
   code: string;
@@ -38,6 +40,7 @@ export interface HighlightRequest {
 export type HighlightAnswer = { html: string } | { error: string };
 
 interface Job extends HighlightRequest {
+  cacheResult: boolean;
   resolve: (html: string) => void;
   reject: (error: Error) => void;
 }
@@ -65,7 +68,7 @@ function settle(answer: HighlightAnswer): void {
   running = null;
   if (job !== null) {
     if ("html" in answer) {
-      remember(cacheKey(job.code, job.language, job.theme), answer.html);
+      if (job.cacheResult) remember(cacheKey(job.code, job.language, job.theme), answer.html);
       job.resolve(answer.html);
     } else job.reject(new Error(answer.error));
   }
@@ -95,21 +98,41 @@ function cacheKey(code: string, language: string, theme: ThemeMode): string {
 
 /** Synchronous cache read so remounted virtualized code blocks render highlighted on their first paint. */
 export function getCachedHighlight(code: string, language: string, theme: ThemeMode): string | null {
-  return cache.get(cacheKey(code, language, theme)) ?? null;
+  const key = cacheKey(code, language, theme);
+  const hit = cache.get(key);
+  if (hit === undefined) return null;
+  // Refresh LRU recency so hot blocks stay cached.
+  cache.delete(key);
+  cache.set(key, hit);
+  return hit;
 }
 
 function remember(key: string, html: string): void {
-  if (cache.size >= MAX_CACHED_BLOCKS) {
-    const oldest = cache.keys().next();
-    if (!oldest.done) cache.delete(oldest.value);
+  const existing = cache.get(key);
+  if (existing !== undefined) {
+    cachedChars -= existing.length;
+    cache.delete(key);
+  }
+  while (cache.size >= MAX_CACHED_BLOCKS || (cachedChars + html.length > MAX_CACHED_CHARS && cache.size > 0)) {
+    const oldest = cache.entries().next();
+    if (oldest.done) break;
+    cache.delete(oldest.value[0]);
+    cachedChars -= oldest.value[1].length;
   }
   cache.set(key, html);
+  cachedChars += html.length;
 }
 
 /** The block as highlighted HTML. Aborting drops it if its turn has not come; one already running still answers. */
-export function highlightCode(code: string, language: string, theme: ThemeMode, signal: AbortSignal): Promise<string> {
+export function highlightCode(
+  code: string,
+  language: string,
+  theme: ThemeMode,
+  signal: AbortSignal,
+  cacheResult = true,
+): Promise<string> {
   return new Promise((resolve, reject) => {
-    const job: Job = { code, language: normalizeLanguage(language), theme, resolve, reject };
+    const job: Job = { code, language: normalizeLanguage(language), theme, cacheResult, resolve, reject };
     signal.addEventListener("abort", () => {
       waiting = waiting.filter((other) => other !== job);
     });

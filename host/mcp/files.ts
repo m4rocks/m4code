@@ -3,6 +3,7 @@
  * the helper writes `bridge/req/<id>.json` and waits for `bridge/res/<id>.json`, which the host writes. Session links go
  * the other way round, as lines in `attach/` that the host picks up.
  */
+import { timingSafeEqual } from "node:crypto";
 import { readdir, readFile, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -37,12 +38,29 @@ export interface BridgeRequest {
   readonly id: string;
   /** `code:<session id>`. */
   readonly from: string;
+  /** Per-session secret issued at launch to authenticate the helper's `from` claim. */
+  readonly secret?: string;
   readonly tool: string;
   readonly args: unknown;
   /** When the helper filed the request, before the host polls for it. */
   readonly createdAt?: number;
   /** Unix seconds after which nobody is waiting for the answer. */
   readonly deadline: number;
+}
+
+const bridgeSecrets = new Map<string, string>();
+
+/** Registers a per-session secret issued when launching an MCP helper. */
+export function registerBridgeSecret(sessionId: string, secret: string): void {
+  bridgeSecrets.set(sessionId, secret);
+}
+
+/** Verifies the helper's secret when a secret was issued for `sessionId`. */
+export function verifyBridgeSecret(sessionId: string, provided: string | undefined): boolean {
+  const expected = bridgeSecrets.get(sessionId);
+  if (expected === undefined) return true;
+  if (typeof provided !== "string" || provided.length !== expected.length) return false;
+  return timingSafeEqual(Buffer.from(expected, "utf8"), Buffer.from(provided, "utf8"));
 }
 
 export interface Answer {
@@ -71,9 +89,24 @@ const parsed = (raw: string): unknown => {
   }
 };
 
-function fileRequest(data: string, from: string, tool: string, args: unknown, patienceMs: number): BridgeRequest {
+function fileRequest(
+  data: string,
+  from: string,
+  tool: string,
+  args: unknown,
+  patienceMs: number,
+  secret?: string,
+): BridgeRequest {
   const createdAt = Date.now();
-  const request = { id: v7(), from, tool, args, createdAt, deadline: Math.floor((createdAt + patienceMs) / 1000) };
+  const request: BridgeRequest = {
+    id: v7(),
+    from,
+    ...(secret !== undefined && secret !== "" ? { secret } : {}),
+    tool,
+    args,
+    createdAt,
+    deadline: Math.floor((createdAt + patienceMs) / 1000),
+  };
   writeAtomic(file(data, "req", request.id), JSON.stringify(request));
   return request;
 }
@@ -86,10 +119,11 @@ export async function askHost(
   args: unknown,
   signal?: AbortSignal,
   patienceMs = PATIENCE_MS,
+  secret?: string,
 ): Promise<Answer> {
   let id: string;
   try {
-    ({ id } = fileRequest(data, from, tool, args, patienceMs));
+    ({ id } = fileRequest(data, from, tool, args, patienceMs, secret));
   } catch (error) {
     return { ok: false, text: `could not reach m4code: ${messageOf(error)}` };
   }
@@ -104,7 +138,7 @@ export async function askHost(
     );
     if (takenBack || word === null) return;
     try {
-      fileRequest(data, from, word, { id }, PATIENCE_MS);
+      fileRequest(data, from, word, { id }, PATIENCE_MS, secret);
     } catch {
       // The data folder is gone, and the host with it.
     }
@@ -140,7 +174,16 @@ function requestIn(raw: string): BridgeRequest | null {
   ];
   if (id === null || from === null || tool === null || typeof deadline !== "number") return null;
   const createdAt = at(value, "createdAt");
-  return { id, from, tool, args: at(value, "args") ?? null, deadline, ...(typeof createdAt === "number" ? { createdAt } : {}) };
+  const secret = text(at(value, "secret"));
+  return {
+    id,
+    from,
+    ...(secret !== null ? { secret } : {}),
+    tool,
+    args: at(value, "args") ?? null,
+    deadline,
+    ...(typeof createdAt === "number" ? { createdAt } : {}),
+  };
 }
 
 /** Answers nobody collected (the asker gave up or died) are deleted after a while. */

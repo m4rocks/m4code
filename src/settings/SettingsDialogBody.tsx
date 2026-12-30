@@ -518,7 +518,7 @@ export function SettingsDialogBody({
                 aria-current={active ? "page" : undefined}
                 onClick={() => onSelectPage(entry.id)}
                 className={cn(
-                  "flex h-8 cursor-pointer items-center gap-2.5 rounded-md px-3 text-left text-sm outline-none transition-colors",
+                  "flex h-8 cursor-pointer items-center gap-2.5 rounded-md px-3 text-left text-sm outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
                   active ? "bg-row-active text-foreground" : "text-muted-foreground hover:bg-row-hover hover:text-foreground",
                 )}
               >

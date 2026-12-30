@@ -4,6 +4,7 @@ import { messageOf } from "@/lib/errors";
 import type { GitStatus } from "@/protocol/GitStatus";
 import type { ThreadStatus } from "@/protocol/ThreadStatus";
 import { api, getConnection } from "@/runtime/api";
+import { hasKeys } from "@/lib/utils";
 import { useAppStore } from "@/runtime/store";
 
 import { pathsTouch } from "./changes.logic";
@@ -83,7 +84,7 @@ export function useGitStatus(
       ? state.environments[activeHostId].status
       : null,
   );
-  const hasEnvs = useAppStore((state) => Object.keys(state.environments).length > 0);
+  const hasEnvs = useAppStore((state) => hasKeys(state.environments));
   const storeStatus = useAppStore((state) => state.status);
   const connectionStatus = envStatus ?? storeStatus;
   const hostReady = activeHostId !== null && hasEnvs ? envStatus === "open" : envStatus === null || envStatus === "open";

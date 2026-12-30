@@ -70,15 +70,19 @@ function clearConflictTimer(): void {
   conflictTimerDue = 0;
 }
 
+let lastCheckedEnvironments: NetworkEnvironments | null = null;
+
 /** Recomputes the snapshot, schedules only the next standoff deadline, and never polls without one. */
 function refreshConflictSnapshot(): ConflictSnapshot {
   const environments = useAppStore.getState().environments;
   const now = Date.now();
   const conflicts = accessConflictsIn(environments, now);
   const key = keyOf(conflicts);
-  if (conflictSnapshot.environments !== environments || conflictSnapshotKey !== key) {
+  if (conflictSnapshotKey !== key) {
     conflictSnapshot = { environments, conflicts };
     conflictSnapshotKey = key;
+  } else if (lastCheckedEnvironments !== environments) {
+    lastCheckedEnvironments = environments;
   }
   const delay = nextConflictDelayIn(environments, now);
   if (delay === null) {
@@ -91,8 +95,11 @@ function refreshConflictSnapshot(): ConflictSnapshot {
       conflictTimer = setTimeout(() => {
         conflictTimer = null;
         conflictTimerDue = 0;
+        const beforeKey = conflictSnapshotKey;
         refreshConflictSnapshot();
-        for (const listener of conflictListeners) listener();
+        if (conflictSnapshotKey !== beforeKey) {
+          for (const listener of conflictListeners) listener();
+        }
       }, delay);
     }
   }
@@ -102,10 +109,9 @@ function refreshConflictSnapshot(): ConflictSnapshot {
 function subscribeConflicts(listener: () => void): () => void {
   conflictListeners.add(listener);
   const check = () => {
-    const previousEnvironments = conflictSnapshot.environments;
     const previousKey = conflictSnapshotKey;
-    const next = refreshConflictSnapshot();
-    if (next.environments !== previousEnvironments || conflictSnapshotKey !== previousKey) listener();
+    refreshConflictSnapshot();
+    if (conflictSnapshotKey !== previousKey) listener();
   };
   const detachApp = useAppStore.subscribe(check);
   const detachHosts = useHosts.subscribe(check);
@@ -128,13 +134,9 @@ export function settleAccess(trustedId: string, otherId: string): void {
   useHosts.getState().settleAccess(trustedId, otherId);
 }
 
-/** Pending introductions, persisted with the saved hosts. The hook form follows changes for UI. */
+/** Pending introductions, persisted with the saved hosts. */
 export function pendingJoins(): readonly PendingJoin[] {
   return useHosts.getState().pendingJoins;
-}
-
-export function usePendingJoins(): readonly PendingJoin[] {
-  return useHosts((state) => state.pendingJoins);
 }
 
 /**

@@ -814,7 +814,8 @@ describe("device network", () => {
     expect(await localA.socket.call("devices.revoke", { id: own.id })).toBeNull();
     expect((await post(a, "/peer-code", {}, localA.token)).status).toBe(401);
     await syncAll(onA, onB);
-    expect(await post(b, "/peer-code", {}, localB.token)).toMatchObject({ status: 200 });
+    // Live phone is still authenticated (not 401), and refused the peer-only `/peer-code` path (403).
+    expect(await post(b, "/peer-code", {}, localB.token)).toMatchObject({ status: 403 });
     expect(((await onB.call("devices.list")) as Json[]).some((d) => d.name === "phone" && d.clientId === "self-phone")).toBe(true);
     expect(localB.socket.closed).toBe(false);
   });

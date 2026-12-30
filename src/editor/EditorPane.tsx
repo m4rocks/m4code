@@ -11,7 +11,6 @@ import { useShellLayout } from "@/shell/layout";
 import { IconButton } from "@/ui/button";
 
 import { ImageTab } from "./tabs/ImageTab";
-import { DiffTab } from "./tabs/DiffTab";
 import { MobileFileView } from "./tabs/MobileFileView";
 import { EditorEmptyState } from "./EditorEmptyState";
 import { EditorTabs } from "./EditorTabs";
@@ -23,6 +22,7 @@ import { useEditor } from "./editorStore";
 
 /** Monaco is several megabytes of editor; it loads on the first file, not with the conversation. */
 const FileTab = lazyPart(() => import("./tabs/FileTab").then((module) => module.FileTab));
+const DiffTab = lazyPart(() => import("./tabs/DiffTab").then((module) => module.DiffTab));
 
 /**
  * The editor pane: the project's files on the left, and a strip of tabs over a Monaco file, a diff review, or the
@@ -35,28 +35,28 @@ export function EditorPane() {
   const active = useEditor((store) => store.active);
   const treeShown = useEditor((store) => store.tree);
   const threadId = useSelection((state) => state.threadId);
-  const thread = useAppStore((state) => (threadId === null ? undefined : state.threads[threadId]));
-  const environments = useAppStore((state) => state.environments);
   const activeHostId = useAppStore((state) => state.activeSessionHostId);
-  const primaryHostId = useAppStore((state) => state.primaryHostId);
-  const projects = useAppStore((state) => state.projects);
-  const threads = useAppStore((state) => state.threads);
   const targetProjectId = useNewSessionTarget((state) => state.projectId);
   const targetHostId = useNewSessionTarget((state) => state.hostId);
 
   // The session's folder is where the file search runs; without a session, the new session's selected project stands in.
-  const root =
-    thread?.cwd ??
-    resolveNewSessionTarget({
-      environments,
-      primaryHostId,
-      allProjects: projects,
-      allThreads: threads,
-      preferredHostId: targetHostId,
-      preferredProjectId: targetProjectId,
-    }).cwd ??
-    projects[0]?.path ??
-    null;
+  // Returning a primitive string keeps a hidden EditorPane from re-rendering on background thread/environment updates.
+  const root = useAppStore((state) => {
+    const cwd = threadId === null ? undefined : state.threads[threadId]?.cwd;
+    if (cwd) return cwd;
+    return (
+      resolveNewSessionTarget({
+        environments: state.environments,
+        primaryHostId: state.primaryHostId,
+        allProjects: state.projects,
+        allThreads: state.threads,
+        preferredHostId: targetHostId,
+        preferredProjectId: targetProjectId,
+      }).cwd ??
+      state.projects[0]?.path ??
+      null
+    );
+  });
   const tab = tabs[active] ?? tabs[tabs.length - 1];
 
   // A review takes the pane's whole width: its own files are what there is to pick from. So does a file on a
@@ -117,7 +117,11 @@ export function EditorPane() {
               {isImagePath(tab.path) ? <ImageTab key={tabKey(tab)} tab={tab}>{file}</ImageTab> : file}
             </LazyBoundary>
           ) : (
-            <DiffTab key={tabKey(tab)} tab={tab} />
+            <LazyBoundary
+              fallback={<div className="flex h-full items-center justify-center text-xs text-subtle-foreground">Loading diff…</div>}
+            >
+              <DiffTab key={tabKey(tab)} tab={tab} />
+            </LazyBoundary>
           )}
         </div>
       </div>

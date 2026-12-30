@@ -119,8 +119,11 @@ export const storeThread = (host: Host, wanted: NewSession): Effect.Effect<Threa
     const row = { ...newThread(cwd, projectId, harness), id };
     const name = wanted.worktreeName?.trim() ?? "";
     let folder = place.linked ? cwd : null;
-    if (name !== "" && name.toLowerCase() !== "main") folder = yield* host.worktrees.startIn(cwd, name, wanted.worktreeBase ?? "main");
-    else if (wanted.worktree === true) folder = yield* host.worktrees.create(cwd, row.id);
+    if (name !== "") {
+      if (name.toLowerCase() !== "main") folder = yield* host.worktrees.startIn(cwd, name, wanted.worktreeBase ?? "main");
+    } else if (wanted.worktree === true) {
+      folder = yield* host.worktrees.create(cwd, row.id);
+    }
     const thread: ThreadSummary = {
       ...row,
       ...options,
@@ -152,9 +155,11 @@ export const createThread = (host: Host, wanted: NewSession): Effect.Effect<Thre
     const missing = host.attachments.check(attachments);
     if (missing !== null) return yield* missing;
     const says = prompt.trim() !== "" || attachments.length > 0;
+    // Resolve the default harness once so sign-in validation and thread creation always agree.
+    const harness = wanted.harness ?? host.settings.current.harness;
     // A harness known signed out takes no new message until its sign-in is read again, before a session is created.
-    if (says) yield* host.harnesses.refuseSignedOut(wanted.harness ?? host.settings.current.harness);
-    const thread = yield* storeThread(host, wanted);
+    if (says) yield* host.harnesses.refuseSignedOut(harness);
+    const thread = yield* storeThread(host, { ...wanted, harness });
     // Name the session from its first prompt now, not when the booted agent sends it: the client shows the provisional
     // title and its pending mark from the start, instead of "New session" while the agent starts. The guards are the
     // ones sendTurn uses before calling maybeTitle; fromPrompt's own checks cover the rest (already named, no model).

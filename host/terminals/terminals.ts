@@ -367,6 +367,16 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
       );
     };
 
+    /** Evict oldest detached terminals for `ownerKey` whenever disconnecting pushes it over `maxDetachedPerOwner`. */
+    const trimDetachedFor = (ownerKey: string): Effect.Effect<void>[] => {
+      const detached = [...sessions.values()]
+        .filter((s) => s.ownerKey === ownerKey && !s.exited && !s.closed && s.attachedConnection === null)
+        .sort((a, b) => a.lastActivityAt - b.lastActivityAt);
+      const excess = detached.length - maxDetachedPerOwner;
+      if (excess <= 0) return [];
+      return detached.slice(0, excess).map((s) => end(s.id));
+    };
+
     /** Let the terminal run on with nobody attached: output keeps flowing into its ring, and a reaper is set. */
     const detachNow = (session: Session): void => {
       if (session.attachedConnection === null || session.closed) return;
@@ -636,12 +646,24 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
             }
           }),
         );
+        const nextReplayChunk = (ring: readonly RingChunk[], after: number, target: number): RingChunk | undefined => {
+          // `ring` is sorted by strictly increasing `seq`: binary search for the first chunk with `seq > after`.
+          let lo = 0;
+          let hi = ring.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (ring[mid]!.seq <= after) lo = mid + 1;
+            else hi = mid;
+          }
+          const found = ring[lo];
+          return found !== undefined && found.seq <= target ? found : undefined;
+        };
         const deliver = Effect.gen(function* () {
           for (;;) {
             if (session.closed) return;
             const replay = session.replay;
             if (replay !== null && session.attachedConnection === replay.dest) {
-              const chunk = session.ring.find((c) => c.seq > replay.after && c.seq <= replay.target);
+              const chunk = nextReplayChunk(session.ring, replay.after, replay.target);
               if (chunk !== undefined) {
                 const outcome = yield* publishRaced(
                   session,
@@ -925,7 +947,11 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
         }
         if (session === undefined || session.closed) return yield* missing();
         if (method === "terminal.detach") {
-          if (session.attachedConnection === client.connection) detachNow(session);
+          if (session.attachedConnection === client.connection) {
+            detachNow(session);
+            const evictions = trimDetachedFor(session.ownerKey);
+            if (evictions.length > 0) yield* Effect.forEach(evictions, (evict) => evict, { discard: true });
+          }
           return null;
         }
         if (session.exited) return yield* missing();
@@ -1098,13 +1124,18 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
       detachOf: (connection) =>
         Effect.suspend(() => {
           const endings: Effect.Effect<void>[] = [];
+          const affectedOwners = new Set<string>();
           for (const session of sessions.values()) {
             if (session.detachable) {
-              if (session.attachedConnection === connection) detachNow(session);
+              if (session.attachedConnection === connection) {
+                detachNow(session);
+                affectedOwners.add(session.ownerKey);
+              }
             } else if (session.attachedConnection === connection || session.originConnection === connection) {
               endings.push(end(session.id));
             }
           }
+          for (const ownerKey of affectedOwners) endings.push(...trimDetachedFor(ownerKey));
           return endings.length === 0 ? Effect.void : Effect.forEach(endings, (ending) => ending, { discard: true });
         }),
     };

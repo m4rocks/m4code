@@ -244,7 +244,7 @@ export function PaneLayout({
                 onLayoutChanged={rememberRows}
                 className="min-h-0 flex-1"
               >
-                <ResizablePanel id="content" className="min-h-0" inert={coverTerminal}>
+                <ResizablePanel id="content" className="min-h-0" inert={coverTerminal || Boolean(overlay)}>
                   <ResizablePanelGroup
                     orientation="horizontal"
                     id="chat-split"

@@ -357,10 +357,10 @@ describe("commandId", () => {
     expect(readFileSync(path, "utf8")).toBe("");
   });
 
-  test("the id alone is the key: another method with it gets the first result", async () => {
+  test("reusing a commandId for a different method is refused with conflict", async () => {
     const commandId = uuid();
     const created = await client.call("threads.create", { ...params(), commandId });
-    expect(await client.call("threads.rename", { id: created.id, title: "ignored", commandId })).toEqual(created);
+    await refuses(client.call("threads.rename", { id: created.id, title: "ignored", commandId }), "conflict", "That commandId was already used for a different request.");
   });
 
   test("reads are not deduplicated, nor is typing, and an empty id is no id", async () => {

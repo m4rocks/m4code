@@ -111,7 +111,7 @@ test("an unproven backlink cannot redirect or replace an existing link", async (
     syncSkills: () => undefined,
     transport,
   });
-  await Effect.runPromise(
+  const refused = await Effect.runPromise(
     p.paired({
       deviceId: attacker.deviceId,
       replaced: null,
@@ -121,9 +121,16 @@ test("an unproven backlink cannot redirect or replace an existing link", async (
       manual: true,
     }),
   );
+  expect(refused).toEqual(expect.any(String));
   expect(seen).toEqual(["http://127.0.0.1:1234/sync/v2"]);
   expect(h.host.db.peer("A")).toEqual(old);
   expect(h.host.auth.check(real.token)).not.toBe(null);
+  expect(h.host.auth.check(attacker.token)).toBeNull();
+  expect(h.host.db.hostOfDevice(attacker.deviceId)).toBeNull();
+  // A manually paired phone/browser (not a linked computer) must be refused on peer paths.
+  const phone = h.host.auth.mintDevice("Phone");
+  expect(p.refusal("/sync/v2", { device: phone.deviceId, scopes: ["read", "write", "terminal", "orchestrate"] })).toMatchObject({ status: 403 });
+  expect(p.refusal("/peer-bridge", { device: phone.deviceId, scopes: ["read", "write", "terminal", "orchestrate"] })).toMatchObject({ status: 403 });
 });
 
 test("sync pins reply sender, never falls back to old routes and prunes transitive discovery", async () => {

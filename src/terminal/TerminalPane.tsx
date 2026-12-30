@@ -102,9 +102,9 @@ function TabButton({ tab, active }: { tab: TerminalTab; active: boolean }) {
         role="tab"
         data-touch="off"
         aria-selected={active}
-        aria-label={tab.title}
+        aria-label={ended ? `${tab.title} (disconnected)` : tab.title}
         title={ended ? `${tab.cwd} (disconnected)` : tab.cwd}
-        className="min-w-0 flex-1 cursor-pointer truncate text-left outline-none"
+        className="min-w-0 flex-1 cursor-pointer truncate rounded-sm text-left outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
         onClick={() => useTerminals.getState().activate(tab.key)}
         onAuxClick={(event) => {
           // Only the middle button closes a tab; a right-click must leave the shell alone.

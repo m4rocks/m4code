@@ -52,10 +52,38 @@ export function close(): void {
   file = null;
 }
 
+const SECRET_PATTERNS: readonly RegExp[] = [
+  /(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi,
+  /([?&](?:token|access_token|secret|key)=)[^&\s"']+/gi,
+  /(["']?(?:token|secret|password|authorization|api[_-]?key|vapidPrivate)["']?\s*[:=]\s*["']?)[^\s"',}]+/gi,
+];
+
+function redactText(value: string): string {
+  let out = value;
+  for (const pattern of SECRET_PATTERNS) out = out.replace(pattern, "$1[REDACTED]");
+  return out;
+}
+
+function redactField(value: unknown, depth = 0): unknown {
+  if (depth > 4) return value;
+  if (typeof value === "string") return redactText(value);
+  if (Array.isArray(value)) return value.map((item) => redactField(item, depth + 1));
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (/^(token|secret|password|authorization|vapidPrivate|tokenHash)$/i.test(k)) out[k] = "[REDACTED]";
+      else out[k] = redactField(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
 /** Writes one line, from code that is not an Effect. */
 export function log(level: Level, message: string, fields: Readonly<Record<string, unknown>> = {}, at = new Date()): void {
   if (file === null || LEVELS.indexOf(level) < lowest) return;
-  const line = { timestamp: at.toISOString(), level, fields: { message, ...fields }, target: "m4code" };
+  const safeFields = redactField(fields) as Record<string, unknown>;
+  const line = { timestamp: at.toISOString(), level, fields: { message: redactText(message), ...safeFields }, target: "m4code" };
   try {
     writeSync(file, `${JSON.stringify(line)}\n`);
   } catch {

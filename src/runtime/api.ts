@@ -36,6 +36,7 @@ import type { WorktreeLeftovers } from "@/protocol/WorktreeLeftovers";
 import type { WorktreeList } from "@/protocol/WorktreeList";
 import type { WorktreeSwitch } from "@/protocol/WorktreeSwitch";
 
+import { registerEndpointResolver } from "./endpoint";
 import { needsCommandId, PROTOCOL_VERSION, ProtocolMismatchError, RpcError, type Connection } from "./rpc";
 import { findLiveRelay, useAppStore } from "./store";
 import { downloadAttachment, downloadImageFile, uploadAttachment } from "./upload";
@@ -205,6 +206,8 @@ export function getConnectionEndpoint(hostId?: string | null): { url: string; to
   if (!target || !target.url) return null;
   return { url: target.url, token: target.token };
 }
+
+registerEndpointResolver(getConnectionEndpoint);
 
 /** Method areas that may cross a live relay, matching the host's `mesh.call` allowlist (host/peers/proxy.ts). */
 const PROXYABLE_PREFIXES = [

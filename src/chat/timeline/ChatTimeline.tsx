@@ -778,7 +778,7 @@ export function ChatTimeline({
           onScroll={(event) => {
             const scroller = event.currentTarget;
             // Show the scrollbar for the gesture, then hide it once scrolling pauses.
-            scroller.dataset.scrolling = "";
+            if (!("scrolling" in scroller.dataset)) scroller.dataset.scrolling = "";
             if (scrollbarTimer.current !== null) window.clearTimeout(scrollbarTimer.current);
             scrollbarTimer.current = window.setTimeout(() => {
               scrollbarTimer.current = null;

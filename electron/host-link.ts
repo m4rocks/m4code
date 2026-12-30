@@ -43,11 +43,26 @@ export class HostMirror {
 
   /** Whether the event changed anything the shell shows. */
   event(event: Event): boolean {
-    if (event.type === "thread") this.#rows.set(event.thread.id, event.thread);
-    else if (event.type === "threadRemoved") this.#rows.delete(event.id);
-    else if (event.type === "settings") this.#settings(event.settings);
-    else return false;
-    return true;
+    if (event.type === "thread") {
+      const prev = this.#rows.get(event.thread.id);
+      this.#rows.set(event.thread.id, event.thread);
+      const busy = (status: string | undefined) => status === "working" || status === "needsYou" || status === "starting";
+      const wasBusy = busy(prev?.status);
+      const isBusy = busy(event.thread.status);
+      return wasBusy !== isBusy || (isBusy && prev?.title !== event.thread.title);
+    }
+    if (event.type === "threadRemoved") {
+      const prev = this.#rows.get(event.id);
+      this.#rows.delete(event.id);
+      return prev !== undefined && (prev.status === "working" || prev.status === "needsYou" || prev.status === "starting");
+    }
+    if (event.type === "settings") {
+      const prevClose = this.#closeToTray;
+      const prevResume = this.#autoResumeOnStartup;
+      this.#settings(event.settings);
+      return prevClose !== this.#closeToTray || prevResume !== this.#autoResumeOnStartup;
+    }
+    return false;
   }
 
   #settings(settings: unknown): void {

@@ -63,7 +63,8 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
   }, [root, language, hostId, online]);
   const [view, setView] = useState<View>({ kind: "loading" });
   const previous = useRef<string | null>(null);
-  const [generation, setGeneration] = useState(0);
+  const editorRef = useRef<{ getValue: () => string; getModel: () => { setValue: (v: string) => void } | null } | null>(null);
+  const applyingDisk = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -87,9 +88,17 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
         setView({ kind: "ready", text: nextText });
         // Someone else wrote exactly what is unsaved here: there is nothing left to save.
         if (useEditor.getState().drafts[key] === nextText) useEditor.getState().saved(key, nextText);
-        // A draft keeps the mounted editor as it is, and an unchanged SWR revalidation does not remount Monaco.
+        // A draft keeps the mounted editor as it is; otherwise update the existing Monaco model in place without remounting.
         if (!unchanged && useEditor.getState().drafts[key] === undefined) {
-          setGeneration((current) => current + 1);
+          const mounted = editorRef.current;
+          if (mounted !== null && mounted.getValue() !== nextText) {
+            applyingDisk.current = true;
+            try {
+              mounted.getModel()?.setValue(nextText);
+            } finally {
+              applyingDisk.current = false;
+            }
+          }
         }
       })
       .catch((error: unknown) => {
@@ -154,7 +163,6 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
 
   const editor = (
     <Editor
-      key={generation}
       height="100%"
       theme={monacoTheme(mode)}
       path={modelPath(path)}
@@ -163,13 +171,21 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
       options={EDITOR_OPTIONS}
       loading={<LoadingRows label="Loading editor…" rows={8} />}
       onMount={(editor, instance) => {
+        editorRef.current = editor;
         // Go to definition / references can create a Monaco model before the tab opens, and @monaco-editor/react
         // reuses that model without applying defaultValue; sync it to the fresh disk text when there is no draft.
-        if (draft === undefined && editor.getValue() !== text) editor.setValue(text);
+        if (draft === undefined && editor.getValue() !== text) {
+          applyingDisk.current = true;
+          try {
+            editor.setValue(text);
+          } finally {
+            applyingDisk.current = false;
+          }
+        }
         editor.addCommand(instance.KeyMod.CtrlCmd | instance.KeyCode.KeyS, () => save(editor.getValue()));
       }}
       onChange={(value) => {
-        if (value === undefined) return;
+        if (value === undefined || applyingDisk.current) return;
         setDraft(key, value === baseline ? null : value, baseline ?? undefined);
       }}
     />
@@ -195,7 +211,14 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
           choices={[
             ["Discard mine and reload", () => {
               setDraft(key, null);
-              setGeneration((current) => current + 1);
+              if (editorRef.current !== null && baseline !== null) {
+                applyingDisk.current = true;
+                try {
+                  editorRef.current.getModel()?.setValue(baseline);
+                } finally {
+                  applyingDisk.current = false;
+                }
+              }
             }],
             ["Overwrite with mine", () => {
               useEditor.getState().rebase(key, baseline);

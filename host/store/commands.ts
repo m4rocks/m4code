@@ -4,6 +4,12 @@ import { type Base, number, text } from "./connection.ts";
 import { parseJson } from "./decode.ts";
 import { nowMs } from "./store.ts";
 
+export interface ReceiptBinding {
+  readonly method: string | null;
+  readonly caller: string | null;
+  readonly fingerprint: string | null;
+}
+
 export const withCommands = <T extends Base>(Parent: T) =>
   class extends Parent {
     /** Appends one event and returns its sequence. Runs inside the caller's transaction when there is one. */
@@ -28,13 +34,32 @@ export const withCommands = <T extends Base>(Parent: T) =>
       return row === null ? null : [number(row["result_sequence"]), parseJson(text(row["result"])) ?? null];
     }
 
+    /** The result and request binding a command id already produced, or `null` while running or absent. */
+    receiptWithBinding(commandId: string): [sequence: number, result: unknown, binding: ReceiptBinding] | null {
+      const row = this.row(
+        "SELECT result_sequence, result, method, caller, fingerprint FROM command_receipts WHERE command_id = ?1 AND result_sequence > 0",
+        commandId,
+      );
+      return row === null
+        ? null
+        : [
+            number(row["result_sequence"]),
+            parseJson(text(row["result"])) ?? null,
+            {
+              method: typeof row["method"] === "string" ? row["method"] : null,
+              caller: typeof row["caller"] === "string" ? row["caller"] : null,
+              fingerprint: typeof row["fingerprint"] === "string" ? row["fingerprint"] : null,
+            },
+          ];
+    }
+
     /** Takes a command id for this call; false when another call already runs it or holds its result. Throws on SQL errors. */
-    claimCommand(commandId: string, threadId: string | null): boolean {
+    claimCommand(commandId: string, threadId: string | null, binding?: Partial<ReceiptBinding>): boolean {
       return (
         Number(
           this.prepare(
-            "INSERT OR IGNORE INTO command_receipts (command_id, thread_id, result_sequence, result, created_at) VALUES (?1, ?2, 0, 'null', ?3)",
-          ).run(commandId, threadId, nowMs()).changes,
+            "INSERT OR IGNORE INTO command_receipts (command_id, thread_id, result_sequence, result, created_at, method, caller, fingerprint) VALUES (?1, ?2, 0, 'null', ?3, ?4, ?5, ?6)",
+          ).run(commandId, threadId, nowMs(), binding?.method ?? null, binding?.caller ?? null, binding?.fingerprint ?? null).changes,
         ) > 0
       );
     }
@@ -50,16 +75,35 @@ export const withCommands = <T extends Base>(Parent: T) =>
     }
 
     /** Records a command's event and its receipt in one transaction, so a retry returns this result. Throws a `Failure`. */
-    commitCommand(commandId: string, threadId: string | null, kind: string, payload: unknown, result: unknown): number {
+    commitCommand(
+      commandId: string,
+      threadId: string | null,
+      kind: string,
+      payload: unknown,
+      result: unknown,
+      binding?: Partial<ReceiptBinding>,
+    ): number {
       try {
         return this.transaction(() => {
           const sequence = this.appendEvent(threadId === null ? "workspace" : `thread:${threadId}`, kind, payload);
           // The call claimed the id with a pending row first; this fills it in.
           this.prepare(
-            `INSERT INTO command_receipts (command_id, thread_id, result_sequence, result, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
+            `INSERT INTO command_receipts (command_id, thread_id, result_sequence, result, created_at, method, caller, fingerprint) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(command_id) DO UPDATE SET thread_id = COALESCE(excluded.thread_id, command_receipts.thread_id),
-             result_sequence = excluded.result_sequence, result = excluded.result, created_at = excluded.created_at`,
-          ).run(commandId, threadId, sequence, JSON.stringify(result), nowMs());
+             result_sequence = excluded.result_sequence, result = excluded.result, created_at = excluded.created_at,
+             method = COALESCE(excluded.method, command_receipts.method),
+             caller = COALESCE(excluded.caller, command_receipts.caller),
+             fingerprint = COALESCE(excluded.fingerprint, command_receipts.fingerprint)`,
+          ).run(
+            commandId,
+            threadId,
+            sequence,
+            JSON.stringify(result),
+            nowMs(),
+            binding?.method ?? kind,
+            binding?.caller ?? null,
+            binding?.fingerprint ?? null,
+          );
           return sequence;
         });
       } catch (error) {

@@ -1,5 +1,5 @@
 /** How a session's agent gets m4code's MCP server: which tools it has, its environment and its instructions. */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 
 import { Effect } from "effect";
@@ -13,8 +13,9 @@ import { ownCommand } from "../platform/process.ts";
 import type { LaunchSupport } from "../session/ports.ts";
 import { MCP_ONLY, SHORT_WAIT, toolsOff } from "./features.ts";
 import { configPath, CONFIG_ENV, removeConfig } from "./config.ts";
+import { registerBridgeSecret } from "./files.ts";
 import { promptGuidance, sessionInstructions } from "./instructions.ts";
-import { listedTools, MCP_FLAG, PROFILE_ENV, RECORD_ENV, TARGETS_ENV, TOOLS_OFF_ENV, WORKSPACE_ENV } from "./server.ts";
+import { listedTools, MCP_FLAG, PROFILE_ENV, RECORD_ENV, SECRET_ENV, TARGETS_ENV, TOOLS_OFF_ENV, WORKSPACE_ENV } from "./server.ts";
 import { workspace } from "./workspace.ts";
 
 /** Thread metadata key holding the session-specific off flags a settings push must preserve. */
@@ -57,9 +58,12 @@ export const createMcp = (host: Host, needs: McpNeeds): McpSupport => ({
       removeConfig(host.data, thread.id);
       const own = ownCommand();
       const context = JSON.stringify(workspace(folder, null));
+      const secret = randomBytes(32).toString("hex");
+      registerBridgeSecret(thread.id, secret);
       const env: (readonly [string, string])[] = [
         ...Object.entries(own.env),
         [RECORD_ENV, thread.id],
+        [SECRET_ENV, secret],
         [TOOLS_OFF_ENV, off.join(",")],
         ["M4CODE_DATA_DIR", resolve(host.data)],
         [TARGETS_ENV, targets.join(",")],

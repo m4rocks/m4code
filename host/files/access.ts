@@ -75,9 +75,29 @@ const resolved = (raw: string): Effect.Effect<string, RpcError> =>
     return canonical(parts[0]) === null ? Effect.fail(noFolder()) : Effect.fail(outside());
   });
 
+const SENSITIVE_HOME_DIRS = [".ssh", ".aws", ".gnupg", ".kube"] as const;
+
+/** Sensitive credential stores directly under the user's home folder are never opened via the ambient home root. */
+function isSensitiveHomePath(path: string, access: Access): boolean {
+  const userHome = home();
+  for (const dir of SENSITIVE_HOME_DIRS) {
+    const blocked = canonical(join(userHome, dir)) ?? join(userHome, dir);
+    if (isSameOrUnder(path, blocked)) {
+      // Allow only if the user explicitly added that folder (or a subfolder) as a project root, not via the home root.
+      const explicitlyAdded = access.roots().some((root) => {
+        const real = canonical(root) ?? root;
+        return real !== userHome && isSameOrUnder(real, blocked) && isSameOrUnder(path, real);
+      });
+      if (!explicitlyAdded) return true;
+    }
+  }
+  return false;
+}
+
 /** The host's guard, and the same guard against resolved roots, because the stored ones may be reached through a link
  * (or `/tmp` for `/private/tmp` on macOS). */
 function allowed(access: Access, path: string): boolean {
+  if (isSensitiveHomePath(path, access)) return false;
   if (access.allows(path)) return true;
   return access.roots().some((root) => {
     const real = canonical(root);

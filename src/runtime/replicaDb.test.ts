@@ -43,7 +43,7 @@ describe("offline replication", () => {
   });
 
   it("orders a relayed undo after the observed decision and ignores a duplicate arriving late", () => {
-    const key = JSON.stringify([row.hostId, row.id]);
+    const key = replicaKey(row.hostId, row.id);
     const decision = { id: row.id, hostId: row.hostId, guard: 4, op: "first", order: 6, lastActivity: 20, closedAt: 100 };
     replicas.set(key, { ...row, decision });
     queueClose(row.hostId, summary, null);

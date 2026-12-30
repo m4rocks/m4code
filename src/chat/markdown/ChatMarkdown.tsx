@@ -7,8 +7,8 @@ import { LazyBoundary } from "@/components/LazyBoundary";
 import { QuoteCard, ReferenceBadge } from "@/components/InlineBadge";
 import { referenceFromHref, referenceLinks, type InlineReference } from "@/composer/editor/references.logic";
 import { sentImage } from "@/composer/sentImages";
+import { lazyPart } from "@/lib/lazyPart";
 import { cn } from "@/lib/utils";
-import { lazyWarm } from "@/lib/warm";
 import { getPlatform } from "@/platform";
 import { useShellLayout } from "@/shell/layout";
 
@@ -22,9 +22,9 @@ import { isGenerativeUiLanguage, markdownBlocks } from "./markdown.logic";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { useThemeMode } from "@/hooks/useThemeMode";
 
-// The renderer and its components outweigh the rest of the conversation, and few replies draw UI; it loads once idle.
+// The renderer and its components outweigh the rest of the conversation, and few replies draw UI; load on demand.
 // One that cannot be fetched leaves the reply readable, with its code in the UI's place.
-const GenerativeUi = lazyWarm(() =>
+const GenerativeUi = lazyPart(() =>
   import("./GenerativeUi").then((m) => m.GenerativeUi, () => ({ fallback }: { code: string; fallback: ReactNode }) => fallback),
 );
 
@@ -50,6 +50,7 @@ function textOf(node: ReactNode): string {
 
 function FencedCode({ language, code }: { language: string; code: string }) {
   const theme = useThemeMode();
+  const streaming = useContext(Streaming) !== false;
   const cached = getCachedHighlight(code, language, theme);
   const [highlighted, setHighlighted] = useState<{ code: string; look: string; html: string } | null>(null);
   const look = `${theme}\u0000${language}`;
@@ -62,13 +63,24 @@ function FencedCode({ language, code }: { language: string; code: string }) {
   useEffect(() => {
     if (cached !== null) return;
     const superseded = new AbortController();
-    highlightCode(code, language, theme, superseded.signal).then(
-      (html) => setHighlighted({ code, look, html }),
-      // It stays plain.
-      () => undefined,
-    );
-    return () => superseded.abort();
-  }, [cached, code, look, language, theme]);
+    const start = () => {
+      highlightCode(code, language, theme, superseded.signal, !streaming).then(
+        (html) => setHighlighted({ code, look, html }),
+        // It stays plain.
+        () => undefined,
+      );
+    };
+    // Highlight the first paint immediately; debounce subsequent streaming updates while keeping the prior colors.
+    if (!streaming || highlighted === null || highlighted.look !== look) {
+      start();
+      return () => superseded.abort();
+    }
+    const timer = window.setTimeout(start, 180);
+    return () => {
+      window.clearTimeout(timer);
+      superseded.abort();
+    };
+  }, [cached, code, look, language, theme, streaming, highlighted]);
 
   // Code still streaming in keeps the last version highlighted, a few characters behind, rather than losing its colors
   // with every word.
@@ -181,7 +193,10 @@ function Prose({ children }: { children: ReactNode }) {
   if (!streaming) return children;
   return Children.map(children, (child) => {
     if (typeof child !== "string") return child;
-    return child.split(/(\s+)/).map((part, index) =>
+    const parts = child.split(/(\s+)/);
+    // Avoid mounting hundreds of per-word fiber/DOM nodes on large streaming paragraphs or pastes.
+    if (parts.length > 400) return child;
+    return parts.map((part, index) =>
       index % 2 || !part ? part : <Word enter={stagger} key={index}>{part}</Word>,
     );
   });

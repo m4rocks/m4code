@@ -84,6 +84,15 @@ export const withThreads = <T extends Base>(Parent: T) =>
       ).map(threadRow);
     }
 
+    /** Count of open busy sessions for one harness, without hydrating rows. */
+    busyThreadCount(harness: Harness): number {
+      const row = this.row(
+        "SELECT COUNT(*) AS n FROM threads WHERE closed_at IS NULL AND harness = ?1 AND status IN ('working', 'starting', 'needsYou')",
+        harness,
+      );
+      return row === null ? 0 : number(row["n"]);
+    }
+
     /** Threads that recorded an in-progress turn opening before the host stopped. */
     threadsWithOpeningTurn(): string[] {
       return this.rows("SELECT id FROM threads WHERE meta IS NOT NULL AND INSTR(meta, 'openingTurn') > 0").map((row) => text(row["id"]));

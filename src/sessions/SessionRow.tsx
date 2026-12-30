@@ -308,7 +308,7 @@ export const SessionRow = memo(function SessionRow({
       )}
     >
       {/* How it is doing and where it works, small, over the title, which starts under the project past the mark. */}
-      <div className="flex h-[18px] min-w-0 items-center gap-1.5 text-xs text-subtle-foreground">
+      <div className="flex h-4.5 min-w-0 items-center gap-1.5 text-xs text-subtle-foreground">
         <StatusIndicator thread={thread} status={status} open={showSelected} />
         <HarnessLogo harness={thread.harness} className="size-3" />
         <span className={cn("min-w-0 truncate", changing?.includes("project") && "skeleton")}>{project}</span>
@@ -379,7 +379,7 @@ export const SessionRow = memo(function SessionRow({
       </div>
 
       {hostName !== null && (
-        <div title={hostName} className="flex min-w-0 items-center gap-1 ps-5 text-xs leading-[18px] text-subtle-foreground">
+        <div title={hostName} className="flex min-w-0 items-center gap-1 ps-5 text-xs leading-4.5 text-subtle-foreground">
           <DeviceIcon hostId={hostId} name={hostName} className="size-3 shrink-0" />
           <span className={cn("truncate", changing?.includes("device") && "skeleton")}>{hostName}</span>
           {hostAway !== null && (

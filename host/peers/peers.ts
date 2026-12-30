@@ -657,7 +657,7 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
           peersChanged = host.peerBook.pruneVia(sender, named) || peersChanged;
         }
       }
-      if (!senderControlled && !senderRemoved) changed = yield* shared.apply(incoming);
+      if (sender !== "" && !senderControlled && !senderRemoved) changed = yield* shared.apply(incoming);
       if (peersChanged || networkChanged || reachableBecame) publish();
       if (changed || networkChanged) host.fork(push(sender));
       scheduleMesh();
@@ -876,7 +876,6 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
           `${host.hostName} already belongs to a network with other computers. Remove it there first, or give it Full access.`,
         );
       }
-      if (id !== "" && deviceId !== null) host.db.setDeviceHost(deviceId, id);
       const joinedUnder = departures;
       const stillBlocked = (): string | null => {
         if (id === "") return null;
@@ -918,6 +917,7 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
         if (blocked !== null) return refute(blocked);
         const old = host.db.peer(id);
         if (old?.returnDeviceId) host.db.revokeDevice(old.returnDeviceId);
+        if (deviceId !== null) host.db.setDeviceHost(deviceId, id);
         const hostName = name || probed.success.fromHostName || id;
         store({
           hostId: id,
@@ -953,6 +953,15 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
       const blocked = stillBlocked();
       if (blocked !== null) return refute(blocked);
       if (id !== "") {
+        // Never let an unverified caller claim the identity of a computer we already know or trust in the network.
+        // A controlled computer accepting a non-manual introduction from a full member legitimately receives no backlink.
+        const controlledIntro = !manual && backlink === null && network.own() === "controlled" && hostInfo?.gives === "controlled";
+        if (
+          probed === null &&
+          (backlink !== null || (known !== null && !ownsExisting) || (known === null && isFullMember(id) && !controlledIntro))
+        ) {
+          return refute("Could not verify that computer's link back. Check its address and try again.");
+        }
         const hostName = name || probed?.fromHostName || id;
         // Only one that gets Full access may say this computer is let in again, and only once its pairing stands.
         if (manual && hostInfo?.stamp != null) network.readmit(host.hostName, hostInfo.stamp);
@@ -978,6 +987,7 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
           publish();
           host.fork(syncPeer(id).pipe(Effect.ignore, Effect.catchDefect(() => Effect.void)));
         } else {
+          if (deviceId !== null) host.db.setDeviceHost(deviceId, id);
           if (pairing.replaced !== null && deviceId !== null) host.db.moveReturnDevice(pairing.replaced, deviceId);
           reconcile();
           publish();
@@ -1413,8 +1423,9 @@ export function createPeers(host: Host, needs: PeerNeeds): PeerService {
   const refusal: PeerService["refusal"] = (path, caller) => {
     if (!caller.scopes.includes("orchestrate"))
       return { status: 403, body: { error: "This device lacks orchestrate permission." } };
+    if (caller.device === null) return null;
     const sender = senderOf(caller);
-    if (sender === null) return null;
+    if (sender === null) return { status: 403, body: { error: "This device is not a linked computer." } };
     if (onlyLinking(sender))
       return path === "/sync" || path === "/sync/v2" ? null : { status: 403, body: { error: "These computers are still linking." } };
     if (network.trusts(sender)) return null;

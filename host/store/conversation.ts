@@ -108,8 +108,9 @@ export const withConversation = <T extends Base>(Parent: T) =>
     searchThreadSnippets(wanted: readonly string[]): Map<string, string> {
       const out = new Map<string, string>();
       if (wanted.length === 0) return out;
+      const userOrAgent = `(ti.item LIKE '{"User":%' OR ti.item LIKE '{"Agent":%')`;
       const clauses = wanted.map(
-        (_, i) => `EXISTS (SELECT 1 FROM thread_items ti WHERE ti.thread_id = t.id AND INSTR(LOWER(ti.item), ?${i + 1}) > 0)`,
+        (_, i) => `EXISTS (SELECT 1 FROM thread_items ti WHERE ti.thread_id = t.id AND ${userOrAgent} AND INSTR(LOWER(ti.item), ?${i + 1}) > 0)`,
       );
       let candidates: string[];
       try {
@@ -120,9 +121,18 @@ export const withConversation = <T extends Base>(Parent: T) =>
       } catch {
         return out;
       }
+      const messageRows = this.prepare(
+        `SELECT item FROM thread_items WHERE thread_id = ?1 AND (item LIKE '{"User":%' OR item LIKE '{"Agent":%') ORDER BY position`,
+      );
       for (const id of candidates) {
-        const texts = this.entries(id).flatMap((item) => {
-          const said = "User" in item ? item.User : "Agent" in item ? item.Agent : "";
+        const texts = messageRows.all(id).flatMap((row) => {
+          const item = parseJson(text(row["item"]));
+          if (item === null || typeof item !== "object") return [];
+          const said = "User" in item && typeof item.User === "string"
+            ? item.User
+            : "Agent" in item && typeof item.Agent === "string"
+              ? item.Agent
+              : "";
           return /\P{White_Space}/u.test(said) ? [said] : [];
         });
         const found = snippet(texts, wanted);

@@ -129,9 +129,8 @@ export function createSharedSync(host: Host, needs: SyncNeeds) {
     );
     const threads = host.db
       .recentThreads(SHARED_THREADS)
-      .map((stored) => host.live.decorate(stored))
-      .map(({ currentStep: _step, limitResetsAt: _reset, titlePending: _pending, ...t }) => ({
-        ...t,
+      .map((stored) => ({
+        ...stored,
         resumes: false,
         context: null,
         tokens: 0,
@@ -212,6 +211,7 @@ export function createSharedSync(host: Host, needs: SyncNeeds) {
     );
   const apply = (payload: SyncPayload): Effect.Effect<boolean> =>
     Effect.gen(function* () {
+      if (payload.fromEnvironmentId === "") return false;
       let changed = needs.observations?.addFromPeer(payload.observations) ?? false;
       const winners: [string, SettingEntry][] = [];
       for (const [path, original] of Object.entries(payload.settings)) {

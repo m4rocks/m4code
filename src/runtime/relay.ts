@@ -397,7 +397,11 @@ export function startRelay(): () => void {
     timer = undefined;
     timerFast = false;
     if (stopped || !ready) return;
-    for (const env of Object.values(useAppStore.getState().environments)) {
+    const envs = Object.values(useAppStore.getState().environments);
+    // A single local desktop with no linked peers has nothing to replicate across devices.
+    const loneLocal = envs.length === 1 && envs[0]!.isLocal && envs[0]!.peers.length === 0;
+    if (loneLocal) return;
+    for (const env of envs) {
       if (!supported(env) || inFlight.has(env.id)) continue;
       void exchange(env).catch((error: unknown) => {
         if (error instanceof DOMException && error.name === "QuotaExceededError") lazyToast.error("Offline session storage is full.", { id: "session-quota" });
@@ -418,8 +422,11 @@ export function startRelay(): () => void {
     if (state.environments !== last.environments) {
       let cleared = false;
       let becameOpen = false;
+      let topologyChanged = false;
       for (const [hostId, env] of Object.entries(state.environments)) {
-        if (env.status === "open" && last.environments[hostId]?.status !== "open") becameOpen = true;
+        const prev = last.environments[hostId];
+        if (env.status === "open" && prev?.status !== "open") becameOpen = true;
+        if (prev === undefined || prev.status !== env.status || prev.peers.length !== env.peers.length) topologyChanged = true;
       }
       for (const hostId of remoteCheckpoints.keys()) {
         if (state.environments[hostId]?.status !== "open") {
@@ -428,7 +435,7 @@ export function startRelay(): () => void {
         }
       }
       if (cleared) refreshReplicas();
-      schedule(becameOpen);
+      if (becameOpen || topologyChanged || cleared) schedule(becameOpen);
     }
   });
   const closed = () => {
@@ -446,8 +453,8 @@ export function startRelay(): () => void {
     }
     schedule(true);
   });
-  // Safety-net poll for older hosts that do not push `replicasChanged`.
-  const poll = window.setInterval(run, 5000);
+  // Safety-net poll; hosts with `session-replication-v2` already push `replicasChanged`.
+  const poll = window.setInterval(run, 60_000);
   void Promise.all([readReplicas(), readEvictions()]).then(async ([rows, evictionRows]) => {
     if (!stopped) {
       for (const row of evictionRows) {

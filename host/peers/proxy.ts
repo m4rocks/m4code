@@ -429,7 +429,7 @@ export function createMeshProxy(needs: ProxyNeeds): MeshProxy {
       }
       return result;
     }).pipe(
-      Effect.catchDefect((defect) => Effect.succeed(envelopeError("failed", `Something went wrong in m4code: ${messageOf(defect)}`))),
+      Effect.catchDefect(() => Effect.succeed(envelopeError("failed", "Something went wrong in m4code."))),
     );
   };
 

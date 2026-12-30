@@ -49,13 +49,14 @@ export const LIVE_MAX_MISSED_PINGS = 2;
 
 /** The slice of a WebSocket the A side drives, so tests can stand in for B (and a fake for a real socket). */
 export interface LiveSocketLike {
-  readonly send: (data: string) => void;
+  readonly send: (data: string, onFlushed?: () => void) => void;
   readonly close: () => void;
   readonly onMessage: (callback: (data: string) => void) => void;
   readonly onClose: (callback: () => void) => void;
   readonly ping?: () => void;
   readonly onPong?: (callback: () => void) => void;
   readonly terminate?: () => void;
+  readonly bufferedAmount?: () => number;
 }
 
 export interface MeshLiveNeeds {
@@ -153,6 +154,7 @@ interface VirtualEntry {
   readonly socket: LiveSocketLike;
   readonly outbox: Outbox;
   readonly sentText: SentText;
+  sending: boolean;
   unsubscribe: () => void;
   /** Shared with the virtual client's `isGone`, so ending the entry ends what it opened. */
   readonly state: { gone: boolean };
@@ -169,10 +171,14 @@ const defaultSocketFactory = (url: string, token: string): LiveSocketLike => {
     for (const data of queued.splice(0)) ws.send(data);
   });
   return {
-    send: (data) => {
-      if (ws.readyState === 1) ws.send(data);
-      else queued.push(data);
+    send: (data, onFlushed) => {
+      if (ws.readyState === 1) ws.send(data, () => onFlushed?.());
+      else {
+        queued.push(data);
+        onFlushed?.();
+      }
     },
+    bufferedAmount: () => ws.bufferedAmount,
     close: () => {
       try {
         ws.close();
@@ -618,8 +624,17 @@ export function createMeshLive(needs: MeshLiveNeeds): MeshLive {
 
   const virtuals = new Map<string, VirtualEntry>();
 
+  const MAX_VIRTUAL_BUFFERED = 64 * 1024 * 1024;
+
   const pumpVirtual = (entry: VirtualEntry): void => {
+    if (entry.sending || entry.state.gone) return;
     for (;;) {
+      if (entry.state.gone) return;
+      if ((entry.socket.bufferedAmount?.() ?? 0) > MAX_VIRTUAL_BUFFERED) {
+        if (entry.socket.terminate) entry.socket.terminate();
+        else entry.socket.close();
+        return;
+      }
       const next = entry.outbox.next();
       if (next === null) return;
       let words: string;
@@ -632,13 +647,32 @@ export function createMeshLive(needs: MeshLiveNeeds): MeshLive {
       } else {
         continue;
       }
+      let flushedSync = false;
+      let asyncWait = false;
+      entry.sending = true;
       try {
-        entry.socket.send(words);
+        // Sockets with async send callbacks (real ws) pace one frame at a time so Outbox can coalesce bursts.
+        if (entry.socket.send.length >= 2) {
+          entry.socket.send(words, () => {
+            entry.sending = false;
+            if (next.kind === "event") next.sent?.();
+            if (asyncWait) pumpVirtual(entry);
+            else flushedSync = true;
+          });
+          if (!flushedSync) {
+            asyncWait = true;
+            return;
+          }
+        } else {
+          entry.socket.send(words);
+          entry.sending = false;
+          if (next.kind === "event") next.sent?.();
+        }
       } catch {
+        entry.sending = false;
         // The close handler removes the virtual client.
         return;
       }
-      if (next.kind === "event") next.sent?.();
     }
   };
 
@@ -739,6 +773,7 @@ export function createMeshLive(needs: MeshLiveNeeds): MeshLive {
       socket,
       outbox: new Outbox(),
       sentText: new SentText(),
+      sending: false,
       unsubscribe: () => undefined,
       state,
       client: {

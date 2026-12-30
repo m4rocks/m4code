@@ -14,3 +14,9 @@ export function without<T>(record: Record<string, T>, id: string): Record<string
   const { [id]: _, ...rest } = record;
   return rest;
 }
+
+/** Allocation-free check for whether an object has at least one own enumerable key. */
+export function hasKeys(record: Record<string, unknown>): boolean {
+  for (const _ in record) return true;
+  return false;
+}

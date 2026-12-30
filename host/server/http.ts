@@ -60,12 +60,13 @@ export type PeerPath =
 
 /** The socket a `/peer-live` connection is handed to its owner as: the minimum `ws` gives below. */
 export interface PeerLiveSocket {
-  readonly send: (data: string) => void;
+  readonly send: (data: string, onFlushed?: () => void) => void;
   readonly close: () => void;
   readonly on: (event: "message" | "close" | "pong", listener: (data?: unknown) => void) => void;
   readonly ping?: () => void;
   readonly onPong?: (callback: () => void) => void;
   readonly terminate?: () => void;
+  readonly bufferedAmount?: () => number;
 }
 
 export interface PeerAnswer {
@@ -227,7 +228,7 @@ class HostServer {
             const stillPaired = () => this.#needs.auth.check(token) !== null;
             peerLive(
               {
-                send: (data) => opened.send(data),
+                send: (data, onFlushed) => opened.send(data, () => onFlushed?.()),
                 close: () => opened.close(),
                 on: (event, listener) => {
                   opened.on(event, listener as (data?: Buffer) => void);
@@ -237,6 +238,7 @@ class HostServer {
                   opened.on("pong", () => callback());
                 },
                 terminate: () => opened.terminate(),
+                bufferedAmount: () => opened.bufferedAmount,
               },
               identity,
               hashToken(token),
