@@ -190,6 +190,8 @@ export class Session {
   #steerRestarting = false;
   /** The user stopped the running turn, however the agent reports its end. */
   #interrupted = false;
+  /** A finished turn whose announcement waits for a queue hold: a switch or handoff may carry the session on instead. */
+  #heldAnnounce: { readonly turn: Turn; readonly regular: boolean } | null = null;
 
   // When things are due, on the session's clock.
   #publishDue: number | null = null;
@@ -478,6 +480,7 @@ export class Session {
       const [host, id] = [this.#host, this.#id];
       // What waits for the parent's answer depends on it; clear any finish it held before its children stop.
       host.clearHeld(id);
+      this.#heldAnnounce = null;
       this.#endCompaction("the agent stopped.");
       this.#idleDue = null;
       this.#setCacheDeadline(null);
@@ -992,7 +995,13 @@ export class Session {
       host.queue.release(id);
       // One taken back while its session moved stays taken back.
       const message = released !== null && host.db.queuedState(released.id) !== "cancelled" ? released : null;
-      if (message === null) return yield* this.#turn?.hold ? this.#letGo("queue released") : this.#sendNext();
+      if (message === null) {
+        if (this.#turn?.hold) return yield* this.#letGo("queue released");
+        yield* this.#sendNext();
+        if (this.#turn === null && !host.queue.held(id)) yield* this.#announceHeld();
+        return;
+      }
+      this.#heldAnnounce = null;
       if (isParked(host.db, id, message)) {
         // Stopped while the session moved for it: it waits here, for this agent.
         host.db.enqueue(id, message);
@@ -1010,6 +1019,7 @@ export class Session {
       const [host, id] = [this.#host, this.#id];
       // The parent is ending before its native children stop; do not let their end release a held finish for it.
       host.clearHeld(id);
+      this.#heldAnnounce = null;
       this.#interrupt();
       // The agent's own subagents end with its session, and the next session does not know them.
       this.#settleRunningTools(true);
@@ -1309,6 +1319,7 @@ export class Session {
       if (!keepsContext) this.#setCacheDeadline(null);
       this.#turnStartedAt = this.#now();
       this.#save();
+      this.#heldAnnounce = null;
       if (!this.#automaticCompaction) host.clearHeld(id);
       this.#setStatus("working", null);
       if (own && !hidden && !compacts && !continuation) this.#thread.plan = [];
@@ -1906,8 +1917,34 @@ export class Session {
     Effect.suspend(() => {
       const [host, id] = [this.#host, this.#id];
       this.#afterCleanup(turn, completed);
+      // A hold means a switch or handoff may continue the session, so only say it is done if that does not happen.
+      if (host.queue.held(id)) {
+        this.#heldAnnounce = { turn, regular };
+        return Effect.void;
+      }
+      this.#heldAnnounce = null;
+      return this.#announceFinished(turn, regular);
+    });
+
+  readonly #announceFinished = (turn: Turn, regular: boolean) =>
+    Effect.suspend(() => {
+      const [host, id] = [this.#host, this.#id];
       host.notify(id, host.db.thread(id)?.title ?? "", "Finished.", "finished");
       return regular && turn.contextUpdated ? this.#compactOverLimit() : Effect.void;
+    });
+
+  /** The queue hold lifted with no turn to carry on to: say the held turn is finished after all. */
+  readonly #announceHeld = () =>
+    Effect.suspend(() => {
+      const pending = this.#heldAnnounce;
+      if (pending === null) return Effect.void;
+      const [host, id] = [this.#host, this.#id];
+      if (this.#turn !== null || host.queue.held(id)) return Effect.void;
+      this.#heldAnnounce = null;
+      if (this.#queue.length > 0 || !this.#questions.isEmpty) return Effect.void;
+      const thread = host.db.thread(id);
+      if (this.#gone || this.#finished || thread === null || thread.closedAt !== null) return Effect.void;
+      return this.#announceFinished(pending.turn, pending.regular);
     });
 
   /** The turn that tidied up after a finished pull request is over: the session can be closed. */
@@ -2135,6 +2172,7 @@ export class Session {
     const [host, id] = [this.#host, this.#id];
     // The parent is gone before its native children stop; their end must not release a held finish for it.
     host.clearHeld(id);
+    this.#heldAnnounce = null;
     this.#agent.terminate();
     this.#stateStale = true;
     this.#endCompaction("the agent stopped.");
@@ -2162,6 +2200,7 @@ export class Session {
   #fail(why: string): void {
     const title = this.#host.db.thread(this.#id)?.title ?? "";
     this.#host.clearHeld(this.#id);
+    this.#heldAnnounce = null;
     this.#host.fork(Effect.logWarning("session failed", { thread: this.#id, harness: this.#adapter.harness, why }));
     this.#setStatus("failed", why);
     this.#host.notify(this.#id, title, why, "failed");

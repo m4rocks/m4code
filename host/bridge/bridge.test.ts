@@ -562,13 +562,21 @@ test("an agent lists and switches its worktrees, moving once its turn has ended"
   );
   expect(h.host.db.thread(thread.id)?.cwd).toBe(project);
   expect(h.host.holds.held(thread.id)).toBe(true);
+  const notices = () => h.events.filter((event) => event.type === "notify" && event.kind === "finished");
   const before = h.agents.length;
   agent.prompts[0]!.answer({ stopReason: "end_turn" });
   await vi.waitFor(() => expect(h.agents[before]?.prompts).toHaveLength(1), WAIT);
+  expect(notices()).toEqual([]);
   expect(h.agents[before]!.promptText(0)).toContain("[m4code notice] This session now works in fix (");
   expect(h.host.db.thread(thread.id)?.cwd).not.toBe(project);
   expect(h.host.holds.held(thread.id)).toBe(false);
   expect(readFileSync(join(h.host.db.thread(thread.id)!.cwd, "a.txt"), "utf8")).toBe("a");
+  h.agents[before]!.prompts[0]!.answer({ stopReason: "end_turn" });
+  await vi.waitFor(
+    () =>
+      expect(notices()).toMatchObject([{ type: "notify", threadId: thread.id, body: "Finished.", kind: "finished" }]),
+    WAIT,
+  );
 });
 
 test("an agent deletes a worktree only when nothing busy or uncommitted is in it", async () => {

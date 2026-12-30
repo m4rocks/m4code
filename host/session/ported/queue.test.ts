@@ -210,6 +210,20 @@ it("held queue waits and its release goes first", async () => {
   expect(b.db.queued(t.id)).toMatchObject([{ text: "queued" }]);
 });
 
+it("holds a finished notification while the queue is held, and sends it when no turn follows", async () => {
+  const { b, hold } = bench();
+  const t = b.add();
+  b.send(t.id, "first");
+  await b.settle();
+  hold();
+  b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+  await b.settle();
+  expect(b.notified).toEqual([]);
+  b.session(t.id).send({ type: "release", message: null });
+  await b.settle();
+  expect(b.notified).toEqual([{ threadId: t.id, title: "New session", body: "Finished.", kind: "finished" }]);
+});
+
 // session.rs:4913: recovery is idempotent and keeps unsent input once.
 it("opening recovery requeues once", () => {
   const { b } = bench();
