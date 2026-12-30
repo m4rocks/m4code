@@ -153,7 +153,16 @@ const Anchor: NonNullable<Components["a"]> = ({ node: _node, href, children, ...
   );
 };
 
-const Streaming = createContext(false);
+/** Whether the words around are still being written: `held` while they are only those that were here from the start. */
+const Streaming = createContext<false | "held" | "growing">(false);
+
+/** One word of a growing reply. It fades in as it is written, and never for being drawn again: a reply opened or
+ * scrolled back to halfway through is simply there. */
+function Word({ enter, children }: { enter: (word: HTMLSpanElement | null) => void; children: string }) {
+  const held = useContext(Streaming) === "held";
+  const [written] = useState(!held);
+  return <span ref={written ? enter : undefined} className={written ? "reply-word" : undefined}>{children}</span>;
+}
 
 // Keep each word mounted as tokens extend it. Markdown elements (especially code and
 // references) retain their own renderers, and completed replies go back to plain text.
@@ -173,7 +182,7 @@ function Prose({ children }: { children: ReactNode }) {
   return Children.map(children, (child) => {
     if (typeof child !== "string") return child;
     return child.split(/(\s+)/).map((part, index) =>
-      index % 2 || !part ? part : <span ref={stagger} className="reply-word" key={index}>{part}</span>,
+      index % 2 || !part ? part : <Word enter={stagger} key={index}>{part}</Word>,
     );
   });
 }
@@ -326,6 +335,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   // still growing. react-markdown renders a fragment, so the blocks' elements stay direct children of this element and
   // its `first:` and `last:` spacing still applies.
   const blocks = markdownBlocks(text);
+  const [opening] = useState(source);
   const sentWith = useMemo(() => (sentIn === null ? null : { threadId: sentIn, images: sentImages }), [sentIn, sentImages]);
   return (
     <SentIn.Provider value={sentWith}>
@@ -334,7 +344,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
         className={cn("min-w-0 text-base leading-[1.6] break-words text-foreground select-text", className)}
       >
         {blocks.map((block, index) => (
-          <MarkdownBlock key={index} text={block} sent={sent} streaming={streaming && index === blocks.length - 1} />
+          <MarkdownBlock key={index} text={block} sent={sent} streaming={streaming && index === blocks.length - 1 && (source === opening ? "held" : "growing")} />
         ))}
       </div>
     </SentIn.Provider>
@@ -348,7 +358,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
 }: {
   text: string;
   sent: boolean;
-  streaming: boolean;
+  streaming: false | "held" | "growing";
 }) {
   return (
     <Streaming.Provider value={streaming}>

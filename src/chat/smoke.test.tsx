@@ -225,9 +225,12 @@ describe("ChatTimeline", () => {
     reply("Checking the");
     renderChat();
     const first = screen.getByText("Checking");
-    expect(first.className).toContain("reply-word");
+    // What was written before the conversation opened is simply there; only what comes after it fades in.
+    expect(first.className).toBe("");
     act(() => reply("Checking the `parse()` **parser function**"));
     expect(screen.getByText("Checking")).toBe(first);
+    expect(first.className).toBe("");
+    expect(screen.getByText("function").className).toContain("reply-word");
     expect(screen.getByText("parse()").tagName).toBe("CODE");
     expect(screen.getByText("function").closest("strong")).toBeTruthy();
   });

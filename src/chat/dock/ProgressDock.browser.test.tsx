@@ -31,7 +31,8 @@ for (const [width, height] of [[390, 844], [1280, 860]] as const) {
     list.scrollTop = list.scrollHeight;
     expect(list.scrollTop).toBeGreaterThan(0);
     fireEvent.click(trigger);
-    expect(screen.queryByRole("list")).toBeNull();
+    // The list stays mounted while the checklist closes over it.
+    await vi.waitFor(() => expect(screen.queryByRole("list")).toBeNull());
   });
 }
 

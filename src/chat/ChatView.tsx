@@ -1,12 +1,14 @@
 import { useDeferredValue, useMemo } from "react";
 
 import { Composer } from "@/composer/Composer";
+import { TOUCH_QUERY, useMediaQuery } from "@/hooks/useMediaQuery";
 import { useScreenAwake } from "@/hooks/useScreenAwake";
 import type { Entry } from "@/protocol/Entry";
 import { pendingFor, usePendingSends } from "@/runtime/pendingSends";
 import { hostOffline, useAppStore } from "@/runtime/store";
 
 import { cn } from "@/lib/utils";
+import { Reveal } from "@/ui/reveal";
 
 import { COLUMN, GUTTER } from "./column";
 import { suggestionsFromEntries } from "./markdown/suggestions.logic";
@@ -44,31 +46,33 @@ export function ChatView({ threadId }: { threadId: string }) {
     () => (busy || offline || queued.length > 0 || hasPendingRequest || pendingSends.length > 0 ? [] : suggestionsFromEntries(entries)),
     [busy, offline, queued.length, hasPendingRequest, pendingSends.length, entries],
   );
-  // The pane shows at once and the conversation just after, in a render that yields: building every visible message is
-  // the slowest part of opening a session, and in the tap itself it would hold the whole app still. A session with
-  // nothing but what was just sent has no such cost, and shows it from the first frame.
-  const showTimeline = useDeferredValue(true, entries.length === 0 && pendingSends.length > 0);
+  // On a phone the pane shows at once and the conversation just after, in a render that yields: building every visible
+  // message is the slowest part of opening a session, and in the tap itself it would hold the whole app still. A session
+  // with nothing but what was just sent has no such cost, and shows it from the first frame. A computer builds it fast
+  // enough that the empty pane in between would only be a flash.
+  const phone = useMediaQuery(TOUCH_QUERY);
+  const showTimeline = useDeferredValue(true, !phone || (entries.length === 0 && pendingSends.length > 0));
   // A phone stays lit while the open session works, so its turn can be watched through.
   useScreenAwake(status === "working");
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
       {showTimeline ? <ChatTimeline threadId={threadId} /> : <div className="min-h-0 flex-1" />}
-      {queued.length > 0 ? (
+      <Reveal>{queued.length > 0 ? (
         <div className={cn("shrink-0", GUTTER)}>
           <div className={cn("flex flex-col gap-1.5 pb-1.5", COLUMN)}>
             {/* The old app's order: the queue's chip and tray, then the question card, then where you type. */}
             <QueueDock threadId={threadId} queued={queued} running={busy} />
           </div>
         </div>
-      ) : null}
-      {suggestions.length > 0 ? (
+      ) : null}</Reveal>
+      <Reveal>{suggestions.length > 0 ? (
         <div className={cn("shrink-0 pb-1.5", GUTTER)}>
           <div className={COLUMN}>
             <SuggestionsDock threadId={threadId} suggestions={suggestions} />
           </div>
         </div>
-      ) : null}
+      ) : null}</Reveal>
       {!offline && <SessionProgress key={threadId} threadId={threadId} state={state} />}
       <div className="shrink-0">
         <Composer threadId={threadId} />

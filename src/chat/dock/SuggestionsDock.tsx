@@ -44,7 +44,7 @@ export function SuggestionsDock({
     <div
       role="region"
       aria-label="Suggested follow-ups"
-      className="flex flex-nowrap items-center gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1"
+      className="flex flex-nowrap items-center gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       {suggestions.map((suggestion) => (
         <button

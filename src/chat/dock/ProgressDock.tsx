@@ -9,6 +9,7 @@ import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useAppStore } from "@/runtime/store";
 import { isSubagentActive, subagentPhaseOfStatus } from "@/subagent/subagent.logic";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
+import { Reveal } from "@/ui/reveal";
 
 import { COLUMN, GUTTER } from "../column";
 
@@ -43,8 +44,10 @@ export function SessionProgress({ threadId, state }: { threadId: string; state: 
   const listed = state?.plan.filter((item) => item.text.trim()) ?? [];
   // Only the agent's own checklist shows, and only once it has started a step.
   const plan = listed.some((item) => STEP_STYLES.has(item.status)) ? listed : [];
-  if (!agents.length && (state?.turnStartedAt == null || !plan.length)) return null;
-  return <ProgressDock plan={plan} agents={agents} />;
+  // ChatView keeps this mounted for the whole session, so the dock comes and goes through the Reveal: it grows in
+  // when there is work to show and closes over itself when there is not. What a session opens with is simply there.
+  const shown = agents.length > 0 || (state?.turnStartedAt != null && plan.length > 0);
+  return <Reveal>{shown ? <ProgressDock plan={plan} agents={agents} /> : null}</Reveal>;
 }
 
 export function ProgressDock({ plan, agents }: {
@@ -58,18 +61,29 @@ export function ProgressDock({ plan, agents }: {
   const workers = agents.length === 1 ? "1 subagent" : `${agents.length} subagents`;
   const finished = at < 0 && agents.length === 0;
   const Mark = finished ? CheckCircle2 : WORKING_MARK.icon;
+  // The header swaps between the current step and "Progress". The new text fades in where the old one stood and
+  // settles once its fade has played; the text a session opens with is simply there.
+  const header = open ? "Progress" : (plan[at]?.text ?? agents[0]?.title ?? "Plan complete");
+  const [settled, setSettled] = useState(header);
+  const swapped = settled !== header;
 
   return (
     <div className={cn("shrink-0 pb-1.5", GUTTER)}>
       <Collapsible open={open} onOpenChange={setOpen} className={cn("overflow-hidden rounded-xl border border-border/60 bg-card text-2sm", COLUMN)}>
         <CollapsibleTrigger className="group relative flex h-9 w-full min-w-0 cursor-pointer items-center gap-2 px-3 text-left hover:bg-row-hover/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring">
           <Mark aria-hidden className={cn("size-4 shrink-0", finished ? "text-success" : WORKING)} />
-          <span className="min-w-0 flex-1 truncate font-medium">{open ? "Progress" : (plan[at]?.text ?? agents[0]?.title ?? "Plan complete")}</span>
+          <span
+            key={header}
+            onAnimationEnd={() => setSettled(header)}
+            className={cn("min-w-0 flex-1 truncate font-medium", swapped && "motion-safe:animate-in motion-safe:fade-in")}
+          >
+            {header}
+          </span>
           {agents.length > 0 && <span className="shrink-0 text-xs text-muted-foreground">{workers}</span>}
           {plan.length > 0 && (
             <span className="shrink-0 text-xs text-muted-foreground tabular-nums" aria-label={`${done} of ${plan.length} tasks complete`}>{done}/{plan.length}</span>
           )}
-          <ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground group-data-[state=open]:rotate-180" />
+          <ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />
           {plan.length > 0 && (
             <span aria-hidden className="absolute inset-x-0 bottom-0 h-0.5 bg-border/50">
               <span
@@ -79,7 +93,7 @@ export function ProgressDock({ plan, agents }: {
             </span>
           )}
         </CollapsibleTrigger>
-        <CollapsibleContent>
+        <CollapsibleContent className="overflow-hidden duration-200 data-open:animate-accordion-down data-closed:animate-accordion-up">
           <Steps plan={plan} at={at} agents={agents} />
         </CollapsibleContent>
       </Collapsible>
@@ -129,9 +143,9 @@ function Steps({ plan, at, agents }: { plan: PlanItem[]; at: number; agents: Thr
           <li
             key={index}
             aria-current={status === "in_progress" ? "step" : undefined}
-            className={cn("flex gap-2 rounded-md px-1.5 py-1", status === "in_progress" ? "bg-info/10 font-medium" : "text-muted-foreground")}
+            className={cn("flex gap-2 rounded-md px-1.5 py-1 transition-colors", status === "in_progress" ? "bg-info/10 font-medium" : "text-muted-foreground")}
           >
-            <Icon aria-hidden className={cn("mt-0.5 size-4 shrink-0", mark)} />
+            <Icon aria-hidden className={cn("mt-0.5 size-4 shrink-0 transition-colors", mark)} />
             <span className="min-w-0 wrap-anywhere">
               <span className={status === "failed" || status === "stopped" ? "font-medium" : "sr-only"}>{label} — </span>
               {text}

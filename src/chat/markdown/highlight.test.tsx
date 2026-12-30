@@ -89,7 +89,9 @@ it("keeps streaming code highlighted while its next version is worked out, and n
 });
 
 it("only animates reply words in the last growing block during streaming, leaving finalized blocks plain", () => {
-  const view = render(<ChatMarkdown text={"First paragraph finalized.\n\nSecond block streaming now"} streaming />);
+  const view = render(<ChatMarkdown text={"First paragraph finalized.\n\nSecond"} streaming />);
+  expect(view.container.querySelectorAll(".reply-word")).toHaveLength(0);
+  view.rerender(<ChatMarkdown text={"First paragraph finalized.\n\nSecond block streaming now"} streaming />);
   const paragraphs = view.container.querySelectorAll("p");
   expect(paragraphs).toHaveLength(2);
   expect(paragraphs[0]!.querySelectorAll(".reply-word")).toHaveLength(0);

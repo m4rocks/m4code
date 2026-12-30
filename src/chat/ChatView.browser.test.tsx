@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it } from "vite-plus/test";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { usePendingSends } from "@/runtime/pendingSends";
 import { useAppStore } from "@/runtime/store";
@@ -13,6 +13,7 @@ import "@/ui/theme.css";
 let unmount = () => {};
 afterEach(() => {
   unmount();
+  vi.restoreAllMocks();
   usePendingSends.setState({ byThread: {} });
   useAppStore.setState({ details: {} });
 });
@@ -56,7 +57,15 @@ it("draws a new session's first message in the session's first frame, fully opaq
   expect(opacity(bubble(host, "Fix the parser")!)).toBe(1);
 });
 
-it("still opens a conversation it holds before building its messages", () => {
+it("shows a conversation it holds from the first frame on a computer", () => {
+  useAppStore.setState({ details: { t: { entries: [{ User: "An old message" }], state: null } } });
+
+  expect(bubble(open(), "An old message")).toBeDefined();
+});
+
+it("still opens a conversation it holds before building its messages on a phone", () => {
+  const real = window.matchMedia.bind(window);
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => real(query.includes("pointer: coarse") ? "all" : query));
   useAppStore.setState({ details: { t: { entries: [{ User: "An old message" }], state: null } } });
   send("And another");
 

@@ -81,22 +81,29 @@
 @theme inline {
   --animate-shelf-open: shelf-open 200ms cubic-bezier(0.32, 0.72, 0, 1);
   --animate-shelf-close: shelf-close 200ms cubic-bezier(0.32, 0.72, 0, 1);
+  --animate-accordion-down: accordion-down var(--tw-duration, 200ms) cubic-bezier(0.32, 0.72, 0, 1);
+  --animate-accordion-up: accordion-up var(--tw-duration, 200ms) cubic-bezier(0.32, 0.72, 0, 1);
 
+  /* Clipped only while it moves: once open, a sticky header or a focus ring inside must not be cut off. */
   @keyframes accordion-down {
     from {
       height: 0;
+      overflow: hidden;
     }
     to {
       height: var(--radix-accordion-content-height, var(--radix-collapsible-content-height, auto));
+      overflow: hidden;
     }
   }
 
   @keyframes accordion-up {
     from {
       height: var(--radix-accordion-content-height, var(--radix-collapsible-content-height, auto));
+      overflow: hidden;
     }
     to {
       height: 0;
+      overflow: hidden;
     }
   }
 
@@ -129,6 +136,51 @@
     }
   }
 }
+
+/* What shadcn's components call for as they come and go: `animate-in` and `animate-out`, with what each starts from or
+   ends at (`fade-in`, `zoom-in-95`, `slide-in-from-top-2`) and `duration-*` for its length. Tailwind has none of them.
+   Not inherited, or a dialog's would reach what is inside it. */
+@property --motion-opacity { syntax: "*"; inherits: false; initial-value: 1; }
+@property --motion-scale { syntax: "*"; inherits: false; initial-value: 1; }
+@property --motion-x { syntax: "*"; inherits: false; initial-value: 0; }
+@property --motion-y { syntax: "*"; inherits: false; initial-value: 0; }
+@property --motion-delay { syntax: "*"; inherits: false; initial-value: 0s; }
+@property --motion-fill { syntax: "*"; inherits: false; initial-value: none; }
+
+@keyframes enter {
+  from {
+    opacity: var(--motion-opacity);
+    transform: translate3d(var(--motion-x), var(--motion-y), 0) scale(var(--motion-scale));
+  }
+}
+
+@keyframes exit {
+  to {
+    opacity: var(--motion-opacity);
+    transform: translate3d(var(--motion-x), var(--motion-y), 0) scale(var(--motion-scale));
+  }
+}
+
+@utility animate-in {
+  animation: enter var(--tw-duration, 150ms) var(--tw-ease, ease-out) var(--motion-delay) var(--motion-fill);
+}
+@utility animate-out {
+  animation: exit var(--tw-duration, 150ms) var(--tw-ease, ease-in) var(--motion-delay) var(--motion-fill);
+}
+@utility fill-mode-backwards { --motion-fill: backwards; }
+@utility motion-delay-* { --motion-delay: calc(--value(integer) * 1ms); }
+@utility fade-in { --motion-opacity: 0; }
+@utility fade-out { --motion-opacity: 0; }
+@utility fade-in-* { --motion-opacity: calc(--value(integer) * 1%); }
+@utility fade-out-* { --motion-opacity: calc(--value(integer) * 1%); }
+@utility zoom-in-* { --motion-scale: calc(--value(integer) * 1%); }
+@utility zoom-out-* { --motion-scale: calc(--value(integer) * 1%); }
+@utility slide-in-from-top-* { --motion-y: calc(--spacing(--value(integer)) * -1); }
+@utility slide-in-from-bottom-* { --motion-y: --spacing(--value(integer)); }
+@utility slide-out-to-bottom-* { --motion-y: --spacing(--value(integer)); }
+@utility slide-in-from-left-* { --motion-x: calc(--spacing(--value(integer)) * -1); }
+@utility slide-in-from-right-* { --motion-x: --spacing(--value(integer)); }
+@utility slide-in-from-right-full { --motion-x: 100%; }
 
 /* The live tail under a working trace moves up one line when a step arrives (`ActivityBlock`). Outside `@theme`, which
    only emits keyframes an `--animate-*` utility names, and this one is set inline. */

@@ -10,6 +10,7 @@ import { useModelName } from "@/runtime/modelName";
 import { useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 import type { SubagentPhase } from "@/subagent/subagent.logic";
+import { Collapsible, CollapsibleContent } from "@/ui/collapsible";
 
 import { useFollowThread } from "../actions";
 import { LiveElapsed } from "../parts";
@@ -172,7 +173,8 @@ export const SubagentNoticeGroup = memo(function SubagentNoticeGroup({
   if (items.length === 1) return <SubagentItemRow item={items[0]!} standalone />;
 
   return (
-    <div
+    <Collapsible
+      open={isOpen}
       role="note"
       data-subagent-notice="group"
       className="overflow-hidden rounded-[var(--panel-radius)] bg-card transition-colors"
@@ -208,7 +210,11 @@ export const SubagentNoticeGroup = memo(function SubagentNoticeGroup({
         </span>
       </button>
 
-      {isOpen ? (
+      <CollapsibleContent
+        // A forced-open group is a snapshot for Find in Session: remount it so it appears at full height at once.
+        key={forceOpen ? "forced" : "toggle"}
+        className="overflow-hidden duration-200 data-open:animate-accordion-down data-closed:animate-accordion-up"
+      >
         <div className="px-1.5 py-1.5">
           <div className="ml-3 flex flex-col gap-0.5 border-l border-border/60 pl-2.5">
             {items.map((item) => (
@@ -216,7 +222,7 @@ export const SubagentNoticeGroup = memo(function SubagentNoticeGroup({
             ))}
           </div>
         </div>
-      ) : null}
-    </div>
+      </CollapsibleContent>
+    </Collapsible>
   );
 });

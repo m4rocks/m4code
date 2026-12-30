@@ -15,6 +15,7 @@ import { wakeTimeLabel } from "@/sessions/sessionList.logic";
 import { readSetting } from "@/settings/settings.logic";
 import { Button } from "@/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
+import { Reveal } from "@/ui/reveal";
 
 import { statusNotice } from "./notices.logic";
 
@@ -50,8 +51,8 @@ export function ComposerNotice({
     <div
       role="status"
       className={cn(
-        // Stacked notices are one block along the box's top edge: only the first of them is rounded with it.
-        "grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-2.5 gap-y-2 bg-card-header/70 px-3 py-2 md:px-4 text-2sm text-muted-foreground first:rounded-t-xl [[role=status]+&]:border-t [[role=status]+&]:border-foreground/6",
+        // Each has a hairline above it; `ComposerNotices` cuts off the topmost one.
+        "grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-2.5 gap-y-2 bg-card-header/70 px-3 py-2 md:px-4 text-2sm text-muted-foreground border-t border-foreground/6",
         // Where the box is tight the words get its whole width, and what to do about them goes on a line of its own.
         "tight:grid-cols-[auto_minmax(0,1fr)_auto] tight:items-start tight:py-3",
       )}
@@ -76,6 +77,18 @@ export function ComposerNotice({
           <X className="size-3.5 tight:size-4" aria-hidden />
         </button>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * The notices along the box's top edge, as one block rounded with it. Any of them can be opening, closing or not there,
+ * so the block itself clips its corners and the first line's hairline rather than asking which comes first.
+ */
+export function ComposerNotices({ children }: { children: ReactNode }) {
+  return (
+    <div data-composer-notices className="overflow-hidden rounded-t-xl">
+      <div className="-mt-px">{children}</div>
     </div>
   );
 }
@@ -143,7 +156,7 @@ export function SessionStatusNotice({ thread, offer = null, others = [] }: {
     policy,
     (harness) => harnesses.find((info) => info.harness === harness)?.name ?? harness,
   );
-  if (notice === null || thread === undefined) return null;
+  if (notice === null || thread === undefined) return <Reveal>{null}</Reveal>;
 
   const prompt = entries && entries.length > 0 ? userPrompt(entries, entries.length - 1) : null;
   const retry =
@@ -156,60 +169,64 @@ export function SessionStatusNotice({ thread, offer = null, others = [] }: {
 
   if (notice.kind === "limited") {
     return (
-      <ComposerNotice
-        icon={<Gauge />}
-        tone="warning"
-        action={
-          <>
-            {thread.limitResetsAt !== undefined && policy.kind !== "autoResume" && (
-              <Button type="button" size="compact" variant="secondary" onClick={() => {
-                void api.resumeAtReset(thread.id, !thread.resumes).catch((cause: unknown) => toast.error("Could not change that", { description: messageOf(cause) }));
-              }}>
-                {thread.resumes ? "Don't carry on" : `Carry on at ${wakeTimeLabel(thread.limitResetsAt, now)}`}
-              </Button>
-            )}
-            {offer !== null && <Button type="button" size="compact" onClick={offer.onSwitch}>Switch to {offer.name}</Button>}
-            {(others.length > 0 || prompt !== null) && (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button type="button" size="compact" variant="secondary" aria-label="More ways to continue">
-                    More
-                    <ChevronDown aria-hidden />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-56">
-                  {prompt !== null && (
-                    <DropdownMenuItem onSelect={() => void retryTurn(thread.id, prompt.index, prompt.text)}>
-                      <RefreshCw aria-hidden />
-                      Retry now
-                    </DropdownMenuItem>
-                  )}
-                  {others.length > 0 && <p className="px-2 pt-1.5 pb-1 text-xs text-subtle-foreground">Switch to</p>}
-                  {others.map((other) => (
-                    <DropdownMenuItem key={other.name} onSelect={other.onSwitch}>
-                      <span className="flex-1">{other.name}</span>
-                      {other.room !== null && <span className="text-xs text-subtle-foreground tabular-nums">{other.room}</span>}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
-          </>
-        }
-        title={offer?.reason}
-      >
-        <span className="block font-medium text-foreground">{notice.reason}</span>
-        <span className="block">
-          {thread.resumes && thread.limitResetsAt !== undefined
-            ? `The turn carries on by itself at ${wakeTimeLabel(thread.limitResetsAt, now)}.`
-            : offer !== null ? `${offer.name}${offer.room === null ? " can take over" : ` has room: ${offer.room}`}.` : `${notice.behavior}.`}
-        </span>
-      </ComposerNotice>
+      <Reveal>
+        <ComposerNotice
+          icon={<Gauge />}
+          tone="warning"
+          action={
+            <>
+              {thread.limitResetsAt !== undefined && policy.kind !== "autoResume" && (
+                <Button type="button" size="compact" variant="secondary" onClick={() => {
+                  void api.resumeAtReset(thread.id, !thread.resumes).catch((cause: unknown) => toast.error("Could not change that", { description: messageOf(cause) }));
+                }}>
+                  {thread.resumes ? "Don't carry on" : `Carry on at ${wakeTimeLabel(thread.limitResetsAt, now)}`}
+                </Button>
+              )}
+              {offer !== null && <Button type="button" size="compact" onClick={offer.onSwitch}>Switch to {offer.name}</Button>}
+              {(others.length > 0 || prompt !== null) && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button type="button" size="compact" variant="secondary" aria-label="More ways to continue">
+                      More
+                      <ChevronDown aria-hidden />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-56">
+                    {prompt !== null && (
+                      <DropdownMenuItem onSelect={() => void retryTurn(thread.id, prompt.index, prompt.text)}>
+                        <RefreshCw aria-hidden />
+                        Retry now
+                      </DropdownMenuItem>
+                    )}
+                    {others.length > 0 && <p className="px-2 pt-1.5 pb-1 text-xs text-subtle-foreground">Switch to</p>}
+                    {others.map((other) => (
+                      <DropdownMenuItem key={other.name} onSelect={other.onSwitch}>
+                        <span className="flex-1">{other.name}</span>
+                        {other.room !== null && <span className="text-xs text-subtle-foreground tabular-nums">{other.room}</span>}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+            </>
+          }
+          title={offer?.reason}
+        >
+          <span className="block font-medium text-foreground">{notice.reason}</span>
+          <span className="block">
+            {thread.resumes && thread.limitResetsAt !== undefined
+              ? `The turn carries on by itself at ${wakeTimeLabel(thread.limitResetsAt, now)}.`
+              : offer !== null ? `${offer.name}${offer.room === null ? " can take over" : ` has room: ${offer.room}`}.` : `${notice.behavior}.`}
+          </span>
+        </ComposerNotice>
+      </Reveal>
     );
   }
   return (
-    <ComposerNotice icon={<CircleAlert />} tone="error" action={retry} title={notice.reason}>
-      <span className="text-foreground">{notice.reason}</span>
-    </ComposerNotice>
+    <Reveal>
+      <ComposerNotice icon={<CircleAlert />} tone="error" action={retry} title={notice.reason}>
+        <span className="text-foreground">{notice.reason}</span>
+      </ComposerNotice>
+    </Reveal>
   );
 }

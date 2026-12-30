@@ -21,6 +21,7 @@ import { Textarea } from "@/ui/textarea";
 import { commandEffects } from "./command.logic";
 import { respondApproval, respondQuestion } from "../actions";
 import { overlayOpen } from "../parts";
+import { closeCard } from "../timeline/motion";
 import { collectAnswers, type Answer } from "./question.logic";
 import { useResolvedRequests, type SettledRequest } from "./resolvedRequests";
 import { Kbd } from "@/ui/kbd";
@@ -123,7 +124,7 @@ function OptionRow({
             !multi && "text-foreground",
           )}
         >
-          {checked ? <Check className={multi ? "size-3" : "size-4"} strokeWidth={multi ? 3 : 2.5} /> : null}
+          {checked ? <Check className={cn("motion-safe:animate-in motion-safe:fade-in motion-safe:zoom-in-50 duration-150", multi ? "size-3" : "size-4")} strokeWidth={multi ? 3 : 2.5} /> : null}
         </span>
       </span>
     </button>
@@ -390,7 +391,7 @@ export function PendingRequestCard({
       <Region inline={inline} clamped="flex min-h-0 flex-1 flex-col" flowing="flex flex-col">
         <div className="flex flex-col gap-3 px-3 pb-3 md:px-4">
           {lasting !== undefined ? (
-            <div role="group" aria-label="Confirm a lasting permission" className="flex flex-wrap items-center gap-2 rounded-md bg-inset px-3 py-2.5">
+            <div role="group" aria-label="Confirm a lasting permission" className="flex flex-wrap items-center gap-2 rounded-md bg-inset px-3 py-2.5 motion-safe:animate-in motion-safe:fade-in duration-200">
               <p className="min-w-[16rem] flex-1 text-sm leading-5 text-foreground">
                 {lasting.name.replace(/[.?]$/, "")}?
                 <span className="block text-2sm text-muted-foreground">The agent will not ask again for these.</span>
@@ -519,25 +520,28 @@ export function PendingRequestCard({
 
 /**
  * A request just settled, standing where its card was so the answer does not vanish mid-read: the outcome, the
- * request's title and what was chosen, fading in as the card leaves. Dismissible, and retired when a new turn starts.
+ * request's title and what was chosen. The timeline turns the one card into the other (`timeline/motion.ts`).
+ * Dismissible, and retired when a new turn starts.
  */
 export function SettledRequestCard({ threadId, entry }: { threadId: string; entry: SettledRequest }) {
   const dismiss = useResolvedRequests((state) => state.dismiss);
-  return <SettledCard entry={entry} onDismiss={() => dismiss(threadId, entry.id)} />;
+  return <SettledCard entry={entry} onDismiss={(card) => closeCard(card, () => dismiss(threadId, entry.id))} />;
 }
 
 /** The card itself. One drawn from the conversation's own answer entry stays, so it has nothing to dismiss. */
 export function SettledCard({ entry, onDismiss }: {
   entry: Pick<SettledRequest, "id" | "kind" | "title" | "outcome" | "detail">;
-  onDismiss?: () => void;
+  onDismiss?: (card: HTMLElement) => void;
 }) {
+  const card = useRef<HTMLDivElement>(null);
   const declined = entry.outcome === "declined";
   const label = entry.outcome === "answered" ? "Answered" : entry.outcome === "allowed" ? "Allowed" : "Declined";
   const isQuestion = entry.kind === "question";
   return (
     <div
+      ref={card}
       data-settled-request={entry.id}
-      className="flex items-start gap-2.5 rounded-xl border border-panel-border bg-card px-3 py-2.5 motion-safe:animate-in motion-safe:fade-in duration-200 md:px-4"
+      className="relative flex items-start gap-2.5 rounded-xl border border-panel-border bg-card px-3 py-2.5 md:px-4"
     >
       {declined ? (
         <Ban aria-hidden className="mt-0.5 size-4 shrink-0 text-subtle-foreground" />
@@ -574,7 +578,7 @@ export function SettledCard({ entry, onDismiss }: {
         data-touch="off"
         aria-label="Dismiss"
         title="Dismiss"
-        onClick={onDismiss}
+        onClick={() => onDismiss(card.current!)}
         // Drawn small so the card stays compact; pressed anywhere in a finger's reach of it.
         className="relative mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-sm text-subtle-foreground transition-colors after:absolute after:-inset-2.5 hover:bg-row-hover hover:text-foreground"
       >

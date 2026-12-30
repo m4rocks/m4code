@@ -46,11 +46,12 @@ import { refreshHarnesses } from "@/settings/harness/harnessApi";
 import { followUpSetting, readSetting, settingChoice } from "@/settings/settings.logic";
 import { runCommand } from "@/shell/commands/registry";
 import { Button } from "@/ui/button";
+import { Reveal } from "@/ui/reveal";
 import { Spinner } from "@/ui/spinner";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/ui/tooltip";
 
 import { ComposerMenu } from "./ComposerMenu";
-import { CacheExpiredNotice, ComposerNotice, SessionStatusNotice } from "./ComposerNotice";
+import { CacheExpiredNotice, ComposerNotice, ComposerNotices, SessionStatusNotice } from "./ComposerNotice";
 import { filesFromTransfer, isImageFile, uploadFiles } from "./attachments.logic";
 import { DeviceChip } from "./chips/DeviceChip";
 import { GitChip } from "./chips/GitChip";
@@ -1092,145 +1093,164 @@ export function Composer({
               (dragging || dropping) && "ring-1 ring-ring bg-accent/40",
             )}
           >
-            {threadId !== null && asked !== undefined && !beside ? (
-              // The request itself stands at the end of the conversation; the box only says it is waiting.
-              <ComposerNotice
-                icon={asked.kind === "question" ? <CircleHelp /> : <ShieldAlert />}
-                tone="warning"
-                action={
-                  <Button
-                    type="button"
-                    size="compact"
-                    variant="secondary"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => scrollTimelineToEnd(threadId)}
+            <ComposerNotices>
+              <Reveal>
+                {threadId !== null && asked !== undefined && !beside ? (
+                  // The request itself stands at the end of the conversation; the box only says it is waiting.
+                  <ComposerNotice
+                    icon={asked.kind === "question" ? <CircleHelp /> : <ShieldAlert />}
+                    tone="warning"
+                    action={
+                      <Button
+                        type="button"
+                        size="compact"
+                        variant="secondary"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => scrollTimelineToEnd(threadId)}
+                      >
+                        {asked.kind === "question" ? "Jump to question" : "Jump to request"}
+                      </Button>
+                    }
                   >
-                    {asked.kind === "question" ? "Jump to question" : "Jump to request"}
-                  </Button>
-                }
-              >
-                {asked.kind === "question" ? "Question waiting for your answer" : "Approval needed to continue"}
-                {state !== null && state.pending.length > 1 ? ` (+${state.pending.length - 1} more)` : null}
-              </ComposerNotice>
-            ) : null}
-            {signedOut && activeHarnessInfo && (
-              <ComposerNotice
-                icon={<HarnessLogo harness={activeHarnessInfo.harness} className="size-3" />}
-                tone="warning"
-                action={
-                  <HarnessActionButton
-                    harness={activeHarnessInfo.harness}
-                    name={activeHarnessInfo.name}
-                    kind="signIn"
-                    variant="default"
-                    onAction={setTerminalAction}
-                  />
-                }
-              >
-                <span className="font-medium text-foreground">{activeHarnessInfo.name}</span> is signed out. Sign in to send messages.
-              </ComposerNotice>
-            )}
-            {threadId !== null && (
+                    {asked.kind === "question" ? "Question waiting for your answer" : "Approval needed to continue"}
+                    {state !== null && state.pending.length > 1 ? ` (+${state.pending.length - 1} more)` : null}
+                  </ComposerNotice>
+                ) : null}
+              </Reveal>
+              <Reveal>
+                {signedOut && activeHarnessInfo && (
+                  <ComposerNotice
+                    icon={<HarnessLogo harness={activeHarnessInfo.harness} className="size-3" />}
+                    tone="warning"
+                    action={
+                      <HarnessActionButton
+                        harness={activeHarnessInfo.harness}
+                        name={activeHarnessInfo.name}
+                        kind="signIn"
+                        variant="default"
+                        onAction={setTerminalAction}
+                      />
+                    }
+                  >
+                    <span className="font-medium text-foreground">{activeHarnessInfo.name}</span> is signed out. Sign in to send messages.
+                  </ComposerNotice>
+                )}
+              </Reveal>
               <SessionStatusNotice
-                thread={summary}
+                thread={threadId === null ? undefined : summary}
                 others={otherAgents}
                 offer={limitOffer === null ? null : { name: limitOffer.choice.harnessName, room: otherAgents.find((agent) => agent.name === limitOffer.choice.harnessName)?.room ?? null, reason: limitOffer.text, onSwitch: () => takeNudge(limitOffer.choice, limitOffer.key) }}
               />
-            )}
-            {shownNudge !== null && limitOffer === null && !(cacheExpired && state.coldPivot) ? (
-              <ComposerNotice
-                icon={<ArrowLeftRight />}
-                tone="warning"
-                title={shownNudge.text}
-                action={nudgeChoice ? (
-                  <Button size="xs" variant="secondary" onClick={() => takeNudge(nudgeChoice, shownNudge.key)}>
-                    Switch to {nudgeChoice.harnessName}
-                  </Button>
-                ) : undefined}
-                onDismiss={() => dismiss(shownNudge.key)}
-                dismissLabel="Dismiss suggestion"
-              >
-                {shownNudge.text}
-              </ComposerNotice>
-            ) : cacheExpired && (
-              <CacheExpiredNotice
-                threadId={threadId}
-                usedTokens={summary?.context?.used ?? 0}
-                coldPivot={state.coldPivot === true}
-                onDismiss={() => dismiss(cacheNotice)}
-              />
-            )}
+              <Reveal>
+                {shownNudge !== null && limitOffer === null && !(cacheExpired && state.coldPivot) ? (
+                  <ComposerNotice
+                    icon={<ArrowLeftRight />}
+                    tone="warning"
+                    title={shownNudge.text}
+                    action={nudgeChoice ? (
+                      <Button size="xs" variant="secondary" onClick={() => takeNudge(nudgeChoice, shownNudge.key)}>
+                        Switch to {nudgeChoice.harnessName}
+                      </Button>
+                    ) : undefined}
+                    onDismiss={() => dismiss(shownNudge.key)}
+                    dismissLabel="Dismiss suggestion"
+                  >
+                    {shownNudge.text}
+                  </ComposerNotice>
+                ) : null}
+              </Reveal>
+              <Reveal>
+                {cacheExpired && (shownNudge === null || limitOffer !== null || state.coldPivot === true) ? (
+                  <CacheExpiredNotice
+                    threadId={threadId}
+                    usedTokens={summary?.context?.used ?? 0}
+                    coldPivot={state.coldPivot === true}
+                    onDismiss={() => dismiss(cacheNotice)}
+                  />
+                ) : null}
+              </Reveal>
 
-            {offlineHostName !== null && (
-              <ComposerNotice
-                icon={<WifiOff />}
-                tone="warning"
-                title={
-                  remoteHost?.away === "needsHttps"
-                    ? `${offlineHostName} is up, but a browser can only open it over HTTPS. Check Remote access in Settings > Devices.`
-                    : undefined
-                }
-              >
-                <span className="font-medium text-foreground">{offlineHostName}</span>{" "}
-                {threadId === null
-                  ? "is offline. Session starts when it reconnects."
-                  : remoteHost?.away === "needsHttps"
-                    ? "needs HTTPS to open here."
-                    : remoteHost?.away === "notConnected"
-                      ? "is not connected here yet."
-                      : checkpoint !== null
-                        ? `is offline. Checkpoint from ${new Date(checkpoint).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. Choose a device below to continue.`
-                        : unreachable ? "is offline. No checkpoint cached here yet." : "is offline. Messages send when it reconnects."}
-              </ComposerNotice>
-            )}
+              <Reveal>
+                {offlineHostName !== null && (
+                  <ComposerNotice
+                    icon={<WifiOff />}
+                    tone="warning"
+                    title={
+                      remoteHost?.away === "needsHttps"
+                        ? `${offlineHostName} is up, but a browser can only open it over HTTPS. Check Remote access in Settings > Devices.`
+                        : undefined
+                    }
+                  >
+                    <span className="font-medium text-foreground">{offlineHostName}</span>{" "}
+                    {threadId === null
+                      ? "is offline. Session starts when it reconnects."
+                      : remoteHost?.away === "needsHttps"
+                        ? "needs HTTPS to open here."
+                        : remoteHost?.away === "notConnected"
+                          ? "is not connected here yet."
+                          : checkpoint !== null
+                            ? `is offline. Checkpoint from ${new Date(checkpoint).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. Choose a device below to continue.`
+                            : unreachable ? "is offline. No checkpoint cached here yet." : "is offline. Messages send when it reconnects."}
+                  </ComposerNotice>
+                )}
+              </Reveal>
 
-            {threadId === null && !unreachable && harnesses.length > 0 && newSession.harness === null && (
-              <ComposerNotice
-                icon={<Bot />}
-                tone="warning"
-                action={
-                  <Button type="button" variant="outline" size="xs" onClick={() => runCommand("settings.harnesses")}>
-                    Set up agents
-                  </Button>
-                }
-              >
-                No coding agent is ready yet. Install or sign in to one to start a chat.
-              </ComposerNotice>
-            )}
+              <Reveal>
+                {threadId === null && !unreachable && harnesses.length > 0 && newSession.harness === null && (
+                  <ComposerNotice
+                    icon={<Bot />}
+                    tone="warning"
+                    action={
+                      <Button type="button" variant="outline" size="xs" onClick={() => runCommand("settings.harnesses")}>
+                        Set up agents
+                      </Button>
+                    }
+                  >
+                    No coding agent is ready yet. Install or sign in to one to start a chat.
+                  </ComposerNotice>
+                )}
+              </Reveal>
 
-            {busyHere !== undefined && newSession.worktreeName === null && !newSession.worktree && !dismissed.includes(`shared:${busyHere.id}`) && (
-              <ComposerNotice
-                icon={<GitBranch />}
-                action={
-                  <Button type="button" size="xs" variant="secondary" onClick={() => void isolate(project!.path)}>
-                    Use a new worktree
-                  </Button>
-                }
-                onDismiss={() => dismiss(`shared:${busyHere.id}`)}
-                dismissLabel="Dismiss"
-              >
-                <span className="font-medium text-foreground">{busyHere.title}</span> is working in this folder.
-              </ComposerNotice>
-            )}
+              <Reveal>
+                {busyHere !== undefined && newSession.worktreeName === null && !newSession.worktree && !dismissed.includes(`shared:${busyHere.id}`) && (
+                  <ComposerNotice
+                    icon={<GitBranch />}
+                    action={
+                      <Button type="button" size="xs" variant="secondary" onClick={() => void isolate(project!.path)}>
+                        Use a new worktree
+                      </Button>
+                    }
+                    onDismiss={() => dismiss(`shared:${busyHere.id}`)}
+                    dismissLabel="Dismiss"
+                  >
+                    <span className="font-medium text-foreground">{busyHere.title}</span> is working in this folder.
+                  </ComposerNotice>
+                )}
+              </Reveal>
 
-            {staged && threadId !== null && (
-              <ComposerNotice
-                icon={<HarnessLogo harness={staged.harness} className="size-3" />}
-                onDismiss={() => {
-                  useComposerDraft.getState().setHandoff(threadId, null);
-                  editorRef.current?.focus();
-                }}
-                dismissLabel="Cancel handoff"
-              >
-                Next message hands off to <span className="font-medium text-foreground">{picker.modelName}</span>
-              </ComposerNotice>
-            )}
+              <Reveal>
+                {staged && threadId !== null && (
+                  <ComposerNotice
+                    icon={<HarnessLogo harness={staged.harness} className="size-3" />}
+                    onDismiss={() => {
+                      useComposerDraft.getState().setHandoff(threadId, null);
+                      editorRef.current?.focus();
+                    }}
+                    dismissLabel="Cancel handoff"
+                  >
+                    Next message hands off to <span className="font-medium text-foreground">{picker.modelName}</span>
+                  </ComposerNotice>
+                )}
+              </Reveal>
 
-            {uploading > 0 && (
-              <ComposerNotice icon={<Spinner />}>
-                Uploading {plural(uploading, "file")} before sending
-              </ComposerNotice>
-            )}
+              <Reveal>
+                {uploading > 0 && (
+                  <ComposerNotice icon={<Spinner />}>
+                    Uploading {plural(uploading, "file")} before sending
+                  </ComposerNotice>
+                )}
+              </Reveal>
+            </ComposerNotices>
 
             <MessageEditor
               ref={editorRef}

@@ -9,6 +9,7 @@ import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import { useAppStore } from "@/runtime/store";
 import { Badge } from "@/ui/badge";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
+import { Reveal } from "@/ui/reveal";
 
 import { editQueuedInComposer, removeQueued, sendQueuedNow } from "../actions";
 import { firstLine, plural } from "../markdown/markdown.logic";
@@ -106,7 +107,7 @@ function QueueRow({
   const attachmentCount = message.attachments.length - images.length;
 
   return (
-    <div className="flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-row-hover/70 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1">
+    <div className="flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-row-hover/70">
       <span className="flex size-5 rounded-md bg-secondary shrink-0 items-center justify-center text-xs font-medium text-subtle-foreground tabular-nums">
         {order}
       </span>
@@ -191,6 +192,10 @@ export function QueueDock({
 }) {
   const queued = rawQueued.filter((message) => !isHiddenPrompt(message.text));
   const [tray, setTray] = useState({ count: queued.length, open: queued.length > 0 });
+  const ids = queued.map((message) => message.id).join();
+  // The rows on screen: the queue as it stands, plus the rows that just left, which keep their place until their close
+  // has played. Adjusted during render, like the tray count.
+  const [held, setHeld] = useState({ ids, rows: queued, entering: new Set<string>() });
   const harnessInfo = useAppStore((state) => state.harnesses.find((info) => info.harness === state.threads[threadId]?.harness));
   const canSteer = !running || harnessInfo?.steering !== "queueOnly";
   const steeringReason = harnessInfo?.steeringReason ?? null;
@@ -201,9 +206,23 @@ export function QueueDock({
     setTray({ count: queued.length, open: queued.length > tray.count || tray.open });
   }
 
+  if (held.ids !== ids) {
+    const rows = [...queued];
+    held.rows.forEach((row, at) => {
+      if (rows.some(({ id }) => id === row.id)) return;
+      const before = held.rows[at - 1]?.id;
+      rows.splice(rows.findIndex(({ id }) => id === before) + 1, 0, row);
+    });
+    // One that joins an open tray grows in; a closed one opens over it, whole.
+    const joined = tray.open ? queued.filter((message) => !held.rows.some(({ id }) => id === message.id)) : [];
+    setHeld({ ids, rows, entering: new Set([...held.entering, ...joined.map(({ id }) => id)]) });
+  }
+
   if (queued.length === 0) return null;
   const open = tray.open;
   const preview = open ? null : queueContent(queued[0]!);
+  const byId = new Map(queued.map((message) => [message.id, message]));
+  const order = new Map(queued.map((message, index) => [message.id, index + 1]));
 
   return (
     <Collapsible
@@ -233,16 +252,37 @@ export function QueueDock({
       </CollapsibleTrigger>
       <CollapsibleContent className="overflow-hidden duration-200 data-open:animate-accordion-down data-closed:animate-accordion-up">
         <div className="scroll-thumb mx-1 max-h-[min(24dvh,210px)] overflow-y-auto border-t border-border/50 py-1">
-          {queued.map((message, index) => (
-            <QueueRow
-              key={message.id}
-              threadId={threadId}
-              message={message}
-              order={index + 1}
-              canSteer={canSteer}
-              steeringReason={steeringReason}
-            />
-          ))}
+          {held.rows.map((row) => {
+            const message = byId.get(row.id);
+            return (
+              <div
+                key={row.id}
+                data-queue-row={row.id}
+                className={cn(held.entering.has(row.id) && "grid animate-shelf-open *:min-h-0 *:overflow-hidden")}
+                onAnimationEnd={({ animationName }) => {
+                  const left = animationName === "accordion-up" && !byId.has(row.id);
+                  if (!left && animationName !== "shelf-open") return;
+                  setHeld((current) => ({
+                    ...current,
+                    rows: left ? current.rows.filter(({ id }) => id !== row.id) : current.rows,
+                    entering: new Set([...current.entering].filter((id) => id !== row.id)),
+                  }));
+                }}
+              >
+                <Reveal>
+                  {message ? (
+                    <QueueRow
+                      threadId={threadId}
+                      message={message}
+                      order={order.get(message.id)!}
+                      canSteer={canSteer}
+                      steeringReason={steeringReason}
+                    />
+                  ) : null}
+                </Reveal>
+              </div>
+            );
+          })}
         </div>
       </CollapsibleContent>
     </Collapsible>

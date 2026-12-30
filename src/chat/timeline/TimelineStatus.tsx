@@ -10,6 +10,7 @@ import { useModelName } from "@/runtime/modelName";
 import { useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 import { subagentCurrentStep } from "@/subagent/subagent.logic";
+import { Reveal } from "@/ui/reveal";
 import { Spinner } from "@/ui/spinner";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/ui/trace";
 
@@ -217,11 +218,11 @@ export function TimelineStatus({ status, cwd, threadId, harness, starting, readO
           <div className={cn("flex min-h-7 min-w-0 items-center", open && STICKY_WORK_HEADER)}>
             {work === null ? header : <TraceCollapsibleTrigger className="min-w-0">{header}</TraceCollapsibleTrigger>}
           </div>
-          {open ? null : (
+          <Reveal>{open ? null : (
             <div className={cn(TAIL, steps.length === 0 && "border-transparent")}>
               <LiveTail steps={tailSteps(steps)} cwd={cwd} harness={harness} streaming={status.phase === "thinking"} />
             </div>
-          )}
+          )}</Reveal>
           {work === null ? null : (
             <TraceCollapsibleContent>
               <Steps block={work} cwd={cwd} threadId={threadId} readOnly={readOnly} harness={harness} stepOpen={stepOpen} onToggle={onToggle} />

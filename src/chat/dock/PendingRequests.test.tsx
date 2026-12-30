@@ -160,6 +160,8 @@ it("shows a settled request where its card stood, and dismisses it", () => {
   expect(card.textContent).toContain("Answered");
   expect(card.textContent).toContain("Colour?");
   expect(card.textContent).toContain("Red");
+  // Nothing is laid out here, whatever height another file has given every element; the timeline's test sees it close.
+  Object.defineProperty(card, "offsetHeight", { value: 0 });
   fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
   expect(useResolvedRequests.getState().byThread["t"]).toEqual([]);
 });

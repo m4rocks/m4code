@@ -592,6 +592,154 @@ describe("the waiting request at the end of the conversation", () => {
   });
 });
 
+describe("what moves in the conversation", () => {
+  const question = (id: string): ThreadState["pending"][number] => ({
+    kind: "question", id, title: "Colour?",
+    fields: [{ title: "Colour?", field: "c", kind: "Choice", note: null,
+      options: ["Red", "Green", "Blue"].map((label) => ({ value: label, label, description: "A colour of its own" })) }],
+  });
+  /** Answers the question as the card does: settled and taken off in one go. */
+  const answer = (id: string) => flushSync(() => {
+    useResolvedRequests.getState().settle("t", { id, kind: "question", title: "Colour?", outcome: "answered", detail: "Red", afterEntry: 99 });
+    useAppStore.setState((current) => {
+      const detail = current.details["t"]!;
+      return { details: { t: { ...detail, state: { ...detail.state!, pending: detail.state!.pending.filter((item) => item.id !== id) } } } };
+    });
+  });
+  /** Holds everything that moves under `host` at `ms` into its way. */
+  const at = async (host: HTMLElement, ms: number) => {
+    for (const moving of host.getAnimations({ subtree: true })) {
+      moving.pause();
+      moving.currentTime = ms;
+    }
+    await frames();
+  };
+  const finish = async (host: HTMLElement) => {
+    for (const moving of host.getAnimations({ subtree: true })) if (moving.effect?.getComputedTiming().iterations !== Infinity) moving.finish();
+    await frames();
+  };
+
+  for (const [name, entries] of [
+    ["a long conversation", [{ User: "Fix the parser" }, { Agent: paragraphs("Case", 24) }]],
+    ["a short one", [{ User: "Fix the parser" }, { Agent: "Let me look." }]],
+  ] as [string, Entry[]][]) {
+    it(`turns an answered question into its settled card in place, in ${name}`, async () => {
+      hold(entries, true, false, [question("q")]);
+      const view = open(900);
+      await frames();
+      const before = view.host.querySelector('[data-pending-request="chat"]')!.getBoundingClientRect();
+      const reply = () => view.host.querySelector('[data-index="1"]')!.getBoundingClientRect().bottom;
+      const replyBefore = reply();
+
+      answer("q");
+      const settled = view.host.querySelector<HTMLElement>('[data-settled-request="q"]')!;
+      await at(view.host, 0);
+      const first = settled.getBoundingClientRect();
+      expect(first.height).toBeCloseTo(before.height, 0);
+      expect(Math.abs(first.top - before.top)).toBeLessThanOrEqual(2);
+      // The question is still to be read over it, and only as a picture.
+      expect(settled.querySelector("[data-leaving-card]")?.textContent).toContain("Green");
+      expect(view.host.querySelector("[data-pending-request]")).toBeNull();
+      // A reply that lands meanwhile stays under the card until the card has moved off it.
+      expect(getComputedStyle(settled.closest("[data-index]")!).zIndex).toBe("1");
+
+      await at(view.host, 100);
+      const halfway = settled.getBoundingClientRect().height;
+      expect(halfway).toBeLessThan(before.height - 5);
+      await finish(view.host);
+      const after = settled.getBoundingClientRect().height;
+      expect(halfway).toBeGreaterThan(after + 5);
+      expect(settled.querySelector("[data-leaving-card]")).toBeNull();
+      expect(view.fromEnd()).toBeLessThanOrEqual(1);
+      if (name === "a short one") expect(Math.abs(reply() - replyBefore)).toBeLessThanOrEqual(1);
+    });
+  }
+
+  it("grows a question in, and shows one that was already waiting at once", async () => {
+    hold([{ User: "Fix the parser" }, { Agent: "Let me look." }], true);
+    const view = open(900);
+    await frames();
+    hold([{ User: "Fix the parser" }, { Agent: "Let me look." }], true, false, [question("q")]);
+    const place = () => view.host.querySelector('[data-pending-request="chat"]')!.closest('[data-slot="collapsible-content"]')!.getBoundingClientRect().height;
+    await at(view.host, 60);
+    const partway = place();
+    await finish(view.host);
+    expect(partway).toBeGreaterThan(0);
+    expect(partway).toBeLessThan(place() - 5);
+    unmount();
+
+    const again = open(900);
+    expect(again.host.querySelector('[data-pending-request="chat"]')!.closest('[data-slot="collapsible-content"]')!.getAnimations()).toEqual([]);
+  });
+
+  it("moves the rows below one that grows in the frame it grows, never drawing the two over each other", async () => {
+    hold([{ User: "Fix the parser" }, { Agent: paragraphs("Case", 8) }, { User: "Push it" }, { Agent: "On it." }], true);
+    const view = open(900);
+    await frames();
+    const row = (index: number) => view.host.querySelector<HTMLElement>(`[data-index="${index}"]`)!;
+    const message = () => row(2).getBoundingClientRect().top;
+    const before = message();
+    // As code does when its colours arrive.
+    const late = document.createElement("div");
+    late.style.height = "150px";
+    row(1).append(late);
+    // Told after the timeline's own observer, of what is about to be painted.
+    const painted = await new Promise<{ overlap: number; message: number }>((resolve) => {
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        resolve({ overlap: row(1).getBoundingClientRect().bottom - row(2).getBoundingClientRect().top, message: message() });
+      });
+      observer.observe(row(1));
+    });
+    expect(painted.overlap).toBeLessThanOrEqual(0.5);
+    // And what is being read stays where it is.
+    expect(Math.abs(painted.message - before)).toBeLessThanOrEqual(1);
+  });
+
+  it("closes a dismissed card before taking it out", async () => {
+    hold([{ User: "Fix the parser" }, { Agent: "Let me look." }], false);
+    const view = open(900);
+    answer("q");
+    await finish(view.host);
+    const card = view.host.querySelector<HTMLElement>('[data-settled-request="q"]')!;
+    const whole = card.offsetHeight;
+    view.host.querySelector<HTMLElement>('[aria-label="Dismiss"]')!.click();
+    await at(view.host, 90);
+    expect(card.offsetHeight).toBeGreaterThan(0);
+    expect(card.offsetHeight).toBeLessThan(whole);
+    await finish(view.host);
+    expect(view.host.querySelector('[data-settled-request="q"]')).toBeNull();
+  });
+
+  it("fades in a row that arrives, and none of those it opened with", async () => {
+    const entries: Entry[] = [{ User: "Fix the parser" }, { Agent: "Let me look." }];
+    hold(entries, false);
+    const view = open(900);
+    const fading = () => [...view.host.querySelectorAll("[data-index]")].filter((row) => row.getAnimations().some((moving) => !(moving instanceof CSSTransition))).map((row) => row.textContent);
+    expect(fading()).toEqual([]);
+    await frames();
+    hold([...entries, { Agent: "Found it." }], false);
+    expect(fading()).toHaveLength(1);
+    expect(fading()[0]).toContain("Found it.");
+  });
+
+  it("closes the status when the turn ends instead of dropping it", async () => {
+    const entries: Entry[] = [{ User: "Fix the parser" }, { Agent: paragraphs("Case", 24) }];
+    hold(entries, true);
+    const view = open(900);
+    await frames();
+    const status = view.host.querySelector('[data-turn="working"]')!.closest('[data-slot="collapsible-content"]')!;
+    const whole = status.getBoundingClientRect().height;
+    hold(entries, false);
+    await at(view.host, 60);
+    expect(status.getBoundingClientRect().height).toBeGreaterThan(5);
+    expect(status.getBoundingClientRect().height).toBeLessThan(whole - 5);
+    await finish(view.host);
+    expect(view.host.querySelector('[data-turn="working"]')).toBeNull();
+    expect(view.fromEnd()).toBeLessThanOrEqual(1);
+  });
+});
+
 describe("scrolling up while the agent works", () => {
   const turns: Entry[] = Array.from({ length: 4 }, (_, at) => [
     { User: `Ask ${at}` }, { Agent: paragraphs(`Turn${at}`, 4) }, tool(`t${at}`),

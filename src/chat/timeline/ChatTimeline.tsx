@@ -1,6 +1,7 @@
-import { elementScroll, useVirtualizer } from "@tanstack/react-virtual";
+import { elementScroll, measureElement, useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownToLine } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { shallow } from "zustand/shallow";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
@@ -14,6 +15,7 @@ import { useSelection } from "@/runtime/selection";
 import { useAppStore, type EnvironmentState, type RemoteHost } from "@/runtime/store";
 import { registerCommands } from "@/shell/commands/registry";
 import { Button } from "@/ui/button";
+import { Reveal } from "@/ui/reveal";
 
 import { takesTyping } from "@/lib/typing";
 import { cancelQueuedSend, focusComposer, InThread, interruptThread, retryQueuedSend, subscribeTimelineEnd } from "../actions";
@@ -29,6 +31,7 @@ import { SelectionQuote } from "../message/SelectionQuote";
 import { DockChip, overlayOpen } from "../parts";
 import { ActivityBlock } from "./ActivityBlock";
 import { timelineItems, type FoldedItem } from "./fold.logic";
+import { fadeIn, leavingCard, settleFrom, slideFrom, type LeavingCard } from "./motion";
 import { isHiddenPrompt } from "./report.logic";
 import { timelineStatus, turnIsRunning } from "./status.logic";
 import { SubagentNoticeGroup } from "./SubagentNoticeGroup";
@@ -392,6 +395,10 @@ export function ChatTimeline({
     lastTop.current = scroller.scrollTop;
   }, []);
 
+  // A row's new height is heard of just before the frame is painted. The rows under it move in that same frame: a render
+  // left for later painted the end of a grown reply over the message after it.
+  const observed = useRef(false);
+  const [, redraw] = useReducer((count: number) => count + 1, 0);
   const virtualizer = useVirtualizer({
     count: items.length,
     getScrollElement: () => scrollRef.current,
@@ -410,6 +417,19 @@ export function ChatTimeline({
       if (follow.current === "idle") elementScroll(offset, options, instance);
     },
     overscan: 6,
+    measureElement: (element, entry, instance) => {
+      if (entry !== undefined) {
+        observed.current = true;
+        // Heard, but nothing changed: the next change may come from a render, which cannot be made to draw at once.
+        queueMicrotask(() => { observed.current = false; });
+      }
+      return measureElement(element, entry, instance);
+    },
+    onChange: () => {
+      if (!observed.current) return;
+      observed.current = false;
+      flushSync(redraw);
+    },
   });
 
   const height = virtualizer.getTotalSize();
@@ -610,6 +630,64 @@ export function ChatTimeline({
     hold();
   });
 
+  // An answered request's card turns into the settled one: that takes over its size and place, then moves to its own.
+  // Its look is taken as the answer is given, while it is still on the page.
+  const leaving = useRef<(LeavingCard & { landed?: boolean }) | null>(null);
+  useEffect(() => useResolvedRequests.subscribe((now, before) => {
+    if (readOnly || now.byThread[threadId] === before.byThread[threadId]) return;
+    const known = new Set(before.byThread[threadId]?.map((entry) => entry.id));
+    const settledNow = now.byThread[threadId]?.find((entry) => !known.has(entry.id));
+    const card = requestPlace.current?.querySelector<HTMLElement>('[data-pending-request="chat"]');
+    leaving.current = settledNow === undefined || !card ? null : leavingCard(settledNow.id, card);
+  }), [readOnly, threadId]);
+  const requestPlace = useRef<HTMLDivElement>(null);
+  /** The rows already on the page, or known to be off it; null until the conversation is here. */
+  const known = useRef<ReadonlySet<string> | null>(null);
+  const opening = useRef(true);
+  useLayoutEffect(() => {
+    const content = contentRef.current;
+    if (leaving.current !== null && performance.now() - leaving.current.at > 500) leaving.current = null;
+    const from = leaving.current;
+    if (content === null) return;
+    const settledCard = from === null ? null : content.querySelector<HTMLElement>(`[data-settled-request="${CSS.escape(from.id)}"]`);
+    if (from !== null && settledCard !== null) {
+      const row = settledCard.closest<HTMLElement>("[data-index]")!;
+      if (from.landed) {
+        // Its row has the size now, so this is where it stands.
+        slideFrom(settledCard, row, from.top);
+        leaving.current = null;
+      } else {
+        from.landed = true;
+        settleFrom(settledCard, from);
+        if (statusPlace.current !== null) fadeIn(statusPlace.current, 80);
+        // The row takes the size before anything is painted, or the page would end short for one frame and jump.
+        virtualizer.resizeItem(Number(row.dataset.index), row.offsetHeight);
+      }
+    }
+    if (!loaded) return;
+    const before = known.current;
+    if (before?.size === items.length && items.every((item) => before.has(item.key))) return;
+    known.current = new Set(items.map((item) => item.key));
+    if (before === null) {
+      // A conversation that had to be fetched comes in over its skeleton; one that was here is simply there.
+      if (!opening.current) fadeIn(content);
+      return;
+    }
+    const gone = shownKinds.current.settled > items.filter((item) => item.kind === "settled").length;
+    for (const element of content.querySelectorAll<HTMLElement>("[data-index]")) {
+      const item = items[Number(element.dataset.index)];
+      if (item === undefined || before.has(item.key) || item.kind === "settled") continue;
+      // The user's own message has its entrance, and an answer that was settled here only changes hands.
+      if (item.kind === "row" && item.row.kind === "user" && (item.row.origin?.kind !== "answer" || gone)) continue;
+      fadeIn(element);
+    }
+  });
+  const shownKinds = useRef({ settled: 0 });
+  useLayoutEffect(() => {
+    opening.current = false;
+    shownKinds.current.settled = items.filter((item) => item.kind === "settled").length;
+  });
+
   const onToggle = useCallback(
     (key: string) =>
       setOpened((keys) => {
@@ -799,7 +877,7 @@ export function ChatTimeline({
                   onAnimationEnd={virtual.index === latestUserIndex ? (event) => {
                     if (event.animationName === "sent-message") setAnimated(turn.count);
                   } : undefined}
-                  className={`${SCROLLED_GUTTER} ${lastEntryRow ? "pb-8" : item.kind === "row" && item.row.kind === "user" && item.row.origin?.kind !== "answer" ? "pb-0" : "pb-2"}`}
+                  className={`transition-[padding] duration-200 ${SCROLLED_GUTTER} ${lastEntryRow ? "pb-8" : item.kind === "row" && item.row.kind === "user" && item.row.origin?.kind !== "answer" ? "pb-0" : "pb-2"}`}
                 >
                   <div className={matchedRows.includes(virtual.index) ? `${COLUMN} rounded-sm bg-card` : COLUMN}>
                     {item.kind === "settled" ? (
@@ -835,14 +913,16 @@ export function ChatTimeline({
               );
             })}
           </div>
-          {shownStatus === null ? null : (
+          <Reveal>{shownStatus === null ? null : (
             <div className={cn("relative shrink-0 pb-5", SCROLLED_GUTTER)}>
               <div ref={statusPlace} className={COLUMN}>
                 <TimelineStatus status={shownStatus} cwd={cwd} threadId={threadId} harness={thread?.harness ?? starting?.harness} starting={startingAgent} readOnly={readOnly} stepOpen={isStepOpen} onToggle={onToggle} />
               </div>
             </div>
-          )}
-          {readOnly || state === null || state.pending.length === 0 ? null : (
+          )}</Reveal>
+          <div ref={requestPlace}>
+          {/* One answered here is taken over by its settled card at once; one answered elsewhere closes. */}
+          <Reveal key={settledRequests.length}>{readOnly || state === null || state.pending.length === 0 ? null : (
             // What the turn is waiting on stands at the end of the conversation so it scrolls away cleanly.
             <div className={cn("relative shrink-0 pb-5", SCROLLED_GUTTER)}>
               <div className={cn(COLUMN, "flex flex-col gap-2")}>
@@ -854,7 +934,8 @@ export function ChatTimeline({
                 />
               </div>
             </div>
-          )}
+          )}</Reveal>
+          </div>
           </div>
         </div>
 
@@ -878,15 +959,17 @@ export function ChatTimeline({
         />
 
         {/* Over the text, so nothing moves as it comes and goes; the reader can scroll any line clear of it. */}
-        {pinned ? (
-          <div className={cn("absolute inset-x-0 bottom-0 z-20 bg-background pb-0.5 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-3 before:bg-linear-to-t before:from-background", TEXT_GUTTER)}>
+        <Reveal fade className={cn("absolute inset-x-0 bottom-0 z-20 bg-background pb-0.5 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-3 before:bg-linear-to-t before:from-background", TEXT_GUTTER)}>
+          {pinned ? (
             <div className={COLUMN}>
               <TimelineStatusLine status={shownStatus!} cwd={cwd} starting={startingAgent} onClick={jumpToLatest} />
             </div>
-          </div>
-        ) : null}
+          ) : null}
+        </Reveal>
 
-        {atEnd || waiting !== null ? null : <div className={cn("absolute inset-x-0 z-20", pinned ? "bottom-10" : "bottom-2.5")}>{jump}</div>}
+        <Reveal fade className={cn("pointer-events-none absolute inset-x-0 z-20 transition-[bottom]", pinned ? "bottom-10" : "bottom-2.5")}>
+          {atEnd || waiting !== null ? null : jump}
+        </Reveal>
       </div>
     </div>
     </InThread.Provider>
@@ -904,7 +987,7 @@ function LoadState({ threadId, sending }: { threadId: string; sending: boolean }
   if (failure === undefined) {
     return (
       // Where the conversation's end will be: a message, its turn and the reply, in the timeline's own column.
-      <div role="status" className={cn("pointer-events-none absolute inset-0 overflow-hidden pt-4 motion-safe:animate-in motion-safe:fade-in motion-safe:delay-150 motion-safe:fill-mode-backwards", TEXT_GUTTER)}>
+      <div role="status" className={cn("pointer-events-none absolute inset-0 overflow-hidden pt-4 motion-safe:animate-in motion-safe:fade-in motion-safe:motion-delay-150 motion-safe:fill-mode-backwards", TEXT_GUTTER)}>
         <span className="sr-only">Loading the conversation…</span>
         <div aria-hidden className={`${COLUMN} flex flex-col gap-4 [&_*]:shrink-0 motion-safe:[&_[data-bone]]:animate-pulse`}>
           <div data-bone className="h-11 w-3/5 self-end rounded-2xl bg-muted" />
