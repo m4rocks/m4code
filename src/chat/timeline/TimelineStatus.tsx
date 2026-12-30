@@ -15,7 +15,7 @@ import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigg
 
 import { plural } from "../markdown/markdown.logic";
 import { LiveElapsed } from "../parts";
-import { Steps } from "./ActivityBlock";
+import { Steps, STICKY_WORK_HEADER } from "./ActivityBlock";
 import { noticeSummary, stepLine } from "./activity.logic";
 import type { ActivityStep } from "./fold.logic";
 import { NoticeSummaryLine } from "./NoticeStep";
@@ -214,7 +214,7 @@ export function TimelineStatus({ status, cwd, threadId, harness, starting, readO
       return (
         <TraceCollapsible open={open} onOpenChange={() => work !== null && onToggle(work.foldKey)} data-turn="working" aria-live="polite">
           {notices !== null && !open ? <NoticeSummaryLine summary={notices} onOpen={() => onToggle(work!.foldKey)} /> : null}
-          <div className="flex min-h-7 min-w-0 items-center">
+          <div className={cn("flex min-h-7 min-w-0 items-center", open && STICKY_WORK_HEADER)}>
             {work === null ? header : <TraceCollapsibleTrigger className="min-w-0">{header}</TraceCollapsibleTrigger>}
           </div>
           {open ? null : (

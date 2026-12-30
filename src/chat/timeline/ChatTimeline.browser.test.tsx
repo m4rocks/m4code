@@ -375,6 +375,25 @@ for (const [name, width] of [["desktop", 900], ["phone", 390]] as const) {
       expect(Math.abs(step().getBoundingClientRect().top - before)).toBeLessThanOrEqual(1);
     });
 
+    it("keeps the header of an expanded work line at the top, while it works and after it settles", async () => {
+      const steps = Array.from({ length: 40 }, (_, at) => tool(`step-${at}`));
+      hold([{ User: "Go" }, ...steps], true);
+      const view = open(width);
+      await frames();
+      flushSync(() => view.host.querySelector<HTMLElement>('[data-turn="working"] button')!.click());
+      await frames(20);
+      const live = view.host.querySelector<HTMLElement>('[data-turn="working"] [data-slot="trace-collapsible-trigger"]')!.parentElement!;
+      await view.scrollTo(live, -100);
+      expect(Math.abs(top(view, live))).toBeLessThanOrEqual(1);
+      expect(view.pinned()).toBeNull();
+
+      hold([{ User: "Go" }, ...steps, { Agent: "Done." }], false);
+      await frames(20);
+      const settled = view.host.querySelector<HTMLElement>('[data-turn="done"] [data-slot="trace-collapsible-trigger"]')!.parentElement!;
+      await view.scrollTo(settled, -100);
+      expect(Math.abs(top(view, settled))).toBeLessThanOrEqual(1);
+    });
+
     it("shows the line that took in a tall message the reader was in the middle of", async () => {
       const tall: Entry = { Agent: "a\n\n".repeat(60).trim() };
       const live: Entry[] = [{ User: "Go" }, tool("one"), tall, tool("two"), { Agent: paragraphs("End", 12) }];

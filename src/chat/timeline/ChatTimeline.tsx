@@ -873,20 +873,20 @@ export function ChatTimeline({
         {/* The old app's fade: content dissolves into the strip above the message box. */}
         <div
           aria-hidden
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-4"
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-4"
           style={{ backgroundImage: "linear-gradient(to bottom, transparent, var(--background))" }}
         />
 
         {/* Over the text, so nothing moves as it comes and goes; the reader can scroll any line clear of it. */}
         {pinned ? (
-          <div className={cn("absolute inset-x-0 bottom-0 bg-background pb-0.5 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-3 before:bg-linear-to-t before:from-background", TEXT_GUTTER)}>
+          <div className={cn("absolute inset-x-0 bottom-0 z-20 bg-background pb-0.5 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-3 before:bg-linear-to-t before:from-background", TEXT_GUTTER)}>
             <div className={COLUMN}>
               <TimelineStatusLine status={shownStatus!} cwd={cwd} starting={startingAgent} onClick={jumpToLatest} />
             </div>
           </div>
         ) : null}
 
-        {atEnd || waiting !== null ? null : <div className={cn("absolute inset-x-0", pinned ? "bottom-10" : "bottom-2.5")}>{jump}</div>}
+        {atEnd || waiting !== null ? null : <div className={cn("absolute inset-x-0 z-20", pinned ? "bottom-10" : "bottom-2.5")}>{jump}</div>}
       </div>
     </div>
     </InThread.Provider>

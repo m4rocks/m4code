@@ -37,6 +37,9 @@ import { ToolCard } from "./ToolCard";
  * step under it when opened. What is going on right now is the status's to say (`TimelineStatus.tsx`).
  */
 
+/** Keeps the header of an expanded work line at the top while its steps scroll under it. */
+export const STICKY_WORK_HEADER = "sticky top-0 z-10 -mx-2 bg-background px-2 py-1";
+
 function ThoughtStep({ text, open, streaming, onToggle }: { text: string; open: boolean; streaming: boolean; onToggle: () => void }) {
   const line = (
     <TraceLine status={streaming ? "running" : undefined}>
@@ -171,7 +174,7 @@ export const ActivityBlock = memo(function ActivityBlock(props: ActivityBlockPro
       {notices !== null && !expanded ? (
         <NoticeSummaryLine summary={notices} onOpen={() => onToggle(block.foldKey)} />
       ) : null}
-      <div className={cn("flex min-h-6 min-w-0 items-center gap-2", expanded && "sticky top-0 z-10 -mx-2 bg-background px-2 py-1")}>
+      <div className={cn("flex min-h-6 min-w-0 items-center gap-2", expanded && STICKY_WORK_HEADER)}>
         <TraceCollapsibleTrigger className="min-w-0">{line}</TraceCollapsibleTrigger>
       </div>
       <TraceCollapsibleContent>
