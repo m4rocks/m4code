@@ -156,10 +156,7 @@ function Steps({ plan, at, agents }: { plan: PlanItem[]; at: number; agents: Thr
       {agents.map((agent) => (
         <li key={agent.id} className="flex gap-2 px-1.5 py-1">
           <Users aria-hidden className="mt-0.5 size-4 shrink-0 text-info" />
-          <span className="min-w-0 wrap-anywhere">
-            {agent.title}
-            {agent.currentStep && <span className="text-muted-foreground"> · {agent.currentStep}</span>}
-          </span>
+          <span className="min-w-0 wrap-anywhere">{agent.title}</span>
         </li>
       ))}
     </ul>
