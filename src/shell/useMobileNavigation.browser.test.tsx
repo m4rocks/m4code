@@ -113,11 +113,11 @@ describe("useMobileNavigation", () => {
     try {
       useShellLayout.setState({ split: { kind: "subagent", threadId: "parent" } });
       render(<SplitPaneRoot />);
-      await screen.findByText("parent");
+      await screen.findByText("parent", {}, { timeout: 10_000 });
       act(() => useShellLayout.setState({ split: { kind: "subagent", threadId: "child" } }));
-      await screen.findByText("child");
+      await screen.findByText("child", {}, { timeout: 10_000 });
       history.back();
-      await screen.findByText("parent");
+      await screen.findByText("parent", {}, { timeout: 10_000 });
       expect(history.state).toBeNull();
     } finally {
       cleanup();

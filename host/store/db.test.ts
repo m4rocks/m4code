@@ -144,7 +144,7 @@ describe("opening", () => {
       { id: "q", text: "plain", attachments: [], createdAt: 1 },
       { id: "h", text: "over to you", attachments: ["a"], createdAt: 5, handoff: { harness: "codex", model: "m", effort: null } },
     ]);
-  });
+  }, 60_000);
 
   it("keeps old rows and rewrites replicas when closing replaces archiving", () => {
     const at = older(

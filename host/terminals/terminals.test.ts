@@ -400,12 +400,14 @@ test("a detached terminal keeps outputting, attach replays what was missed, then
             publish: withCursor(holder, (event, owner) => Effect.sync(() => void seen.push({ owner, event }))),
           });
           holder.terminals = terminals;
+          // Written once the child has sent its answer to "two", which the terminal's own echo comes before.
+          const answered = join(dir, "answered");
           const id = yield* terminals.openCommand(socket("a"), {
             cwd: dir,
             program: process.execPath,
             args: [
               "-e",
-              "process.stdin.resume();process.stdin.on('data',d=>{process.stdout.write('got:'+d.toString().trim()+'\\n')});setInterval(()=>{},1000)",
+              `process.stdin.resume();process.stdin.on('data',d=>{const t=d.toString().trim();process.stdout.write('got:'+t+'\\n',()=>{if(t==='two')require('fs').writeFileSync(${JSON.stringify(answered)},'')})});setInterval(()=>{},1000)`,
             ],
             cols: 80,
             rows: 24,
@@ -436,9 +438,12 @@ test("a detached terminal keeps outputting, attach replays what was missed, then
           yield* terminals.area(reconnected, "terminal.input", { id, data: "two\r\n" });
           // The list is the only witness while detached: its seq moves as output churns the ring.
           let listed: { seq: number; attached: boolean }[] = [];
-          for (let i = 0; i < 600 && (listed[0]?.seq ?? 0) <= seenAtDetach; i++) {
+          // Output is in once the child has answered and the seq has then stood still.
+          for (let i = 0, quiet = 0; i < 600 && quiet < 10; i++) {
+            const before = listed[0]?.seq ?? 0;
             listed = (yield* terminals.area(reconnected, "terminal.list", {})) as typeof listed;
-            if ((listed[0]?.seq ?? 0) > seenAtDetach) break;
+            const seq = listed[0]?.seq ?? 0;
+            quiet = existsSync(answered) && seq > seenAtDetach && seq === before ? quiet + 1 : 0;
             yield* Effect.sleep(50);
           }
           expect(listed).toMatchObject([{ id, attached: false, exited: false }]);
