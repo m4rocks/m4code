@@ -570,3 +570,19 @@ describe("TerminalSurface", () => {
     expect(mocks.instances[0].writes.join("")).toContain("the connection to the host dropped");
   });
 });
+
+describe("a recovered tab", () => {
+  it("attaches from zero so the replay draws its scrollback", async () => {
+    useAppStore.setState({ environments: { local: reattachHost("local") } });
+    render(<TerminalSurface open={() => Promise.resolve("pty-1")} ownerHostId="local" recoverFromStart />);
+    // Output that arrived before the open answered must not push the attach past the saved scrollback.
+    emitEvent({ type: "terminal", id: "pty-1", data: "early", seq: 9 });
+    await waitFor(() => expect(mocks.attachTerminal).toHaveBeenCalledWith("pty-1", 0));
+    // It was not written on its own either: the replay from zero draws everything, exactly once.
+    expect(mocks.instances[0].writes).toEqual([]);
+    emitEvent({ type: "terminal", id: "pty-1", data: "saved", seq: 1, replay: true });
+    emitEvent({ type: "terminal", id: "pty-1", data: "early", seq: 9, replay: true });
+    emitEvent({ type: "terminal", id: "pty-1", data: "early", seq: 9, replay: true });
+    await waitFor(() => expect(mocks.instances[0].writes).toEqual(["saved", "early"]));
+  });
+});

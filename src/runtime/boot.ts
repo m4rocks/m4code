@@ -12,6 +12,7 @@ import type { PeerSummary } from "@/protocol/PeerSummary";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { followClosed } from "@/sessions/followClosed";
 import { useNewSessionTarget } from "@/sessions/newSession";
+import { useTerminals } from "@/terminal/tabs.logic";
 
 import {
   api,
@@ -285,6 +286,16 @@ async function reloadHost(entry: MountedHost, full = false): Promise<void> {
   unsubscribeLiveTarget(entry.realId);
   // The host answers from before it sent these, so the welcome just put older rows over them.
   for (const event of early) if (event.seq > welcome.seq) routeEvent(event, entry.realId);
+  // Terminals a previous window stored come back when this host resumes them: the capability and the setting
+  // together say so. Tabs whose owner has not welcomed yet stay stored for their own welcome.
+  const helloSettings = welcome.settings;
+  const resumesTerminals =
+    welcome.host.capabilities.includes("terminal-resume-v1") &&
+    helloSettings !== null &&
+    typeof helloSettings === "object" &&
+    !Array.isArray(helloSettings) &&
+    (helloSettings as Record<string, unknown>).auto_resume_on_startup === true;
+  useTerminals.getState().restoreFor(entry.realId, resumesTerminals, entry.isLocal);
   // The welcome may have renamed the environment id; keep the new-session target on the same host.
   if (entry.slotId !== entry.realId) useNewSessionTarget.getState().remapHost(entry.slotId, entry.realId);
   entry.slotId = entry.realId;

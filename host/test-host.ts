@@ -84,6 +84,7 @@ export async function testHost(options: TestHostOptions = {}): Promise<TestHost>
     wakeLock: () => undefined,
     network: { address: () => null, port: () => null },
     terminalsOpen: () => false,
+    unresumableTerminalsOpen: () => false,
     ...options.outside,
   };
   const made: { onConnect: (agent: PlayedAgent) => void } = { onConnect: () => undefined };

@@ -74,6 +74,7 @@ function TerminalView({
         connected={connected}
         ownerHostId={owner}
         isClosing={() => useTerminals.getState().isClosing(surfaceKey)}
+        recoverFromStart={tab.recovered}
         className="absolute inset-0"
       />
       {tab.ended && active ? (
@@ -193,11 +194,14 @@ export function TerminalPane() {
 
   // A session's first shell opens when its pane is first shown, in the session's folder; the runtime answers
   // `host.hello` first. The pane stays mounted while hidden, so it must not start a shell nobody asked for.
+  // While the scope has stored tabs waiting for their owner's welcome, the first shell waits too: the stored
+  // ones come back first, and a fresh shell here would take their place.
+  const pendingRestore = useTerminals((state) => state.pending[scope] === true);
   useEffect(() => {
-    if (!paneOpen || cwd === null) return;
+    if (!paneOpen || cwd === null || pendingRestore) return;
     if (scopeIn(useTerminals.getState(), scope).tabs.length > 0) return;
     useTerminals.getState().add(scope, cwd, ownerHostId);
-  }, [cwd, paneOpen, scope, ownerHostId]);
+  }, [cwd, paneOpen, scope, ownerHostId, pendingRestore]);
 
   const openTab = () => {
     if (cwd === null) return;

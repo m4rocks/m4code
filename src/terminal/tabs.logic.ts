@@ -41,6 +41,11 @@ export interface TerminalTab {
    * it. A shell that exits on its own closes its tab instead (see `exit`).
    */
   ended: boolean;
+  /**
+   * Restored from what a previous window stored: its shell may already run on the host with scrollback, so the
+   * surface attaches from the start and lets the replay draw it, instead of pulling only what follows.
+   */
+  recovered: boolean;
 }
 
 /** One session's terminals. */
@@ -53,6 +58,8 @@ export interface TerminalTabsState {
   scopes: Record<string, TerminalScope>;
   /** The scopes whose pane is open. */
   open: Record<string, true>;
+  /** Scopes with stored tabs still waiting for their owner host's welcome. */
+  pending: Record<string, true>;
   /** Opens a tab in `scope` and makes it active; returns its key. */
   add: (scope: string, cwd: string, ownerHostId: string | null) => string;
   close: (key: string) => void;
@@ -88,6 +95,12 @@ export interface TerminalTabsState {
    * PTY, where any other unmount only detaches it on a host that supports `terminal-reattach-v1`.
    */
   isClosing: (surfaceKey: string) => boolean;
+  /**
+   * Moves the stored tabs `hostId` owns into the state when `gate` holds (the host resumes terminals), and drops
+   * them when it does not. Tabs whose owner has not welcomed yet stay stored. `isLocal` matches tabs that never
+   * latched an owner to this host.
+   */
+  restoreFor: (hostId: string, gate: boolean, isLocal: boolean) => void;
   reset: () => void;
 }
 
@@ -97,6 +110,58 @@ export const HOME_SCOPE = "home";
 const EMPTY_SCOPE: TerminalScope = { tabs: [], activeKey: null };
 
 const OPEN_KEY = "m4code.terminal.open";
+const TABS_KEY = "m4code.terminal.tabs";
+/** Stored tabs older than this are dropped unread. Far past any restart worth resuming — the host's own detached
+ * TTL (minutes) is what actually bounds a restore, and this bound must never cut off tabs a fresh stop saved. */
+const STALE_TABS_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** A tab as storage keeps it: no host id or ended flag, both meaningless to a window not yet open. */
+interface StoredTab {
+  key: string;
+  clientTerminalId: string;
+  title: string;
+  cwd: string;
+  ownerHostId: string | null;
+}
+
+interface StoredScope {
+  activeKey: string | null;
+  tabs: StoredTab[];
+}
+
+interface StoredTabs {
+  savedAt: number;
+  scopes: Record<string, StoredScope>;
+}
+
+function isStoredTab(value: unknown): value is StoredTab {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const tab = value as Record<string, unknown>;
+  return (
+    typeof tab.key === "string" &&
+    typeof tab.clientTerminalId === "string" &&
+    typeof tab.title === "string" &&
+    typeof tab.cwd === "string" &&
+    (typeof tab.ownerHostId === "string" || tab.ownerHostId === null)
+  );
+}
+
+function readStoredTabs(): StoredTabs | null {
+  const stored = readStoredJson(TABS_KEY);
+  if (stored === null || typeof stored !== "object" || Array.isArray(stored)) return null;
+  const held = stored as Record<string, unknown>;
+  if (typeof held.savedAt !== "number" || Date.now() - held.savedAt > STALE_TABS_MS) return null;
+  if (held.scopes === null || typeof held.scopes !== "object" || Array.isArray(held.scopes)) return null;
+  const scopes: Record<string, StoredScope> = {};
+  for (const [scope, value] of Object.entries(held.scopes as Record<string, unknown>)) {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
+    const raw = value as Record<string, unknown>;
+    const tabs = Array.isArray(raw.tabs) ? raw.tabs.filter(isStoredTab) : [];
+    if (tabs.length === 0) continue;
+    scopes[scope] = { activeKey: typeof raw.activeKey === "string" ? raw.activeKey : null, tabs };
+  }
+  return Object.keys(scopes).length === 0 ? null : { savedAt: held.savedAt, scopes };
+}
 
 export function scopeOf(threadId: string | null): string {
   return threadId ?? HOME_SCOPE;
@@ -163,15 +228,51 @@ function mapScopes(
 
 /** `persist` keeps which panes are open across restarts; the app's own store does, a test's does not. */
 export function createTerminalTabs({ persist = false }: { persist?: boolean } = {}) {
-  // Per-store, so two stores in one test process never hand out the same key.
+  // What a previous window stored, until each owner host's welcome says whether it may come back.
+  let stash: StoredTabs | null = persist ? readStoredTabs() : null;
+  // Per-store, so two stores in one test process never hand out the same key. Started past every stored key:
+  // a tab added before a restore must not reuse one, and keys match across scopes.
   let counter = 0;
+  for (const held of Object.values(stash?.scopes ?? {})) {
+    for (const tab of held.tabs) {
+      const match = /^terminal-(\d+)$/.exec(tab.key);
+      if (match !== null) counter = Math.max(counter, Number(match[1]));
+    }
+  }
   // Each session's folder as last heard, outside the state so hearing it re-renders nothing.
   let followed: Record<string, string> = {};
   // The tab the user just asked for. Showing a session's open terminal by switching to it does not take the keyboard.
   let focusKey: string | null = null;
   // Surfaces explicitly closed or replaced: their unmount kills the PTY rather than only detaching it.
   const closing = new Set<string>();
-  return create<TerminalTabsState>()((set, get) => {
+
+  const pendingFromStash = (): Record<string, true> =>
+    Object.fromEntries(Object.keys(stash?.scopes ?? {}).map((scope) => [scope, true]));
+
+  /** Storage as the union of what is still stashed and what is live now. */
+  const writeTabs = (state: Pick<TerminalTabsState, "scopes">): void => {
+    if (!persist) return;
+    const scopes: Record<string, StoredScope> = {};
+    for (const [scope, held] of Object.entries(stash?.scopes ?? {})) scopes[scope] = held;
+    for (const [scope, held] of Object.entries(state.scopes)) {
+      const tabs = held.tabs
+        .filter((tab) => !tab.ended)
+        .map((tab) => ({ key: tab.key, clientTerminalId: tab.clientTerminalId, title: tab.title, cwd: tab.cwd, ownerHostId: tab.ownerHostId }));
+      if (tabs.length === 0) delete scopes[scope];
+      else scopes[scope] = { activeKey: held.activeKey, tabs };
+    }
+    writeStored(TABS_KEY, JSON.stringify({ savedAt: Date.now(), scopes }));
+  };
+
+  /** Forgets the stored tabs of `scope`: the user asked for a shell here themselves. */
+  const dropStored = (scope: string): void => {
+    if (stash === null || stash.scopes[scope] === undefined) return;
+    const scopes = { ...stash.scopes };
+    delete scopes[scope];
+    stash = Object.keys(scopes).length === 0 ? null : { ...stash, scopes };
+  };
+
+  const store = create<TerminalTabsState>()((set, get) => {
     const setOpenScopes = (open: Record<string, true>) => {
       set({ open });
       if (persist) writeStored(OPEN_KEY, JSON.stringify(Object.keys(open)));
@@ -187,8 +288,10 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
     return {
       scopes: {},
       open: persist ? readOpen() : {},
+      pending: pendingFromStash(),
 
       add: (scope, cwd, ownerHostId) => {
+        dropStored(scope);
         counter += 1;
         const key = `terminal-${counter}`;
         const current = scopeIn(get(), scope);
@@ -200,8 +303,12 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
           cwd,
           ownerHostId,
           ended: false,
+          recovered: false,
         };
-        set((state) => ({ scopes: { ...state.scopes, [scope]: { tabs: [...current.tabs, tab], activeKey: key } } }));
+        set((state) => ({
+          scopes: { ...state.scopes, [scope]: { tabs: [...current.tabs, tab], activeKey: key } },
+          pending: pendingFromStash(),
+        }));
         focusKey = key;
         return key;
       },
@@ -255,7 +362,7 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
             (scope) => ({
               tabs: scope.tabs.map((tab) =>
                 tab.key === key
-                  ? { ...tab, key: next, hostId: null, ended: false, clientTerminalId: crypto.randomUUID() }
+                  ? { ...tab, key: next, hostId: null, ended: false, recovered: false, clientTerminalId: crypto.randomUUID() }
                   : tab,
               ),
               activeKey: scope.activeKey === key ? next : scope.activeKey,
@@ -316,7 +423,7 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
               ...scope,
               tabs: scope.tabs.map((tab) =>
                 tab.cwd === before
-                  ? { ...tab, cwd: after, hostId: null, ended: false, clientTerminalId: crypto.randomUUID() }
+                  ? { ...tab, cwd: after, hostId: null, ended: false, recovered: false, clientTerminalId: crypto.randomUUID() }
                   : tab,
               ),
             };
@@ -345,6 +452,7 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
                 cwd: newCwd ?? tab.cwd,
                 hostId: null,
                 ended: false,
+                recovered: false,
                 clientTerminalId: crypto.randomUUID(),
               };
             });
@@ -364,15 +472,67 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
 
       isClosing: (surfaceKey) => closing.has(surfaceKey),
 
+      restoreFor: (hostId, gate, isLocal) => {
+        if (stash === null) return;
+        const owns = (tab: StoredTab): boolean => tab.ownerHostId === hostId || (tab.ownerHostId === null && isLocal);
+        const restored: Record<string, StoredScope> = {};
+        const remaining: Record<string, StoredScope> = {};
+        for (const [scope, held] of Object.entries(stash.scopes)) {
+          const mine = held.tabs.filter(owns);
+          const theirs = held.tabs.filter((tab) => !owns(tab));
+          if (mine.length > 0) restored[scope] = { activeKey: held.activeKey, tabs: mine };
+          if (theirs.length > 0) remaining[scope] = { activeKey: held.activeKey, tabs: theirs };
+        }
+        if (Object.keys(restored).length === 0) return;
+        stash = Object.keys(remaining).length === 0 ? null : { savedAt: stash.savedAt, scopes: remaining };
+        set((state) => {
+          const pending = pendingFromStash();
+          if (!gate) return { pending };
+          const scopes = { ...state.scopes };
+          for (const [scope, held] of Object.entries(restored)) {
+            const tabs: TerminalTab[] = held.tabs.map((tab) => ({
+              key: tab.key,
+              hostId: null,
+              clientTerminalId: tab.clientTerminalId,
+              title: tab.title,
+              cwd: tab.cwd,
+              ownerHostId: tab.ownerHostId,
+              ended: false,
+              recovered: true,
+            }));
+            const existing = scopes[scope];
+            if (existing !== undefined) {
+              // A scope that already has tabs — a second owner of the same scope welcoming late — takes the
+              // stored tabs whose keys it does not have yet.
+              const keys = new Set(existing.tabs.map((tab) => tab.key));
+              const added = tabs.filter((tab) => !keys.has(tab.key));
+              if (added.length > 0) scopes[scope] = { ...existing, tabs: [...existing.tabs, ...added] };
+              continue;
+            }
+            scopes[scope] = {
+              tabs,
+              activeKey:
+                held.activeKey !== null && tabs.some((tab) => tab.key === held.activeKey) ? held.activeKey : (tabs[0]?.key ?? null),
+            };
+            // A thread gone while the window was closed takes its scopes with it on the next follow.
+            if (scope !== HOME_SCOPE) followed[scope] = tabs[0]?.cwd ?? "";
+          }
+          return { scopes, pending };
+        });
+      },
+
       reset: () => {
         followed = {};
         focusKey = null;
         closing.clear();
-        set({ scopes: {} });
+        stash = null;
+        set({ scopes: {}, pending: {} });
         setOpenScopes({});
       },
     };
   });
+  if (persist) store.subscribe((state) => writeTabs(state));
+  return store;
 }
 
 export const useTerminals = createTerminalTabs({ persist: true });

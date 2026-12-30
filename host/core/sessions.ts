@@ -36,6 +36,8 @@ export interface SessionsNeeds {
   /** Start a thread's session; `ahead` starts its agent before there is anything to send it. */
   readonly spawn: (threadId: string, ahead: boolean) => SessionHandle;
   readonly terminalsOpen: () => boolean;
+  /** Whether a live terminal cannot be respawned at the next start, so an update must still wait for it. */
+  readonly unresumableTerminalsOpen: () => boolean;
   /** Whether a restarting host carries interrupted sessions on at its next start. */
   readonly autoResumeOnStartup?: () => boolean;
 }
@@ -45,9 +47,15 @@ export class Sessions {
   readonly #needs: SessionsNeeds;
   readonly #running = new Map<string, SessionHandle>();
   #closing = false;
+  #updateApproved = false;
 
   constructor(needs: SessionsNeeds) {
     this.#needs = needs;
+  }
+
+  /** Whether an update was approved with auto-resume on: the stop still saves terminals if the setting was since turned off. */
+  get updateApproved(): boolean {
+    return this.#updateApproved;
   }
 
   /** The thread's session, started when there is none. */
@@ -136,18 +144,23 @@ export class Sessions {
 
   /** End every idle session so the app can be replaced, or say what is in the way. A session is asked too, not only its
    * saved status: a send or an approval can race the click. With auto-resume on, the host stops every session where it
-   * stands and the next one carries its turns on. */
+   * stands and the next one carries its turns on, and its terminals are saved for the next start to respawn; only a
+   * terminal that cannot be respawned still blocks. */
   readonly prepareUpdate: Effect.Effect<void, Failure> = Effect.suspend(() => {
     if (this.#needs.autoResumeOnStartup?.() === true) {
-      if (this.#needs.terminalsOpen()) return failure(UPDATE_TERMINALS);
+      if (this.#needs.unresumableTerminalsOpen()) return failure(UPDATE_TERMINALS);
       const reset = Effect.sync(() => {
         this.#closing = false;
       });
       return Effect.flatMap(
         Effect.onError(this.stopAll(5_000), () => reset),
         (stopped): Effect.Effect<void, Failure> => {
-          const refused = !stopped || this.#running.size > 0 ? UPDATE_BUSY : this.#needs.terminalsOpen() ? UPDATE_TERMINALS : null;
-          if (refused === null) return Effect.void;
+          const refused = !stopped || this.#running.size > 0 ? UPDATE_BUSY : this.#needs.unresumableTerminalsOpen() ? UPDATE_TERMINALS : null;
+          if (refused === null) {
+            this.#updateApproved = true;
+            return Effect.void;
+          }
+          this.#updateApproved = false;
           return Effect.andThen(reset, failure(refused));
         },
       );

@@ -14,13 +14,14 @@ import { withPeers } from "./peers.ts";
 import { withProjects } from "./projects.ts";
 import { withQueue } from "./queue.ts";
 import { withRuns } from "./runs.ts";
+import { withSavedTerminals } from "./terminals.ts";
 import { withThreads } from "./threads.ts";
 import { withUsage } from "./usage.ts";
 
 const Threads = withThreads(withProjects(withCommands(Connection)));
 const Conversations = withAttachments(withQueue(withRuns(withConversation(withLinks(withGithub(Threads))))));
 
-export class Db extends withUsage(withDevices(withPeers(withSettingsTable(Conversations)))) {
+export class Db extends withSavedTerminals(withUsage(withDevices(withPeers(withSettingsTable(Conversations))))) {
   /** Opens and migrates the database at `path`; throws a `Failure`. */
   static open(path: string): Db {
     return new Db(path);

@@ -85,7 +85,7 @@ export function GeneralSection(scope: DeviceScope) {
         />
         <FlagRow
           label="Auto-resume on startup"
-          description="Continue sessions that were working when m4code closed or restarted for an update."
+          description="Continue sessions that were working when m4code closed or restarted for an update, and reopen terminal tabs with their scrollback in a fresh shell. Running commands in a terminal are stopped."
           settings={hostSettings}
           path="auto_resume_on_startup"
           hostId={hostId}

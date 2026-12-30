@@ -14,6 +14,7 @@ import { loginPathEnv, which } from "../platform/find.ts";
 import { defaultShell } from "../platform/shell.ts";
 import type { Client } from "../server/client.ts";
 import * as d from "../store/decode.ts";
+import type { SavedTerminal } from "../store/terminals.ts";
 import type { Area } from "../rpc/dispatch.ts";
 import { read } from "../rpc/params.ts";
 
@@ -35,6 +36,19 @@ export interface TerminalNeeds {
   readonly maxDetachedPerOwner?: number;
   /** How many live terminals the host runs at once. */
   readonly maxTerminals?: number;
+  /** Where a stopping host leaves its terminals for the next start; absent means nothing is saved or restored. */
+  readonly saved?: SavedTerminalStore | undefined;
+  /** Whether the host is shutting down: new openings are refused. */
+  readonly closing?: (() => boolean) | undefined;
+}
+
+/** The store a stopping host writes its live terminals to, and the next start reads them back from. */
+export interface SavedTerminalStore {
+  readonly write: (rows: readonly SavedTerminal[]) => void;
+  /** Reads every saved terminal; the rows stay until `clear` runs. */
+  readonly read: () => SavedTerminal[];
+  /** Clears the saved rows, once the restored terminals are known to be served. */
+  readonly clear: () => void;
 }
 
 export interface Opening {
@@ -65,6 +79,16 @@ export interface OpenCommandOptions {
 export interface Terminals {
   readonly area: Area;
   readonly hasSessions: () => boolean;
+  /** Whether a live terminal cannot be respawned at the next start: a harness dialog, or one still opening. */
+  readonly hasUnresumable: () => boolean;
+  /** Writes every live detachable terminal to the saved store, if the host has one, freezing them first. */
+  readonly snapshot: () => void;
+  /** Respawns what a previous stop saved, as detached sessions with their scrollback; each failure is skipped. */
+  readonly restoreSaved: Effect.Effect<void>;
+  /** Clears the saved rows once the restored terminals are served, so a failed start loses nothing. */
+  readonly commitSaved: () => void;
+  /** Drops whatever a previous stop saved, without respawning it. */
+  readonly discardSaved: () => void;
   /** Ends every terminal attached to, or opened by, this connection, detachable or not. */
   readonly closeOf: (connection: string) => Effect.Effect<void>;
   /** Lets this connection's detachable terminals run on without it; ends its non-detachable ones. */
@@ -135,6 +159,9 @@ interface Session {
   attachWake: Deferred.Deferred<void>;
   detachTimer: ReturnType<typeof setTimeout> | null;
   tombstoneTimer: ReturnType<typeof setTimeout> | null;
+  /** A hard deadline for a restored terminal nobody has attached to, whatever it writes meanwhile. */
+  expireAt: number | null;
+  expireTimer: ReturnType<typeof setTimeout> | null;
   fiber: Fiber.Fiber<void> | null;
 }
 
@@ -182,6 +209,11 @@ export const EXITED_RETENTION_MS = 5 * 60_000;
 export const MAX_TERMINALS_PER_OWNER = 16;
 /** Live terminals the host runs at once. */
 export const MAX_TERMINALS = 32;
+/** Most encoded scrollback one saved terminal keeps, in JSON characters, and most chunks it keeps. */
+const MAX_SAVED_RING_CHARS = 4_000_000;
+const MAX_SAVED_RING_CHUNKS = 10_000;
+/** Drawn between a restored terminal's old scrollback and its fresh shell: leave any modes a killed program set. */
+const RESTORED_RESET = "\u001b[0m\u001b[?25h\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l\u001b[?2004l\u001b[?1049l";
 
 /** Length of a cursor position report at the start of `input`, or 0 when it has none. */
 function cursorReportLength(input: string): number {
@@ -221,6 +253,8 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
     const sessions = new Map<string, Session>();
     /** Openings claimed a slot but have not reached `sessions` yet: the caps count them with the live ones. */
     let openingCount = 0;
+    /** Openings claimed that cannot be respawned at the next start, so an update must wait for them. */
+    let openingUnresumable = 0;
     /** `terminal.open` calls still spawning, by owner and clientTerminalId, so a concurrent retry joins the one opening. */
     const openingByClient = new Map<string, Deferred.Deferred<Session, RpcError>>();
     const detachedTtlMs = needs.detachedTtlMs ?? DETACHED_TTL_MS;
@@ -244,6 +278,12 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
       const replay = session.replay;
       session.replay = null;
       void Deferred.doneUnsafe(replay.done, Exit.void);
+    };
+    /** A restored terminal that got its owner back lives by the ordinary detach rules from now on. */
+    const clearExpiry = (session: Session): void => {
+      session.expireAt = null;
+      if (session.expireTimer !== null) clearTimeout(session.expireTimer);
+      session.expireTimer = null;
     };
     const resumePty = (session: Session): void => {
       if (!session.paused) return;
@@ -269,8 +309,10 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
         sessions.delete(id);
         if (session.detachTimer !== null) clearTimeout(session.detachTimer);
         if (session.tombstoneTimer !== null) clearTimeout(session.tombstoneTimer);
+        if (session.expireTimer !== null) clearTimeout(session.expireTimer);
         session.detachTimer = null;
         session.tombstoneTimer = null;
+        session.expireTimer = null;
         cancelReplay(session);
         notifyAttach(session);
         notifyData(session);
@@ -312,9 +354,22 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
       );
     };
 
+    /** Ends a restored terminal at its hard deadline while nobody has attached, whatever it writes meanwhile. */
+    const armExpireTimer = (session: Session): void => {
+      if (session.expireTimer !== null) clearTimeout(session.expireTimer);
+      session.expireTimer = runLater(
+        Math.max(0, (session.expireAt ?? 0) - Date.now()),
+        Effect.suspend(() => {
+          session.expireTimer = null;
+          if (session.attachedConnection !== null || session.exited || session.closed) return Effect.void;
+          return end(session.id);
+        }),
+      );
+    };
+
     /** Let the terminal run on with nobody attached: output keeps flowing into its ring, and a reaper is set. */
     const detachNow = (session: Session): void => {
-      if (session.attachedConnection === null) return;
+      if (session.attachedConnection === null || session.closed) return;
       session.attachedConnection = null;
       session.exitAnnounced = false;
       cancelReplay(session);
@@ -330,6 +385,7 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
       session.lastActivityAt = Date.now();
       if (session.detachTimer !== null) clearTimeout(session.detachTimer);
       session.detachTimer = null;
+      clearExpiry(session);
       cancelReplay(session);
       notifyAttach(session);
     };
@@ -342,6 +398,7 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
       session.lastActivityAt = Date.now();
       if (session.detachTimer !== null) clearTimeout(session.detachTimer);
       session.detachTimer = null;
+      clearExpiry(session);
       cancelReplay(session);
       const done = Deferred.makeUnsafe<void>();
       session.replay = { after, target: session.seq, dest: connection, done, exitedBefore: session.exited };
@@ -400,16 +457,38 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
       readonly onExit?: ((code: number | null) => Effect.Effect<void>) | undefined;
       readonly detachable?: boolean | undefined;
       readonly clientTerminalId?: string | null;
+      /** What a restored terminal brings back: its old id, scrollback and seq, so a surface that stayed open reattaches. */
+      readonly seed?: SavedSeed | undefined;
+    }
+
+    /** What a saved terminal brings back from the store. */
+    interface SavedSeed {
+      readonly id: string;
+      readonly ring: readonly { seq: number; data: string }[];
+      readonly seq: number;
+      readonly partialFront: boolean;
+      readonly createdAt: number;
+      readonly lastActivityAt: number;
+      /** When an unclaimed restore is ended, whatever it writes. */
+      readonly expireAt: number;
+    }
+
+    /** Who a terminal opens for: a connected client, or a saved row coming back. */
+    interface OpeningWho {
+      readonly ownerKey: string;
+      readonly originConnection: string;
+      readonly attachedConnection: string | null;
+      readonly gone?: (() => boolean) | undefined;
     }
 
     const spawnOpening = (
-      client: Client,
+      who: OpeningWho,
       opening: Opening,
       options: SpawnOptions,
       releaseSlot: () => void,
     ): Effect.Effect<Session, RpcError> =>
       Effect.gen(function* () {
-        const ownerKey = ownerKeyOf(client);
+        const ownerKey = who.ownerKey;
         const onExit = options.onExit;
         const detachable = options.detachable ?? true;
         const scope = yield* Scope.fork(parent);
@@ -444,12 +523,23 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
           },
           catch: (error) => refuse("failed", `${opening.program} could not be started: ${messageOf(error)}`),
         }).pipe(Effect.onError(() => Scope.close(scope, Exit.void)));
-        const id = v7();
+        const id = options.seed?.id ?? v7();
+        const seed = options.seed;
+        // A saved ring is untrusted input: keep only strictly increasing seqs and trim to the scrollback cap.
+        const ring: RingChunk[] = [];
+        for (const chunk of seed?.ring ?? []) {
+          if (chunk.seq <= (ring.at(-1)?.seq ?? 0)) continue;
+          ring.push({ seq: chunk.seq, data: chunk.data, bytes: Buffer.byteLength(chunk.data) });
+        }
+        let ringBytes = ring.reduce((sum, chunk) => sum + chunk.bytes, 0);
+        while (ringBytes > maxScrollbackBytes && ring.length > 0) ringBytes -= ring.shift()!.bytes;
+        // The seeded seq never falls behind the ring, so new output cannot collide with a saved chunk.
+        const seededSeq = Math.max(seed?.seq ?? 0, ring.at(-1)?.seq ?? 0);
         const session: Session = {
           id,
           ownerKey,
-          originConnection: client.connection,
-          attachedConnection: client.connection,
+          originConnection: who.originConnection,
+          attachedConnection: who.attachedConnection,
           clientTerminalId: options.clientTerminalId ?? null,
           cwd: opening.cwd,
           cols: Math.max(1, opening.cols),
@@ -465,17 +555,20 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
           exitAnnounced: false,
           onExitFired: false,
           paused: false,
-          createdAt: Date.now(),
-          lastActivityAt: Date.now(),
-          seq: 0,
-          ring: [],
-          ringBytes: 0,
-          partialFront: false,
+          createdAt: seed?.createdAt ?? Date.now(),
+          lastActivityAt: seed?.lastActivityAt ?? Date.now(),
+          seq: seededSeq,
+          ring,
+          ringBytes,
+          // Only an untouched front stays partial: a trimmed or empty ring starts whole.
+          partialFront: ring.length > 0 && ring[0]!.seq === (seed?.ring.at(0)?.seq ?? -1) && (seed?.partialFront ?? false),
           replay: null,
           dataWake: Deferred.makeUnsafe<void>(),
           attachWake: Deferred.makeUnsafe<void>(),
           detachTimer: null,
           tombstoneTimer: null,
+          expireAt: seed?.expireAt ?? null,
+          expireTimer: null,
           fiber: null,
         };
         sessions.set(id, session);
@@ -513,6 +606,7 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
             exit.dispose();
             if (session.detachTimer !== null) clearTimeout(session.detachTimer);
             if (session.tombstoneTimer !== null) clearTimeout(session.tombstoneTimer);
+            if (session.expireTimer !== null) clearTimeout(session.expireTimer);
             sessions.delete(id);
             // Wake anyone still awaiting a replay: the deliver loop that would finish it is going away with the scope.
             cancelReplay(session);
@@ -645,9 +739,12 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
           Effect.forkScoped({ startImmediately: true }),
           Scope.provide(parent),
         );
-        if (client.isGone()) {
+        if (who.gone?.() === true) {
           yield* end(id);
           return yield* missing();
+        }
+        if (!session.closed && !session.exited && session.expireAt !== null && session.attachedConnection === null) {
+          armExpireTimer(session);
         }
         return session;
       });
@@ -662,18 +759,27 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
         if (!client.identity.scopes.includes("terminal"))
           return refuse("forbidden", "This device may not terminal.open (needs the terminal scope).");
         if (client.isGone()) return missing();
+        if (needs.closing?.() === true) return refuse("conflict", "m4code is shutting down.");
         const ownerKey = ownerKeyOf(client);
         if (liveCount() + openingCount >= maxTerminals) return refuse("too_large", "Too many terminals are open.");
         if (detachedCountOf(ownerKey) >= maxDetachedPerOwner)
           return refuse("too_large", "Too many detached terminals are open for this device.");
         openingCount += 1;
+        const unresumable = options.detachable === false;
+        if (unresumable) openingUnresumable += 1;
         let counted = true;
         const releaseSlot = (): void => {
           if (!counted) return;
           counted = false;
           openingCount -= 1;
+          if (unresumable) openingUnresumable -= 1;
         };
-        return spawnOpening(client, opening, options, releaseSlot).pipe(Effect.ensuring(Effect.sync(releaseSlot)));
+        return spawnOpening(
+          { ownerKey, originConnection: client.connection, attachedConnection: client.connection, gone: () => client.isGone() },
+          opening,
+          options,
+          releaseSlot,
+        ).pipe(Effect.ensuring(Effect.sync(releaseSlot)));
       });
 
     const openCommand: Terminals["openCommand"] = (client, opening, onExit, options) =>
@@ -708,6 +814,7 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
             clientTerminalId: d.maybe(p, "clientTerminalId", d.string),
           }));
           if (asked.clientTerminalId !== null) {
+            if (client.isGone()) return yield* missing();
             const ownerKey = ownerKeyOf(client);
             const key = `${ownerKey}\0${asked.clientTerminalId}`;
             // A retried opening takes the same terminal over, at the size now asked for, instead of spawning another.
@@ -783,6 +890,7 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
           }));
           const session = owned(client, asked.id);
           if (session === undefined || session.closed) return yield* missing();
+          if (client.isGone()) return yield* missing();
           const after = asked.afterSeq ?? 0;
           const truncated = truncatedFor(session, after);
           const fromSeq = truncated ? firstSeqOf(session) : after + 1;
@@ -851,10 +959,131 @@ export const createTerminals = (needs: TerminalNeeds): Effect.Effect<Terminals, 
         });
         return null;
       });
+    /** The scrollback a saved terminal keeps: whole chunks dropped from the front until both caps hold. */
+    const savedRing = (session: Session): { ring: { seq: number; data: string }[]; partialFront: boolean } => {
+      // Slice to the tail first: a byte-by-byte stream can hold far more chunks than the cap keeps.
+      const offset = Math.max(0, session.ring.length - MAX_SAVED_RING_CHUNKS);
+      const chunks = session.ring.slice(offset).map((chunk) => ({ seq: chunk.seq, data: chunk.data }));
+      const sizes = chunks.map((chunk) => JSON.stringify(chunk).length + 1);
+      let total = sizes.reduce((sum, size) => sum + size, 2);
+      let first = 0;
+      while (first < chunks.length - 1 && total > MAX_SAVED_RING_CHARS) {
+        total -= sizes[first]!;
+        first += 1;
+      }
+      // A front that lost its first chunk is whole again; only an untouched partial front stays partial.
+      return { ring: chunks.slice(first), partialFront: offset === 0 && first === 0 && session.partialFront };
+    };
+
+    /**
+     * Freezes every live detachable terminal and writes it to the saved store, in one synchronous step: a deliver
+     * fiber resumes only at its loop top, where a closed session returns, so no output or seq moves between the
+     * freeze and the read and the saved seq matches what clients saw.
+     */
+    const snapshot = (): void => {
+      const store = needs.saved;
+      if (store === undefined) return;
+      const now = Date.now();
+      const saved = [...sessions.values()].filter((session) => !session.exited && !session.closed && session.detachable);
+      for (const session of saved) session.closed = true;
+      store.write(
+        saved.map((session) => {
+          const { ring, partialFront } = savedRing(session);
+          return {
+            id: session.id,
+            ownerKey: session.ownerKey,
+            clientTerminalId: session.clientTerminalId,
+            cwd: session.cwd,
+            cols: session.cols,
+            rows: session.rows,
+            seq: session.seq,
+            ring,
+            partialFront,
+            createdAt: session.createdAt,
+            lastActivityAt: session.lastActivityAt,
+            // Keep an unclaimed restore's hard deadline and a detached terminal's idle age across another restart.
+            savedAt:
+              session.expireAt !== null
+                ? session.expireAt - detachedTtlMs
+                : session.attachedConnection === null
+                  ? Math.min(now, session.lastActivityAt)
+                  : now,
+          };
+        }),
+      );
+    };
+
+    /** Respawns what a previous stop saved, as detached sessions with their scrollback; each failure is skipped. */
+    const restoreSaved: Effect.Effect<void> = Effect.suspend(() => {
+      const store = needs.saved;
+      if (store === undefined) return Effect.void;
+      const rows = store.read();
+      const now = Date.now();
+      return Effect.forEach(
+        rows,
+        (row) =>
+          Effect.gen(function* () {
+            // A row the detached TTL has already outlived is dropped, not respawned.
+            if (now - row.savedAt >= detachedTtlMs) return;
+            // Never respawn over a live terminal: not the same id, nor the same owner and client terminal id.
+            if (sessions.has(row.id)) return;
+            if (
+              row.clientTerminalId !== null &&
+              [...sessions.values()].some(
+                (s) => s.ownerKey === row.ownerKey && s.clientTerminalId === row.clientTerminalId && !s.exited && !s.closed,
+              )
+            ) {
+              return;
+            }
+            if (liveCount() + openingCount >= maxTerminals) return;
+            // Restored terminals carry their own hard deadline, so they do not count against the detached cap.
+            const detached = [...sessions.values()].filter(
+              (s) => s.ownerKey === row.ownerKey && !s.exited && s.attachedConnection === null && s.expireAt === null,
+            ).length;
+            if (detached >= maxDetachedPerOwner) return;
+            const cwd = yield* folder(needs, row.cwd).pipe(Effect.catch(() => Effect.succeed(null)));
+            if (cwd === null) return;
+            const custom = needs.shell()?.trim() || null;
+            const shell = custom === null ? yield* defaultShell(null) : { program: custom, args: [] };
+            // A clock that jumped backward must not push the deadline past now + ttl.
+            const savedAt = Math.min(row.savedAt, now);
+            yield* spawnOpening(
+              { ownerKey: row.ownerKey, originConnection: "", attachedConnection: null },
+              { cwd, program: shell.program, args: shell.args, cols: row.cols, rows: row.rows },
+              {
+                detachable: true,
+                clientTerminalId: row.clientTerminalId,
+                seed: {
+                  id: row.id,
+                  // The reset chunk sits between the old scrollback and whatever the fresh shell draws.
+                  ring: [...row.ring, { seq: row.seq + 1, data: RESTORED_RESET }],
+                  seq: row.seq + 1,
+                  partialFront: row.partialFront,
+                  createdAt: row.createdAt,
+                  lastActivityAt: row.lastActivityAt,
+                  expireAt: savedAt + detachedTtlMs,
+                },
+              },
+              () => undefined,
+            );
+          }).pipe(Effect.catch((error) => Effect.logWarning(`a saved terminal could not be restored: ${messageOf(error)}`))),
+        { discard: true },
+      );
+    });
+
     return {
       area,
       openCommand,
       hasSessions: () => [...sessions.values()].some((s) => !s.exited),
+      hasUnresumable: () => openingUnresumable > 0 || [...sessions.values()].some((s) => !s.exited && !s.detachable),
+      snapshot,
+      restoreSaved,
+      commitSaved: () => {
+        needs.saved?.clear();
+      },
+      discardSaved: () => {
+        needs.saved?.clear();
+      },
       closeAll,
       closeOf: (connection) =>
         Effect.suspend(() =>

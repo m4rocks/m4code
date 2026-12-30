@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -6,6 +6,8 @@ import { Deferred, Effect, Fiber } from "effect";
 import { expect, test } from "vite-plus/test";
 
 import type { Client } from "../server/client.ts";
+import { Db } from "../store/db.ts";
+import type { SavedTerminal } from "../store/terminals.ts";
 import { createTerminals, ownerKeyOf, type TerminalEvent, type TerminalNeeds, type Terminals } from "./terminals.ts";
 
 const socket = (connection: string, scopes = ["terminal"], gone = false, device: string = connection): Client => ({
@@ -941,5 +943,249 @@ test("a defect while replaying ends the terminal and wakes the attach with not_f
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("a stopping host snapshots its live detachable terminals, and only those", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "terminal-"));
+  const sleep = { program: process.execPath, args: ["-e", "setInterval(()=>{},1000)"], cols: 80, rows: 24 };
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const written: SavedTerminal[][] = [];
+          const terminals = yield* createTerminals({
+            allows: () => true,
+            shell: () => null,
+            env: () => ({ HOME: dir, USERPROFILE: dir }),
+            publish: () => Effect.void,
+            saved: { write: (rows) => written.push([...rows]), read: () => [], clear: () => undefined },
+          });
+          const shell = yield* terminals.openCommand(socket("a"), { cwd: dir, ...sleep });
+          const dialog = yield* terminals.openCommand(socket("a"), { cwd: dir, ...sleep }, undefined, { detachable: false });
+          expect(terminals.hasUnresumable()).toBe(true);
+          terminals.snapshot();
+          expect(written).toHaveLength(1);
+          expect(written[0]!.map((row) => row.id)).toEqual([shell]);
+          expect(written[0]![0]).toMatchObject({ ownerKey: "direct:a", cwd: dir, clientTerminalId: null });
+          // The snapshot froze the saved terminals: a second one writes nothing more.
+          terminals.snapshot();
+          expect(written[1]).toEqual([]);
+          yield* terminals.area(socket("a"), "terminal.close", { id: dialog });
+          expect(terminals.hasUnresumable()).toBe(false);
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("a saved terminal is respawned with its id, scrollback and owner; expired and forbidden rows are dropped", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "terminal-"));
+  const real = realpathSync.native(dir);
+  const forbidden = join(dir, "nope");
+  mkdirSync(forbidden);
+  const events: TerminalEvent[] = [];
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const now = Date.now();
+          const row = (id: string, over: Partial<SavedTerminal>): SavedTerminal => ({
+            id,
+            ownerKey: "direct:a",
+            clientTerminalId: "ctid-1",
+            cwd: real,
+            cols: 80,
+            rows: 24,
+            seq: 7,
+            ring: [
+              { seq: 6, data: "hello " },
+              { seq: 7, data: "from-before" },
+            ],
+            partialFront: false,
+            createdAt: now - 5_000,
+            lastActivityAt: now - 1_000,
+            savedAt: now,
+            ...over,
+          });
+          const rows = [
+            row("saved-1", {}),
+            row("saved-2", { savedAt: now - 70_000 }),
+            row("saved-3", { cwd: realpathSync.native(forbidden) }),
+          ];
+          const stored = { rows };
+          const terminals = yield* createTerminals({
+            allows: (path) => path === real,
+            shell: () => process.execPath,
+            env: () => ({ HOME: dir, USERPROFILE: dir }),
+            detachedTtlMs: 60_000,
+            publish: (event) => Effect.sync(() => events.push(event)),
+            saved: {
+              write: () => undefined,
+              read: () => stored.rows,
+              clear: () => {
+                stored.rows = [];
+              },
+            },
+          });
+          yield* terminals.restoreSaved;
+          // Only saved-1 came back: the expired row and the folder the host may not open were dropped.
+          expect(terminals.hasSessions()).toBe(true);
+          expect(yield* terminals.area(socket("a"), "terminal.list", {})).toMatchObject([
+            { id: "saved-1", cwd: real, attached: false, exited: false },
+          ]);
+          // The saved scrollback replays to its owner, from the saved seq.
+          const attached = yield* terminals.area(socket("a"), "terminal.attach", { id: "saved-1", afterSeq: 0 });
+          expect(attached).toMatchObject({ id: "saved-1", truncated: true, fromSeq: 6 });
+          const replayed = events
+            .filter((e): e is Extract<TerminalEvent, { type: "terminal" }> => e.type === "terminal" && e.id === "saved-1" && e.replay === true)
+            .map((e) => e.data)
+            .join("");
+          expect(replayed).toContain("hello from-before");
+          // A fresh open with the same clientTerminalId takes the restored terminal over, keeping its id.
+          const opened = yield* terminals.area(socket("a"), "terminal.open", {
+            cwd: real,
+            cols: 80,
+            rows: 24,
+            clientTerminalId: "ctid-1",
+          });
+          expect(opened).toMatchObject({ id: "saved-1" });
+          // A second restore before the commit adds nothing: the live terminals guard the rows.
+          yield* terminals.restoreSaved;
+          expect(yield* terminals.area(socket("a"), "terminal.list", {})).toHaveLength(1);
+          // The rows stay saved until the restored terminals are known to be served.
+          expect(stored.rows).toHaveLength(3);
+          terminals.commitSaved();
+          expect(stored.rows).toHaveLength(0);
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("a restored terminal nobody claims is ended at its hard deadline", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "terminal-"));
+  const real = realpathSync.native(dir);
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const now = Date.now();
+          const row: SavedTerminal = {
+            id: "saved-1",
+            ownerKey: "direct:a",
+            clientTerminalId: null,
+            cwd: real,
+            cols: 80,
+            rows: 24,
+            seq: 0,
+            ring: [],
+            partialFront: false,
+            createdAt: now,
+            lastActivityAt: now,
+            savedAt: now - 300,
+          };
+          const terminals = yield* createTerminals({
+            allows: () => true,
+            shell: () => process.execPath,
+            env: () => ({ HOME: dir, USERPROFILE: dir }),
+            detachedTtlMs: 400,
+            publish: () => Effect.void,
+            saved: { write: () => undefined, read: () => [row], clear: () => undefined },
+          });
+          yield* terminals.restoreSaved;
+          expect(terminals.hasSessions()).toBe(true);
+          // The deadline is savedAt + ttl, not extended by whatever the respawned shell writes.
+          yield* waitFor(() => !terminals.hasSessions());
+          expect(yield* terminals.area(socket("a"), "terminal.list", {})).toEqual([]);
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("a terminal survives a host restart through the store: saved at the stop, respawned at the next start", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "terminal-"));
+  const data = mkdtempSync(join(tmpdir(), "terminal-data-"));
+  const real = realpathSync.native(dir);
+  const written: SavedTerminal[][] = [];
+  const db = Db.open(join(data, "state.sqlite"));
+  const port = {
+    write: (rows: readonly SavedTerminal[]) => {
+      written.push([...rows]);
+      db.saveSavedTerminals(rows);
+    },
+    read: () => db.readSavedTerminals(),
+    clear: () => db.clearSavedTerminals(),
+  };
+  try {
+    // The first host: a shell runs, writes, and is saved on the way out.
+    let id = "";
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const events: TerminalEvent[] = [];
+          const terminals = yield* createTerminals({
+            allows: () => true,
+            shell: () => process.execPath,
+            env: () => ({ HOME: dir, USERPROFILE: dir }),
+            publish: (event) => Effect.sync(() => events.push(event)),
+            saved: port,
+          });
+          id = yield* terminals.openCommand(socket("a"), {
+            cwd: real,
+            program: process.execPath,
+            args: ["-e", "process.stdout.write('before-restart');setInterval(()=>{},1000)"],
+            cols: 80,
+            rows: 24,
+          });
+          yield* waitFor(() => events.some((e) => e.type === "terminal" && e.data.includes("before-restart")));
+          terminals.snapshot();
+        }),
+      ),
+    );
+    expect(written).toHaveLength(1);
+    expect(written[0]!.map((row) => row.id)).toEqual([id]);
+    expect(written[0]![0]!.ring.map((chunk) => chunk.data).join("")).toContain("before-restart");
+
+    // The next host: the saved terminal is respawned with its id and scrollback.
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const events: TerminalEvent[] = [];
+          const terminals = yield* createTerminals({
+            allows: () => true,
+            shell: () => process.execPath,
+            env: () => ({ HOME: dir, USERPROFILE: dir }),
+            publish: (event) => Effect.sync(() => events.push(event)),
+            saved: port,
+          });
+          yield* terminals.restoreSaved;
+          expect(terminals.hasSessions()).toBe(true);
+          expect(yield* terminals.area(socket("a"), "terminal.list", {})).toMatchObject([{ id, attached: false, exited: false }]);
+          const attached = yield* terminals.area(socket("a"), "terminal.attach", { id, afterSeq: 0 });
+          expect(attached).toMatchObject({ id, truncated: false, fromSeq: 1 });
+          const replayed = events
+            .filter((e): e is Extract<TerminalEvent, { type: "terminal" }> => e.type === "terminal" && e.id === id && e.replay === true)
+            .map((e) => e.data)
+            .join("");
+          expect(replayed).toContain("before-restart");
+          // The rows stay saved until the restored terminal is known to be served.
+          expect(db.readSavedTerminals()).toHaveLength(1);
+          terminals.commitSaved();
+          expect(db.readSavedTerminals()).toEqual([]);
+        }),
+      ),
+    );
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(data, { recursive: true, force: true });
   }
 }, 60_000);

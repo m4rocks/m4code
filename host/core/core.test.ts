@@ -698,7 +698,7 @@ class FakeSession {
 }
 
 describe("sessions", () => {
-  const setup = (terminals = false, autoResume = false) => {
+  const setup = (terminals = false, autoResume = false, unresumable = false) => {
     const live = new LiveSessions(db, new EventBus(), () => false);
     const made: FakeSession[] = [];
     const sessions = new Sessions({
@@ -706,6 +706,7 @@ describe("sessions", () => {
       live,
       fork: run,
       terminalsOpen: () => terminals,
+      unresumableTerminalsOpen: () => unresumable,
       autoResumeOnStartup: () => autoResume,
       spawn: (threadId) => {
         const session = new FakeSession();
@@ -769,8 +770,19 @@ describe("sessions", () => {
     expect(sessions.ids).toEqual([]);
   });
 
-  it("with auto-resume on, still waits for open terminals before updating", async () => {
+  it("with auto-resume on, open terminals are left for the next start instead of blocking the update", async () => {
     const { sessions, made } = setup(true, true);
+    const thread = row({ status: "working" });
+    sessions.start(thread.id);
+    made[0]!.idle = false;
+    made[0]!.ended.send(true);
+    expect(await outcome(sessions.prepareUpdate)).toBeUndefined();
+    expect(sessions.closing).toBe(true);
+    expect(sessions.ids).toEqual([]);
+  });
+
+  it("with auto-resume on, a terminal that cannot be respawned still blocks the update", async () => {
+    const { sessions, made } = setup(true, true, true);
     const thread = row({ status: "working" });
     sessions.start(thread.id);
     made[0]!.idle = false;
@@ -780,7 +792,7 @@ describe("sessions", () => {
 
   it("with auto-resume on, a failed update resets closing, keeps the resume mark, and a manual message clears it", async () => {
     let checks = 0;
-    const h = await testHost({ outside: { terminalsOpen: () => ++checks > 1 } });
+    const h = await testHost({ outside: { unresumableTerminalsOpen: () => ++checks > 1 } });
     try {
       h.host.settings.set([["auto_resume_on_startup", true]], false);
       const thread = h.add();

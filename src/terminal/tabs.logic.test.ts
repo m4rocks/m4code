@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { createTerminalTabs, HOME_SCOPE, surfaceKeyOf } from "./tabs.logic";
 
@@ -266,5 +266,129 @@ describe("terminal tabs", () => {
     follow({ session: null });
 
     for (const tab of held) expect(isClosing(surfaceKeyOf(tab, "session"))).toBe(true);
+  });
+});
+
+describe("stored terminals", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("keeps tabs across windows and restores them when their owner resumes terminals", () => {
+    const first = createTerminalTabs({ persist: true });
+    const key = first.getState().add("session", "/repo", "host-1");
+    first.getState().attach(key, "pty-1");
+
+    const second = createTerminalTabs({ persist: true });
+    expect(second.getState().pending).toEqual({ session: true });
+    expect(second.getState().scopes).toEqual({});
+
+    second.getState().restoreFor("host-1", true, false);
+
+    const restored = second.getState().scopes.session?.tabs;
+    expect(restored).toHaveLength(1);
+    expect(restored![0]).toMatchObject({
+      key,
+      hostId: null,
+      ended: false,
+      recovered: true,
+      cwd: "/repo",
+      ownerHostId: "host-1",
+      clientTerminalId: expect.any(String),
+    });
+    expect(second.getState().pending).toEqual({});
+    // A repeated welcome changes nothing.
+    second.getState().restoreFor("host-1", true, false);
+    expect(second.getState().scopes.session?.tabs).toHaveLength(1);
+    // The key counter is ahead of the restored key, so a new tab never collides with it.
+    expect(second.getState().add("session", "/repo", "host-1")).not.toBe(key);
+  });
+
+  it("drops stored tabs whose host does not resume terminals", () => {
+    const first = createTerminalTabs({ persist: true });
+    first.getState().add("session", "/repo", "host-1");
+
+    const second = createTerminalTabs({ persist: true });
+    second.getState().restoreFor("host-1", false, false);
+
+    expect(second.getState().scopes).toEqual({});
+    expect(second.getState().pending).toEqual({});
+    // Storage no longer holds them either: a later window finds nothing.
+    expect(createTerminalTabs({ persist: true }).getState().pending).toEqual({});
+  });
+
+  it("keeps stored tabs whose owner has not welcomed yet", () => {
+    const first = createTerminalTabs({ persist: true });
+    first.getState().add("session", "/repo", "host-1");
+
+    const second = createTerminalTabs({ persist: true });
+    second.getState().restoreFor("host-2", true, false);
+    expect(second.getState().pending).toEqual({ session: true });
+    expect(second.getState().scopes).toEqual({});
+
+    second.getState().restoreFor("host-1", true, false);
+    expect(second.getState().scopes.session?.tabs).toHaveLength(1);
+    expect(second.getState().pending).toEqual({});
+  });
+
+  it("lets a tab the user opens themselves take the place of stored ones", () => {
+    const first = createTerminalTabs({ persist: true });
+    first.getState().add("session", "/repo", "host-1");
+
+    const second = createTerminalTabs({ persist: true });
+    second.getState().add("session", "/other", "host-1");
+    second.getState().restoreFor("host-1", true, false);
+
+    const tabs = second.getState().scopes.session?.tabs;
+    expect(tabs).toHaveLength(1);
+    expect(tabs![0]).toMatchObject({ cwd: "/other", recovered: false });
+  });
+
+  it("does not store ended tabs", () => {
+    const first = createTerminalTabs({ persist: true });
+    const key = first.getState().add("session", "/repo", "host-1");
+    first.getState().attach(key, "pty-1");
+    first.getState().disconnect("pty-1");
+
+    expect(createTerminalTabs({ persist: true }).getState().pending).toEqual({});
+  });
+
+  it("takes a restored scope with its thread when the thread is gone", () => {
+    const first = createTerminalTabs({ persist: true });
+    first.getState().add("session", "/repo", "host-1");
+
+    const second = createTerminalTabs({ persist: true });
+    second.getState().restoreFor("host-1", true, false);
+    expect(second.getState().scopes.session?.tabs).toHaveLength(1);
+
+    second.getState().follow({});
+    expect(second.getState().scopes.session).toBeUndefined();
+  });
+});
+
+describe("stored terminals, edge cases", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("never reuses a stored key for a tab added before the restore", () => {
+    const first = createTerminalTabs({ persist: true });
+    first.getState().add("A", "/a", "h1");
+
+    const second = createTerminalTabs({ persist: true });
+    const own = second.getState().add("B", "/b", "h2");
+    second.getState().restoreFor("h1", true, false);
+
+    const keys = [own, ...(second.getState().scopes.A?.tabs.map((tab) => tab.key) ?? [])];
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it("merges a later owner's stored tabs into a scope that already has tabs", () => {
+    const first = createTerminalTabs({ persist: true });
+    first.getState().add("S", "/a", "h1");
+    first.getState().add("S", "/b", "h2");
+
+    const second = createTerminalTabs({ persist: true });
+    second.getState().restoreFor("h1", true, false);
+    expect(second.getState().scopes.S?.tabs).toHaveLength(1);
+
+    second.getState().restoreFor("h2", true, false);
+    expect(second.getState().scopes.S?.tabs).toHaveLength(2);
   });
 });

@@ -106,6 +106,12 @@ interface TerminalSurfaceProps {
    * its PTY (`closeTerminal`); any other unmount on a reattach host only detaches it (`detachTerminal`).
    */
   isClosing?: () => boolean;
+  /**
+   * The tab was restored from what a previous window stored, so its shell may already run on the host with
+   * scrollback: attach from seq zero and let the replay draw it, instead of writing early output past it and
+   * asking only for what follows. Needs a reattach host; ignored otherwise.
+   */
+  recoverFromStart?: boolean;
   ariaLabel?: string;
   className?: string;
 }
@@ -135,6 +141,7 @@ export function TerminalSurface({
   connected = true,
   ownerHostId = null,
   isClosing,
+  recoverFromStart = false,
   ariaLabel,
   className,
 }: TerminalSurfaceProps) {
@@ -184,6 +191,7 @@ export function TerminalSurface({
     reattach,
     ownerHostId,
     isClosing,
+    recoverFromStart,
   };
   const latest = useRef(props);
   useEffect(() => {
@@ -414,8 +422,13 @@ export function TerminalSurface({
             void api.resizeTerminal(id, term.cols, term.rows).catch(ignoreHostFailure);
           }
           latest.current.onOpen?.(id);
+          // A recovered tab takes over a shell that already has scrollback: attach from zero and let the replay
+          // draw it, instead of writing early output past it and asking only for what follows. Everything the
+          // shell wrote meanwhile is in its ring, so the replay carries it exactly once. lastSeq is still zero
+          // here, so the attach below asks from the start.
+          const recover = latest.current.recoverFromStart && latest.current.reattach;
           const queued = earlyOutput.get(id);
-          if (queued !== undefined) {
+          if (!recover && queued !== undefined) {
             term.write(queued.data);
             lastSeq = Math.max(lastSeq, queued.seq);
           }

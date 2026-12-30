@@ -405,4 +405,21 @@ export const MIGRATIONS: ReadonlyArray<readonly [name: string, sql: string]> = [
         ALTER TABLE devices ADD COLUMN host_id TEXT;
         UPDATE devices SET host_id = (SELECT host_id FROM peers WHERE json_extract(peers.descriptor, '$.returnDeviceId') = devices.id);
     `],
+  // Terminals a host saved on its way out, to respawn at the next start when auto-resume is on.
+  ["0023_saved_terminals", `
+        CREATE TABLE saved_terminals (
+            id TEXT PRIMARY KEY,
+            owner_key TEXT NOT NULL,
+            client_terminal_id TEXT,
+            cwd TEXT NOT NULL,
+            cols INTEGER NOT NULL,
+            rows INTEGER NOT NULL,
+            seq INTEGER NOT NULL,
+            ring TEXT NOT NULL,
+            partial_front INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            last_activity_at INTEGER NOT NULL,
+            saved_at INTEGER NOT NULL
+        );
+    `],
 ];

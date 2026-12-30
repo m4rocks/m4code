@@ -56,6 +56,7 @@ export interface Outside {
   readonly wakeLock: (on: boolean) => void;
   readonly network: Network;
   readonly terminalsOpen: () => boolean;
+  readonly unresumableTerminalsOpen: () => boolean;
 }
 
 /** The parts that need the whole host, made once it stands. */
@@ -142,6 +143,7 @@ export const compose = (outside: Outside, extend: (composed: Composed) => Extens
       live,
       fork,
       terminalsOpen: outside.terminalsOpen,
+      unresumableTerminalsOpen: outside.unresumableTerminalsOpen,
       autoResumeOnStartup: () => settings.current.auto_resume_on_startup,
       spawn: (threadId, ahead) => startSession(sessionHost, threadId, ahead),
     });

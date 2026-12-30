@@ -221,6 +221,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
         wakeLock: keepAwake,
         network,
         terminalsOpen: () => terminals?.hasSessions() ?? false,
+        unresumableTerminalsOpen: () => terminals?.hasUnresumable() ?? false,
       };
 
       // The one the skill calls and the linked desktops both change the managed skills under.
@@ -418,10 +419,20 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
           allows: host.folders.allows,
           shell: () => host.settings.current.shell ?? null,
           publish: (event, connection) => host.events.deliverTo(event, connection),
+          saved: {
+            write: (rows) => host.db.saveSavedTerminals(rows),
+            read: () => host.db.readSavedTerminals(),
+            clear: () => host.db.clearSavedTerminals(),
+          },
+          closing: () => host.sessions.closing,
         }),
         services,
       );
       terminals = opened;
+      // A restarting host carries its terminals on when auto-resume is on; rows saved under a setting since turned
+      // off are dropped instead of respawned.
+      if (host.settings.current.auto_resume_on_startup) yield* opened.restoreSaved;
+      else opened.discardSaved();
 
       // The live cross-device mesh (`peer-proxy-v1` / `peer-live-v1`), wired by ports: this host is A for its clients'
       // `mesh.call`/`mesh.subscribe`, and B for a linked peer's. Dispatch is the one `makeDispatch` below makes, read
@@ -707,6 +718,9 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       );
       // Carry on the sessions a previous host stopped mid-turn first, before anything else waiting.
       resumeOnStartup(host);
+      // The restored terminals are served now, so the rows that brought them back have done their job. A start that
+      // failed before this point left them saved for the next one.
+      if (host.settings.current.auto_resume_on_startup) opened.commitSaved();
       // Deliver any messages that were queued before the previous host stopped, once each. Not what the user stopped.
       for (const id of host.db.threadsWithQueuedMessages()) {
         if (!queueStopped(host.db, id)) host.sessions.start(id);
@@ -724,6 +738,13 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
         const release = beginForcedShutdown();
         return stopSessions.pipe(
           Effect.tap((stopped) => (stopped ? Effect.void : Effect.logWarning("a session did not stop in time"))),
+          // Save the live terminals for the next start before every PTY dies with the host. A failure here must
+          // not skip closing them: the host is going away either way.
+          Effect.andThen(
+            Effect.sync(() => {
+              if (host.settings.current.auto_resume_on_startup || host.sessions.updateApproved) opened.snapshot();
+            }).pipe(Effect.catchDefect((defect) => Effect.logWarning(`could not save the open terminals: ${messageOf(defect)}`))),
+          ),
           // Every PTY dies with the host, detached ones included, and their reaper timers with them. Closing the
           // services scope would do it too; doing it here first keeps the countdown honest about what still runs.
           Effect.andThen(opened.closeAll),
