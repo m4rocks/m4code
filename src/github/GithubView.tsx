@@ -16,6 +16,8 @@ import { RefreshButton } from "@/components/RefreshButton";
 import { TitleAndBodyDialog } from "@/components/TitleAndBodyDialog";
 import { initialNewSession } from "@/composer/controls.logic";
 import { CreatePullRequest } from "@/context/CreatePullRequest";
+import { useNarrow } from "@/hooks/useMediaQuery";
+import { useBackCloses } from "@/lib/backEntries";
 import { messageOf } from "@/lib/errors";
 import { takesTyping } from "@/lib/typing";
 import { cn } from "@/lib/utils";
@@ -114,6 +116,7 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
 
   const root = useRef<HTMLDivElement | null>(null);
   const wide = useIsWide(root, WIDE);
+  const narrow = useNarrow();
   useEffect(() => {
     root.current?.focus({ preventScroll: true });
   }, []);
@@ -155,6 +158,9 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
     setOpened(item);
     setDirectNumber(null);
   };
+
+  // The number is available even while an item opened from a link is still loading.
+  useBackCloses(narrow && activeNumber !== null, () => setSelected(null));
 
   const detailQuery = useInfiniteQuery({
     queryKey: keyOf("detail", activeNumber),

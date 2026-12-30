@@ -9,6 +9,7 @@ import { openFile } from "@/chat/actions";
 import { useComposerDraft } from "@/composer/composerDraft";
 import { basename, joinPath } from "@/editor/editor.logic";
 import { useNarrow } from "@/hooks/useMediaQuery";
+import { useBackSteps } from "@/lib/backEntries";
 import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
@@ -91,6 +92,20 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
     if (path !== scope) setTrail((old) => path === "" ? [{ path, query }] : [...old, { path, query }]);
   }
 
+  function goBack() {
+    if (query) setQuery("");
+    else if (detail) setDetail(null);
+    else {
+      setQuery(trail.at(-1)?.query ?? "");
+      setTrail(trail.length ? trail.slice(0, -1) : [{ path: "", query: "" }]);
+    }
+  }
+
+  // A file opened from search leads back to the results before the folder they were searched from.
+  const startDepth = start && trail[0]?.path !== "" ? 1 : 0;
+  const pathDepth = trail.reduce((depth, step) => depth + (step.path ? 1 : 0) + (step.query ? 1 : 0), startDepth);
+  useBackSteps(narrow && mode === "folders" ? pathDepth + Number(!!query) + Number(!!detail) : 0, goBack);
+
   function select(point: Point) {
     const same = (p: Point) => p.path === point.path && p.line === point.line;
     setPicked((old) => old.some(same) ? old.filter((p) => !same(p)) : [...old, point]);
@@ -135,14 +150,7 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
       ) : <>
       <div className="flex items-center gap-1 border-b p-2">
         <Button size="icon-sm" variant="ghost" aria-label="Back" disabled={!scope && !query && !detail}
-          onClick={() => {
-            if (query) setQuery("");
-            else if (detail) setDetail(null);
-            else {
-              setQuery(trail.at(-1)?.query ?? "");
-              setTrail(trail.length ? trail.slice(0, -1) : [{ path: "", query: "" }]);
-            }
-          }}><ArrowLeft /></Button>
+          onClick={goBack}><ArrowLeft /></Button>
         <Input aria-label="Search files and definitions" placeholder="Find a file or definition…" value={query}
           onChange={(e) => setQuery(e.target.value)} />
         {query && <Button variant="ghost" size="icon-sm" aria-label="Clear search" onClick={() => setQuery("")}><X /></Button>}

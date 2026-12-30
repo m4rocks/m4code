@@ -350,7 +350,7 @@ function HarnessDetail({
   canDisable: boolean;
   hostId?: string | null;
   version: ReturnType<typeof agentUpdate>;
-  onBack: () => void;
+  onBack?: () => void;
   onChanged: () => void;
   onToggle: () => void;
   onRetry: () => void;
@@ -393,18 +393,20 @@ function HarnessDetail({
   return (
     <div>
       <header className="flex flex-col gap-1.5 px-4 md:px-6">
-        <div className="-ml-2.5 flex">
-          <Button
-            variant="ghost"
-            size="compact"
-            aria-label="Back to Agents"
-            onClick={onBack}
-            className="text-subtle-foreground"
-          >
-            <ArrowLeft aria-hidden />
-            Back to agents
-          </Button>
-        </div>
+        {onBack && (
+          <div className="-ml-2.5 flex">
+            <Button
+              variant="ghost"
+              size="compact"
+              aria-label="Back to Agents"
+              onClick={onBack}
+              className="text-subtle-foreground"
+            >
+              <ArrowLeft aria-hidden />
+              Back to agents
+            </Button>
+          </div>
+        )}
         <div className="flex items-center gap-2">
           <HarnessLogo harness={harness} size={16} className="text-primary" />
           <h2 className="text-lg font-semibold text-foreground">{name}</h2>
@@ -595,13 +597,18 @@ const ALL_GROUPS = "*";
  * Settings → Harnesses: which adapters run and what each one offers. The host holds
  * every rule (`host/harness/page.ts`); this page names them and draws them.
  */
-export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
+export function HarnessSection({ hostId, agent, onSelectAgent }: {
+  hostId?: string | null;
+  agent?: Harness | null;
+  onSelectAgent?: (agent: Harness) => void;
+} = {}) {
   const infos = useAppStore((state) =>
     hostId && state.environments[hostId] ? state.environments[hostId].harnesses : state.harnesses,
   );
   const env = useAppStore((state) => (hostId ? state.environments[hostId] : undefined));
   const targetReady = env === undefined || env.status === "open";
-  const [open, setOpen] = useState<Harness | null>(null);
+  const [localAgent, setLocalAgent] = useState<Harness | null>(null);
+  const open = onSelectAgent ? agent ?? null : localAgent;
   const [terminalAction, setTerminalAction] = useState<HarnessTerminalAction | null>(null);
   const target = useAppStore((state) => hostId ?? state.primaryHostId);
   const usage = useAppStore((state) => (hostId ? (state.environments[hostId]?.usage ?? []) : state.usage));
@@ -707,7 +714,7 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
           canDisable={enabled.length > 1}
           hostId={hostId}
           version={agentUpdate(report, open, liveOf(open), authoritative)}
-          onBack={() => setOpen(null)}
+          onBack={onSelectAgent ? undefined : () => setLocalAgent(null)}
           onChanged={reload}
           onToggle={() => flipEnabled(open)}
           onRetry={() => retry(open)}
@@ -734,7 +741,7 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
                 error={errors[harness]}
                 name={nameOf(harness)}
                 canDisable={enabled.length > 1}
-                onOpen={() => setOpen(harness)}
+                onOpen={() => (onSelectAgent ?? setLocalAgent)(harness)}
                 onToggle={() => flipEnabled(harness)}
                 onRetry={() => retry(harness)}
                 onAction={setTerminalAction}

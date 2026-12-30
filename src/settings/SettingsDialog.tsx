@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { LazyBoundary } from "@/components/LazyBoundary";
 import { useNarrow } from "@/hooks/useMediaQuery";
-import { lazyWarm } from "@/lib/warm";
 import { pushHistoryEntry } from "@/lib/backEntries";
+import { isHarness } from "@/lib/harness";
+import { lazyWarm } from "@/lib/warm";
+import type { Harness } from "@/protocol/Harness";
 import { registerCommands } from "@/shell/commands/registry";
 import { listenForOpenedNotices } from "@/shell/launchIntent";
-import { ignoreNextNavPop, setSettingsHistoryActive } from "@/shell/useMobileNavigation";
 
 import { useUpdateChecks } from "./updates";
 
@@ -33,6 +34,7 @@ interface SettingsHistoryEntry {
   page: PageId;
   browsing: boolean;
   depth: number;
+  agent: Harness | null;
 }
 
 function readSettingsHistory(): SettingsHistoryEntry | null {
@@ -44,7 +46,8 @@ function readSettingsHistory(): SettingsHistoryEntry | null {
       return {
         page: entry.page as PageId,
         browsing: Boolean(entry.browsing),
-        depth: typeof entry.depth === "number" && entry.depth >= 1 ? entry.depth : 1,
+        depth: typeof entry.depth === "number" && Number.isSafeInteger(entry.depth) && entry.depth >= 1 ? entry.depth : 1,
+        agent: entry.page === "harnesses" && !entry.browsing && typeof entry.agent === "string" && isHarness(entry.agent) ? entry.agent : null,
       };
     }
   } catch {
@@ -54,57 +57,57 @@ function readSettingsHistory(): SettingsHistoryEntry | null {
 }
 
 /** Adds a step to the browser's history, so its back button walks the pages; `depth` is how many are Settings' own. */
-function pushSettingsHistory(page: PageId, browsing: boolean): void {
-  pushHistoryEntry({ m4codeSettings: { page, browsing, depth: (readSettingsHistory()?.depth ?? 0) + 1 } });
+function pushSettingsHistory(page: PageId, browsing: boolean, agent: Harness | null = null): void {
+  const current = readSettingsHistory();
+  if (current?.page === page && current.browsing === browsing && current.agent === agent) return;
+  pushHistoryEntry({ m4codeSettings: { page, browsing, agent, depth: (current?.depth ?? 0) + 1 } });
 }
 
 export function SettingsDialog() {
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState<PageId>("general");
+  const [agent, setAgent] = useState<Harness | null>(null);
   const [browsing, setBrowsing] = useState(true);
   const [motion, setMotion] = useState<PageMotion>(null);
   const narrow = useNarrow();
-  const ignoringPopsRef = useRef(0);
-
-  useEffect(() => {
-    setSettingsHistoryActive(open);
-    return () => setSettingsHistoryActive(false);
-  }, [open]);
 
   const openSettings = useCallback((nextPage: PageId, nextBrowsing: boolean) => {
+    // Shortcuts land on the requested page, with the same parent as a tap in the list.
+    const current = readSettingsHistory();
+    if (narrow && !nextBrowsing && !current?.browsing && (current?.page !== nextPage || current.agent)) {
+      pushSettingsHistory(nextPage, true);
+    }
     pushSettingsHistory(nextPage, nextBrowsing);
+    setAgent(null);
     setPage(nextPage);
     setBrowsing(nextBrowsing);
     setMotion(null);
     setOpen(true);
-  }, []);
+  }, [narrow]);
 
   useUpdateChecks();
 
   const closeSettings = useCallback(() => {
+    if (!open) return;
     setOpen(false);
     setMotion(null);
     const current = readSettingsHistory();
     if (current) {
       try {
-        ignoringPopsRef.current += 1;
-        ignoreNextNavPop();
         window.history.go(-current.depth);
       } catch {
         // Restricted history environment.
       }
     }
-  }, []);
+  }, [open]);
 
   // The session a notice opens would come up behind the dialog. A phone's own page history cannot take both moves at once.
   useEffect(() => (narrow ? undefined : listenForOpenedNotices(closeSettings)), [narrow, closeSettings]);
 
   const selectPage = useCallback(
     (next: PageId) => {
-      const current = readSettingsHistory();
-      if (!current || current.page !== next || current.browsing) {
-        pushSettingsHistory(next, false);
-      }
+      pushSettingsHistory(next, false);
+      setAgent(null);
       // Opening a subsection from the list pushes it in over the list, like the phone's own pages. A wide screen has
       // no push to play, so nothing would end it.
       if (narrow && browsing) setMotion("push");
@@ -114,10 +117,15 @@ export function SettingsDialog() {
     [narrow, browsing],
   );
 
+  const selectAgent = (next: Harness) => {
+    pushSettingsHistory("harnesses", false, next);
+    setAgent(next);
+  };
+
   const browsePages = useCallback(() => {
     const current = readSettingsHistory();
     // The back button pops the subsection off; a back gesture (popstate) is not animated here.
-    setMotion("pop");
+    if (!agent) setMotion("pop");
     if (current && current.depth > 1) {
       try {
         window.history.back();
@@ -126,19 +134,16 @@ export function SettingsDialog() {
         // Fall back to direct state update.
       }
     }
-    pushSettingsHistory(page, true);
-    setBrowsing(true);
-  }, [page]);
+    if (agent) setAgent(null);
+    else setBrowsing(true);
+  }, [agent]);
 
   useEffect(() => {
     const onPopState = () => {
-      if (ignoringPopsRef.current > 0) {
-        ignoringPopsRef.current -= 1;
-        return;
-      }
       const entry = readSettingsHistory();
       if (entry) {
         setPage(entry.page);
+        setAgent(entry.agent);
         setBrowsing(entry.browsing);
         setOpen(true);
       } else {
@@ -189,6 +194,8 @@ export function SettingsDialog() {
       <SettingsDialogModal
         open={open}
         page={page}
+        agent={agent}
+        onSelectAgent={selectAgent}
         browsing={browsing}
         motion={motion}
         onMotionEnd={() => setMotion(null)}

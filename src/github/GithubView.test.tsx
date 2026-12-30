@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { NARROW_QUERY } from "@/hooks/useMediaQuery";
 import type { GithubDetail } from "@/protocol/GithubDetail";
 import type { GithubItem } from "@/protocol/GithubItem";
 import type { GithubPage } from "@/protocol/GithubPage";
@@ -135,7 +136,11 @@ beforeEach(() => {
   useShellLayout.setState({ split: { kind: "github", cwd: "/work/app" } });
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  history.replaceState(null, "");
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 function draw() {
   const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -214,5 +219,32 @@ describe("GithubView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(client.githubCreateIssue).toHaveBeenCalledWith("/work/app", "Badge stays", "", null, null));
     await waitFor(() => expect(client.githubDetail).toHaveBeenCalledWith("/work/app", 8, null, null, undefined));
+  });
+});
+
+describe("mobile back", () => {
+  beforeEach(() => {
+    const media = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => {
+      const match = media(query);
+      if (query === NARROW_QUERY) Object.defineProperty(match, "matches", { value: true });
+      return match;
+    });
+  });
+
+  it.each([false, true])("returns to the list before leaving the pane (loading: %s)", async (loading) => {
+    if (loading) {
+      client.githubDetail.mockReturnValue(new Promise(() => {}));
+      useShellLayout.setState({ split: { kind: "github", cwd: "/work/app", item: { pull: false, number: 7 } } });
+    }
+    draw();
+    if (!loading) fireEvent.click(await screen.findByRole("button", { name: /Crash on open/ }));
+    await screen.findByText(loading ? "Loading #7…" : "first page comment");
+    expect(history.state?.m4codeSheet).toBeTruthy();
+    history.replaceState(null, "");
+    fireEvent(window, new PopStateEvent("popstate"));
+    expect(await screen.findByRole("button", { name: /Crash on open/ })).toBeTruthy();
+    expect(screen.queryByText("first page comment")).toBeNull();
+    expect(screen.queryByText("Loading #7…")).toBeNull();
   });
 });

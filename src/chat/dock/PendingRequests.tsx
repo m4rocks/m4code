@@ -1,6 +1,8 @@
 import { Ban, Check, TriangleAlert, X } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
+import { useNarrow } from "@/hooks/useMediaQuery";
+import { useBackCloses } from "@/lib/backEntries";
 import { isImeKey } from "@/lib/ime";
 import { useGitStatus } from "@/context/useGitStatus";
 import { lastPathSegment } from "@/lib/path";
@@ -245,6 +247,7 @@ export function PendingRequestCard({
 
   const choices = request.kind === "permission" ? request.options : [];
   const lasting = granting?.request === request.id ? choices.find((choice) => choice.id === granting.option) : undefined;
+  useBackCloses(useNarrow() && lasting !== undefined, () => setGranting(null));
   const answerApproval = (option: { id: string; kind: string }) => {
     if (option.kind === "allow_always") setGranting({ request: request.id, option: option.id });
     else void respondApproval(threadId, request.id, option.id);

@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
+import type { HarnessConfig } from "@/protocol/HarnessConfig";
 import { PlatformProvider } from "@/platform/usePlatform";
 import { useAppStore } from "@/runtime/store";
 import { runCommand } from "@/shell/commands/registry";
@@ -13,6 +14,11 @@ import { SettingsDialog } from "./SettingsDialog";
 
 function renderDialog() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["harnessConfigs", null, "codex", undefined], {
+    harness: "codex", enabled: true, problem: null, models: [], picked: null, claude: null, features: [],
+    delegation: { on: true, crossHarness: true, refusal: null },
+    setup: { installed: true, executable: null, authenticated: true, account: null, installCommand: null, canSignOut: false },
+  } satisfies HarnessConfig);
   return render(
     <QueryClientProvider client={client}>
       <PlatformProvider platform={null}>
@@ -34,6 +40,58 @@ afterEach(async () => {
 });
 
 describe("Settings on a phone", () => {
+  it("walks back and forward through an agent, Agents and the list, even from a shortcut", async () => {
+    await page.viewport(390, 844);
+    renderDialog();
+    await act(async () => {
+      runCommand("settings.harnesses");
+      runCommand("settings.harnesses");
+    });
+    const configure = () => screen.findByRole("button", { name: "Configure Codex" }, { timeout: 10_000 });
+    fireEvent.click(await configure());
+    expect(await screen.findByRole("heading", { name: "Codex" })).toBeDefined();
+    history.back();
+    await configure();
+    history.back();
+    await screen.findByRole("navigation", { name: "Settings pages" });
+    history.forward();
+    await configure();
+    history.forward();
+    await screen.findByRole("heading", { name: "Codex" });
+    fireEvent.click(screen.getByRole("button", { name: "Back to Agents" }));
+    await configure();
+    fireEvent.click(screen.getByRole("button", { name: "All settings" }));
+    await screen.findByRole("navigation", { name: "Settings pages" });
+    history.back();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("returns to All settings from a shortcut opened in a different subsection", async () => {
+    await page.viewport(390, 844);
+    renderDialog();
+    await act(async () => { runCommand("settings.harnesses"); });
+    fireEvent.click(await screen.findByRole("button", { name: "Configure Codex" }, { timeout: 10_000 }));
+    await screen.findByRole("heading", { name: "Codex" });
+    await act(async () => { runCommand("settings.updates"); });
+    fireEvent.click(await screen.findByRole("button", { name: "All settings" }));
+    await screen.findByRole("navigation", { name: "Settings pages" });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "All settings" })).toBeNull());
+    expect(screen.getByRole("navigation", { name: "Settings pages" })).toBeDefined();
+  });
+
+  it("closes every level from agent detail without stepping past the underlying page", async () => {
+    await page.viewport(390, 844);
+    history.replaceState({ source: "thread" }, "");
+    renderDialog();
+    await act(async () => { runCommand("settings.open"); });
+    fireEvent.click(await screen.findByRole("button", { name: /^Agents/ }, { timeout: 10_000 }));
+    fireEvent.click(await screen.findByRole("button", { name: "Configure Codex" }));
+    await screen.findByRole("heading", { name: "Codex" });
+    fireEvent.click(screen.getAllByRole("button", { name: "Close settings" })[0]!);
+    await waitFor(() => expect(history.state).toEqual({ source: "thread" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("slides the full-screen settings page in like a phone page", async () => {
     await page.viewport(390, 844);
     renderDialog();

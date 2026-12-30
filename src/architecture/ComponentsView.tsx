@@ -5,6 +5,8 @@ import { toast } from "sonner";
 
 import { ModelPicker } from "@/components/ModelPicker";
 import { basename } from "@/editor/editor.logic";
+import { useNarrow } from "@/hooks/useMediaQuery";
+import { useBackSteps } from "@/lib/backEntries";
 import { messageOf } from "@/lib/errors";
 import type { ArchitectureJob } from "@/protocol/ArchitectureJob";
 import type { Event } from "@/protocol/Event";
@@ -91,6 +93,14 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
     setInspected(null);
     setRenaming(null);
   }
+
+  const narrow = useNarrow();
+  const depth = scope === null ? 0 : all[scope]?.length ?? 0;
+  useBackSteps(narrow ? depth + Number(!!link) + Number(renaming !== null) : 0, () => {
+    if (renaming !== null) setRenaming(null);
+    else if (link) setInspected(null);
+    else go(current?.parent == null ? null : map.components[current.parent]!.id);
+  });
 
   async function startMapping(component: string | null) {
     try {

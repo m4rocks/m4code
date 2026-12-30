@@ -30,6 +30,7 @@ import { messageOf } from "@/lib/errors";
 import { isImeKey } from "@/lib/ime";
 import { cn } from "@/lib/utils";
 import { usePlatform } from "@/platform/usePlatform";
+import type { Harness } from "@/protocol/Harness";
 import { api } from "@/runtime/api";
 import { hostOffline, orderEnvironments, useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
@@ -195,12 +196,16 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
   );
 }
 
-function PageContent({ page, ...scope }: DeviceScope & { page: PageId }) {
+function PageContent({ page, agent, onSelectAgent, ...scope }: DeviceScope & {
+  page: PageId;
+  agent: Harness | null;
+  onSelectAgent?: (agent: Harness) => void;
+}) {
   const { hostId } = scope;
   switch (page) {
     case "general": return <GeneralSection key={hostId ?? "primary"} {...scope} />;
     case "sessions": return <SessionsSection />;
-    case "harnesses": return <HarnessSection key={hostId ?? "primary"} hostId={hostId} />;
+    case "harnesses": return <HarnessSection key={hostId ?? "primary"} hostId={hostId} agent={agent} onSelectAgent={onSelectAgent} />;
     case "projects": return <ProjectsPage key={hostId ?? "primary"} hostId={hostId} />;
     case "skills": return <SkillsSection />;
     case "notifications": return <NotificationsSection />;
@@ -253,26 +258,22 @@ function OfflineNotice({ name, page, cached }: { name: string; page: PageId; cac
   );
 }
 
-export function SettingsDialogModal({
-  open,
-  page,
-  browsing,
-  motion,
-  onMotionEnd,
-  onOpenChange,
-  onSelectPage,
-  onBrowse,
-  onClose,
-}: {
-  open: boolean;
+interface SettingsPagesProps {
   page: PageId;
+  agent: Harness | null;
+  onSelectAgent: (agent: Harness) => void;
+  /** On a narrow screen, the list of pages shows instead of one page. */
   browsing: boolean;
   motion: PageMotion;
   onMotionEnd: () => void;
-  onOpenChange: (next: boolean) => void;
   onSelectPage: (page: PageId) => void;
   onBrowse: () => void;
   onClose: () => void;
+}
+
+export function SettingsDialogModal({ open, onOpenChange, ...pages }: SettingsPagesProps & {
+  open: boolean;
+  onOpenChange: (next: boolean) => void;
 }) {
   const narrow = useNarrow();
   return (
@@ -295,17 +296,7 @@ export function SettingsDialogModal({
       >
         <DialogTitle className="sr-only">Settings</DialogTitle>
         <DialogDescription className="sr-only">Preferences for your connected hosts and this window.</DialogDescription>
-        {open && (
-          <SettingsDialogBody
-            page={page}
-            browsing={browsing}
-            motion={motion}
-            onMotionEnd={onMotionEnd}
-            onSelectPage={onSelectPage}
-            onBrowse={onBrowse}
-            onClose={onClose}
-          />
-        )}
+        {open && <SettingsDialogBody {...pages} />}
       </DialogContent>
     </Dialog>
   );
@@ -335,23 +326,15 @@ function UpdatesNavBadge({ counts }: { counts: FleetUpdateCounts }) {
 
 export function SettingsDialogBody({
   page,
+  agent,
+  onSelectAgent,
   browsing,
   motion,
   onMotionEnd,
   onSelectPage,
   onBrowse,
   onClose,
-}: {
-  page: PageId;
-  /** On a narrow screen, the list of pages shows instead of one page. */
-  browsing: boolean;
-  /** On a narrow screen, the page transition currently playing, if any. */
-  motion: PageMotion;
-  onMotionEnd: () => void;
-  onSelectPage: (page: PageId) => void;
-  onBrowse: () => void;
-  onClose: () => void;
-}) {
+}: SettingsPagesProps) {
   const narrow = useNarrow();
   const platform = usePlatform();
   const settings = useAppStore((s) => s.settings);
@@ -397,7 +380,7 @@ export function SettingsDialogBody({
         ? undefined
         : (primaryHost ?? (selectedHostId !== null ? environments[selectedHostId] : undefined));
   const offlineHost = scopedHost !== undefined && hostOffline(scopedHost.status) ? scopedHost : undefined;
-  const content = <PageContent page={page} {...devices} />;
+  const content = <PageContent page={page} agent={agent} onSelectAgent={narrow ? onSelectAgent : undefined} {...devices} />;
 
   if (narrow) {
     // The phone's page transition, matching `Shell`: a subsection pushes in from the right over the list, which
@@ -421,7 +404,7 @@ export function SettingsDialogBody({
             }}
           >
             <header className="flex min-h-14 shrink-0 items-center gap-1.5 px-2.5 py-1.5">
-              <Button variant="ghost" size="icon" aria-label="All settings" onClick={onBrowse}>
+              <Button variant="ghost" size="icon" aria-label={agent ? "Back to Agents" : "All settings"} onClick={onBrowse}>
                 <ChevronLeft aria-hidden className="size-5" />
               </Button>
               <h2 className="min-w-0 truncate text-xl font-semibold tracking-tight text-foreground">{current.label}</h2>

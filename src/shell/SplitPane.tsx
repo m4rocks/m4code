@@ -2,12 +2,14 @@ import { X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { LazyBoundary } from "@/components/LazyBoundary";
+import { useNarrow } from "@/hooks/useMediaQuery";
+import { useBackSteps } from "@/lib/backEntries";
 import { lazyPart } from "@/lib/lazyPart";
 import { cn } from "@/lib/utils";
 import { lazyWarm } from "@/lib/warm";
 import { IconButton } from "@/ui/button";
 
-import { useShellLayout } from "./layout";
+import { sameSplitPane, useShellLayout, type SplitPane } from "./layout";
 
 // Heavy panes code-split out of the initial bundle and mount on first use.
 const ArchitecturePane = lazyPart(() => import("@/architecture/ArchitecturePane").then((m) => m.default));
@@ -72,6 +74,21 @@ export function SplitPaneHeader({
   );
 }
 
+/** Inspecting a child replaces its parent in the same pane. Back retraces those inspections on a phone. */
+function useSubagentHistory(split: SplitPane | null) {
+  const agent = useNarrow() && split?.kind === "subagent" ? split : null;
+  const [trail, setTrail] = useState<SplitPane[]>([]);
+  if (!agent && trail.length) setTrail([]);
+  if (agent && !sameSplitPane(trail.at(-1) ?? null, agent)) {
+    const parent = trail.findIndex((pane) => sameSplitPane(pane, agent));
+    setTrail(parent < 0 ? [...trail, agent] : trail.slice(0, parent + 1));
+  }
+  useBackSteps(Math.max(0, trail.length - 1), () => {
+    const parent = trail.at(-2);
+    if (parent) useShellLayout.getState().openSplit(parent);
+  });
+}
+
 /**
  * The universal splitscreen pane root. Renders whichever mode is active (`editor`, `github`, `subagent`, and future
  * modes like side chats) in one slot beside the conversation.
@@ -81,6 +98,7 @@ export function SplitPaneHeader({
  */
 export function SplitPaneRoot() {
   const split = useShellLayout((state) => state.split);
+  useSubagentHistory(split);
   const editing = split?.kind === "editor";
   const [editorMounted, setEditorMounted] = useState(editing);
   if (editing && !editorMounted) setEditorMounted(true);

@@ -1,6 +1,9 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
+import { page } from "vite-plus/test/browser";
+
+import { respondApproval } from "../actions";
 import { PendingRequestCard } from "./PendingRequests";
 import "@/ui/theme.css";
 
@@ -37,4 +40,23 @@ it("clamps a long question in the docked card, but lets it grow inline with the 
   const inlineCard = document.querySelector<HTMLElement>('[data-pending-request="chat"]')!;
   expect(inlineCard.getBoundingClientRect().height).toBeGreaterThan(clamp + 1);
   expect(inlineCard.querySelector('[data-slot="scroll-area"]')).toBeNull();
+});
+
+it("backs out of a lasting grant on a phone without answering the request", async () => {
+  await page.viewport(390, 844);
+  try {
+    render(<PendingRequestCard threadId="t" requests={[{
+      kind: "permission", id: "p", title: "Read?", tool: null, options: [
+        { id: "once", name: "Allow once", kind: "allow_once" },
+        { id: "always", name: "Always allow reading", kind: "allow_always" },
+      ],
+    }]} />);
+    fireEvent.click(screen.getByRole("button", { name: /Always allow…/ }));
+    expect(screen.getByText("Always allow reading?")).toBeTruthy();
+    history.back();
+    await screen.findByRole("button", { name: /Always allow…/ });
+    expect(respondApproval).not.toHaveBeenCalled();
+  } finally {
+    await page.viewport(1280, 860);
+  }
 });

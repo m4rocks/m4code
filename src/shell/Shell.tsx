@@ -8,6 +8,7 @@ import { ContextPanel } from "@/context/ContextPanel";
 import { Home } from "@/home/Home";
 import { useNarrow, useWindowMinWidth } from "@/hooks/useMediaQuery";
 import { useVisualViewport } from "@/hooks/useVisualViewport";
+import { BackStepsEnabled, useBackCloses } from "@/lib/backEntries";
 import { lazyPart } from "@/lib/lazyPart";
 import { cn } from "@/lib/utils";
 import { lazyWarm, warmParts } from "@/lib/warm";
@@ -170,6 +171,7 @@ export function Shell() {
   }
   // On a phone the sheet covers what its own rows lead to: the find bar, or another session.
   const findOpen = useFind((state) => state.open);
+  useBackCloses(narrow && mobilePage === "thread" && findOpen, () => useFind.getState().close());
   const leadsTo = `${threadId ?? ""}:${findOpen}`;
   const [leadBefore, setLeadBefore] = useState(leadsTo);
   if (leadBefore !== leadsTo) {
@@ -368,35 +370,37 @@ export function Shell() {
               if (event.target === event.currentTarget) setPageMotion(null);
             }}
           >
-            <PaneLayout
-              top={
-                <TopBar
-                  narrow={narrow}
-                  windowButtons={!rightShown}
-                  onOpenLeft={() => {
-                    if (!narrow) {
-                      useShellLayout.getState().toggleLeft();
-                      return;
-                    }
-                    setPageMotion("pop");
-                    goToSessions();
-                  }}
-                  onOpenRight={toggleRight}
-                  mobilePane={mobilePane}
-                  onClosePane={closeOverlay}
-                />
-              }
-              rightTop={
-                <div data-drag-region className="flex min-h-[var(--panel-gap)] shrink-0 justify-end [&>div]:h-8"><WindowButtons /></div>
-              }
-              left={<SessionsPanel />}
-              rail={railShown ? <SessionRail /> : null}
-              main={threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}
-              right={rightFits ? <ContextPanel /> : null}
-              split={splitFits ? splitNode : null}
-              overlay={overlay}
-              bottom={terminalNode}
-            />
+            <BackStepsEnabled value={!hideThread}>
+              <PaneLayout
+                top={
+                  <TopBar
+                    narrow={narrow}
+                    windowButtons={!rightShown}
+                    onOpenLeft={() => {
+                      if (!narrow) {
+                        useShellLayout.getState().toggleLeft();
+                        return;
+                      }
+                      setPageMotion("pop");
+                      goToSessions();
+                    }}
+                    onOpenRight={toggleRight}
+                    mobilePane={mobilePane}
+                    onClosePane={closeOverlay}
+                  />
+                }
+                rightTop={
+                  <div data-drag-region className="flex min-h-[var(--panel-gap)] shrink-0 justify-end [&>div]:h-8"><WindowButtons /></div>
+                }
+                left={<SessionsPanel />}
+                rail={railShown ? <SessionRail /> : null}
+                main={threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}
+                right={rightFits ? <ContextPanel /> : null}
+                split={splitFits ? splitNode : null}
+                overlay={overlay}
+                bottom={terminalNode}
+              />
+            </BackStepsEnabled>
           </div>
         ) : null}
 

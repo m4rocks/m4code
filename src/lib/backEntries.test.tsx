@@ -1,7 +1,7 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { pushHistoryEntry, useBackCloses } from "./backEntries";
+import { pushHistoryEntry, useBackCloses, useBackSteps } from "./backEntries";
 
 /** A history that moves the way a browser's does: going back answers later, with a `popstate`. */
 let entries: unknown[] = [];
@@ -62,6 +62,33 @@ describe("useBackCloses", () => {
     window.removeEventListener("popstate", page);
   });
 
+  it("keeps a page above a pane and dismisses a multi-level path before the pane", () => {
+    const pane = vi.fn();
+    const step = vi.fn();
+    function Path({ depth }: { depth: number }) {
+      useBackSteps(depth, step);
+      return null;
+    }
+    const view = (depth: number) => <><Sheet open onBack={pane} /><Path depth={depth} /></>;
+    const mounted = render(view(0));
+    mounted.rerender(view(2));
+    pushHistoryEntry({ m4codeSettings: "general" });
+    pushHistoryEntry({ m4codeSettings: "about" });
+    back();
+    back();
+    expect(step).not.toHaveBeenCalled();
+    back();
+    mounted.rerender(view(1));
+    expect(step).toHaveBeenCalledTimes(1);
+    back();
+    mounted.rerender(view(0));
+    expect(step).toHaveBeenCalledTimes(2);
+    expect(pane).not.toHaveBeenCalled();
+    back();
+    expect(pane).toHaveBeenCalledOnce();
+    expect(at).toBe(0);
+  });
+
   it("takes its entry along when it closes another way", () => {
     const page = vi.fn();
     window.addEventListener("popstate", page);
@@ -79,7 +106,7 @@ describe("useBackCloses", () => {
     view.rerender(<Sheet open={false} onBack={vi.fn()} />);
     pushHistoryEntry({ m4codeNav: "overlay" });
     settle();
-    expect(entries.slice(0, at + 1)).toEqual([null, { m4codeNav: "overlay" }]);
+    expect(entries.slice(0, at + 1)).toEqual([null, { m4codeNav: "overlay", m4codePosition: 1 }]);
   });
 
   it("skips the entry a page was opened over before the sheet closed", () => {
