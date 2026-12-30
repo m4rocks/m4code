@@ -28,10 +28,13 @@ export function isProgressNote(text: string): boolean {
   return text.length < SHORT_LENGTH || (NARRATION_START_RE.test(text) && !ANSWER_OPENER_RE.test(text));
 }
 
+/** Whether a message is long enough to be what the run had to say, ahead of a "Done.". */
+export const isSubstantial = (text: string) => text.length >= SHORT_LENGTH;
+
 /**
- * A longer update the agent worked on from, given the message its stretch closed with. One that says more than the
- * closing message may be the answer itself, ahead of a "Done.", so it stays.
+ * A plain update the agent worked on from. One of substance may be what the run had to say, so it is only passing once a
+ * later message of substance has taken its place (`replaced`).
  */
-export function isPassingUpdate(text: string, closing: string): boolean {
-  return text.length < UPDATE_LENGTH && text.length <= Math.max(SHORT_LENGTH, closing.length) && isPlain(text);
+export function isPassingUpdate(text: string, replaced: boolean): boolean {
+  return text.length < UPDATE_LENGTH && (replaced || !isSubstantial(text)) && isPlain(text);
 }

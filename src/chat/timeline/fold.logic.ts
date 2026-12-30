@@ -5,7 +5,7 @@ import type { TurnSpan } from "@/protocol/TurnSpan";
 
 import { stripSuggestionsFences } from "../markdown/suggestions.logic";
 import { classifyNotice, noticeStep, parseSubagentNotice, type NoticeStepInfo } from "./notice.logic";
-import { isPassingUpdate, isProgressNote } from "./reply.logic";
+import { isPassingUpdate, isProgressNote, isSubstantial } from "./reply.logic";
 import { isHiddenPrompt, typedPart } from "./report.logic";
 import { cardCall, type CardRef } from "./subagentNotice.logic";
 import { isHarnessStartCall, type TimelineRow } from "./timeline.logic";
@@ -17,8 +17,9 @@ import { isHarnessStartCall, type TimelineRow } from "./timeline.logic";
  * tools and thoughts between two rows are one closed work line, and each start or new message of a subagent is a card.
  * Work since the last row is the status's to show; it becomes its line when the next row arrives or the run ends.
  * A short progress note (`isProgressNote`) goes into the work line beside it once the next message is there, and the
- * work lines that then touch become one, so a talkative agent does not fill the view. When the run ends it settles,
- * once: longer updates (`isPassingUpdate`) follow. A run's look depends only on its own entries, so it never changes
+ * work lines that then touch become one, so a talkative agent does not fill the view. A longer update
+ * (`isPassingUpdate`) follows once a later message has substance too. Subagents started with only thoughts and notes
+ * between them share a card. A run's look depends only on its own entries, not on whether it still goes, so it never changes
  * again, and a reload draws the same rows. What is going on right now is not a row: `timelineStatus` (status.logic.ts).
  */
 
@@ -217,33 +218,36 @@ function endEarlierRuns(parts: Part[]): void {
 
 /**
  * Turns an agent's words on the way into steps of the work beside them. A message stays when it is the last before the
- * user's next words, a question or the run's end, holds more than a note, or has no work to go into. In a run still
- * going only short notes fold, once the next message is there: whether a longer one is what the run had to say is known
- * when it ends (`isPassingUpdate`), and nothing that folded comes back.
+ * user's next words, a question or the run's end, holds more than a note, or has no work to go into. A short note folds
+ * once the next message is there, and a longer update once a later one has substance too, so the latest of those stays.
+ * Later messages only add to that, so nothing that folded comes back.
  */
-function settle(parts: Part[], from: number, isOpen: FoldInput["isOpen"]): void {
+function settle(parts: Part[], isOpen: FoldInput["isOpen"]): void {
   const isWork = (part: Part) => part.kind === "step" && (part.step.kind === "tool" || part.step.kind === "thought");
   const note = parts.map(() => false);
   let run: number | null = null;
-  /** The message that closes the stretch being read, from its end; null until there is one. */
-  let closing: string | null = null;
+  /** The message that closes the stretch being read, from its end, was seen. */
+  let closed = false;
+  /** A later message of the stretch has substance. */
+  let replaced = false;
   /** Work was done between this message and the next. */
   let worked = false;
   for (let at = parts.length - 1; at >= 0; at -= 1) {
     const part = parts[at]!;
     if (part.run !== run) {
       run = part.run;
-      closing = null;
+      closed = false;
     }
     if (part.kind === "step") {
-      if (part.step.kind === "tool" && QUESTION_TOOL_RE.test(part.step.call.title)) closing = null;
+      if (part.step.kind === "tool" && QUESTION_TOOL_RE.test(part.step.call.title)) closed = false;
       if (isWork(part)) worked = true;
     } else if (part.kind === "row" && part.row.kind === "user") {
-      closing = null;
+      closed = false;
     } else if (part.kind === "row" && part.row.kind === "agent") {
       const text = stripSuggestionsFences(part.row.text).trim();
-      if (closing === null) closing = text;
-      else note[at] = isProgressNote(text) || (part.index < from && worked && isPassingUpdate(text, closing));
+      note[at] = closed && (isProgressNote(text) || (worked && isPassingUpdate(text, replaced)));
+      replaced = (closed && replaced) || isSubstantial(text);
+      closed = true;
       worked = false;
     }
   }
@@ -267,11 +271,36 @@ function settle(parts: Part[], from: number, isOpen: FoldInput["isOpen"]): void 
   }
 }
 
+/**
+ * Puts a card beside the one before it when the agent only thought or left a note between the two, so they become one
+ * group; those steps go into the work line after them. A line the reader opened stays where it is.
+ */
+function joinCards(parts: Part[], isOpen: FoldInput["isOpen"]): void {
+  const action = (part: Part) => (part.kind === "card" ? parseSubagentNotice(part.row.text)?.action : undefined);
+  const opened = (part: Part | undefined) => part?.kind === "step" && isOpen?.(`fold:${part.step.index}`) === true;
+  for (let at = 1; at < parts.length; at += 1) {
+    const card = parts[at]!;
+    if (card.kind !== "card") continue;
+    let before = at - 1;
+    while (before >= 0) {
+      const part = parts[before]!;
+      if (part.kind !== "step" || (part.step.kind !== "thought" && part.step.kind !== "commentary")) break;
+      before -= 1;
+    }
+    const other = parts[before];
+    if (before === at - 1 || other?.run !== card.run || action(other) !== action(card)) continue;
+    if (parts.slice(before + 1, at).some(opened) || opened(parts[at + 1])) continue;
+    parts.splice(at, 1);
+    parts.splice(before + 1, 0, card);
+  }
+}
+
 export function timelineItems(entries: ReadonlyArray<Entry>, input: FoldInput = {}): FoldedItem[] {
   const from = liveFrom(entries, input);
   const parts = partsOf(entries, input);
   endEarlierRuns(parts);
-  settle(parts, from, input.isOpen);
+  settle(parts, input.isOpen);
+  joinCards(parts, input.isOpen);
 
   /** The last message of each run, which keeps its buttons however short it is. */
   const lastSaid = new Map<number, number>();

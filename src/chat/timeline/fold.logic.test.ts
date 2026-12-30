@@ -45,7 +45,7 @@ class Session {
 
   /**
    * What holds after every step: rows are added at the end or updated in place, one status says it runs, and all that
-   * may leave is a short note with a newer message under it, or a work line that joined its neighbour. Nothing that
+   * may leave is a note or plain update with a newer message under it, or a work line or card that joined its neighbour. Nothing that
    * left comes back, and its words are in a work line.
    */
   private check() {
@@ -64,7 +64,11 @@ class Session {
           expect(steps).toEqual(expect.arrayContaining(item.block.steps));
           continue;
         }
-        expect(item.kind === "row" && item.row.kind === "agent" && isProgressNote(item.row.text), item.key).toBe(true);
+        if (item.kind === "subagents") {
+          expect(items.flatMap((other) => (other.kind === "subagents" ? other.group.notices : []))).toEqual(expect.arrayContaining(item.group.notices));
+          continue;
+        }
+        expect(item.kind === "row" && item.row.kind === "agent" && (isProgressNote(item.row.text) || isPassingUpdate(item.row.text, true)), item.key).toBe(true);
         expect(steps.map((step) => step.key)).toContain(item.key);
         const newest = items.filter((other) => other.kind === "row" && other.row.kind === "agent").at(-1)!.key;
         expect(item.key === said && newest === said, "the newest message stays").toBe(false);
@@ -105,7 +109,7 @@ class Session {
     this.check();
     // Settling keeps every card, notice, bubble and message with substance, in the order it had.
     const kept = (item: FoldedItem) =>
-      item.kind === "subagents" || (item.kind === "row" && !(item.row.kind === "agent" && (isProgressNote(item.row.text) || isPassingUpdate(item.row.text, LONG))));
+      item.kind === "subagents" || (item.kind === "row" && !(item.row.kind === "agent" && (isProgressNote(item.row.text) || isPassingUpdate(item.row.text, true))));
     const after = this.items().map((item) => item.key);
     expect(after.filter((key) => this.gone.has(key))).toEqual([]);
     expect(after.filter((key) => before.some((item) => item.key === key && kept(item)))).toEqual(before.filter(kept).map((item) => item.key));
@@ -221,7 +225,7 @@ describe("a conversation replayed as it arrives", () => {
     s.reloaded();
   });
 
-  it("folds a longer update when the run ends, unless it says more than the closing message or no work followed it", () => {
+  it("folds a longer update once a later message has substance and work was done between them", () => {
     const run = (between: (s: Session) => void, last: string) => {
       const s = new Session();
       s.start("Go");
@@ -229,8 +233,6 @@ describe("a conversation replayed as it arrives", () => {
       s.say(UPDATE);
       between(s);
       s.say(last);
-      const live = s.shape();
-      expect(live).toContain("agent:update");
       s.end();
       s.reloaded();
       return s.shape();
@@ -246,6 +248,35 @@ describe("a conversation replayed as it arrives", () => {
     // What came before a question is measured against the question.
     expect(run((s) => { work(s); s.say("Which one?"); s.tool(call("ask", { title: "ask_user", kind: "other" })); }, LONG))
       .toEqual(["user:Go", "work(one)", "agent:update", "work(two)", "agent:Which one?", "work(ask) 63s", "agent:long"]);
+  });
+
+  it("keeps only the latest longer update on screen while the run goes, and after it is stopped on a short note", () => {
+    const s = new Session();
+    s.start("Go");
+    s.tool(call("a"));
+    for (const id of ["b", "c", "d"]) {
+      s.say(UPDATE);
+      s.tool(call(id));
+      expect(s.items().filter((item) => item.kind === "row" && item.row.kind === "agent")).toHaveLength(1);
+    }
+    s.say("Next.");
+    s.tool(call("e"));
+    const said = () => s.items().flatMap((item) => (item.kind === "row" && item.row.kind === "agent" ? [item.row.text] : []));
+    expect(said()).toEqual([UPDATE, "Next."]);
+    s.end();
+    expect(said()).toEqual([UPDATE, "Next."]);
+  });
+
+  it("keeps a longer update with structure, however much follows it", () => {
+    const s = new Session();
+    s.start("Go");
+    s.tool(call("a"));
+    s.say(LIST);
+    s.tool(call("b"));
+    s.say(UPDATE);
+    s.tool(call("c"));
+    s.say(UPDATE);
+    expect(s.items().flatMap((item) => (item.kind === "row" && item.row.kind === "agent" ? [item.row.text] : []))).toEqual([LIST, UPDATE]);
   });
 
   it("does not join a line the reader opened to the one above it, until they close it", () => {
@@ -327,6 +358,32 @@ describe("a conversation replayed as it arrives", () => {
     const cards = s.items().find((item) => item.kind === "subagents")!;
     expect(cards.kind === "subagents" && cards.group.notices.map((row) => row.until !== undefined)).toEqual([true, false]);
     s.reloaded();
+  });
+
+  it("joins the cards of subagents started with only thoughts and notes between them", () => {
+    const start = (between: (s: Session) => void) => {
+      const s = new Session();
+      s.start("Review it");
+      s.tool(call("diff"));
+      s.tool(spawn("s1"), {}, () => void s.note("Spawned subagent Host (Codex).", "a"));
+      between(s);
+      s.tool(spawn("s2"), {}, () => void s.note("Spawned subagent Client (Codex).", "b"));
+      return s;
+    };
+    const s = start((one) => one.think("Now the client."));
+    expect(s.shape()).toEqual(["user:Review it", "work(diff)", "cards(Spawned Spawned)", "status(thought)"]);
+    // A note between them is the newest message until the next one, which lets it fold.
+    const noted = start((one) => { one.think("Now the client."); one.say("Starting the other."); });
+    expect(noted.shape()).toEqual(["user:Review it", "work(diff)", "cards(Spawned)", "work(thought)", "agent:Starting the other.", "cards(Spawned)"]);
+    noted.say("Both are running.");
+    expect(noted.shape()).toEqual(["user:Review it", "work(diff)", "cards(Spawned Spawned)", "work(thought commentary)", "agent:Both are running."]);
+    noted.end();
+    noted.reloaded();
+    // Work done between them keeps them apart, and so does a line the reader opened.
+    expect(start((one) => one.tool(call("test"))).shape()).toEqual(["user:Review it", "work(diff)", "cards(Spawned)", "work(test)", "cards(Spawned)"]);
+    const thought = s.entries.findIndex((entry) => "Thought" in entry);
+    expect(timelineItems(s.entries, { ...s.input(), isOpen: (key) => key === `fold:${thought}` }).map((item) => item.kind))
+      .toEqual(["row", "activity", "subagents", "activity", "subagents"]);
   });
 
   it("puts small notices in the work and leaves the rest where they happened", () => {
@@ -446,19 +503,19 @@ describe("the status", () => {
 });
 
 describe("isPassingUpdate", () => {
-  it("takes plain paragraphs that say no more than the closing message, and nothing with structure", () => {
-    expect(isPassingUpdate(UPDATE, LONG)).toBe(true);
-    expect(isPassingUpdate("One.\n\nTwo.", "Done.")).toBe(true);
-    expect(isPassingUpdate(UPDATE, "Done.")).toBe(false);
-    expect(isPassingUpdate("word ".repeat(120), "word ".repeat(200))).toBe(false);
+  it("takes plain paragraphs of substance once replaced, shorter ones at once, and nothing with structure", () => {
+    expect(isPassingUpdate(UPDATE, true)).toBe(true);
+    expect(isPassingUpdate("One.\n\nTwo.", false)).toBe(true);
+    expect(isPassingUpdate(UPDATE, false)).toBe(false);
+    expect(isPassingUpdate("word ".repeat(120), true)).toBe(false);
     const lead = "Here are the results.\n\n";
     for (const text of [
       LIST, "| a |\n|---|", "Package | Status\n--- | ---\nAPI | Failed", "```ts\nlet a;\n```", "~~~\nlet a;\n~~~", "![shot](a.png)", "![shot][a]", "![shot]",
       "## Done", "Done\n===", "Done\n---", "1) The loop\n2) The error", "> It failed",
     ]) {
-      expect(isPassingUpdate(`${lead}${text}`, LONG), text).toBe(false);
+      expect(isPassingUpdate(`${lead}${text}`, true), text).toBe(false);
     }
-    expect(isPassingUpdate(`${lead}The a--b case -- and x == y || z -- passes.`, LONG)).toBe(true);
+    expect(isPassingUpdate(`${lead}The a--b case -- and x == y || z -- passes.`, true)).toBe(true);
   });
 });
 

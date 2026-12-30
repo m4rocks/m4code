@@ -397,7 +397,7 @@ for (const [name, width] of [["desktop", 900], ["phone", 390]] as const) {
     it("shows the line that took in a tall message the reader was in the middle of", async () => {
       const tall: Entry = { Agent: "a\n\n".repeat(60).trim() };
       const live: Entry[] = [{ User: "Go" }, tool("one"), tall, tool("two"), { Agent: paragraphs("End", 12) }];
-      hold(live, true);
+      hold(live.slice(0, 4), true);
       const view = open(width);
       await frames();
       const row = () => [...view.host.querySelectorAll<HTMLElement>("[data-index]")].find((one) => one.textContent?.startsWith("aaaa"));
@@ -406,23 +406,6 @@ for (const [name, width] of [["desktop", 900], ["phone", 390]] as const) {
       hold(live, false);
       await frames();
       expect(row()).toBeUndefined();
-      expect(view.seen(view.host.querySelector('[data-turn="done"]'))).toBe(true);
-    });
-
-    it("leaves the reader at the line that took in everything they had in view", async () => {
-      const update = (at: number): Entry => ({ Agent: `Part ${at}. ${"The loop leaves the way a finished string does here. ".repeat(10)}` });
-      const long: Entry = { Agent: paragraphs("Case", 6) };
-      const live: Entry[] = [{ User: "Go" }, long, ...[1, 2, 3, 4, 5, 6, 7, 8].flatMap((at) => [tool(`part-${at}`), update(at)]), tool("last"), { Agent: paragraphs("End", 12) }];
-      hold(live, true);
-      const view = open(width);
-      await frames();
-      // Only the rows near the view are drawn, so the way there is a screen at a time.
-      while (view.line("Part 4.") === undefined) await view.scrollTo(view.scroller.querySelector("[data-index]")!, 0);
-      await view.scrollTo(view.line("Part 4.")!, 20);
-      expect(view.anySeen(view.line("Case 6.") ?? null) || view.anySeen(view.line("End 1.") ?? null)).toBe(false);
-      hold(live, false);
-      await frames();
-      expect(view.line("Part 4.")).toBeUndefined();
       expect(view.seen(view.host.querySelector('[data-turn="done"]'))).toBe(true);
     });
 
@@ -633,16 +616,17 @@ describe("scrolling up while the agent works", () => {
   }
 
   it("keeps the line being read when folded notes leave the page too short for where the view was", async () => {
-    const update = (at: number): Entry => ({ Agent: `Part ${at}. ${"The loop leaves the way a finished string does here. ".repeat(10)}` });
-    const live: Entry[] = [{ User: "Go" }, { Agent: paragraphs("Case", 6) }, ...[1, 2, 3, 4, 5, 6, 7, 8].flatMap((at) => [tool(`part-${at}`), update(at)]), tool("last"), { Agent: paragraphs("End", 12) }];
-    hold(live, true);
+    const lines = (name: string, count: number): Entry => ({ Agent: Array.from({ length: count }, (_, at) => `${name} ${at + 1}.`).join("\n\n") });
+    const said: Entry[] = [{ User: "Go" }, { Agent: paragraphs("Case", 6) }, tool("one"), lines("Part", 50), tool("last")];
+    // The closing message is still short; a few more words give it substance, and the update above it folds.
+    hold([...said, lines("End", 20)], true);
     const view = open(900);
     await frames(20);
     await view.scrollTo(view.line("End 8.")!, 250);
     const before = view.line("End 8.")!.getBoundingClientRect().top;
     const [top, tall] = [view.scroller.scrollTop, view.scroller.scrollHeight];
     expect(view.fromEnd()).toBeGreaterThan(2);
-    hold(live, false);
+    hold([...said, lines("End", 25)], false);
     await frames(20);
     expect(view.scroller.scrollHeight).toBeLessThan(tall);
     expect(top).toBeGreaterThan(view.scroller.scrollHeight - view.scroller.clientHeight);

@@ -54,7 +54,7 @@ export const SUBAGENT_INSTRUCTIONS =
 
 /** How replies should look in m4code's chat. */
 export const REPLIES = `Follow the user's requested format. Otherwise, lead with the answer and keep short replies brief.
-Progress notes fold away with your tool calls: short ones at your next message, longer plain ones when your turn ends. Put everything the user must see (results, images, tables, questions, suggestions) in your last message.
+Progress notes fold away with your tool calls: short ones at your next message, longer plain ones once more follow. Put everything the user must see (results, images, tables, questions, suggestions) in your last message.
 Embed screenshots and other images you want the user to see directly in your final reply. Put each on its own line using Markdown image syntax, including the leading !, with no backticks or code fence. For example:
 
 ![Settings on mobile](/Users/me/shots/settings.png)
