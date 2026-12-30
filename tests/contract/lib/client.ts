@@ -96,7 +96,7 @@ export class Client {
     if (event.type === "threadRemoved") delete this.threads[event.id];
   }
 
-  open(timeout: number): Promise<this> {
+  open(timeout = 60_000): Promise<this> {
     return new Promise((resolve, reject) => {
       const fail = (why: string) => {
         clearTimeout(timer);
