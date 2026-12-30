@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { draftKey, mentionRows, type MentionSession, moveDraft, readDraft, writeDraft, type DraftStorage } from "./composer.logic";
+import { detectTrigger, draftKey, mentionRows, type MentionSession, moveDraft, readDraft, writeDraft, type DraftStorage } from "./composer.logic";
 
 function memoryStorage(): DraftStorage & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -69,7 +69,7 @@ describe("mentionRows", () => {
     it("finds one by the device it is on, and says which that is", () => {
       const rows = listed("buzz", [session("here", 2), session("away", 1, { device: "buzzard" })]);
       expect(rows).toEqual([
-        { key: "session:away", title: "Session away", subtitle: "session · app · buzzard", insert: { kind: "session", id: "away", title: "Session away", device: "buzzard" } },
+        { key: "session:away", title: "Session away", subtitle: "app · buzzard", insert: { kind: "session", id: "away", title: "Session away", device: "buzzard" } },
       ]);
     });
   });
@@ -78,4 +78,26 @@ describe("mentionRows", () => {
 it("keeps the files the host matched loosely, after the ones that hold the typed text", () => {
   const rows = mentionRows({ query: "cview", paths: ["src/chat/ChatView.tsx", "src/cview.ts", "src/other.ts"], symbols: [], sessions: [] });
   expect(rows.map((row) => row.key)).toEqual(["file:src/cview.ts", "file:src/chat/ChatView.tsx"]);
+});
+
+it("lets a mention run over spaces, but not start with one or cross a chip", () => {
+  expect(detectTrigger("see @fix the par")).toEqual({ kind: "mention", query: "fix the par", start: 4 });
+  expect(detectTrigger("mail @ home")).toBeNull();
+  expect(detectTrigger("@src \uFFFC then")).toBeNull();
+  expect(detectTrigger(`@a ${"word ".repeat(30)}`)).toBeNull();
+});
+
+it("lists sessions ahead of files, and matches their words in any order", () => {
+  const sessions = [{ id: "s", title: "Fix the parser", project: "app", device: null, lastActivity: 1, subagent: false }];
+  expect(mentionRows({ query: "parser", paths: ["src/parser.ts"], symbols: [], sessions }).map((row) => row.key)).toEqual([
+    "session:s",
+    "file:src/parser.ts",
+  ]);
+  expect(mentionRows({ query: "parser fix ", paths: [], symbols: [], sessions }).map((row) => row.key)).toEqual(["session:s"]);
+});
+
+it("after a space, offers only a file whose path holds the text as typed", () => {
+  const keys = (query: string) => mentionRows({ query, paths: ["My Notes.md", "src/main.ts"], symbols: [], sessions: [] }).map((row) => row.key);
+  expect(keys("my no")).toEqual(["file:My Notes.md"]);
+  expect(keys("src/main.ts ")).toEqual([]);
 });

@@ -4,7 +4,7 @@ import { interruptThread, notifyFailure, respondQuestion, restoreOutboxRowDoc, s
 import { GUTTER } from "@/chat/column";
 import { ownAnswerField } from "@/chat/dock/question.logic";
 import { plural } from "@/chat/markdown/markdown.logic";
-import { useCallback, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { Editor, JSONContent } from "@tiptap/react";
 import { ArrowLeftRight, ArrowUp, Bot, CircleHelp, Clock, CornerDownRight, GitBranch, Paperclip, ShieldAlert, Square, WifiOff } from "lucide-react";
 import { toast } from "sonner";
@@ -91,6 +91,10 @@ const EMPTY_NEW_SESSION: NewSessionDraft = {
 };
 
 interface OpenMenu extends EditorTrigger {
+  /** When each session was last active as the menu opened: the list is ordered by it, so nothing moves under Enter. */
+  activity: Record<string, number>;
+  /** The arrows have chosen a row of this list. */
+  moved: boolean;
   index: number;
 }
 
@@ -186,8 +190,11 @@ export function Composer({
   const [sending, setSending] = useState(false);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
-  const [found, setFound] = useState<{ root: string; paths: string[]; symbols: CodeSymbol[] }>({
+  // Where Escape closed a menu, so typing on in the same token does not bring it back.
+  const dismissedAt = useRef<number | null>(null);
+  const [found, setFound] = useState<{ root: string; query: string; paths: string[]; symbols: CodeSymbol[] }>({
     root: "",
+    query: "",
     paths: [],
     symbols: [],
   });
@@ -218,6 +225,7 @@ export function Composer({
   const draftDirtyRef = useRef(false);
   const draftKey = threadId ?? NEW_SESSION_DRAFT;
   // Handlers that outlive a render (a refused row arriving after the user switched sessions) read the current key here.
+  const dropping = useComposerDraft((s) => s.dropTarget === draftKey);
   const draftKeyRef = useRef(draftKey);
   useEffect(() => {
     draftKeyRef.current = draftKey;
@@ -387,22 +395,25 @@ export function Composer({
 
   const mentionRoot = `${targetHostId ?? ""}\u0000${cwd ?? ""}`;
   const mentionQuery = menu?.kind === "mention" ? menu.query : null;
+  /** The computer a session is on, when that is not the one this message goes to. */
+  const deviceOf = (id: string) => {
+    const owner = threadHosts[id] ?? targetHostId;
+    return owner === null || owner === targetHostId ? null : (environments[owner]?.name ?? remoteHosts[owner]?.name ?? null);
+  };
   const sessions =
     menu?.kind === "mention"
       ? Object.values(useAppStore.getState().threads)
           .filter((t) => t.id !== threadId && !t.side)
-          .map((t) => {
-            const owner = threadHosts[t.id] ?? targetHostId;
-            return {
-              id: t.id,
-              title: t.title,
-              // A desktop this client is not connected to passes on its sessions without its projects.
-              project: placeName(t, allProjects.find((p) => p.id === t.projectId)?.name),
-              device: owner === null || owner === targetHostId ? null : (environments[owner]?.name ?? remoteHosts[owner]?.name ?? null),
-              lastActivity: t.lastActivity,
-              subagent: t.parentId !== null,
-            };
-          })
+          .map((t) => ({
+            id: t.id,
+            title: t.title,
+            // A desktop this client is not connected to passes on its sessions without its projects.
+            project: placeName(t, allProjects.find((p) => p.id === t.projectId)?.name),
+            device: deviceOf(t.id),
+            // One that appeared since the menu opened goes last.
+            lastActivity: menu.activity[t.id] ?? 0,
+            subagent: t.parentId !== null,
+          }))
       : [];
   const rows: MenuRow[] =
     menu === null
@@ -417,6 +428,11 @@ export function Composer({
             sessions,
           });
   const highlighted = clampIndex(menu?.index ?? 0, rows.length);
+  const searching = mentionQuery !== null && cwd !== null && (found.root !== mentionRoot || found.query !== mentionQuery);
+  // After a space the writer may just be done with the sentence, so Enter sends unless the arrows chose a row.
+  const enterSends = menu?.kind === "mention" && /\s$/.test(menu.query) && !menu.moved;
+  // With a space in it and nothing matching, an `@` is just part of the sentence: Enter sends and Escape stops.
+  const openMenu = menu !== null && !(menu.kind === "mention" && /\s/.test(menu.query) && rows.length === 0) ? menu : null;
   // Typed under a question that takes an answer of the user's own, a message is that answer.
   const asked = state?.pending[0];
   // A question arriving mid-draft must not turn a follow-up into an answer.
@@ -440,10 +456,10 @@ export function Composer({
     const parsed = parseMention(mentionQuery);
     const host = targetHostId ? ([targetHostId] as const) : [];
     const timer = setTimeout(() => {
-      const show = (paths: string[], symbols: CodeSymbol[]) => !cancelled && setFound({ root: mentionRoot, paths, symbols });
+      const show = (paths: string[], symbols: CodeSymbol[]) => !cancelled && setFound({ root: mentionRoot, query: mentionQuery, paths, symbols });
       const none = () => show([], []);
       if (parsed.kind === "path") api.searchFiles(cwd, parsed.path, 20, ...host).then((paths) => show(paths, []), none);
-      else if (parsed.name === "") none();
+      else if (parsed.name === "" || /\s/.test(mentionQuery)) none();
       else api.searchSymbols(cwd, parsed.name, 20, ...host).then((symbols) => show([], symbols), none);
     }, 120);
     return () => {
@@ -458,10 +474,18 @@ export function Composer({
     setMenu(null);
   };
 
+  // Read when something lands, which is long after the render that knew the devices.
+  const deviceOfRef = useRef(deviceOf);
+  useLayoutEffect(() => {
+    deviceOfRef.current = deviceOf;
+  });
   const drainPending = useCallback(() => {
     const box = editorRef.current;
     if (box === null || (useComposerDraft.getState().pending[draftKey]?.length ?? 0) === 0) return;
-    box.receive(useComposerDraft.getState().take(draftKey));
+    box.receive(useComposerDraft.getState().take(draftKey), (id) => {
+      const session = useAppStore.getState().threads[id];
+      return session === undefined ? null : { kind: "session", id, title: session.title, device: deviceOfRef.current(id) };
+    });
   }, [draftKey]);
   useEffect(() => {
     drainPending();
@@ -855,7 +879,7 @@ export function Composer({
 
   const onKeyDown = (event: KeyboardEvent, editor: Editor): boolean => {
     const composing = isImeKey(event);
-    if (event.key === "Escape" && !event.repeat && !composing && menu === null && stoppable) {
+    if (event.key === "Escape" && !event.repeat && !composing && openMenu === null && stoppable) {
       event.preventDefault();
       void interruptThread(threadId);
       return true;
@@ -869,11 +893,11 @@ export function Composer({
       isSlash: editor.getText().trimStart().startsWith("/"),
       canSteer,
       composing,
-      menu: menu !== null,
+      menu: openMenu !== null,
       enterNewline: touch,
     };
     let intent = resolveKeyIntent(keyPress);
-    if (intent === "menu" && rows.length === 0 && event.key !== "Escape") intent = resolveKeyIntent({ ...keyPress, menu: false });
+    if (intent === "menu" && (rows.length === 0 ? event.key !== "Escape" : event.key === "Enter" && enterSends)) intent = resolveKeyIntent({ ...keyPress, menu: false });
     if (intent === "none") return false;
     if (intent === "newline") {
       event.preventDefault();
@@ -889,12 +913,15 @@ export function Composer({
     if (intent !== "menu" && editor.isActive("codeBlock") && !keyPress.modKey) return false;
     event.preventDefault();
     if (intent === "menu") {
-      if (event.key === "Escape") setMenu(null);
+      if (event.key === "Escape") {
+        dismissedAt.current = menu?.from ?? null;
+        setMenu(null);
+      }
       else if (event.key === "Enter" || event.key === "Tab") {
         const row = rows[highlighted];
         if (row) accept(row);
       } else if (menu) {
-        setMenu({ ...menu, index: stepIndex(highlighted, event.key === "ArrowDown" ? 1 : -1, rows.length) });
+        setMenu({ ...menu, moved: true, index: stepIndex(highlighted, event.key === "ArrowDown" ? 1 : -1, rows.length) });
       }
       return true;
     }
@@ -1062,7 +1089,7 @@ export function Composer({
             }}
             className={cn(
               "relative rounded-xl bg-card transition-colors ",
-              dragging && "ring-1 ring-ring bg-accent/40",
+              (dragging || dropping) && "ring-1 ring-ring bg-accent/40",
             )}
           >
             {threadId !== null && asked !== undefined && !beside ? (
@@ -1214,8 +1241,8 @@ export function Composer({
               empty={empty}
               // A waiting request answers to the digits, which a focused box would take as text.
               autoFocus={!beside && summary?.status !== "needsYou"}
-              menuControls={menu !== null ? menuId : undefined}
-              activeOptionId={menu !== null && rows.length > 0 ? `${menuId}-row-${highlighted}` : undefined}
+              menuControls={openMenu !== null ? menuId : undefined}
+              activeOptionId={openMenu !== null && rows.length > 0 ? `${menuId}-row-${highlighted}` : undefined}
               onChange={(isEmpty, attachments) => {
                 setEmpty(isEmpty);
                 setAttachmentCount(attachments);
@@ -1223,13 +1250,23 @@ export function Composer({
                 scheduleDraftSave(isEmpty);
                 if (!isEmpty) startAhead();
               }}
-              onTrigger={(trigger) =>
-                setMenu((cur) =>
-                  trigger === null
-                    ? null
-                    : { ...trigger, index: cur?.kind === trigger.kind && cur.from === trigger.from ? cur.index : 0 },
-                )
-              }
+              onTrigger={(trigger, selecting) => {
+                if (trigger === null ? !selecting : trigger.from !== dismissedAt.current) dismissedAt.current = null;
+                const dismissed = dismissedAt.current !== null;
+                setMenu((cur) => {
+                  if (trigger === null || dismissed) return null;
+                  const opened = cur?.kind === trigger.kind && cur.from === trigger.from ? cur : null;
+                  // Other letters are another list, so the highlight goes back to its top.
+                  const same = opened?.query === trigger.query ? opened : null;
+                  return {
+                    ...trigger,
+                    index: same?.index ?? 0,
+                    moved: same?.moved ?? false,
+                    activity: opened?.activity
+                      ?? Object.fromEntries(Object.values(useAppStore.getState().threads).map((t) => [t.id, t.lastActivity])),
+                  };
+                });
+              }}
               onKeyDown={onKeyDown}
               onFiles={addFiles}
               onFocus={() => {
@@ -1312,11 +1349,13 @@ export function Composer({
               </div>
             </div>
 
-            {menu && (
+            {openMenu && (
               <ComposerMenu
                 id={menuId}
-                kind={menu.kind}
-                symbols={menu.kind === "mention" && menu.query.startsWith("#")}
+                kind={openMenu.kind}
+                symbols={openMenu.kind === "mention" && openMenu.query.startsWith("#")}
+                searching={searching}
+                pickKey={enterSends ? "Tab" : "Enter"}
                 rows={rows}
                 index={highlighted}
                 onPick={accept}

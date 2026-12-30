@@ -77,13 +77,16 @@ interface Trigger {
 /** A mention starts a word, so the character before `@` has to be one of these (or nothing at all). */
 const MENTION_BOUNDARY = /[\s([{,"'`]/;
 
+const MENTION_LIMIT = 80;
+
 /** The trigger the text before the caret ends in: `/` opens its menu only where the text starts. */
 export function detectTrigger(before: string): Trigger | null {
   if (before.startsWith("/")) return /\s/.test(before) ? null : { kind: "slash", query: before.slice(1), start: 0 };
   const at = before.lastIndexOf("@");
   if (at === -1) return null;
   const query = before.slice(at + 1);
-  if (/\s/.test(query) || (at > 0 && !MENTION_BOUNDARY.test(before[at - 1]!))) return null;
+  // A mention may run over spaces, since session titles do, but not start with one, cross a chip, or become prose.
+  if (/^\s|[\n\uFFFC]/.test(query) || (/\s/.test(query) && query.length > MENTION_LIMIT) || (at > 0 && !MENTION_BOUNDARY.test(before[at - 1]!))) return null;
   return { kind: "mention", query, start: at };
 }
 
@@ -186,9 +189,11 @@ export interface MentionSession {
 const SESSION_ROWS = 5;
 
 /**
- * The `@` menu: symbols for `@#name`, otherwise the files the host found (nearest first, each at the typed line or
- * range) and then the sessions whose title, project or device holds the query: the user's own before subagents, and
- * the latest first, whichever computer they are on.
+ * The `@` menu: symbols for `@#name`, otherwise the sessions whose title, project or device holds every typed word
+ * (the user's own before subagents, and the latest first, whichever computer they are on), and then the files the host
+ * found (nearest first, each at the typed line or range). Sessions come first because they are known at once: files
+ * arrive later, and must not move a row the user is about to pick. Once there is a space, only a path holding the text
+ * as typed still counts, so a sentence written after a file's name does not keep matching it.
  */
 export function mentionRows({
   query,
@@ -202,7 +207,9 @@ export function mentionRows({
   sessions: MentionSession[];
 }): MenuRow[] {
   const parsed = parseMention(query);
+  const spaced = /\s/.test(query);
   if (parsed.kind === "symbol") {
+    if (spaced) return [];
     return ranked(symbols, parsed.name.trim(), (symbol) => symbol.name).map((symbol) => ({
       key: `symbol:${symbol.path}:${symbol.line}:${symbol.name}`,
       title: symbol.name,
@@ -213,7 +220,7 @@ export function mentionRows({
   const at = lineLabel(parsed.line, parsed.endLine);
   const exact = ranked(paths, parsed.path, (path) => path).sort((left, right) => left.length - right.length || left.localeCompare(right));
   // The host's loose matches follow, in its own order.
-  const loose = paths.filter((path) => !exact.includes(path) && matchesLoosely(path, parsed.path));
+  const loose = spaced ? [] : paths.filter((path) => !exact.includes(path) && matchesLoosely(path, parsed.path));
   const files: MenuRow[] = [...exact, ...loose]
     .slice(0, MENU_LIMIT)
     .map((path) => {
@@ -227,17 +234,22 @@ export function mentionRows({
       };
     });
   const latest = sessions.slice().sort((a, b) => b.lastActivity - a.lastActivity);
-  const matching = (subagent: boolean) =>
-    ranked(latest.filter((session) => session.subagent === subagent), parsed.path, (session) => `${session.title} ${session.project} ${session.device ?? ""}`);
+  const needle = parsed.path.trim().toLowerCase();
+  const words = needle.split(/\s+/);
+  const haystack = (session: MentionSession) => `${session.title} ${session.project} ${session.device ?? ""}`.toLowerCase();
+  const matching = (subagent: boolean) => {
+    const found = latest.filter((session) => session.subagent === subagent && words.every((word) => haystack(session).includes(word)));
+    return [...found.filter((s) => haystack(s).startsWith(needle)), ...found.filter((s) => !haystack(s).startsWith(needle))];
+  };
   // A line range names a file, never a session.
   const named = at === "" ? [...matching(false), ...matching(true)] : [];
   const sessionRows: MenuRow[] = named.slice(0, SESSION_ROWS).map((session) => ({
     key: `session:${session.id}`,
     title: session.title,
-    subtitle: ["session", session.project, session.device].filter(Boolean).join(" · "),
+    subtitle: [session.project, session.device].filter(Boolean).join(" · "),
     insert: { kind: "session", id: session.id, title: session.title, device: session.device },
   }));
-  return [...files, ...sessionRows];
+  return [...sessionRows, ...files];
 }
 
 /** Wraps menu navigation around the ends, so ArrowDown past the last row lands on the first. */

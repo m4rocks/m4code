@@ -38,12 +38,15 @@ export type ComposerInsert =
   /** Files already on the host, as attachment chips; `preview` is an image's object URL, or empty. */
   | { kind: "files"; files: { attachment: Attachment; preview: string }[] }
   /** A file or folder of the session's project, as a reference chip. */
-  | { kind: "file"; path: string; line?: number };
+  | { kind: "file"; path: string; line?: number }
+  /** Another session, dragged in from the list; the box it lands in names it. */
+  | { kind: "session"; id: string };
 
 function isEmpty(item: ComposerInsert): boolean {
   if (item.kind === "message") return false;
   if (item.kind === "files") return item.files.length === 0;
   if (item.kind === "file") return item.path.length === 0;
+  if (item.kind === "session") return item.id.length === 0;
   return item.text.trim().length === 0;
 }
 
@@ -52,6 +55,9 @@ interface ComposerDraftState {
   pending: Record<string, ComposerInsert[]>;
   /** A harness switch picked in a session's model picker, applied when the next message is sent. */
   handoff: Record<string, StagedHandoff>;
+  /** The box a dragged session is over, which lights up to take it. */
+  dropTarget: string | null;
+  setDropTarget: (key: string | null) => void;
   insert: (threadId: string, item: ComposerInsert) => void;
   take: (threadId: string) => ComposerInsert[];
   setHandoff: (threadId: string, target: StagedHandoff | null) => void;
@@ -60,6 +66,10 @@ interface ComposerDraftState {
 export const useComposerDraft = create<ComposerDraftState>()((set, get) => ({
   pending: {},
   handoff: {},
+  dropTarget: null,
+  setDropTarget: (dropTarget) => {
+    if (get().dropTarget !== dropTarget) set({ dropTarget });
+  },
   insert: (threadId, item) => {
     if (isEmpty(item)) return;
     set((state) => ({

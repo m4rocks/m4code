@@ -42,7 +42,7 @@ export interface MessageEditorHandle {
   /** Puts uploaded files at the caret, an image with its picture when there is one. */
   attach: (files: { attachment: Attachment; preview: string }[]) => void;
   /** What the timeline handed over: text, or a citation block. */
-  receive: (items: ComposerInsert[]) => void;
+  receive: (items: ComposerInsert[], sessionOf: (id: string) => MenuInsert | null) => void;
   /** A message the host refused, back in the box as it was sent, ahead of anything typed since. */
   restore: (doc: JSONContent) => void;
 }
@@ -83,6 +83,21 @@ function insertContent(insert: MenuInsert): JSONContent[] {
 }
 
 const space: JSONContent = { type: "text", text: " " };
+
+/**
+ * Puts something dragged in at the caret, a space apart from a word it would run into. A selection is kept, the drop
+ * going after it, and code takes no chips, so from inside a code block it goes on a line of its own underneath.
+ */
+function dropIn(editor: Editor, content: JSONContent[]): void {
+  const { $to } = editor.state.selection;
+  if ($to.parent.type.spec.code || !$to.parent.inlineContent) {
+    const at = $to.depth === 0 ? $to.pos : $to.after();
+    editor.chain().insertContentAt(at, { type: "paragraph", content }).focus().run();
+    return;
+  }
+  const before = $to.parent.textBetween(Math.max(0, $to.parentOffset - 1), $to.parentOffset, undefined, "\uFFFC");
+  editor.chain().focus().setTextSelection($to.pos).insertContent([...(/\S/.test(before) ? [space] : []), ...content]).run();
+}
 
 /**
  * The serializer backslash-escapes `_`, `*`, `` ` `` and their like in plain text and writes `<` as `&lt;`, so
@@ -132,7 +147,8 @@ export function MessageEditor({
   activeOptionId?: string;
   /** After every edit: whether the editor is empty, and whether any attachment nodes exist. */
   onChange: (empty: boolean, attachmentCount: number) => void;
-  onTrigger: (trigger: EditorTrigger | null) => void;
+  /** `selecting` when there is none only because text is selected. */
+  onTrigger: (trigger: EditorTrigger | null, selecting?: boolean) => void;
   /** Gets each key first; returning true keeps it from the editor. Dropped files are the box's to catch. */
   onKeyDown: (event: KeyboardEvent, editor: Editor) => boolean;
   onFiles: (files: File[]) => void;
@@ -175,7 +191,7 @@ export function MessageEditor({
       latest.current.onChange(current.isEmpty, attachmentIds(current).length);
       latest.current.onTrigger(triggerAt(current));
     },
-    onSelectionUpdate: ({ editor: current }) => latest.current.onTrigger(triggerAt(current)),
+    onSelectionUpdate: ({ editor: current }) => latest.current.onTrigger(triggerAt(current), !current.state.selection.empty),
     onFocus: () => latest.current.onFocus(),
     onBlur: () => latest.current.onBlur(),
     onCreate: ({ editor: created }) => sendTextAsTyped(created),
@@ -223,14 +239,20 @@ export function MessageEditor({
           .run();
       },
       restore,
-      receive: (received) => {
+      receive: (received, sessionOf) => {
         // A file or line already referenced in the draft is not added again, so adding a traced path twice is harmless.
         const seen = new Set<string>();
         editor.state.doc.descendants((node) => {
           if (node.type.name === "fileRef" && !node.attrs.endLine) seen.add(`${node.attrs.path}:${node.attrs.line ?? ""}`);
         });
-        for (const item of received) if (item.kind === "message") restore(item.doc);
-        const items = received.filter((item) => item.kind !== "message").filter((item) => {
+        for (const item of received) {
+          if (item.kind === "message") restore(item.doc);
+          if (item.kind !== "session") continue;
+          const session = sessionOf(item.id);
+          if (session === null) continue;
+          dropIn(editor, insertContent(session));
+        }
+        const items = received.filter((item) => item.kind !== "message" && item.kind !== "session").filter((item) => {
           if (item.kind !== "file") return true;
           const key = `${item.path}:${item.line ?? ""}`;
           if (seen.has(key)) return false;

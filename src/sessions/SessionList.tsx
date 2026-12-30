@@ -1,4 +1,4 @@
-import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
+import { DndContext, PointerSensor, closestCenter, useDraggable, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { restrictToParentElement, restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -6,6 +6,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { memo, useCallback, useDeferredValue, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { useComposerDraft } from "@/composer/composerDraft";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { cn, without } from "@/lib/utils";
 import { hostOffline, useAppStore, type HostAway } from "@/runtime/store";
@@ -32,6 +33,7 @@ import { SessionShelfRow } from "./SessionShelfRow";
 import { SwipeActions } from "./SwipeActions";
 import { clockNow, useClock } from "./useClock";
 import { useDepartures } from "./useDepartures";
+import { useDragToComposer } from "./useDragToComposer";
 
 type Confirmation = { id: string; title: string };
 
@@ -73,6 +75,16 @@ const SortableSession = memo(function SortableSession({
   );
 });
 
+/** A shelved session: it has no place to be moved to, but can still be dragged into a message. */
+function DraggableSession({ thread, disabled, draw }: { thread: SessionThread; disabled: boolean; draw: (thread: SessionThread) => ReactNode }) {
+  const { setNodeRef, listeners } = useDraggable({ id: thread.id, disabled });
+  return (
+    <div ref={setNodeRef} {...listeners}>
+      {draw(thread)}
+    </div>
+  );
+}
+
 /** Over the foot of what scrolls, so its rows dissolve into whatever stands under it: a shelf, or the usage limits. */
 function ListFade() {
   return (
@@ -88,7 +100,14 @@ function ListFade() {
  * An open shelf's sessions. The Closed shelf grows with every closed session, so it scrolls in a capped box and only
  * draws the rows in view; the cap leaves the live list most of the sidebar, on a phone too.
  */
-function ShelfSessions({ threads, draw }: { threads: SessionThread[]; draw: (thread: SessionThread) => ReactNode }) {
+function ShelfSessions({ threads, fixed, renaming, draw }: {
+  threads: SessionThread[];
+  /** Rows do not lift: under a finger they swipe, and a drag has nowhere to go. */
+  fixed: boolean;
+  /** The row whose title is being edited, where a drag selects text. */
+  renaming: string | null;
+  draw: (thread: SessionThread) => ReactNode;
+}) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const virtualizer = useVirtualizer({
     count: threads.length,
@@ -115,7 +134,7 @@ function ShelfSessions({ threads, draw }: { threads: SessionThread[]; draw: (thr
               className="absolute inset-x-0 top-0 pb-0.5"
               style={{ transform: `translateY(${item.start}px)` }}
             >
-              {draw(threads[item.index]!)}
+              <DraggableSession thread={threads[item.index]!} disabled={fixed || threads[item.index]!.id === renaming} draw={draw} />
             </div>
           ))}
         </div>
@@ -178,6 +197,10 @@ export function SessionList({
       activationConstraint: coarse ? { delay: 250, tolerance: 8 } : { distance: 6 },
     }),
   );
+
+  const listRef = useRef<HTMLDivElement>(null);
+  const { start: startCarry, end: endCarry, stay, preview } = useDragToComposer(listRef);
+  const modifiers = useMemo(() => [...DND_MODIFIERS, stay], [stay]);
 
   const projectNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -243,6 +266,10 @@ export function SessionList({
   const sortableIds = useMemo(() => (sortableKey === "" ? [] : sortableKey.split("\u0000")), [sortableKey]);
 
   const handleDragEnd = ({ active, over }: DragEndEvent) => {
+    const { left, target } = endCarry();
+    // Let go beside the list, the drag was never a reorder.
+    if (target !== null) useComposerDraft.getState().insert(target, { kind: "session", id: String(active.id) });
+    if (left) return;
     if (!over || active.id === over.id) return;
     const oldIndex = visible.findIndex((thread) => thread.id === active.id);
     const newIndex = visible.findIndex((thread) => thread.id === over.id);
@@ -316,70 +343,79 @@ export function SessionList({
           if (event.pointerType !== "mouse") setMenuFor(rowUnder(event.target));
         }}
       >
-        <div className="flex h-full min-h-0 flex-1 flex-col">
-          <div className="relative flex min-h-0 flex-1 flex-col">
-            <ScrollArea aria-label="Sessions" className="min-h-0 flex-1" viewportClassName="px-2 pb-2">
-              {live.length === 0 && shelves.length === 0 ? (
-                loaded ? (
-                  <p className="px-2 py-3 text-2sm text-subtle-foreground">
-                    No sessions yet.
-                  </p>
-                ) : null
-              ) : visible.length === 0 && folded.length === 0 && query !== "" ? (
-                <p className="px-2 py-3 text-2sm text-subtle-foreground">Nothing matches “{query}”.</p>
-              ) : (
-                <DndContext
-                  sensors={sensors}
-                  collisionDetection={closestCenter}
-                  modifiers={DND_MODIFIERS}
-                  onDragStart={() => setDragging(true)}
-                  onDragEnd={(event) => {
-                    setDragging(false);
-                    handleDragEnd(event);
-                  }}
-                  onDragCancel={() => setDragging(false)}
-                >
-                  <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
+        <div ref={listRef} className="flex h-full min-h-0 flex-1 flex-col">
+          <DndContext
+            sensors={sensors}
+            collisionDetection={closestCenter}
+            modifiers={modifiers}
+            onDragStart={({ active }) => {
+              setDragging(true);
+              const id = String(active.id);
+              startCarry(id, threads[id]?.title ?? "");
+            }}
+            onDragEnd={(event) => {
+              setDragging(false);
+              handleDragEnd(event);
+            }}
+            onDragCancel={() => {
+              setDragging(false);
+              endCarry();
+            }}
+          >
+            <div className="relative flex min-h-0 flex-1 flex-col">
+              <ScrollArea aria-label="Sessions" className="min-h-0 flex-1" viewportClassName="px-2 pb-2">
+                {live.length === 0 && shelves.length === 0 ? (
+                  loaded ? (
+                    <p className="px-2 py-3 text-2sm text-subtle-foreground">
+                      No sessions yet.
+                    </p>
+                  ) : null
+                ) : visible.length === 0 && folded.length === 0 && query !== "" ? (
+                  <p className="px-2 py-3 text-2sm text-subtle-foreground">Nothing matches “{query}”.</p>
+                ) : (
+                <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
                     <div className="flex flex-col gap-1">
                       {visible.map((thread) => (
                         <SortableSession
                           key={thread.id}
                           thread={thread}
-                          disabled={visible.length < 2 || thread.id === renamingThreadId}
+                          disabled={thread.id === renamingThreadId}
                           draw={draw}
                         />
                       ))}
                     </div>
                   </SortableContext>
-                </DndContext>
-              )}
-            </ScrollArea>
-            <ListFade />
-          </div>
-
-          {folded.length === 0 ? null : (
-            <div aria-label="Shelves" className="flex shrink-0 flex-col px-2 py-1">
-              {folded.map(({ shelf, count, held }) => {
-                const expanded = shelf === openShelf;
-                return (
-                  <Collapsible key={shelf} open={expanded} className="flex min-h-0 flex-col">
-                    {/* One shelf open at a time, so the open one can have the room its cap allows. */}
-                    <SessionShelfRow
-                      shelf={shelf}
-                      count={count}
-                      expanded={expanded}
-                      onToggle={() => setOpenShelf(expanded ? null : shelf)}
-                    />
-                    <CollapsibleContent className="grid overflow-hidden data-open:animate-shelf-open data-closed:animate-shelf-close">
-                      <div className="min-h-0 overflow-hidden">
-                        {held.length > 0 ? <ShelfSessions threads={held} draw={draw} /> : null}
-                      </div>
-                    </CollapsibleContent>
-                  </Collapsible>
-                );
-              })}
+                )}
+              </ScrollArea>
+              <ListFade />
             </div>
-          )}
+
+            {folded.length === 0 ? null : (
+              <div aria-label="Shelves" className="flex shrink-0 flex-col px-2 py-1">
+                {folded.map(({ shelf, count, held }) => {
+                  const expanded = shelf === openShelf;
+                  return (
+                    <Collapsible key={shelf} open={expanded} className="flex min-h-0 flex-col">
+                      {/* One shelf open at a time, so the open one can have the room its cap allows. */}
+                      <SessionShelfRow
+                        shelf={shelf}
+                        count={count}
+                        expanded={expanded}
+                        onToggle={() => setOpenShelf(expanded ? null : shelf)}
+                      />
+                      <CollapsibleContent className="grid overflow-hidden data-open:animate-shelf-open data-closed:animate-shelf-close">
+                        <div className="min-h-0 overflow-hidden">
+                          {held.length > 0 ? <ShelfSessions threads={held} fixed={coarse} renaming={renamingThreadId} draw={draw} /> : null}
+                        </div>
+                      </CollapsibleContent>
+                    </Collapsible>
+                  );
+                })}
+              </div>
+            )}
+
+          </DndContext>
+          {preview}
 
           {confirmation !== null ? (
             <ConfirmDialog

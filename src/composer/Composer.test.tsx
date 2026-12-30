@@ -26,6 +26,7 @@ import { readDraft, resolveKeyIntent } from "./composer.logic";
 
 const sendMessage = vi.fn();
 const searchFiles = vi.fn();
+const searchSymbols = vi.fn();
 const createThread = vi.fn();
 const uploadAttachment = vi.fn();
 const setThreadHarness = vi.fn();
@@ -46,6 +47,7 @@ vi.mock("@/runtime/api", () => ({
   api: {
     sendMessage: (...args: unknown[]) => sendMessage(...args),
     searchFiles: (...args: unknown[]) => searchFiles(...args),
+    searchSymbols: (...args: unknown[]) => searchSymbols(...args),
     createThread: (...args: unknown[]) => createThread(...args),
     uploadAttachment: (...args: unknown[]) => uploadAttachment(...args),
     setThreadOption: () => Promise.resolve(null),
@@ -1041,6 +1043,152 @@ it("puts a refused message back in the box, ahead of anything typed since", asyn
     expect(sendMessage.mock.calls[0][0].text).toBe("look at @src/main.ts:12-30");
   });
 
+  it("sends on Enter once a spaced mention matches nothing", async () => {
+    seed();
+    searchFiles.mockResolvedValue(["src/main.ts"]);
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "@src/main.ts is stale");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    expect(sendMessage.mock.calls[0][0].text).toBe("@src/main.ts is stale");
+  });
+
+  it("keeps a menu closed by Escape closed while the same mention is typed on", () => {
+    seed();
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "@ma");
+    fireEvent.keyDown(box, { key: "Escape" });
+    type(box, "@mai");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    type(box, "plain");
+    type(box, "@ma");
+    expect(screen.getByRole("listbox")).toBeTruthy();
+  });
+
+  it("takes a session dropped on it as a reference, a space after the word before", async () => {
+    seed();
+    useAppStore.setState((current) => ({ threads: { ...current.threads, t9: summary({ id: "t9", title: "Fix the parser" }) } }));
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "see");
+    act(() => useComposerDraft.getState().insert("t1", { kind: "session", id: "t9" }));
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    expect(sendMessage.mock.calls[0][0].text).toBe('see the m4code session "Fix the parser" (id t9; read it with read_code_session)');
+  });
+
+  describe("a session menu that stays put", () => {
+    const sessions = () => {
+      seed();
+      useAppStore.setState((current) => ({
+        threads: {
+          ...current.threads,
+          old: summary({ id: "old", title: "Parser one", lastActivity: 1 }),
+          new: summary({ id: "new", title: "Parser two", lastActivity: 2 }),
+        },
+      }));
+      renderComposer();
+      return screen.getByLabelText("Message the agent");
+    };
+    const listed = () => screen.getAllByRole("option").map((option) => option.querySelector("span")?.textContent);
+
+    it("keeps the order it opened with while sessions work on", () => {
+      const box = sessions();
+      type(box, "@parser");
+      expect(listed()).toEqual(["Parser two", "Parser one"]);
+      act(() =>
+        useAppStore.setState((current) => ({
+          threads: {
+            ...current.threads,
+            old: { ...current.threads.old!, lastActivity: 50 },
+            late: summary({ id: "late", title: "Parser three", lastActivity: 99 }),
+          },
+        })),
+      );
+      type(box, "@parse");
+      expect(listed()).toEqual(["Parser two", "Parser one", "Parser three"]);
+    });
+
+    it("sends on Enter after a trailing space, and picks on Tab", async () => {
+      const box = sessions();
+      type(box, "@parser ");
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+      expect(sendMessage.mock.calls[0][0].text).toBe("@parser");
+      type(box, "@parser ");
+      fireEvent.keyDown(box, { key: "Tab" });
+      await waitFor(() => expect(editorOf(box).getJSON().content?.[0].content?.[0]?.type).toBe("sessionRef"));
+    });
+
+    it("picks on Enter after a trailing space once the arrows have chosen", async () => {
+      const box = sessions();
+      type(box, "@parser ");
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(editorOf(box).getJSON().content?.[0].content?.[0]).toMatchObject({ attrs: { id: "old" } }));
+      expect(sendMessage).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a dropped session", () => {
+    const start = () => {
+      seed();
+      useAppStore.setState((current) => ({ threads: { ...current.threads, t9: summary({ id: "t9", title: "Fix the parser" }) } }));
+      renderComposer();
+      return screen.getByLabelText("Message the agent");
+    };
+    const drop = () => act(() => useComposerDraft.getState().insert("t1", { kind: "session", id: "t9" }));
+
+    it("goes after a selection rather than over it", () => {
+      const box = start();
+      type(box, "keep this");
+      act(() => void editorOf(box).commands.setTextSelection({ from: 6, to: 10 }));
+      drop();
+      expect(editorOf(box).getText()).toContain("keep this");
+      expect(JSON.stringify(editorOf(box).getJSON())).toContain('"sessionRef"');
+    });
+
+    it("goes under a code block the caret is in", () => {
+      const box = start();
+      act(() => void editorOf(box).commands.setContent({ type: "doc", content: [{ type: "codeBlock", content: [{ type: "text", text: "x" }] }] }));
+      act(() => void editorOf(box).commands.setTextSelection(2));
+      drop();
+      expect(editorOf(box).getJSON().content?.[0]).toMatchObject({ type: "codeBlock", content: [{ text: "x" }] });
+      expect(JSON.stringify(editorOf(box).getJSON())).toContain('"sessionRef"');
+    });
+  });
+
+  it("keeps a dismissed menu closed through selecting text in its mention", () => {
+    seed();
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "@ma");
+    fireEvent.keyDown(box, { key: "Escape" });
+    act(() => void editorOf(box).commands.setTextSelection({ from: 3, to: 4 }));
+    act(() => void editorOf(box).commands.insertContent("e"));
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("offers nothing to add when nothing matches", () => {
+    seed();
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "@zzzz");
+    expect(screen.getByText("close")).toBeTruthy();
+    expect(screen.queryByText("add")).toBeNull();
+  });
+
+  it("does not search every file for a symbol name with a space in it", async () => {
+    seed();
+    renderComposer();
+    type(screen.getByLabelText("Message the agent"), "@#foo bar");
+    await act(() => new Promise((done) => setTimeout(done, 200)));
+    expect(searchSymbols).not.toHaveBeenCalled();
+  });
+
   it("names another session and tells the agent how to read it", async () => {
     seed();
     useAppStore.setState((current) => ({
@@ -1075,7 +1223,7 @@ it("puts a refused message back in the box, ahead of anything typed since", asyn
     type(box, "as in @buzzard");
 
     const option = await screen.findByRole("option", { name: /Fix the parser/ });
-    expect(option.textContent).toContain("session · tools · buzzard");
+    expect(option.textContent).toContain("tools · buzzard");
     fireEvent.mouseDown(option);
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
