@@ -223,8 +223,15 @@ export default defineConfig({
       {
         // What only a real browser can show: layout, scrolling and focus.
         extends: true,
+        // The highlighter's worker is found too late for Vite's first scan. On a cold cache, as in CI, pre-bundling it
+        // mid-run reloads the page and loses the test frames that were starting.
+        optimizeDeps: {
+          include: ["shiki/core", "shiki/engine/javascript", "shiki/langs", "shiki/dist/themes/github-dark.mjs", "shiki/dist/themes/github-light.mjs"],
+        },
         test: {
           name: "browser",
+          // A loaded runner can take more than the default minute to start a test frame.
+          env: { VITEST_BROWSER_IFRAME_TIMEOUT: "180000" },
           include: ["src/**/*.browser.test.tsx"],
           browser: {
             enabled: true,
