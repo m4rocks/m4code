@@ -1,6 +1,6 @@
 /**
- * Keeps the computer from sleeping on its own while the scope is open, so a running host and its sessions are not
- * suspended when the user walks away or connects from another device. The display may still turn off.
+ * Keeps the computer from sleeping on its own while the scope is open, so an agent at work is not suspended when the
+ * user walks away (`core/stay-awake.ts` says when). The display may still turn off.
  */
 import { Effect, type Scope } from "effect";
 

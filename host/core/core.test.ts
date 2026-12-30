@@ -356,7 +356,7 @@ describe("settings", () => {
     let harnesses = 0;
     const service = new SettingsService(db, {
       publish: (event) => void events.push(event),
-      wakeLock: (on) => void wake.push(on),
+      wakeLock: () => void wake.push(service.current.wake_lock),
       recordChange: (path) => void recorded.push(path),
       harnessesChanged: () => {
         harnesses++;

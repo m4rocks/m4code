@@ -14,7 +14,7 @@ export type SettingUpdate = readonly [path: string, value: unknown];
 export interface SettingEffects {
   readonly publish: (event: Event) => void;
   /** Hold the wake lock, or let it go. */
-  readonly wakeLock: (on: boolean) => void;
+  readonly wakeLock: () => void;
   /** Note when a setting that linked desktops share was changed here. */
   readonly recordChange: (path: string, value: unknown) => void;
   /** Something the list of harnesses is made of has changed. */
@@ -117,7 +117,7 @@ export class SettingsService {
         return failure(`That setting is not valid: ${why}`);
       }
       this.#db.setSetting("environment", "settings", storedSettingsValue(stored));
-      this.#effects.wakeLock(stored.settings.wake_lock);
+      this.#effects.wakeLock();
     }
     if (client !== null) this.#db.setSetting("environment", "client", client);
     if (shared) for (const [path, value] of updates) this.#effects.recordChange(path, value);

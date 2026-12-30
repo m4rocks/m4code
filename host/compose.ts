@@ -53,7 +53,8 @@ export interface Outside {
   readonly complete: Host["complete"];
   /** A test host's agent stands in for every harness. */
   readonly fakeAgent: boolean;
-  readonly wakeLock: (on: boolean) => void;
+  /** The settings were saved, and with them whether the computer may be kept awake. */
+  readonly wakeLock: () => void;
   readonly network: Network;
   readonly terminalsOpen: () => boolean;
   readonly unresumableTerminalsOpen: () => boolean;

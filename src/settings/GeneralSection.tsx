@@ -60,7 +60,7 @@ export function GeneralSection(scope: DeviceScope) {
       <SettingsSection title="System" action={<LocalScope {...scope} ariaLabel="Device for system settings" />}>
         <FlagRow
           label="Prevent sleep"
-          description="Keep this computer awake while m4code runs. The display can still sleep."
+          description="Keep this computer awake while an agent works or waits on you. The display can still sleep."
           settings={hostSettings}
           path="wake_lock"
           hostId={hostId}

@@ -26,6 +26,7 @@ import { set as setAutostart } from "./autostart.ts";
 import { startWatching } from "./files/watch.ts";
 import { guardedImage } from "./files/access.ts";
 import { isReservedFolder } from "./core/folders.ts";
+import { StayAwake } from "./core/stay-awake.ts";
 import { detect, mainCheckout } from "./git/info.ts";
 import { take } from "./git/snapshot.ts";
 import { createAttachedGithub } from "./github/attached.ts";
@@ -180,18 +181,20 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       const acquireWake = (scope: Scope.Closeable): void => {
         if (awake === scope) fork(Scope.provide(wakeLock, scope));
       };
-      const keepAwake = (on: boolean, afterReturn = false): void => {
-        if (on === (awake !== null)) return;
-        if (awake === null) {
-          const scope = Effect.runSync(Scope.fork(services));
-          awake = scope;
-          if (afterReturn) fork(Effect.andThen(Effect.sleep(0), Effect.sync(() => acquireWake(scope))));
-          else acquireWake(scope);
-        } else {
-          fork(closing(awake));
-          awake = null;
-        }
-      };
+      const stayAwake = new StayAwake({
+        allowed: () => made?.settings.current.wake_lock ?? false,
+        hold: (on) => {
+          if (on) {
+            const scope = Effect.runSync(Scope.fork(services));
+            awake = scope;
+            // After what is running now, so neither the start nor a turn waits for a program to be started.
+            forkAfterReturn(Effect.sync(() => acquireWake(scope)));
+          } else if (awake !== null) {
+            fork(closing(awake));
+            awake = null;
+          }
+        },
+      });
 
       // Made after the host, which they need; the host asks for them only once it runs.
       let terminals: Terminals | null = null;
@@ -217,7 +220,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
             claudePath: executablePath(made!.settings.current, "claude"),
           }),
         fakeAgent,
-        wakeLock: keepAwake,
+        wakeLock: () => stayAwake.refresh(),
         network,
         terminalsOpen: () => terminals?.hasSessions() ?? false,
         unresumableTerminalsOpen: () => terminals?.hasUnresumable() ?? false,
@@ -346,6 +349,17 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
         stored,
       );
       const { host, usage, advice } = composed;
+      yield* Scope.provide(
+        Effect.acquireRelease(
+          Effect.sync(() => host.events.subscribe(({ event }) => stayAwake.hear(event))),
+          (unsubscribe) =>
+            Effect.sync(() => {
+              unsubscribe();
+              stayAwake.close();
+            }),
+        ),
+        services,
+      );
       // A packaged Linux server under systemd updates itself; a desktop host waits for its shell to report.
       const root = serverRoot();
       if (root !== null) {
@@ -726,7 +740,6 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       }
       // And the reports that host still owed, after what was queued is on its way.
       children!.resume();
-      keepAwake(host.settings.current.wake_lock, true);
       // Point the sign-in entry at this program again, in case the app moved since it was registered.
       if (host.settings.current.start_on_login) {
         fork(Effect.catch(autostart(true), (error) => Effect.logWarning("could not refresh the sign-in entry", { why: error.message })));
