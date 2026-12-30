@@ -77,7 +77,7 @@ export function InlineBadge({
         }
       }}
       className={cn(
-        "inline text-foreground select-none",
+        "inline text-foreground",
         onOpen &&
           "cursor-pointer outline-none hover:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring",
         selected && "rounded-xs bg-accent/60 ring-1 ring-ring/40",
