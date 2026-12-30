@@ -782,7 +782,9 @@ export async function disconnectHost(hostId: string, dismiss: true | "revoked" =
 
 /**
  * Keeps each remote desktop's sessions as this client last saw them (`sessionCache`), so they stay listed while it is
- * away. Written a moment after the lists settle, not on every event.
+ * away. Written a moment after the lists settle, not on every event. They are kept as listed, with what other desktops
+ * passed on: the next start paints these before the replicas load, and would otherwise show a session closed since as
+ * open, then close it again.
  */
 function rememberSessions(): () => void {
   let timer: number | undefined;
@@ -790,8 +792,13 @@ function rememberSessions(): () => void {
     timer = undefined;
     const state = useAppStore.getState();
     const environments = Object.values(state.environments);
-    for (const env of environments) {
-      if (!env.isLocal && env.welcome !== null) rememberHost(env.id, env.name, Object.values(env.threads), machineOf(state, env.id));
+    // A desktop this client disconnected from is not listed, which says nothing of its sessions.
+    const dismissed = useHosts.getState().dismissedPeerIds;
+    for (const id of new Set([...Object.keys(state.environments), ...Object.keys(rememberedHosts())])) {
+      const env = state.environments[id];
+      const name = env?.welcome ? env.name : rememberedHosts()[id]?.name;
+      if (env?.isLocal || name === undefined || dismissed.includes(id)) continue;
+      rememberHost(id, name, Object.values(state.threads).filter((thread) => state.threadHosts[thread.id] === id), machineOf(state, id));
     }
     // A desktop nothing names any more (removed, or back under a new id) would stay listed as offline for good.
     // Wait until every mounted host has reported its peers before pruning, so an offline or slow startup cannot
@@ -816,7 +823,7 @@ function rememberSessions(): () => void {
     }
   };
   const unsubscribe = useAppStore.subscribe((state, previous) => {
-    if (state.environments !== previous.environments) timer ??= window.setTimeout(save, 2000);
+    if (state.environments !== previous.environments || state.threads !== previous.threads) timer ??= window.setTimeout(save, 2000);
   });
   return () => {
     unsubscribe();

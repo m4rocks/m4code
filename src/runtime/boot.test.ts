@@ -4,6 +4,7 @@ import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
 import { localDrafts, readDraft, writeDraft } from "@/composer/composer.logic";
 import type { Platform, PlatformKind } from "@/platform";
 import type { Entry } from "@/protocol/Entry";
+import type { Replica } from "@/protocol/Replica";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { Welcome } from "@/protocol/Welcome";
@@ -20,9 +21,9 @@ import { useHosts } from "./hosts";
 import { usePendingSends } from "./pendingSends";
 import { Connection, ProtocolMismatchError, RpcError, type SocketLike } from "./rpc";
 import type { OutboxRow } from "./sendOutbox";
-import { forgetHost, rememberedHosts, rememberHost } from "./sessionCache";
+import { forgetHost, rememberedHosts, rememberHost, replicaKey, replicas } from "./sessionCache";
 import { useSelection } from "./selection";
-import { useAppStore } from "./store";
+import { refreshReplicas, useAppStore } from "./store";
 
 const mocks = vi.hoisted(() => ({
   hello: vi.fn(),
@@ -1203,5 +1204,103 @@ describe("session cache pruning", () => {
       vi.unstubAllGlobals();
       useHosts.setState({ hosts: [] });
     }
+  });
+});
+
+describe("remembering a desktop that is away", () => {
+  const summary = (id: string) => detail(id, []).summary;
+  const replica = (id: string, change: Partial<Replica>): Replica => ({
+    hostId: "env-away",
+    hostName: "buzzard",
+    id,
+    version: 2,
+    guard: 1,
+    contentVersion: 1,
+    floor: 0,
+    projectName: null,
+    summary: summary(id),
+    ...change,
+  });
+  const install = (rows: Replica[]) => {
+    for (const row of rows) replicas.set(replicaKey(row.hostId, row.id), row);
+    refreshReplicas();
+  };
+
+  async function start(hosts: string[]) {
+    const sockets: FakeSocket[] = [];
+    vi.stubGlobal("WebSocket", function () {
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      return socket;
+    });
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+    mocks.getPlatform.mockReset().mockResolvedValue(fakePlatform("browser"));
+    useHosts.setState({ hosts: hosts.map((id) => ({ id, name: id, url: `ws://${id}:8734/ws`, token: "t" })), dismissedPeerIds: [] });
+    refreshReplicas();
+    return { runtime: await startRuntime(), sockets };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    replicas.clear();
+    return () => {
+      replicas.clear();
+      forgetHost("env-away");
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      useHosts.setState({ hosts: [], dismissedPeerIds: [] });
+      refreshReplicas();
+    };
+  });
+
+  it("lists a session closed while its desktop was away as closed from the next start's first paint", async () => {
+    rememberHost("env-away", "buzzard", [summary("closed"), summary("deleted"), summary("open"), { ...summary("newer"), lastActivity: 9 }], "laptop");
+    const first = await start(["env-away"]);
+    expect(useAppStore.getState().threads.closed?.closedAt).toBeNull();
+    // The replicas load after the first paint, with what another desktop passed on.
+    install([
+      replica("closed", { summary: { ...summary("closed"), closedAt: 7 } }),
+      replica("deleted", { summary: null }),
+      replica("newer", { summary: { ...summary("newer"), closedAt: 3 } }),
+    ]);
+    await vi.advanceTimersByTimeAsync(2_100);
+    first.runtime.stop();
+
+    replicas.clear();
+    const second = await start(["env-away"]);
+    const { threads } = useAppStore.getState();
+    expect(threads.closed?.closedAt).toBe(7);
+    expect(threads.deleted).toBeUndefined();
+    expect(threads.open?.closedAt).toBeNull();
+    // What this client saw itself after the replica was made still stands.
+    expect(threads.newer?.closedAt).toBeNull();
+    expect(rememberedHosts()["env-away"]).toMatchObject({ name: "buzzard", machine: "laptop" });
+    second.runtime.stop();
+  });
+
+  it("keeps a disconnected desktop's sessions as they were", async () => {
+    rememberHost("env-away", "buzzard", [summary("kept")]);
+    const { runtime } = await start(["env-1"]);
+    useHosts.setState({ dismissedPeerIds: ["env-away"] });
+    refreshReplicas();
+    expect(useAppStore.getState().threads.kept).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(rememberedHosts()["env-away"]?.threads.map((thread) => thread.id)).toEqual(["kept"]);
+    runtime.stop();
+  });
+
+  it("goes by a connected desktop's own list over a replica that lags behind it", async () => {
+    mocks.hello.mockReset().mockResolvedValue({
+      ...welcome(),
+      host: { ...welcome().host, environmentId: "env-away" },
+      threads: [{ ...summary("live"), closedAt: 8 }],
+    });
+    const { runtime, sockets } = await start(["env-away"]);
+    sockets[0]!.open();
+    await vi.advanceTimersByTimeAsync(100);
+    install([replica("live", {})]);
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(rememberedHosts()["env-away"]?.threads.map((thread) => thread.closedAt)).toEqual([8]);
+    runtime.stop();
   });
 });
