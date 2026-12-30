@@ -432,12 +432,35 @@ export function ChatTimeline({
     },
   });
 
+  // A row out of view above changes size after it was measured, as when its image arrives. The virtualizer lets that push
+  // the text away while the reader scrolls up; here the text stays under the finger whichever way it moves.
+  useLayoutEffect(() => {
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (row, _delta, instance) => {
+      const top = instance.scrollOffset ?? 0;
+      return instance.itemSizeCache.has(row.key) ? row.end <= top : row.start < top;
+    };
+  }, [virtualizer]);
+
+  /**
+   * How far the rows are drawn above their place in the layout. An iPhone takes no scroll correction during a touch or
+   * its fling, so the virtualizer holds it back and draws the rows shifted by it instead.
+   */
+  const heldBack = useCallback(() => {
+    const drawn = virtualizer.getVirtualItems()[0];
+    return drawn === undefined ? 0 : (virtualizer.measurementsCache[drawn.index]?.start ?? drawn.start) - drawn.start;
+  }, [virtualizer]);
+  /** Where a row is drawn, which is what the scroll position is measured against. */
+  const drawnStart = (index: number) => {
+    const start = virtualizer.measurementsCache[index]?.start;
+    return start === undefined ? undefined : start - heldBack();
+  };
+
   const height = virtualizer.getTotalSize();
-  const anchorTop = anchor === undefined ? undefined : virtualizer.measurementsCache[anchor]?.start;
+  const anchorTop = anchor === undefined ? undefined : drawnStart(anchor);
   const anchorTarget = anchorTop === undefined ? undefined : Math.max(0, anchorTop - TOP_INSET);
 
   // Where an unread reply is read from: its first line, or the message it answers while that is just above it.
-  const replyTop = replyIndex === undefined ? undefined : virtualizer.measurementsCache[replyIndex]?.start;
+  const replyTop = replyIndex === undefined ? undefined : drawnStart(replyIndex);
   const replyTarget = replyTop === undefined ? undefined
     : anchorTop !== undefined && anchorTarget !== undefined && replyTop - anchorTop <= WITH_QUESTION ? anchorTarget
     : Math.max(0, replyTop - TOP_INSET);
@@ -616,12 +639,12 @@ export function ChatTimeline({
         ...anchors.current.rows.map(({ key, start }) => ({ at: tookIn(key), offset: Math.max(0, start - top) })),
       ];
       for (const { at, offset } of places) {
-        const start = virtualizer.measurementsCache[at]?.start;
+        const start = drawnStart(at);
         if (start === undefined) continue;
         if (Math.abs(start - offset - scroller.scrollTop) >= 1) {
           scroller.scrollTop = start - offset;
           // Rows this brings near the view are measured before the scroll is heard of, and corrected for from here.
-          virtualizer.scrollOffset = scroller.scrollTop;
+          virtualizer.scrollOffset = scroller.scrollTop + heldBack();
         }
         break;
       }
