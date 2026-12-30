@@ -1,7 +1,9 @@
-import { cleanup, render } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
+import { Composer } from "@/composer/Composer";
 import { useComposerDraft } from "@/composer/composerDraft";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useAppStore } from "@/runtime/store";
@@ -19,10 +21,13 @@ beforeEach(() => {
   useAppStore.setState({ projects: [], threads: { one: thread("one", 2), two: thread("two", 1) } });
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // A drag goes on swallowing clicks for a moment after it ends, the next test's too.
+  await new Promise((done) => setTimeout(done, 60));
   useAppStore.setState({ projects: [], threads: {} });
   useComposerDraft.setState({ pending: {}, dropTarget: null });
+  localStorage.clear();
 });
 
 function mount(key: string) {
@@ -40,6 +45,9 @@ function mount(key: string) {
   return { box, row: (id: string) => document.querySelector<HTMLElement>(`[data-session-id="${id}"]`)! };
 }
 
+/** Past the time a dropped session waits for the drag to let go of the page. */
+const handedOver = () => new Promise((done) => setTimeout(done, 150));
+
 const order = () => [...document.querySelectorAll("[data-session-id]")].map((row) => row.getAttribute("data-session-id"));
 
 it("hands a row dropped on a message box to that box, and leaves the list as it was", async () => {
@@ -53,6 +61,7 @@ it("hands a row dropped on a message box to that box, and leaves the list as it 
 it("does not let a session be dropped on its own box", async () => {
   const { box, row } = mount("one");
   await userEvent.dragAndDrop(row("one"), box, { steps: 12 });
+  await handedOver();
   expect(useComposerDraft.getState().pending).toEqual({});
 });
 
@@ -99,5 +108,31 @@ it("leaves a drag across the title of a shelved row being renamed to select its 
   await userEvent.click(await expect.poll(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Rename"))).toBeTruthy().then(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Rename"))!));
   const input = await expect.poll(() => document.querySelector<HTMLInputElement>('input[aria-label="Session title"]')).toBeTruthy().then(() => document.querySelector<HTMLInputElement>('input[aria-label="Session title"]')!);
   await userEvent.dragAndDrop(input, box, { steps: 12 });
+  await handedOver();
   expect(useComposerDraft.getState().pending).toEqual({});
+});
+
+it("hands the session over once the drag no longer clears the caret", async () => {
+  const { box, row } = mount("new-session");
+  box.contentEditable = "true";
+  const stop = useComposerDraft.subscribe(({ pending }) => {
+    if (pending["new-session"]) getSelection()!.collapse(box.firstChild, 3);
+  });
+  await userEvent.dragAndDrop(row("one"), box, { steps: 12 });
+  await expect.poll(() => useComposerDraft.getState().pending["new-session"]).toBeTruthy();
+  await handedOver();
+  stop();
+  expect(getSelection()!.anchorNode).toBe(box.firstChild);
+});
+
+it("takes typing after the dropped session", async () => {
+  const { box: place, row } = mount("unused");
+  render(<QueryClientProvider client={new QueryClient()}><Composer threadId="two" /></QueryClientProvider>, { container: place });
+  const box = screen.getByLabelText("Message the agent");
+  await userEvent.dragAndDrop(row("one"), box, { steps: 12 });
+  await expect.poll(() => box.textContent).toContain("Session one");
+  // Past the time the drag's sensor keeps clearing the selection.
+  await handedOver();
+  await userEvent.keyboard("typed");
+  await expect.poll(() => box.textContent?.trim()).toBe("Session one typed");
 });

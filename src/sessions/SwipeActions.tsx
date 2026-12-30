@@ -1,5 +1,5 @@
 import { AlarmClock, AlarmClockOff, MessageSquareX, MessageSquareReply } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -7,11 +7,10 @@ import { runSessionMenuAction } from "./sessionActions";
 import { isClosed, isSnoozed, snoozePresets, type SessionThread } from "./sessionList.logic";
 import { snoozeEntryId } from "./sessionMenu.logic";
 import { clockNow } from "./useClock";
+import { START_PX, swipeRows, TRACKPAD_COMMIT_PX } from "./useTrackpadSwipe";
 
-/** How far a row travels before letting go runs its action. */
+/** How far a row travels under a finger before letting go runs its action. */
 const COMMIT_PX = 88;
-/** Movement that counts as a swipe rather than a tap or a scroll. */
-const START_PX = 10;
 
 /** Swipe left to close the session (or not), swipe right to snooze it for an hour (or wake it). */
 function actionsFor(thread: SessionThread) {
@@ -36,7 +35,8 @@ function actionsFor(thread: SessionThread) {
 /**
  * A session row that a finger can swipe sideways, as a mail list's rows swipe. Vertical moves stay the list's scroll
  * (`touch-action: pan-y`), a quick tap still opens the session, and a hold still drags or opens the menu: a sideways
- * move past a few pixels claims the gesture, and the click that would follow it is swallowed.
+ * move past a few pixels claims the gesture, and the click that would follow it is swallowed. A Mac's trackpad swipes
+ * it too, further, through the list (`useTrackpadSwipe`).
  */
 export function SwipeActions({
   thread,
@@ -54,17 +54,42 @@ export function SwipeActions({
   const swallowClick = useRef(false);
   const { left, right } = actionsFor(thread);
   const shown = dx > 0 ? right : left;
-  const armed = Math.abs(dx) >= COMMIT_PX;
+  /** The commit point of the swipe under way: a trackpad's is further than a finger's. */
+  const [commit, setCommit] = useState(COMMIT_PX);
+  const armed = Math.abs(dx) >= commit;
 
   const reset = () => {
     press.current = null;
     setSettling(true);
     setDx(0);
   };
+  /** Past the commit point the row follows the finger at a third of the pace, as a native list resists. */
+  const follow = (move: number, limit: number) => {
+    setCommit(limit);
+    setDx(Math.abs(move) <= limit ? move : Math.sign(move) * (limit + (Math.abs(move) - limit) / 3));
+  };
+
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (element === null) return;
+    // Picked up on the way, it only goes back.
+    swipeRows.set(element, disabled ? { move: reset, end: reset } : {
+      move: (move) => {
+        setSettling(false);
+        follow(move, TRACKPAD_COMMIT_PX);
+      },
+      end: (move) => {
+        if (Math.abs(move) >= TRACKPAD_COMMIT_PX) runSessionMenuAction(thread, (move > 0 ? right : left).id);
+        reset();
+      },
+    });
+    return () => void swipeRows.delete(element);
+  });
 
   return (
     // The open session's row runs on into the sheet (`SessionRow`); clipped here, it is this box that reaches for it.
-    <div className="relative overflow-hidden rounded-lg has-[[data-joined]]:-mr-2 has-[[data-joined]]:rounded-r-none [&_[data-joined]]:mr-0">
+    <div ref={box} data-swipe-row="" className="relative overflow-hidden rounded-lg has-[[data-joined]]:-mr-2 has-[[data-joined]]:rounded-r-none [&_[data-joined]]:mr-0">
       {dx !== 0 ? (
         <div
           aria-hidden
@@ -108,9 +133,7 @@ export function SwipeActions({
             start.swiping = true;
             event.currentTarget.setPointerCapture(event.pointerId);
           }
-          // Past the commit point the row follows the finger at a third of the pace, as a native list resists.
-          const reach = Math.abs(moveX) <= COMMIT_PX ? moveX : Math.sign(moveX) * (COMMIT_PX + (Math.abs(moveX) - COMMIT_PX) / 3);
-          setDx(reach);
+          follow(moveX, COMMIT_PX);
         }}
         onPointerUp={() => {
           const start = press.current;

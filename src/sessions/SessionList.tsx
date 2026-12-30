@@ -11,6 +11,7 @@ import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { cn, hasKeys, without } from "@/lib/utils";
 import { hostOffline, useAppStore, type HostAway } from "@/runtime/store";
 import { useSessionChanges } from "@/runtime/sessionChanges";
+import { isMac } from "@/shell/commands/keybindings";
 import { Collapsible, CollapsibleContent } from "@/ui/collapsible";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/ui/context-menu";
 import { ScrollArea } from "@/ui/scroll-area";
@@ -35,6 +36,10 @@ import { SwipeActions } from "./SwipeActions";
 import { clockNow, useClock } from "./useClock";
 import { useDepartures } from "./useDepartures";
 import { useDragToComposer } from "./useDragToComposer";
+import { useTrackpadSwipe } from "./useTrackpadSwipe";
+
+/** How long dnd-kit's pointer sensor goes on clearing the page's selection after a drag. */
+const SENSOR_RELEASE_MS = 50;
 
 type Confirmation = { id: string; title: string };
 
@@ -201,6 +206,7 @@ export function SessionList({
 
   const listRef = useRef<HTMLDivElement>(null);
   const { start: startCarry, end: endCarry, stay, preview } = useDragToComposer(listRef);
+  useTrackpadSwipe(listRef);
   const modifiers = useMemo(() => [...DND_MODIFIERS, stay], [stay]);
 
   const projectNames = useMemo(() => {
@@ -273,7 +279,12 @@ export function SessionList({
   const handleDragEnd = ({ active, over }: DragEndEvent) => {
     const { left, target } = endCarry();
     // Let go beside the list, the drag was never a reorder.
-    if (target !== null) useComposerDraft.getState().insert(target, { kind: "session", id: String(active.id) });
+    if (target !== null) {
+      // The box takes the caret with the session, and the sensor would clear it again, leaving a focused box that
+      // takes no typing. The sensor set its own timer first, so this one runs after it.
+      const id = String(active.id);
+      window.setTimeout(() => useComposerDraft.getState().insert(target, { kind: "session", id }), SENSOR_RELEASE_MS);
+    }
     if (left) return;
     if (!over || active.id === over.id) return;
     const oldIndex = visible.findIndex((thread) => thread.id === active.id);
@@ -315,8 +326,8 @@ export function SessionList({
         onSelect={onOpenSession}
       />
     );
-    // Under a finger a row also swipes sideways to triage it; not while its title is being edited.
-    return coarse && renamingThreadId !== thread.id ? (
+    // A row also swipes sideways to triage it, under a finger or on a Mac's trackpad; not while its title is edited.
+    return (coarse || isMac()) && renamingThreadId !== thread.id ? (
       <SwipeActions key={thread.id} thread={thread} disabled={dragging}>
         {sessionRow}
       </SwipeActions>
