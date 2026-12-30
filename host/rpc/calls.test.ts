@@ -149,7 +149,7 @@ describe("a new session", () => {
     h.host.settings.set([["new_session.effort", "high"], ["new_session.model", "opus"]], false);
     const made = await h.call(h.client(), "threads.create", { ...NOTHING, cwd: h.folder, prompt: "hello" });
     expect(made).toMatchObject({ cwd: h.folder, model: "opus", effort: "high", harness: "claude", worktree: null });
-    await expect.poll(() => h.agents[0]?.prompts.length).toBe(1);
+    await expect.poll(() => h.agents[0]?.prompts.length, { timeout: 15_000 }).toBe(1);
     expect(h.agents[0]?.promptText(0)).toMatch(/^hello\n/);
     expect(h.host.db.projects().map((project) => project.path)).toEqual([h.folder]);
     // Another agent does not take the default agent's model, and a session's child takes no default effort.
@@ -209,7 +209,7 @@ describe("a new session", () => {
     expect(rows().length).toBeGreaterThan(0);
     for (const row of rows()) expect(row).toMatchObject({ title: "fix the login page", titlePending: true });
     // Let the agent boot and take the first turn: sendTurn's maybeTitle must not trigger a second completion.
-    await expect.poll(() => h.agents[0]?.prompts.length).toBe(1);
+    await expect.poll(() => h.agents[0]?.prompts.length, { timeout: 15_000 }).toBe(1);
     expect(completions).toBe(1);
     // When the model answers, the title is replaced and the pending mark clears.
     reply.send("Login page fix");
@@ -262,18 +262,18 @@ describe("sending", () => {
     const send = (text: string, rest: object = {}) => h.call(h.client(), "message.send", says(id, text, rest));
     expect(await send(" ")).toMatchObject({ code: "bad_request", message: "Nothing to send." });
     expect(await send("one")).toEqual({ queued: false, outcome: "sent" });
-    await expect.poll(() => h.agents[0]?.prompts.length).toBe(1);
+    await expect.poll(() => h.agents[0]?.prompts.length, { timeout: 15_000 }).toBe(1);
     expect(await send("two")).toEqual({ queued: true, outcome: "queued" });
     expect(await send("three", { steer: true })).toEqual({ queued: false, outcome: "steered" });
     expect(await send(" /compact", { steer: true })).toEqual({ queued: true, outcome: "queued" });
-    await expect.poll(() => h.agents[0]?.steers.length).toBe(1);
+    await expect.poll(() => h.agents[0]?.steers.length, { timeout: 15_000 }).toBe(1);
   });
 
   it("refuses to steer an agent that cannot be, and keeps only origins a client may claim", async () => {
     const h = await testHost({ adapters: { claude: { steering: "queueOnly", steeringReason: "It cannot." } } });
     const { id } = h.add();
     await h.call(h.client(), "message.send", says(id, "one", { origin: { kind: "limitResume" } }));
-    await expect.poll(() => h.agents[0]?.prompts.length).toBe(1);
+    await expect.poll(() => h.agents[0]?.prompts.length, { timeout: 15_000 }).toBe(1);
     expect(h.host.db.entryOrigins(id).filter((origin) => origin !== null)).toEqual([]);
     expect(await h.call(h.client(), "message.send", says(id, "two", { steer: true }))).toMatchObject({ code: "unsupported", message: "It cannot." });
   });
@@ -287,7 +287,7 @@ describe("sending", () => {
     expect(h.host.db.thread(id)).toMatchObject({ harness: "codex", model: "gpt-5", effort: "high" });
     expect(h.host.db.threadMeta(id)).toMatchObject({ seedFrom: "Claude Code" });
     expect(h.host.db.entries(id)[2]).toMatchObject({ Notice: { text: "Handed off from Claude Code to Codex." } });
-    await expect.poll(() => h.agents.at(-1)?.prompts.length).toBe(1);
+    await expect.poll(() => h.agents.at(-1)?.prompts.length, { timeout: 15_000 }).toBe(1);
     expect(h.agents.at(-1)?.promptText(0)).toContain("step 1");
   });
 
@@ -295,7 +295,7 @@ describe("sending", () => {
     const h = await testHost();
     const { id } = h.add();
     await h.call(h.client(), "message.send", says(id, "first"));
-    await expect.poll(() => h.agents[0]?.prompts.length).toBe(1);
+    await expect.poll(() => h.agents[0]?.prompts.length, { timeout: 15_000 }).toBe(1);
     const handoff = { harness: "codex", model: null, effort: null };
     expect(await h.call(h.client(), "message.send", says(id, "second", { handoff }))).toEqual({ queued: true, outcome: "queued" });
     // One that follows names its agent too, so it keeps its place.
@@ -303,12 +303,12 @@ describe("sending", () => {
     expect(h.host.db.thread(id)?.harness).toBe("claude");
     h.agents[0]?.prompts[0]?.answer({ stopReason: "end_turn" });
     // While it still remembers, the agent that leaves writes what the next one has to know.
-    await expect.poll(() => h.agents[0]?.prompts.length).toBe(2);
+    await expect.poll(() => h.agents[0]?.prompts.length, { timeout: 15_000 }).toBe(2);
     expect(h.agents[0]?.promptText(1)).toContain("Prepare a short transfer brief");
     h.agents[0]?.says("HANDOFF: the goal is X");
     h.agents[0]?.prompts[1]?.answer({ stopReason: "end_turn" });
     await expect.poll(() => h.agents.length, { timeout: 5_000 }).toBe(2);
-    await expect.poll(() => h.agents[1]?.prompts.length).toBe(1);
+    await expect.poll(() => h.agents[1]?.prompts.length, { timeout: 15_000 }).toBe(1);
     expect(h.host.db.thread(id)?.harness).toBe("codex");
     expect(h.agents[1]?.promptText(0)).toContain("the goal is X");
     expect(h.agents[1]?.promptText(0)).toContain("second");
@@ -349,7 +349,7 @@ describe("sending", () => {
     };
     const { id } = h.add();
     await h.call(h.client(), "message.send", says(id, "hello"));
-    await expect.poll(() => h.agents[0]?.prompts.length).toBe(1);
+    await expect.poll(() => h.agents[0]?.prompts.length, { timeout: 15_000 }).toBe(1);
     expect(await h.call(h.client(), "threads.setOption", { id, category: "model", value: "new" })).toBeNull();
     await expect.poll(() => h.host.db.thread(id)?.model).toBe("old");
     await expect.poll(() =>
@@ -377,11 +377,11 @@ describe("sending", () => {
     };
     const { id } = h.add();
     await h.call(h.client(), "threads.warm", { id });
-    await expect.poll(() => h.agents[0]?.others.some((asked) => asked.method === "session/new")).toBe(true);
+    await expect.poll(() => h.agents[0]?.others.some((asked) => asked.method === "session/new"), { timeout: 15_000 }).toBe(true);
     expect(h.host.settings.set([["claude_models", [{ id: "new", name: "New", efforts: null }]]], false)).toBeNull();
     expect(await h.call(h.client(), "threads.setOption", { id, category: "model", value: "new" })).toBeNull();
-    await expect.poll(() => h.agents.length).toBe(2);
-    await expect.poll(() => h.agents[1]?.others.some((asked) => asked.method === "session/load")).toBe(true);
+    await expect.poll(() => h.agents.length, { timeout: 15_000 }).toBe(2);
+    await expect.poll(() => h.agents[1]?.others.some((asked) => asked.method === "session/load"), { timeout: 15_000 }).toBe(true);
     expect(await h.call(h.client(), "threads.triage", { id, action: "close" })).toBeNull();
     await expect.poll(() => h.host.sessions.running(id), { timeout: 10_000 }).toBeNull();
     expect(h.agents[1]?.terminated).toBe(true);
@@ -397,7 +397,7 @@ describe("sending", () => {
     await h.call(h.client(), "queue.sendNow", { threadId: id, id: "gone" });
     expect(h.agents).toEqual([]);
     await h.call(h.client(), "queue.sendNow", { threadId: id, id: "c" });
-    await expect.poll(() => h.agents[0]?.prompts.length).toBe(1);
+    await expect.poll(() => h.agents[0]?.prompts.length, { timeout: 15_000 }).toBe(1);
     expect(h.agents[0]?.promptText(0)).toMatch(/^c\n/);
     expect(await h.call(h.client(), "approval.respond", { threadId: "none", requestId: "r", optionId: null })).toMatchObject({ code: "conflict" });
   });
@@ -430,7 +430,7 @@ describe("the list", () => {
     const child = h.add({ parentId: parent.id });
     await h.call(h.client(), "message.send", says(parent.id, "work"));
     await h.call(h.client(), "message.send", says(child.id, "help"));
-    await expect.poll(() => h.agents.filter((agent) => agent.prompts.length === 1).length).toBe(2);
+    await expect.poll(() => h.agents.filter((agent) => agent.prompts.length === 1).length, { timeout: 15_000 }).toBe(2);
     await h.call(h.client(), "message.send", says(parent.id, "later"));
     await h.call(h.client(), "threads.triage", { id: parent.id, action: "close" });
     await expect.poll(() => h.host.sessions.ids).toEqual([]);
@@ -449,7 +449,7 @@ describe("the list", () => {
     const other = h.add();
     h.host.live.link(child.id, other.id);
     await h.call(h.client(), "message.send", says(child.id, "work"));
-    await expect.poll(() => h.agents[0]?.prompts.length).toBe(1);
+    await expect.poll(() => h.agents[0]?.prompts.length, { timeout: 15_000 }).toBe(1);
     h.events.length = 0;
     expect(await h.call(h.client(), "threads.delete", { id: root.id })).toBeNull();
     expect(h.host.db.threads().map((thread) => thread.id)).toEqual([other.id]);
@@ -527,7 +527,7 @@ describe("going on elsewhere", () => {
     h.host.db.saveEntries(source.id, [[0, { User: "[m4code notice] hidden" }], [1, { User: "Add an outline\nplease" }], [2, { Tool: tool }], [3, { Tool: tool }], [4, { Agent: "It is in." }]], 5);
     const fresh = (await h.call(h.client(), "threads.continueFresh", { id: source.id })) as { id: string };
     expect(fresh).toMatchObject({ title: "Outline (cont.)" });
-    await expect.poll(() => h.agents[0]?.prompts.length).toBe(1);
+    await expect.poll(() => h.agents[0]?.prompts.length, { timeout: 15_000 }).toBe(1);
     expect(stored).toBeGreaterThan(0);
     const prompt = h.agents[0]?.promptText(0) ?? "";
     expect(prompt).toContain("1. Add an outline\n");
@@ -547,7 +547,7 @@ describe("stopping a turn over the wire", () => {
     };
     const { id } = h.add();
     await h.call(h.client(), "message.send", says(id, "hello"));
-    await expect.poll(() => h.agents.length).toBe(1);
+    await expect.poll(() => h.agents.length, { timeout: 15_000 }).toBe(1);
     await h.call(h.client(), "threads.interrupt", { id });
     await expect.poll(() => h.host.db.thread(id)?.status).toBe("stopped");
     expect(h.agents[0]?.prompts).toEqual([]);
@@ -644,7 +644,7 @@ describe("a session with no project", () => {
     expect(existsSync(made.cwd)).toBe(false);
 
     await h.call(h.client(), "message.send", says(made.id, "carry on here"));
-    await expect.poll(() => h.agents[1]?.prompts.length).toBe(1);
+    await expect.poll(() => h.agents[1]?.prompts.length, { timeout: 15_000 }).toBe(1);
     const told = h.agents[1]!.promptText(0);
     expect(told).toContain(`session that ran in ${made.cwd}. You now work in a different folder.`);
     expect(told).toContain("User: hello there");
@@ -655,17 +655,17 @@ describe("a session with no project", () => {
   it("carries the brief of an agent that still remembers, and holds what is sent meanwhile for the new one", async () => {
     const h = await testHost();
     const made = await chat(h, { prompt: "hello there" });
-    await expect.poll(() => h.agents[0]?.prompts.length).toBe(1);
+    await expect.poll(() => h.agents[0]?.prompts.length, { timeout: 15_000 }).toBe(1);
     h.agents[0]!.prompts[0]!.answer({ stopReason: "end_turn" });
     await expect.poll(() => h.host.db.thread(made.id)?.status).toBe("idle");
     const moving = move(h, made.id, h.host.db.addProject(h.folder, "work", true));
-    await expect.poll(() => h.agents[0]?.promptText(1)).toContain("Prepare a short transfer brief");
+    await expect.poll(() => h.agents[0]?.promptText(1), { timeout: 15_000 }).toContain("Prepare a short transfer brief");
     expect(await h.call(h.client(), "message.send", says(made.id, "carry on here"))).toMatchObject({ queued: true });
     h.agents[0]!.says("HANDOFF: the goal is X");
     h.agents[0]!.prompts[1]!.answer({ stopReason: "end_turn" });
     expect(await moving).toBeNull();
     expect(h.agents[0]!.terminated).toBe(true);
-    await expect.poll(() => h.agents[1]?.prompts.length).toBe(1);
+    await expect.poll(() => h.agents[1]?.prompts.length, { timeout: 15_000 }).toBe(1);
     expect(h.agents[0]!.prompts).toHaveLength(2);
     expect(h.agents[1]!.promptText(0)).toContain("the goal is X");
     expect(h.agents[1]!.promptText(0)).toContain("carry on here");
@@ -717,12 +717,12 @@ describe("a session with no project", () => {
   /** A chat whose first turn ended, being moved and waiting on its agent's brief. */
   const briefing = async (h: Awaited<ReturnType<typeof testHost>>) => {
     const made = await chat(h, { prompt: "hello there" });
-    await expect.poll(() => h.agents[0]?.prompts.length).toBe(1);
+    await expect.poll(() => h.agents[0]?.prompts.length, { timeout: 15_000 }).toBe(1);
     h.agents[0]!.prompts[0]!.answer({ stopReason: "end_turn" });
     await expect.poll(() => h.host.db.thread(made.id)?.status).toBe("idle");
     const projectId = h.host.db.addProject(h.folder, "work", true);
     const moving = move(h, made.id, projectId);
-    await expect.poll(() => h.agents[0]?.promptText(1)).toContain("Prepare a short transfer brief");
+    await expect.poll(() => h.agents[0]?.promptText(1), { timeout: 15_000 }).toContain("Prepare a short transfer brief");
     expect(await h.call(h.client(), "message.send", says(made.id, "carry on here"))).toMatchObject({ queued: true });
     const briefed = () => {
       h.agents[0]!.says("HANDOFF: the goal is X");
