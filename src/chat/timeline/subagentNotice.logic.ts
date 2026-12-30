@@ -301,7 +301,7 @@ export function summarizeSubagentGroup(items: ReadonlyArray<ResolvedSubagentNoti
   return {
     heading: plural(items.length, allScouts ? "context scout" : "subagent"),
     breakdown: breakdown.flatMap(([some, what]) => (some > 0 ? `${some} ${what}` : [])).join(" · "),
-    tone: running > 0 ? "running" : waiting + limited > 0 ? "waiting" : failed > 0 ? "failed" : "done",
+    tone: running > 0 ? "running" : waiting > 0 ? "waiting" : limited > 0 ? "limited" : failed > 0 ? "failed" : "done",
     startedAt,
     durationMs: running === 0 && startedAt !== null && ends.length > 0 ? Math.max(...ends) - startedAt : null,
   };

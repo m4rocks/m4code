@@ -29,7 +29,7 @@ const PILL = "inline-flex h-5 items-center gap-1 rounded-full px-2 text-xs font-
 
 const PHASES: Record<SubagentPhase, { icon?: LucideIcon; label: string; tone: string }> = {
   running: { label: "Running", tone: "bg-info/15 text-info" },
-  waiting: { icon: CircleQuestionMark, label: "Needs input", tone: "bg-warning/15 text-warning" },
+  waiting: { icon: CircleQuestionMark, label: "Needs input", tone: "bg-info/15 text-info" },
   done: { icon: Check, label: "Done", tone: "bg-success/15 text-success" },
   limited: { icon: Gauge, label: "Usage limit", tone: "bg-warning/15 text-warning" },
   failed: { icon: CircleAlert, label: "Failed", tone: "bg-destructive/15 text-destructive" },

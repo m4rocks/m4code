@@ -335,7 +335,7 @@ function Changes({ cwd, hostId, threadStatus }: TargetFolder & { cwd: string }) 
 function SubagentStatusIcon({ phase }: { phase: SubagentItem["phase"] }) {
   switch (phase) {
     case "running": return <Spinner className="size-3 shrink-0 text-info" />;
-    case "waiting": return <span aria-label="Needs input" className="block size-2 shrink-0 rounded-full bg-warning" />;
+    case "waiting": return <span aria-label="Needs input" className="block size-2 shrink-0 rounded-full bg-info" />;
     case "done": return <Check aria-hidden className="size-3.5 shrink-0 text-success" />;
     case "limited": return <Gauge aria-hidden className="size-3.5 shrink-0 text-warning" />;
     case "failed": return <CircleAlert aria-hidden className="size-3.5 shrink-0 text-destructive" />;

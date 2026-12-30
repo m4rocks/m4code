@@ -21,6 +21,7 @@ import { statusNotice } from "./notices.logic";
 
 const TONE_ICON = {
   muted: "text-subtle-foreground",
+  info: "text-info",
   warning: "text-warning",
   error: "text-destructive",
 } as const;

@@ -34,7 +34,7 @@ const EMPTY_ENTRIES: Entry[] = [];
 
 const PHASES: Record<SubagentPhase, { dot: string; text: string }> = {
   running: { dot: "bg-info animate-pulse", text: "text-info" },
-  waiting: { dot: "bg-warning", text: "text-warning" },
+  waiting: { dot: "bg-info", text: "text-info" },
   limited: { dot: "bg-warning", text: "text-warning" },
   done: { dot: "bg-success", text: "text-subtle-foreground" },
   failed: { dot: "bg-destructive", text: "text-destructive" },
