@@ -1,4 +1,4 @@
-import { Brain, ChevronRight, CircleQuestionMark } from "lucide-react";
+import { Brain, ChevronRight, CircleQuestionMark, ShieldAlert } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
@@ -167,7 +167,7 @@ export function TimelineStatusLine({ status, cwd, starting, onClick }: Pick<Stat
   return (
     <button type="button" onClick={onClick} data-turn="pinned" aria-label={`${title}. Show the latest`} className="block w-full min-w-0 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring">
       <TraceLine status={waiting ? undefined : "running"}>
-        <TraceIcon>{waiting ? <CircleQuestionMark className="text-info" /> : <Spinner className="size-3.5" />}</TraceIcon>
+        <TraceIcon>{status.phase === "permission" ? <ShieldAlert className="text-warning" /> : status.phase === "question" ? <CircleQuestionMark className="text-info" /> : <Spinner className="size-3.5" />}</TraceIcon>
         <TraceTitle>{title}</TraceTitle>
         {"startedAt" in status && status.startedAt !== null ? (
           <TraceDescription>
@@ -207,7 +207,7 @@ export function TimelineStatus({ status, cwd, threadId, harness, starting, readO
       const open = work !== null && work.expanded;
       const header = (
         <TraceLine status={waiting ? undefined : "running"}>
-          <TraceIcon>{waiting ? <CircleQuestionMark className="text-info" /> : <Spinner className="size-3.5" />}</TraceIcon>
+          <TraceIcon>{status.phase === "permission" ? <ShieldAlert className="text-warning" /> : status.phase === "question" ? <CircleQuestionMark className="text-info" /> : <Spinner className="size-3.5" />}</TraceIcon>
           <TraceTitle>{TITLES[status.phase]}</TraceTitle>
           <TraceDescription>{status.startedAt === null ? null : <LiveElapsed startedAt={status.startedAt} />}</TraceDescription>
         </TraceLine>
