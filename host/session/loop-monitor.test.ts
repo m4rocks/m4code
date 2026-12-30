@@ -155,3 +155,60 @@ it("tracks unverified code edits, skips docs-only edits, and requires a passing 
   monitor.resetTask();
   expect(monitor.canRestart()).toBe(true);
 });
+
+it("reminds after 12 settled tool calls with an open plan, resets on plan update, and caps at 3 per task", () => {
+  const open = [{ text: "Build", status: "in_progress" }, { text: "Verify", status: "pending" }];
+  const done = [{ text: "Build", status: "completed" }, { text: "Verify", status: "completed" }];
+  let n = 0;
+  const settle = (count: number) => {
+    for (let i = 0; i < count; i++) monitor.observe(read(`p${n++}`, 1, 10));
+  };
+
+  settle(11);
+  expect(monitor.stalePlanPrompt(open)).toBeNull();
+  // update_progress itself doesn't advance the staleness counter.
+  monitor.observe(call("up1", { title: "m4code: update_progress" }));
+  expect(monitor.stalePlanPrompt(open)).toBeNull();
+
+  // 12th non-progress call triggers a hidden reminder; completed/empty plans never do.
+  settle(1);
+  expect(monitor.stalePlanPrompt([])).toBeNull();
+  expect(monitor.stalePlanPrompt(done)).toBeNull();
+  const first = monitor.stalePlanPrompt(open);
+  expect(first).not.toBeNull();
+  expect(isHiddenPrompt(first!)).toBe(true);
+  expect(first).toContain("- [in_progress] Build");
+  monitor.notePlanNudged();
+
+  // notePlanUpdated resets the call counter.
+  settle(11);
+  monitor.notePlanUpdated();
+  settle(11);
+  expect(monitor.stalePlanPrompt(open)).toBeNull();
+
+  // Cap at 3 reminders per task even across hidden restart turns (resetTurn keeps the cap).
+  settle(1);
+  expect(monitor.stalePlanPrompt(open)).not.toBeNull();
+  monitor.notePlanNudged();
+  monitor.resetTurn();
+  settle(12);
+  expect(monitor.stalePlanPrompt(open)).not.toBeNull();
+  monitor.notePlanNudged();
+  monitor.resetTurn();
+  settle(12);
+  expect(monitor.stalePlanPrompt(open)).toBeNull();
+
+  // A new user request (resetTask) re-arms the per-task cap.
+  monitor.resetTask();
+  settle(12);
+  expect(monitor.stalePlanPrompt(open)).not.toBeNull();
+
+  // When more than 12 items exist, the preview prioritizes open items and warns that it is partial.
+  const longPlan = [
+    ...Array.from({ length: 12 }, (_, i) => ({ text: `Done ${i + 1}`, status: "completed" })),
+    { text: "Active step 13", status: "in_progress" },
+  ];
+  const preview = monitor.stalePlanPrompt(longPlan);
+  expect(preview).toContain("- [in_progress] Active step 13");
+  expect(preview).toContain("showing 1 of 13 items");
+});

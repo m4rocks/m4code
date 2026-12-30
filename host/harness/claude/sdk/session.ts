@@ -21,6 +21,7 @@ import {
   formatRateLimitEvent,
   formatUsageResponse,
   isUnauthenticatedAccount,
+  TaskPlanTracker,
   todoWriteToPlan,
   toolDiffContent,
   toolKind,
@@ -225,6 +226,8 @@ export class ClaudeSession {
     }
   >();
   private readonly toolNames = new Map<string, string>();
+  /** Per-scope (`parentToolUseId ?? ""`) tracker for Claude's `TaskCreate` / `TaskUpdate` / `TaskList` tools. */
+  private readonly taskTrackers = new Map<string, TaskPlanTracker>();
   /** Active non-ambient background tasks (`task_id` -> `toolCallId`) that outlive the turn's `result`. */
   private readonly backgroundTasks = new Map<string, string>();
   /** Tool call ids running in the background whose initial `tool_result` must not mark them completed. */
@@ -738,6 +741,16 @@ export class ClaudeSession {
               } else {
                 this.emitUpdate(update);
               }
+              if (name === "TaskCreate") {
+                const plan = this.taskTracker(parentId).onCreateResult(toolCallId, msg.tool_use_result, parsed.text, isError);
+                if (plan) this.emitPlan(parentId, plan);
+              } else if (name === "TaskUpdate") {
+                const plan = this.taskTracker(parentId).onUpdateResult(toolCallId, isError);
+                if (plan) this.emitPlan(parentId, plan);
+              } else if (name === "TaskList") {
+                const plan = this.taskTracker(parentId).onListResult(toolCallId, msg.tool_use_result, isError);
+                if (plan) this.emitPlan(parentId, plan);
+              }
             }
           }
         }
@@ -991,12 +1004,33 @@ export class ClaudeSession {
     if (name === "TodoWrite") {
       const plan = todoWriteToPlan(input);
       if (plan) {
-        if (parentToolUseId) {
-          this.emitSubagentUpdate(parentToolUseId, plan);
-        } else {
-          this.emitUpdate(plan);
-        }
+        this.taskTracker(parentToolUseId).clear();
+        this.emitPlan(parentToolUseId, plan);
       }
+    } else if (name === "TaskCreate") {
+      this.taskTracker(parentToolUseId).onCreateInput(id, input);
+    } else if (name === "TaskUpdate") {
+      this.taskTracker(parentToolUseId).onUpdateInput(id, input);
+    } else if (name === "TaskList") {
+      this.taskTracker(parentToolUseId).onListInput(id);
+    }
+  }
+
+  private taskTracker(parentToolUseId?: string | null): TaskPlanTracker {
+    const key = parentToolUseId ?? "";
+    let tracker = this.taskTrackers.get(key);
+    if (!tracker) {
+      tracker = new TaskPlanTracker();
+      this.taskTrackers.set(key, tracker);
+    }
+    return tracker;
+  }
+
+  private emitPlan(parentToolUseId: string | null | undefined, plan: Record<string, unknown>): void {
+    if (parentToolUseId) {
+      this.emitSubagentUpdate(parentToolUseId, plan);
+    } else {
+      this.emitUpdate(plan);
     }
   }
 

@@ -9,6 +9,7 @@ import {
   formatUsageResponse,
   isUnauthenticatedAccount,
   listedModel,
+  TaskPlanTracker,
   todoWriteToPlan,
   toolDiffContent,
   toolKind,
@@ -102,6 +103,94 @@ describe("claude-sdk translation helpers", () => {
         { content: "Ship it", status: "pending" },
       ],
     });
+  });
+
+  it("translates TaskCreate, TaskUpdate, and TaskList into ACP plan updates", () => {
+    const tracker = new TaskPlanTracker();
+
+    // TaskCreate with structured tool_use_result
+    tracker.onCreateInput("tc1", { subject: "Inspect code", description: "Read files" });
+    expect(tracker.onCreateResult("tc1", { task: { id: "1", subject: "Inspect code" } }, undefined, false)).toEqual({
+      sessionUpdate: "plan",
+      entries: [{ content: "Inspect code", status: "pending" }],
+    });
+
+    // TaskCreate fallback parsing from text when tool_use_result is absent
+    tracker.onCreateInput("tc2", { subject: "Run tests", description: "Verify" });
+    expect(tracker.onCreateResult("tc2", undefined, "Task #2 created successfully: Run tests", false)).toEqual({
+      sessionUpdate: "plan",
+      entries: [
+        { content: "Inspect code", status: "pending" },
+        { content: "Run tests", status: "pending" },
+      ],
+    });
+
+    // Failed TaskCreate is ignored
+    tracker.onCreateInput("tc3", { subject: "Bad task", description: "Nope" });
+    expect(tracker.onCreateResult("tc3", undefined, "Error", true)).toBeNull();
+
+    // Failed TaskUpdate does not publish false progress
+    tracker.onUpdateInput("tu-err", { taskId: "1", status: "completed" });
+    expect(tracker.onUpdateResult("tu-err", true)).toBeNull();
+
+    // TaskUpdate applies only on successful result, and owner-only updates emit nothing
+    tracker.onUpdateInput("tu1", { taskId: "1", status: "in_progress" });
+    expect(tracker.onUpdateResult("tu1", false)).toEqual({
+      sessionUpdate: "plan",
+      entries: [
+        { content: "Inspect code", status: "in_progress" },
+        { content: "Run tests", status: "pending" },
+      ],
+    });
+    tracker.onUpdateInput("tu-noop", { taskId: "1", owner: "worker" });
+    expect(tracker.onUpdateResult("tu-noop", false)).toBeNull();
+
+    tracker.onUpdateInput("tu2", { taskId: "1", subject: "Inspect SDK code", status: "completed" });
+    expect(tracker.onUpdateResult("tu2", false)).toEqual({
+      sessionUpdate: "plan",
+      entries: [
+        { content: "Inspect SDK code", status: "completed" },
+        { content: "Run tests", status: "pending" },
+      ],
+    });
+
+    // TaskUpdate with status: "deleted" removes the task
+    tracker.onUpdateInput("tu3", { taskId: "2", status: "deleted" });
+    expect(tracker.onUpdateResult("tu3", false)).toEqual({
+      sessionUpdate: "plan",
+      entries: [{ content: "Inspect SDK code", status: "completed" }],
+    });
+
+    // Malformed TaskList preserves existing tasks
+    tracker.onListInput("tl-bad");
+    expect(tracker.onListResult("tl-bad", { tasks: [null] }, false)).toBeNull();
+
+    // Valid TaskList syncs the whole list (and identical repeat emits nothing)
+    const listPayload = {
+      tasks: [
+        { id: "5", subject: "Recovered step", status: "in_progress", blockedBy: [] },
+        { id: "6", subject: "Next step", status: "pending", blockedBy: ["5"] },
+      ],
+    };
+    tracker.onListInput("tl1");
+    expect(tracker.onListResult("tl1", listPayload, false)).toEqual({
+      sessionUpdate: "plan",
+      entries: [
+        { content: "Recovered step", status: "in_progress" },
+        { content: "Next step", status: "pending" },
+      ],
+    });
+    tracker.onListInput("tl2");
+    expect(tracker.onListResult("tl2", listPayload, false)).toBeNull();
+
+    // clear() invalidates any in-flight create/update/list results (e.g. after TodoWrite takes over)
+    tracker.onCreateInput("stale-c", { subject: "Old task", description: "Old" });
+    tracker.onUpdateInput("stale-u", { taskId: "5", status: "completed" });
+    tracker.onListInput("stale-l");
+    tracker.clear();
+    expect(tracker.onCreateResult("stale-c", { task: { id: "9", subject: "Old task" } }, undefined, false)).toBeNull();
+    expect(tracker.onUpdateResult("stale-u", false)).toBeNull();
+    expect(tracker.onListResult("stale-l", listPayload, false)).toBeNull();
   });
 
   it("round-trips AskUserQuestion through ACP form elicitation", () => {

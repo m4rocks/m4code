@@ -28,3 +28,15 @@ export function progressPlan(args: unknown): PlanItem[] | Failure {
   }
   return plan;
 }
+
+/** Confirmation text for `update_progress`, echoing the active step and remaining work. */
+export function progressReply(plan: readonly PlanItem[]): string {
+  if (plan.length === 0) return "Checklist cleared.";
+  const done = plan.filter((item) => item.status === "completed").length;
+  if (done === plan.length) return `Updated (${done}/${plan.length} completed). All steps done.`;
+  const current = plan.find((item) => item.status === "in_progress");
+  if (current !== undefined) {
+    return `Updated (${done}/${plan.length} completed). Current: "${current.text}". Mark it completed before moving to the next step.`;
+  }
+  return `Updated (${done}/${plan.length} completed, none in_progress). Mark your active step in_progress as you work.`;
+}

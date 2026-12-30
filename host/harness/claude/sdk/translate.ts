@@ -330,6 +330,122 @@ export function todoWriteToPlan(input: Record<string, unknown> | undefined): Rec
   return { sessionUpdate: "plan", entries };
 }
 
+const VALID_TASK_STATUSES = new Set(["pending", "in_progress", "completed"]);
+
+type TaskEntry = { content: string; status: string };
+
+function sameTaskList(a: readonly TaskEntry[], b: readonly TaskEntry[]): boolean {
+  return a.length === b.length && a.every((item, i) => item.content === b[i]?.content && item.status === b[i]?.status);
+}
+
+/**
+ * Tracks Claude Code's `TaskCreate` / `TaskUpdate` / `TaskList` calls in one scope and emits ACP `plan` updates.
+ * Separate instances (keyed by `parentToolUseId`) keep subagent tasks from clobbering the main session's checklist.
+ * Operations apply only when their `tool_result` succeeds, and `clear()` invalidates any in-flight operations.
+ */
+export class TaskPlanTracker {
+  private readonly tasks = new Map<string, TaskEntry>();
+  private readonly pendingCreates = new Map<string, string>();
+  private readonly pendingUpdates = new Map<string, Record<string, unknown>>();
+  private readonly pendingLists = new Set<string>();
+
+  onCreateInput(toolCallId: string, input: Record<string, unknown> | undefined): void {
+    const subject = input ? asString(input.subject) : undefined;
+    if (subject) this.pendingCreates.set(toolCallId, subject);
+  }
+
+  onCreateResult(
+    toolCallId: string,
+    toolUseResult: unknown,
+    resultText: string | undefined,
+    isError: boolean,
+  ): Record<string, unknown> | null {
+    const hadPending = this.pendingCreates.has(toolCallId);
+    const fallbackSubject = this.pendingCreates.get(toolCallId);
+    this.pendingCreates.delete(toolCallId);
+    if (!hadPending || isError) return null;
+    const structured =
+      toolUseResult && typeof toolUseResult === "object"
+        ? (toolUseResult as { task?: { id?: unknown; subject?: unknown } }).task
+        : undefined;
+    const id =
+      asString(structured?.id)
+      ?? (resultText ? /Task\s+#([^\s:]+)/i.exec(resultText)?.[1] : undefined);
+    const content = asString(structured?.subject) ?? fallbackSubject;
+    if (!id || !content) return null;
+    const before = [...this.tasks.values()];
+    const existing = this.tasks.get(id);
+    this.tasks.set(id, { content, status: existing?.status ?? "pending" });
+    return this.planIfChanged(before);
+  }
+
+  onUpdateInput(toolCallId: string, input: Record<string, unknown> | undefined): void {
+    if (input && asString(input.taskId)) this.pendingUpdates.set(toolCallId, input);
+  }
+
+  onUpdateResult(toolCallId: string, isError: boolean): Record<string, unknown> | null {
+    const input = this.pendingUpdates.get(toolCallId);
+    this.pendingUpdates.delete(toolCallId);
+    if (!input || isError) return null;
+    const id = asString(input.taskId);
+    if (!id) return null;
+    const status = asString(input.status);
+    const before = [...this.tasks.values()];
+    if (status === "deleted") {
+      if (!this.tasks.delete(id)) return null;
+      return this.planIfChanged(before);
+    }
+    const existing = this.tasks.get(id);
+    const content = asString(input.subject) ?? existing?.content;
+    const nextStatus = status && VALID_TASK_STATUSES.has(status) ? status : (existing?.status ?? "pending");
+    if (!content) return null;
+    this.tasks.set(id, { content, status: nextStatus });
+    return this.planIfChanged(before);
+  }
+
+  onListInput(toolCallId: string): void {
+    this.pendingLists.add(toolCallId);
+  }
+
+  onListResult(toolCallId: string, toolUseResult: unknown, isError: boolean): Record<string, unknown> | null {
+    const hadPending = this.pendingLists.delete(toolCallId);
+    if (!hadPending || isError || !toolUseResult || typeof toolUseResult !== "object") return null;
+    const rawTasks = (toolUseResult as { tasks?: unknown }).tasks;
+    if (!Array.isArray(rawTasks)) return null;
+    const next = new Map<string, TaskEntry>();
+    for (const item of rawTasks) {
+      if (!item || typeof item !== "object") return null;
+      const row = item as Record<string, unknown>;
+      const id = asString(row.id);
+      const content = asString(row.subject);
+      if (!id || !content) return null;
+      const rawStatus = asString(row.status);
+      const status = rawStatus && VALID_TASK_STATUSES.has(rawStatus) ? rawStatus : "pending";
+      next.set(id, { content, status });
+    }
+    const before = [...this.tasks.values()];
+    this.tasks.clear();
+    for (const [id, entry] of next) this.tasks.set(id, entry);
+    return this.planIfChanged(before);
+  }
+
+  clear(): void {
+    this.tasks.clear();
+    this.pendingCreates.clear();
+    this.pendingUpdates.clear();
+    this.pendingLists.clear();
+  }
+
+  private planIfChanged(before: readonly TaskEntry[]): Record<string, unknown> | null {
+    const after = [...this.tasks.values()];
+    if (sameTaskList(before, after)) return null;
+    return {
+      sessionUpdate: "plan",
+      entries: after,
+    };
+  }
+}
+
 export interface AskUserQuestionItem {
   question: string;
   header?: string;

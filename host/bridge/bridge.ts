@@ -18,7 +18,7 @@ import type { Host } from "../host.ts";
 import type { LspPool } from "../lsp/pool.ts";
 import { profileAllows } from "../mcp/features.ts";
 import { type Answer, answerRequest, type BridgeRequest, CANCEL, DETACH_ASK, GATED_TOOLS, takeRequests } from "../mcp/files.ts";
-import { progressPlan } from "../mcp/progress.ts";
+import { progressPlan, progressReply } from "../mcp/progress.ts";
 import { LSP_TOOLS, SUBAGENT_TOOLS } from "../mcp/tool-names.ts";
 import type { PeerTransport } from "../peers/peers.ts";
 import type { Identity } from "../server/auth.ts";
@@ -147,7 +147,7 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
         }
         const reply = new OneShot<boolean>();
         if (!running.send({ type: "progress", startedAt, plan, reply })) return Effect.fail(failure("The turn ended."));
-        return reply.wait.pipe(Effect.flatMap((ok) => ok ? Effect.succeed("Updated.") : Effect.fail(failure("The turn ended."))));
+        return reply.wait.pipe(Effect.flatMap((ok) => ok ? Effect.succeed(progressReply(plan)) : Effect.fail(failure("The turn ended."))));
       }
       case "ask_user_async":
         return ask.askLater(asking, args);

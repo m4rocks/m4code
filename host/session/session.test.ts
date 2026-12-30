@@ -158,6 +158,78 @@ describe("a turn", () => {
     expect(publishedPlan(b)).toEqual([]);
   });
 
+  it("interrupts and restarts an interruptRestart harness with a hidden reminder when the plan goes stale", async () => {
+    const base = testAdapter("vibe");
+    const b = bench({ ...base, protocol: { ...base.protocol, liveSteering: () => "interruptRestart" } });
+    const { id } = b.add();
+    b.send(id, "work");
+    await b.settle();
+    b.agent.update({ sessionUpdate: "plan", entries: [{ content: "Implement fix", status: "in_progress" }, { content: "Verify", status: "pending" }] });
+    await b.settle();
+    for (let i = 0; i < 12; i++) {
+      b.agent.update({ sessionUpdate: "tool_call", toolCallId: `v${i}`, title: `Read f${i}`, kind: "read", status: "completed" });
+    }
+    await b.settle();
+    expect(b.agent.cancels).toBe(1);
+    b.agent.prompts[0]!.answer({ stopReason: "cancelled" });
+    await b.settle();
+    expect(b.agent.prompts).toHaveLength(2);
+    expect(b.agent.promptText(1)).toContain("Your progress checklist has not been updated recently");
+    expect(b.agent.promptText(1)).toContain("Implement fix");
+    expect(publishedPlan(b)).toEqual([{ text: "Implement fix", status: "in_progress" }, { text: "Verify", status: "pending" }]);
+  });
+
+  it("does not restart a stopped turn when a late tool result crosses the stale-plan threshold", async () => {
+    const base = testAdapter("vibe");
+    const b = bench({ ...base, protocol: { ...base.protocol, liveSteering: () => "interruptRestart" } });
+    const { id } = b.add();
+    b.send(id, "work");
+    await b.settle();
+    b.agent.update({ sessionUpdate: "plan", entries: [{ content: "Implement fix", status: "in_progress" }] });
+    await b.settle();
+    for (let i = 0; i < 11; i++) {
+      b.agent.update({ sessionUpdate: "tool_call", toolCallId: `s${i}`, title: `Read f${i}`, kind: "read", status: "completed" });
+    }
+    b.agent.update({ sessionUpdate: "tool_call", toolCallId: "s11", title: "Read f11", kind: "read", status: "in_progress" });
+    await b.settle();
+    b.session(id).send({ type: "interrupt" });
+    await b.settle();
+    // Late completion after explicit Stop must not queue a restart reminder.
+    b.agent.update({ sessionUpdate: "tool_call_update", toolCallId: "s11", status: "completed" });
+    await b.settle();
+    b.agent.prompts[0]!.answer({ stopReason: "cancelled" });
+    await b.settle();
+    expect(b.agent.prompts).toHaveLength(1);
+  });
+
+  it("keeps the 3-reminder cap across answer and limitResume continuations", async () => {
+    const b = bench();
+    const { id } = b.add();
+    b.send(id, "work");
+    await b.settle();
+    b.agent.update({ sessionUpdate: "plan", entries: [{ content: "Ship", status: "in_progress" }] });
+    await b.settle();
+    let seq = 0;
+    const settle12 = async () => {
+      for (let i = 0; i < 12; i++) {
+        b.agent.update({ sessionUpdate: "tool_call", toolCallId: `c${seq++}`, title: `Read f${seq}`, kind: "read", status: "completed" });
+      }
+      await b.settle();
+    };
+    for (let round = 0; round < 3; round++) {
+      await settle12();
+      expect(b.agent.steers).toHaveLength(round + 1);
+      b.agent.steers[round]!.answer({ outcome: "injected" });
+      await b.settle();
+    }
+    b.agent.prompts[0]!.answer({ stopReason: "end_turn" });
+    await b.settle();
+    b.send(id, "resume", { origin: { kind: "limitResume" } });
+    await b.settle();
+    await settle12();
+    expect(b.agent.steers).toHaveLength(3);
+  });
+
   it("publishes streamed words together, every 40 ms, and saves them within 250", async () => {
     const b = bench();
     const thread = b.add();

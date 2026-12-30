@@ -6,6 +6,7 @@ import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import type { PendingRequest } from "@/protocol/PendingRequest";
 import type { PermissionOption } from "@/protocol/PermissionOption";
+import type { PlanItem } from "@/protocol/PlanItem";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadStatus } from "@/protocol/ThreadStatus";
@@ -75,6 +76,8 @@ const NEW_SESSION = "New session";
 
 const BUSY: readonly ThreadStatus[] = ["working", "starting", "needsYou"];
 const isFollowUp = (message: QueuedMessage | undefined) => message?.origin?.kind === "steer" || message?.origin?.kind === "answer";
+const samePlan = (a: readonly PlanItem[], b: readonly PlanItem[]) =>
+  a.length === b.length && a.every((item, i) => item.text === b[i]?.text && item.status === b[i]?.status);
 
 /**
  * A turn whose prompt answered while the agent still had work going, kept open until that work settles, so the session
@@ -615,6 +618,7 @@ export class Session {
             command.reply.send(false);
             return;
           }
+          if (!samePlan(this.#thread.plan, command.plan)) this.#prompting.monitor.notePlanUpdated();
           this.#thread.plan = command.plan;
           this.#publishState();
           command.reply.send(true);
@@ -1285,8 +1289,10 @@ export class Session {
       host.db.setEntryAttachments(id, from, message.attachments);
       const slash = message.text.startsWith("/");
       const hidden = isHiddenPrompt(message.text);
+      // Internal prompts, deferred answers and usage-limit retries continue the same task.
+      const continuation = message.origin?.kind === "answer" || message.origin?.kind === "limitResume";
       if (!slash && own) {
-        if (hidden) this.#prompting.monitor.resetTurn();
+        if (hidden || continuation) this.#prompting.monitor.resetTurn();
         else this.#prompting.monitor.resetTask();
       }
       const [command, ...args] = message.text.trim().split(/\s+/);
@@ -1305,8 +1311,6 @@ export class Session {
       this.#save();
       if (!this.#automaticCompaction) host.clearHeld(id);
       this.#setStatus("working", null);
-      // Internal prompts, deferred answers and usage-limit retries continue the same task.
-      const continuation = message.origin?.kind === "answer" || message.origin?.kind === "limitResume";
       if (own && !hidden && !compacts && !continuation) this.#thread.plan = [];
       this.#publishState();
       if (!slash && !hidden && this.#brief === null && !this.#isReadOnlyWorker) yield* this.#checkpoint(from, message.text);
@@ -1566,6 +1570,7 @@ export class Session {
     Effect.gen({ self: this }, function* () {
       const [host, id, thread] = [this.#host, this.#id, this.#thread];
       const { title, context } = thread;
+      const previousPlan = kind === "plan" ? thread.plan : null;
       if (kind === "usage_update" && this.#turn !== null && count(at(update, "used")) !== null && count(at(update, "size")) !== null) this.#turn.contextUpdated = true;
       const index = thread.apply(update);
       const entry = index === null ? undefined : thread.entries[index];
@@ -1587,6 +1592,7 @@ export class Session {
         host.db.setContext(id, { used: thread.context[0], size: thread.context[1] });
         host.publishRow(id);
       }
+      if (previousPlan !== null && !samePlan(previousPlan, thread.plan)) this.#prompting.monitor.notePlanUpdated();
       if (kind === "current_mode_update" || kind === "config_option_update") this.#syncRow();
       if (kind === "available_commands_update") this.#agent.recordCommands();
     });
@@ -2039,16 +2045,19 @@ export class Session {
 
   readonly #maybeNudgeAdvisor = (index: number) =>
     Effect.gen({ self: this }, function* () {
-      if (this.#turn === null || this.#turn.hold !== null || this.#brief !== null || this.#compaction !== null) return;
+      if (this.#interrupted || this.#turn === null || this.#turn.hold !== null || this.#brief !== null || this.#compaction !== null) return;
       const entry = this.#thread.entries[index];
       const close = this.#isCloseNudge();
       const outcome = entry !== undefined && "Tool" in entry ? this.#prompting.monitor.observe(entry.Tool, { close }) : null;
-      if (outcome === null) return;
+      const thread = this.#host.db.thread(this.#id);
+      if (outcome === null) {
+        if (thread !== null && !isSubagent(thread)) yield* this.#maybeNudgeProgress();
+        return;
+      }
       if (outcome === "delegated") {
         this.#prompting.waiting = null;
         return;
       }
-      const thread = this.#host.db.thread(this.#id);
       if (thread === null) return;
       const isEditNudge = outcome.nudge !== "loop" && "editFailures" in outcome.nudge;
       if (isSubagent(thread) && !isEditNudge) return;
@@ -2078,6 +2087,25 @@ export class Session {
       }
       this.#prompting.monitor.noteNudged();
       this.#prompting.waiting = nudge;
+    });
+
+  readonly #maybeNudgeProgress = () =>
+    Effect.gen({ self: this }, function* () {
+      const reminder = this.#prompting.monitor.stalePlanPrompt(this.#thread.plan);
+      if (reminder === null) return;
+      if (yield* this.#deliverHidden(reminder, null)) {
+        this.#prompting.monitor.notePlanNudged();
+        return;
+      }
+      if (
+        this.#agent.liveSteering === "interruptRestart" &&
+        !this.#hasRunningTool() &&
+        this.#questions.isEmpty &&
+        this.#queue.length === 0
+      ) {
+        this.#prompting.monitor.notePlanNudged();
+        this.#restartWith(this.#message(reminder));
+      }
     });
 
   /**

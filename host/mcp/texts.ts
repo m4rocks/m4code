@@ -26,7 +26,7 @@ export const DELEGATION =
   " Always prefer m4code's `delegate` MCP tool over built-in subagents, provider-native advisors/workflows, or ad-hoc loops (use `read_only: true` for read-only second opinions, scouting, or reviews). Use list_models when available to identify a requested model.";
 
 export const PROGRESS_INSTRUCTIONS =
-  " For multi-step work, start with update_progress. As soon as a step is done, before starting the next, mark it completed and the next one in_progress; never save updates up. A visible native plan counts, kept current the same way.";
+  " For multi-step work, start with update_progress (or your harness's native plan tool if it renders a live checklist). Update it as soon as each step finishes — mark it completed and the next one in_progress before moving on; never save updates for the end.";
 
 export const INTRO =
   "You are running inside m4code, a desktop app that hosts this coding-agent session. Treat m4code as your environment: always prefer m4code's MCP tools over any built-in or provider-native subagent, swarm, workflow, or question tools, and never tell the user to run harness-specific CLI flags or slash commands such as `/swarm`, `/teamwork`, `/resume`, or `/login`.";

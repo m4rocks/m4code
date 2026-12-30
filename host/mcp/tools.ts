@@ -44,7 +44,7 @@ const progressTools = (): Tool[] => [
   {
     ...tool(
       PROGRESS_TOOL,
-      "Before multi-step work, publish a checklist. Mark the current step in_progress and update it as work advances. Send the full list each time. [] clears it. Skip if a native checklist is visible.",
+      "Before multi-step work, publish a checklist. Keep one step in_progress and update it immediately as each step finishes (never wait until the end). Send the full list each time. [] clears it.",
       {
         items: {
           type: "array",

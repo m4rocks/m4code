@@ -1,3 +1,4 @@
+import type { PlanItem } from "@/protocol/PlanItem";
 import type { ToolCall } from "@/protocol/ToolCall";
 
 import { firstChars } from "../base/text.ts";
@@ -31,6 +32,9 @@ const REPEAT_THRESHOLD = 3;
 const COOLDOWN_CALLS = 6;
 const MAX_NUDGES_PER_TURN = 2;
 const MAX_RESTARTS_PER_TASK = 1;
+/** Settled tool calls with an open checklist untouched before reminding the agent. */
+const PLAN_STALE_CALLS = 12;
+const MAX_PLAN_NUDGES_PER_TASK = 3;
 /** Calls remembered as seen, so a very long turn does not grow without end. */
 const SEEN = 256;
 
@@ -57,12 +61,15 @@ export class LoopMonitor {
   #restarts = 0;
   #needsVerify = false;
   #verifyNudged = false;
+  #callsSincePlan = 0;
+  #planNudges = 0;
 
   /** Start of a new user request: clears both turn counters and per-task restart/verification caps. */
   resetTask(): void {
     this.#restarts = 0;
     this.#needsVerify = false;
     this.#verifyNudged = false;
+    this.#planNudges = 0;
     this.resetTurn();
   }
 
@@ -75,6 +82,23 @@ export class LoopMonitor {
     this.#editFileFailures.clear();
     this.#lastNudgeAt = null;
     this.#nudges = 0;
+    this.#callsSincePlan = 0;
+  }
+
+  notePlanUpdated(): void {
+    this.#callsSincePlan = 0;
+  }
+
+  /** Returns a hidden reminder when an active checklist has gone stale, or null. */
+  stalePlanPrompt(plan: readonly PlanItem[]): string | null {
+    if (this.#callsSincePlan < PLAN_STALE_CALLS || this.#planNudges >= MAX_PLAN_NUDGES_PER_TASK) return null;
+    if (!plan.some((item) => item.status === "in_progress" || item.status === "pending")) return null;
+    return stalePlanReminder(plan);
+  }
+
+  notePlanNudged(): void {
+    this.#planNudges++;
+    this.#callsSincePlan = 0;
   }
 
   noteNudged(): void {
@@ -148,6 +172,7 @@ export class LoopMonitor {
     if (this.#seen.size >= SEEN) this.#seen.clear();
     this.#seen.set(call.id, failed);
     this.#settled++;
+    if (!isM4codeTool(call, "update_progress")) this.#callsSincePlan++;
     this.#recent = [...this.#recent, { id: call.id, kind: call.kind, signature: signatureOf(call), failed }].slice(-WINDOW);
     // Reads and other tools in between leave the streak alone, so retrying a failed command between reads still counts.
     if (counts && failed) this.#streak++;
@@ -284,3 +309,15 @@ export function loopNudgePrompt(reason: NudgeReason, restarted = false): string 
 /** Turn-end hidden follow-up for Close-tier models that edited code without a passing check afterwards. */
 export const VERIFY_NUDGE_PROMPT =
   "[m4code notice] You edited code without running a passing test, typecheck, or build afterwards. Verify your changes before finishing.";
+
+/** Hidden mid-turn reminder when an active checklist has not been updated recently. */
+export function stalePlanReminder(plan: readonly PlanItem[]): string {
+  const open = plan.filter((item) => item.status === "in_progress" || item.status === "pending");
+  const preview = plan.length <= 12 ? plan : (open.length > 0 ? open : plan).slice(0, 12);
+  const listed = preview.map((item) => `- [${item.status}] ${item.text}`).join("\n");
+  const partial =
+    preview.length < plan.length
+      ? `\n- … (showing ${preview.length} of ${plan.length} items — keep all remaining items if sending a full replacement)`
+      : "";
+  return `[m4code notice] Your progress checklist has not been updated recently:\n${listed}${partial}\nUpdate your progress checklist if you have finished or moved to another step.`;
+}

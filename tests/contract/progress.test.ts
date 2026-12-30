@@ -11,7 +11,10 @@ test("update_progress publishes the live checklist to clients over the MCP bridg
   const lookup = async () => (await helper.call("tools/call", { name: "list_devices", arguments: {} })).result.content;
   for (let i = 0; i < 4; i++) expect(await lookup()).toHaveLength(1);
   const items = [{ text: "Read code", status: "in_progress" }];
-  expect(await helper.tool("update_progress", { items })).toEqual({ text: "Updated.", isError: false });
+  const updated = await helper.tool("update_progress", { items });
+  expect(updated.isError).toBe(false);
+  expect(updated.text).toContain("Updated (0/1 completed)");
+  expect(updated.text).toContain('Current: "Read code"');
   await client.until("the live checklist", () => client.states[thread.id]?.plan?.length === 1);
   expect(client.states[thread.id].plan).toEqual(items);
   expect((await helper.tool("update_progress", { items: "not a list" })).isError).toBe(true);
