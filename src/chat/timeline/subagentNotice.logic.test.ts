@@ -228,6 +228,40 @@ describe("resolveSubagentNotices & summarizeSubagentGroup", () => {
     expect(summarizeSubagentGroup(resolved)).toMatchObject({
       heading: "2 subagents",
       breakdown: "1 limited · 1 done",
+      tone: "limited",
+    });
+  });
+
+  it("gives waiting priority over limited in the group tone", () => {
+    const threads: Record<string, ThreadSummary> = {
+      "parent-1": thread({ id: "parent-1", title: "Parent", parentId: null }),
+      "sub-1": thread({
+        id: "sub-1",
+        title: "Audit auth",
+        harness: "codex",
+        status: "needsYou",
+      }),
+      "sub-2": thread({
+        id: "sub-2",
+        title: "Check CSS",
+        harness: "antigravity",
+        status: "limited",
+        statusReason: "You've hit your 5-hour limit; resets at 6:00 PM.",
+      }),
+    };
+    const resolved = resolveSubagentNotices(
+      [
+        noticeRow(1, "Spawned subagent Audit auth (Codex).", 10_000),
+        noticeRow(2, "Spawned subagent Check CSS (Antigravity).", 10_000),
+      ],
+      "parent-1",
+      [],
+      threads,
+      {},
+    );
+    expect(summarizeSubagentGroup(resolved)).toMatchObject({
+      heading: "2 subagents",
+      breakdown: "1 waiting · 1 limited",
       tone: "waiting",
     });
   });

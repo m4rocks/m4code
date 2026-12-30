@@ -1099,7 +1099,7 @@ export function Composer({
                   // The request itself stands at the end of the conversation; the box only says it is waiting.
                   <ComposerNotice
                     icon={asked.kind === "question" ? <CircleHelp /> : <ShieldAlert />}
-                    tone="warning"
+                    tone={asked.kind === "question" ? "info" : "warning"}
                     action={
                       <Button
                         type="button"
