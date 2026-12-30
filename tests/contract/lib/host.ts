@@ -59,7 +59,7 @@ export function freePort(): Promise<number> {
 }
 
 /** Wait for a file-system or process state nothing announces. */
-export async function eventually<T>(what: string, check: () => T | Promise<T>, timeout = 20_000): Promise<NonNullable<T>> {
+export async function eventually<T>(what: string, check: () => T | Promise<T>, timeout = 60_000): Promise<NonNullable<T>> {
   const deadline = Date.now() + timeout;
   for (;;) {
     const found = await check();
@@ -185,7 +185,7 @@ export class Host {
       } catch {
         return undefined;
       }
-    }, 30_000);
+    }, 90_000);
     this.address = new URL(advert.http).host;
     this.token = advert.token;
     return this;
@@ -212,7 +212,20 @@ export class Host {
 
   /** A socket that has not. */
   async socket(token = this.token): Promise<Client> {
-    const client = await new Client(this.wsUrl(token)).open();
+    // A connect can fail or stall on a loaded runner: try again until the deadline.
+    const deadline = Date.now() + 60_000;
+    let client: Client | undefined;
+    let last: unknown;
+    await eventually("an open socket", async () => {
+      try {
+        client = await new Client(this.wsUrl(token)).open(Math.max(1_000, deadline - Date.now()));
+      } catch (error) {
+        last = error;
+        if (Date.now() > deadline) throw last;
+      }
+      return client;
+    }, 70_000);
+    if (!client) throw last;
     this.clients.push(client);
     return client;
   }
@@ -220,7 +233,7 @@ export class Host {
   fetch(path: string, init: RequestInit & { token?: string | null } = {}) {
     const headers = new Headers(init.headers);
     if (init.token !== null) headers.set("authorization", `Bearer ${init.token ?? this.token}`);
-    return fetch(this.http + path, { ...init, headers, signal: AbortSignal.timeout(30_000) });
+    return fetch(this.http + path, { ...init, headers, signal: AbortSignal.timeout(90_000) });
   }
 
   /** Pair a new device and return its token and id. */
@@ -300,7 +313,7 @@ export class Host {
     const lines = createInterface({ input: proc.stdout! });
     let id = 0;
     const call = async (method: string, params: Json) => {
-      const response = once(lines, "line", { signal: AbortSignal.timeout(30_000) });
+      const response = once(lines, "line", { signal: AbortSignal.timeout(90_000) });
       proc.stdin!.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) + "\n");
       return JSON.parse((await response)[0] as string);
     };

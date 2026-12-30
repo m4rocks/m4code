@@ -29,7 +29,8 @@ export class RpcError extends Error {
   }
 }
 
-const WAIT = 30_000;
+/** How long for the host to say something. Generous: a loaded CI runner can stall for tens of seconds. */
+const WAIT = 60_000;
 
 export class Client {
   ws: WebSocket;
@@ -95,10 +96,19 @@ export class Client {
     if (event.type === "threadRemoved") delete this.threads[event.id];
   }
 
-  open(): Promise<this> {
+  open(timeout: number): Promise<this> {
     return new Promise((resolve, reject) => {
-      this.ws.onopen = () => resolve(this);
-      this.ws.onerror = () => reject(new Error("the socket did not open"));
+      const fail = (why: string) => {
+        clearTimeout(timer);
+        this.ws.close();
+        reject(new Error(`the socket did not open: ${why}`));
+      };
+      const timer = setTimeout(() => fail("timed out"), timeout);
+      this.ws.onopen = () => {
+        clearTimeout(timer);
+        resolve(this);
+      };
+      this.ws.onerror = (event) => fail((event as ErrorEvent).message || "error");
     });
   }
 

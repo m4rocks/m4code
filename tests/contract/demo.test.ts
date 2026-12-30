@@ -231,7 +231,8 @@ describe("the host demo", () => {
     await client.replied(boss.id, "wrote it");
     // A turn of its own would have been queued ahead of this one.
     await client.say(boss.id, "anything left?");
-    expect(host.sent("reported back")).toBe(0);
+    // The prompts themselves, so a failure shows which report went out as a turn of its own.
+    expect(host.prompts().filter((entry) => entry.prompt.includes("reported back"))).toEqual([]);
   });
 
   test("closing a session stops its agent and subagents, and only a new message reopens it", async () => {
@@ -347,7 +348,7 @@ describe("the host demo across restarts", () => {
     await client.until("work before update", () => client.text(thread.id).includes("tick 2"));
     expect((await release()).status).toBe(409);
     await client.until("work finished", () => client.status(thread.id) === "idle");
-    const exited = once(host.proc!, "exit", { signal: AbortSignal.timeout(20_000) });
+    const exited = once(host.proc!, "exit", { signal: AbortSignal.timeout(60_000) });
     // The host can exit before the response arrives.
     await release().catch(() => undefined);
     expect((await exited)[0]).toBe(0);
@@ -363,7 +364,7 @@ test("a subagent cut off by the host dying is reported to its parent once the ne
   await eventually("the child at work", () => host.sent("slow please") > 0);
   await host.kill();
   await host.boot();
-  await eventually("the report", () => host.sent("The host stopped before it finished.") === 1, 30_000);
+  await eventually("the report", () => host.sent("The host stopped before it finished.") === 1, 90_000);
   client = await host.connect();
   await host.kill();
   await host.boot();

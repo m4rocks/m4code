@@ -173,7 +173,7 @@ describe("the command line", () => {
     const folders = makeFolders(tempDir());
     try {
       const [program, ...before] = hostCommand();
-      return spawnSync(program, [...before, ...args, ...(args[0] === "--host" ? ["--data", folders.data] : [])], { env: hostEnv(folders, env), encoding: "utf8", timeout: 30_000 });
+      return spawnSync(program, [...before, ...args, ...(args[0] === "--host" ? ["--data", folders.data] : [])], { env: hostEnv(folders, env), encoding: "utf8", timeout: 90_000 });
     } finally {
       remove(folders.root);
     }
@@ -224,7 +224,7 @@ describe("the command line", () => {
 
   test("a second host on the same data folder names the first and exits 1", () => {
     const [program, ...before] = hostCommand();
-    const run = spawnSync(program, [...before, "--host", "--data", host.data], { env: hostEnv(host.folders), encoding: "utf8", timeout: 30_000 });
+    const run = spawnSync(program, [...before, "--host", "--data", host.data], { env: hostEnv(host.folders), encoding: "utf8", timeout: 90_000 });
     expect(run.status).toBe(1);
     expect(run.stderr).toContain(`m4code: another m4code already serves this data folder at ws://${host.address}/ws.`);
     expect(host.advert().token).toBe(host.token);

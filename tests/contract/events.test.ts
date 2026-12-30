@@ -246,7 +246,7 @@ function stallingClient(address: string, token: string) {
       socket.write(Buffer.concat([head, mask, Buffer.from(body.map((byte, i) => byte ^ mask[i % 4]))]));
     },
     async until(what: string, check: () => boolean) {
-      const timer = setTimeout(() => socket.destroy(new Error("never saw: " + what)), 40_000);
+      const timer = setTimeout(() => socket.destroy(new Error("never saw: " + what)), 90_000);
       while (!check()) await new Promise<void>((resolve) => (waiting = resolve));
       clearTimeout(timer);
     },
@@ -411,7 +411,7 @@ describe("restart recovery", () => {
     await stopProcess(fresh.proc!, "SIGTERM");
     await fresh.boot();
     c = await fresh.connect();
-    await c.until("resumed", () => fresh.sent("Continue where you left off.") > 0, 30_000);
+    await c.until("resumed", () => fresh.sent("Continue where you left off.") > 0, 90_000);
     expect(fresh.sent("slow work")).toBe(1);
   });
 

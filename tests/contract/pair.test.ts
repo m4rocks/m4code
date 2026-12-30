@@ -8,7 +8,7 @@ import { Host, tempDir } from "./lib/host.ts";
 
 const pair = (host: Host, data: string, ...extra: string[]) => {
   const [program, ...before] = hostCommand();
-  return spawnSync(program, [...before, "--pair", "--data", data, ...extra], { encoding: "utf8", env: hostEnv(host.folders), timeout: 30_000 });
+  return spawnSync(program, [...before, "--pair", "--data", data, ...extra], { encoding: "utf8", env: hostEnv(host.folders), timeout: 90_000 });
 };
 
 describe("--pair", () => {

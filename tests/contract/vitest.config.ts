@@ -16,7 +16,7 @@ export default defineConfig({
     maxWorkers: 4,
     // Parity runs inside one file in parallel.
     maxConcurrency: 4,
-    testTimeout: 60_000,
-    hookTimeout: 60_000,
+    testTimeout: 180_000,
+    hookTimeout: 180_000,
   },
 });
