@@ -143,6 +143,10 @@ export function createWindow(needs: WindowNeeds): AppWindow {
     if (params.isEditable) items.push({ role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" });
     else if (params.selectionText.trim() !== "") items.push({ role: "copy" });
     if (isExternal(params.linkURL)) items.push({ label: "Copy link address", click: () => void clipboard.writeText(params.linkURL) });
+    if (params.mediaType === "image") {
+      items.push({ label: "Copy image", click: () => contents.copyImageAt(params.x, params.y) });
+      if (isExternal(params.srcURL)) items.push({ label: "Copy image address", click: () => void clipboard.writeText(params.srcURL) });
+    }
     if (items.length > 0) Menu.buildFromTemplate(items).popup({ window });
   });
 

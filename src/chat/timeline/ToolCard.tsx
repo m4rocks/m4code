@@ -256,8 +256,6 @@ export function ToolCard({
           onOpenChange={(open) => (open ? undefined : setLightbox(null))}
           src={`data:${lightbox.mime};base64,${lightbox.data}`}
           alt="Screenshot"
-          className="flex h-[calc(100vh-80px)] max-w-[calc(100vw-80px)] items-center justify-center p-1.5 sm:max-w-[calc(100vw-80px)]"
-          imageClassName="max-h-full max-w-full object-contain"
         />
       ) : null}
     </TraceCollapsible>

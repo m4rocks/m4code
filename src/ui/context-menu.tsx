@@ -79,7 +79,10 @@ function MobileContextMenuTrigger({
       }}
       onTouchStart={(event: React.TouchEvent<HTMLSpanElement>) => {
         onTouchStart?.(event)
-        if (disabled || event.touches.length !== 1) return
+        if (disabled || event.touches.length !== 1) {
+          cancelPress()
+          return
+        }
         const touch = event.touches[0]!
         originRef.current = { x: touch.clientX, y: touch.clientY }
         timerRef.current = window.setTimeout(() => {
@@ -89,7 +92,11 @@ function MobileContextMenuTrigger({
       }}
       onTouchMove={(event: React.TouchEvent<HTMLSpanElement>) => {
         onTouchMove?.(event)
-        if (originRef.current === null || event.touches.length === 0) return
+        if (event.touches.length !== 1) {
+          cancelPress()
+          return
+        }
+        if (originRef.current === null) return
         const touch = event.touches[0]!
         if (
           Math.abs(touch.clientX - originRef.current.x) > MOVE_SLOP_PX ||

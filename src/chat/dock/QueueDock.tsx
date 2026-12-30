@@ -66,8 +66,7 @@ function QueueImage({ threadId, id, name, compact = false }: {
           onOpenChange={setOpen}
           src={src}
           alt={name}
-          className="w-auto max-w-[90vw] p-2 sm:max-w-[90vw]"
-          imageClassName="max-h-[85vh] max-w-full rounded-sm object-contain"
+          filename={name}
         />
       ) : null}
     </>

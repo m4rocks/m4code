@@ -113,8 +113,6 @@ export function MarkdownImage({ src, alt }: { src?: string; alt: string }) {
           onOpenChange={setOpen}
           src={resolvedSrc}
           alt={alt}
-          className="w-auto max-w-[90vw] p-2 sm:max-w-[90vw]"
-          imageClassName="max-h-[85vh] max-w-full rounded-sm object-contain"
         />
       ) : null}
     </>
