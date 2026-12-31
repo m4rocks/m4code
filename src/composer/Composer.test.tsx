@@ -824,6 +824,19 @@ it("puts a refused message back in the box, ahead of anything typed since", asyn
     unsubscribe();
   });
 
+  it("warns against typing a secret into the box the agent reads", () => {
+    seed();
+    const pending: ThreadState["pending"] = [{
+      id: "q", kind: "question", title: "Password needed", fields: [{
+        title: "To install jq", field: "answer", kind: { Secret: { command: "ls", folder: "/", admin: false } }, options: [], note: null,
+      }],
+    }];
+    act(() => useAppStore.setState({ details: { t1: { entries: [], state: { ...state(), pending } } } }));
+    renderComposer();
+    expect(screen.getByText("Type it on the card, not here")).toBeTruthy();
+    expect(document.body.innerHTML).toContain("no secrets here");
+  });
+
   it("names an approval waiting in the timeline", () => {
     seed();
     const pending: ThreadState["pending"] = [

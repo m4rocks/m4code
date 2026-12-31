@@ -48,7 +48,7 @@ export function batchArgument(argument: string): string {
 }
 
 /** How to start `program`, which on Windows may be a batch file that only `cmd.exe` can run. */
-function invocation(program: string, args: readonly string[]): { file: string; args: string[]; verbatim: boolean } {
+export function invocation(program: string, args: readonly string[]): { file: string; args: string[]; verbatim: boolean } {
   if (!WINDOWS || ![".cmd", ".bat"].includes(extname(program).toLowerCase())) {
     return { file: program, args: [...args], verbatim: false };
   }

@@ -10,6 +10,7 @@ import { APPROVAL_CLOSED, CANCELLED, type Checks } from "../checks/checks.ts";
 import type { Host } from "../host.ts";
 import { newMessage } from "../threads/create.ts";
 import { DISMISSED } from "./consent.ts";
+import { SECRET_DECLINED } from "./questions.ts";
 
 /** How much sooner than the agent gives up the call answers. */
 const MARGIN_MS = 15_000;
@@ -61,8 +62,10 @@ export function backgroundCalls(host: Host, checks: Checks) {
           const thread = host.db.thread(call.session);
           if (thread === null || thread.closedAt !== null) return;
           // Stopped, or its question went away: saying so must not start a turn.
-          if (stopped || words === APPROVAL_CLOSED || words === DISMISSED) {
-            host.sessions.addNotice(call.session, `The background ${call.label} ${ok ? "finished" : "was cancelled"}.`);
+          if (stopped || words === APPROVAL_CLOSED || words === DISMISSED || words === SECRET_DECLINED) {
+            const left = stopped && call.label === "run_as_admin" ? words.indexOf("It may still be running") : -1;
+            const note = left >= 0 ? ` ${words.slice(left)}` : "";
+            host.sessions.addNotice(call.session, `The background ${call.label} ${ok ? "finished" : "was cancelled"}.${note}`);
           } else {
             host.sessions.deliver(call.session, newMessage(`Result of ${call.label}:\n${words}`, { origin: { kind: "check" } }), false);
           }
@@ -95,7 +98,11 @@ export function backgroundCalls(host: Host, checks: Checks) {
     const running = jobs.get(key);
     if (running !== undefined) {
       const { callAgain } = call;
-      if (callAgain === undefined) return Effect.succeed(DELIVERED);
+      if (callAgain === undefined) {
+        // Not yet promised as a message, so this call can still be the one that hears it.
+        if (running.detached) return Effect.succeed(DELIVERED);
+        return waitFor(running, windowMs, () => ((running.detached = true), DELIVERED));
+      }
       return waitFor(running, windowMs, () => callAgain).pipe(
         Effect.onExit(() =>
           Effect.sync(() => {

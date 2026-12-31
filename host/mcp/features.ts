@@ -12,6 +12,7 @@ import {
   LSP_TOOLS,
   MODEL_TOOLS,
   OWN_TOOLS,
+  SECRET_TOOLS,
   SUBAGENT_TOOLS,
   UNASKED_TOOLS,
   WORKSPACE_TOOL,
@@ -29,6 +30,7 @@ export const MCP_ONLY = "first_prompt_guidance";
 
 const GROUPS: readonly (readonly [group: string, tools: readonly string[]])[] = [
   ["ask_user", INTERACTIVE_TOOLS],
+  ["secrets", SECRET_TOOLS],
   ["architecture", ARCHITECTURE_TOOLS],
   ["lsp", LSP_TOOLS],
   ["check", CHECK_TOOLS],

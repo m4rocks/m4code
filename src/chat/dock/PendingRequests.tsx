@@ -1,4 +1,4 @@
-import { Ban, Check, TriangleAlert, X } from "lucide-react";
+import { Ban, Check, Eye, EyeOff, KeyRound, TriangleAlert, X } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
@@ -22,7 +22,7 @@ import { commandEffects } from "./command.logic";
 import { respondApproval, respondQuestion } from "../actions";
 import { overlayOpen } from "../parts";
 import { closeCard } from "../timeline/motion";
-import { collectAnswers, type Answer } from "./question.logic";
+import { collectAnswers, isSecret, type Answer } from "./question.logic";
 import { useResolvedRequests, type SettledRequest } from "./resolvedRequests";
 import { Kbd } from "@/ui/kbd";
 
@@ -178,16 +178,74 @@ function ApprovalButton({ index, name, title, tone, onChoose }: {
   );
 }
 
+/** The command and the password for it: hidden while typed, and kept from password managers, which would offer to save it. */
+function SecretInput({ command, folder, admin, label, value, onChange, onSubmit }: {
+  command: string;
+  folder: string;
+  admin: boolean;
+  label: string;
+  value: string;
+  onChange: (next: string) => void;
+  onSubmit: () => void;
+}) {
+  const [shown, setShown] = useState(false);
+  const Icon = shown ? EyeOff : Eye;
+  return (
+    <>
+      <pre className="max-h-48 overflow-auto rounded-md bg-inset px-2.5 py-2 font-mono text-2sm leading-5 break-words whitespace-pre-wrap text-foreground select-text">{command}</pre>
+      <p className="mb-1 text-2sm break-words text-muted-foreground">In {folder}</p>
+      <div className="flex items-center gap-1.5">
+        <Input
+          type={shown ? "text" : "password"}
+          value={value}
+          onChange={(event) => onChange(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !isImeKey(event.nativeEvent)) {
+              event.preventDefault();
+              onSubmit();
+            }
+          }}
+          aria-label={label}
+          autoComplete="off"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          data-1p-ignore
+          data-lpignore="true"
+          data-bwignore
+          className="h-8 text-sm"
+        />
+        <Button type="button" size="icon-sm" variant="ghost" aria-label={shown ? "Hide" : "Show"} aria-pressed={shown} onClick={() => setShown(!shown)}>
+          <Icon aria-hidden />
+        </Button>
+      </div>
+      <p className="text-2sm text-muted-foreground">
+        {admin
+          ? "Goes only to sudo, for this one command. The agent never gets it."
+          : "Goes only to this command, and the agent doesn't see what it prints. If the command saves it on this computer, the agent could find it there."}
+      </p>
+    </>
+  );
+}
+
 /** An elicitation field that is not a choice list: a line, a number, a paragraph or a switch. */
 function FieldControl({
   field,
   value,
   onChange,
+  onSubmit,
+  title,
 }: {
   field: ElicitationField;
   value: Answer | undefined;
   onChange: (next: Answer) => void;
+  onSubmit: () => void;
+  /** The card's own title, which names a secret; its field says why it is needed. */
+  title: string;
 }) {
+  if (isSecret(field.kind)) {
+    return <SecretInput {...field.kind.Secret} label={title} value={typeof value === "string" ? value : ""} onChange={onChange} onSubmit={onSubmit} />;
+  }
   if (field.kind === "Boolean") {
     return (
       <Switch
@@ -475,9 +533,13 @@ export function PendingRequestCard({
                     <span className="text-2sm font-medium whitespace-pre-wrap text-muted-foreground select-text">{field.title}</span>
                   )}
                   <FieldControl
+                    // A new request starts hidden, whatever the last one showed.
+                    key={request.id}
                     field={field}
                     value={answers[field.field]}
                     onChange={(next) => setAnswers((current) => ({ ...current, [field.field]: next }))}
+                    onSubmit={submit}
+                    title={request.title}
                   />
                 </div>
               ))}
@@ -527,12 +589,12 @@ export function SettledRequestCard({ threadId, entry }: { threadId: string; entr
 
 /** The card itself. One drawn from the conversation's own answer entry stays, so it has nothing to dismiss. */
 export function SettledCard({ entry, onDismiss }: {
-  entry: Pick<SettledRequest, "id" | "kind" | "title" | "outcome" | "detail">;
+  entry: Pick<SettledRequest, "id" | "kind" | "title" | "outcome" | "detail" | "secret">;
   onDismiss?: (card: HTMLElement) => void;
 }) {
   const card = useRef<HTMLDivElement>(null);
   const declined = entry.outcome === "declined";
-  const label = entry.outcome === "answered" ? "Answered" : entry.outcome === "allowed" ? "Allowed" : "Declined";
+  const label = entry.outcome === "answered" ? (entry.secret === undefined ? "Answered" : entry.secret.admin ? "Password entered" : "Secret entered") : entry.outcome === "allowed" ? "Allowed" : "Declined";
   const isQuestion = entry.kind === "question";
   return (
     <div
@@ -542,6 +604,8 @@ export function SettledCard({ entry, onDismiss }: {
     >
       {declined ? (
         <Ban aria-hidden className="mt-0.5 size-4 shrink-0 text-subtle-foreground" />
+      ) : entry.secret !== undefined ? (
+        <KeyRound aria-hidden className="mt-0.5 size-4 shrink-0 text-subtle-foreground" />
       ) : (
         <Check aria-hidden className="mt-0.5 size-4 shrink-0 text-success" />
       )}
@@ -557,8 +621,8 @@ export function SettledCard({ entry, onDismiss }: {
                 </>
               )}
             </p>
-            <p className="line-clamp-2 text-subtle-foreground" title={entry.title}>
-              {entry.title}
+            <p className={cn("line-clamp-2 text-subtle-foreground", entry.secret !== undefined && "font-mono")} title={entry.secret?.command ?? entry.title}>
+              {entry.secret?.command ?? entry.title}
             </p>
           </>
         ) : (

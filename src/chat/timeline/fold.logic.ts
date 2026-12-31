@@ -84,7 +84,7 @@ type Part = { run: number; index: number } & (
   | { kind: "card"; row: SubagentNoticeRow }
 );
 
-const QUESTION_TOOL_RE = /ask_user|askuserquestion|ask_question/i;
+const QUESTION_TOOL_RE = /ask_user|askuserquestion|ask_question|run_as_admin|run_with_secret/i;
 
 /**
  * What one entry draws as, parsed once. Entries are immutable — the store replaces an entry rather than editing it —

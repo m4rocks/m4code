@@ -705,7 +705,7 @@ export class Session {
         if (state !== null && state !== "queued") return;
         this.#queue = this.#queue.filter((waiting) => waiting.id !== message.id);
       }
-      if (message.origin?.kind !== "answer" && this.#questions.dismissQuestions()) {
+      if ((message.origin === undefined || message.origin.kind === "steer") && this.#questions.dismissQuestions()) {
         this.#publishState();
         this.#syncRow();
       }

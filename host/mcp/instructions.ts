@@ -7,7 +7,7 @@ import { BRIDGE_TOOLS, PROGRESS_TOOL } from "./tool-names.ts";
 /** Guidance for the first prompt. `hasTargets`: the session can start subagents. */
 export function promptGuidance(off: readonly string[], profile: McpProfile, hasTargets: boolean): string {
   if (profile !== "main") {
-    let text = words.MODEL_ROUTING;
+    let text = words.MODEL_ROUTING + words.SECRETS;
     if (profile === "subagent") text += words.SKILL_TRIGGERING;
     if (!isOff(off, "lsp_definition")) {
       text +=
@@ -28,6 +28,9 @@ export function promptGuidance(off: readonly string[], profile: McpProfile, hasT
   let text = words.MODEL_ROUTING + words.PREFER_M4CODE + words.SKILL_TRIGGERING;
   if (!isOff(off, PROGRESS_TOOL)) text += words.PROGRESS_INSTRUCTIONS;
   if (!isOff(off, "ask_user")) text += off.includes(SHORT_WAIT) ? words.CHOICES_ASYNC : words.CHOICES;
+  text += words.SECRETS;
+  if (!isOff(off, "run_with_secret")) text += words.WITH_SECRET;
+  if (!isOff(off, "run_as_admin")) text += words.ADMIN;
   if (hasTargets && !isOff(off, "delegate")) text += words.DELEGATION;
   if (!isOff(off, "list_worktrees")) text += " Use list_worktrees to check the current worktree and find existing ones.";
   if (!isOff(off, "switch_worktree")) {

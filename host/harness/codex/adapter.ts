@@ -34,7 +34,7 @@ import { codexLimits, REFRESH_EVERY_MS } from "./limits.ts";
 const CONFIG_ENV = "CODEX_CONFIG";
 
 /** How long Codex lets one of m4code's tools run: longer than the longest wait for the user (300 s). */
-const TOOL_TIMEOUT_SECS = 330;
+const TOOL_TIMEOUT_SECS = 630;
 
 /** The user's inline config with m4code's MCP server in it. */
 export const mcpConfig = (inherited: string | undefined, tools: SessionTools): Effect.Effect<string, Failure> =>
@@ -55,7 +55,7 @@ export const mcpConfig = (inherited: string | undefined, tools: SessionTools): E
       args: tools.args,
       env: Object.fromEntries(tools.env),
       required: true,
-      // Codex cuts a tool call off after 60 seconds by default; `ask_user` and `delegate_wait` wait for longer.
+      // Codex cuts a tool call off after 60 seconds by default; `ask_user`, `run_with_secret` and `delegate_wait` wait for longer.
       tool_timeout_sec: TOOL_TIMEOUT_SECS,
     };
     return Effect.succeed(JSON.stringify({ ...config, mcp_servers: { ...servers, m4code } }));

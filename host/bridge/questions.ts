@@ -1,5 +1,5 @@
-/** Questions m4code itself puts to the user in a session's chat: the `ask_user` tools and its approvals. */
-import { Effect } from "effect";
+/** Questions m4code itself puts to the user in a session's chat: the `ask_user` tools, the cards for a password or key, and its approvals. */
+import { Deferred, Effect } from "effect";
 
 import type { PendingRequest } from "@/protocol/PendingRequest";
 
@@ -8,13 +8,18 @@ import { type Failure, failure } from "../base/errors.ts";
 import { at, list, text } from "../base/json.ts";
 import { OneShot } from "../base/one-shot.ts";
 import { v7 } from "../base/uuid.ts";
-import type { Approvals } from "../checks/approval.ts";
+import { type Approvals, approvalQuestion, awaitApproval } from "../checks/approval.ts";
+import { CANCELLED } from "../checks/checks.ts";
+import type { SecretAsked } from "../checks/with-secret.ts";
 import type { Host } from "../host.ts";
 import { DETACHED_ASK } from "../mcp/files.ts";
 import type { Answers } from "../session/rules.ts";
 
 const NOBODY = "This session is not running, so nobody can see a question.";
 const TOO_LATE = "This session stopped before the question could be shown.";
+export const SECRET_DECLINED = "The user declined, or the request was closed. The command did not run. Don't ask for the secret in chat or another way.";
+const SECRET_TIMED_OUT =
+  "The user didn't answer in time, and the card is closed. The command did not run. Don't ask for the secret in chat; call the tool again only if it is still needed.";
 const NO_OPTIONS = "Give at least one option in `options`.";
 
 type Question = Extract<PendingRequest, { readonly kind: "question" }>;
@@ -86,6 +91,57 @@ export function questions(host: Host) {
     );
   };
 
+  /**
+   * The card of `run_as_admin` and `run_with_secret`, answered with what the user typed. Unlike a question it closes when
+   * time runs out: a late answer has nowhere to go but the conversation.
+   */
+  const askSecret = (session: string, id: string, asked: SecretAsked, patienceMs: number, stop: Deferred.Deferred<void>, lasting: boolean): Effect.Effect<string, Failure> => {
+    if (Deferred.isDoneUnsafe(stop)) return Effect.fail(failure(CANCELLED));
+    if (patienceMs <= 0) return Effect.fail(failure(SECRET_TIMED_OUT));
+    const { title, reason, ...secret } = asked;
+    const shown: Question = { kind: "question", id, title, fields: [{ title: reason, field: "answer", kind: { Secret: secret }, options: [], note: null }] };
+    const reply = new OneShot<Answers>();
+    const running = show(session, shown, reply, [NOBODY, TOO_LATE], lasting);
+    if (running instanceof Error) return Effect.fail(running);
+    const stopped = Deferred.await(stop).pipe(
+      Effect.andThen(Effect.sync(() => void running.send({ type: "answer", requestId: id, answers: null }))),
+      Effect.andThen(Effect.fail(failure(CANCELLED))),
+    );
+    return Effect.raceFirst(reply.wait, stopped).pipe(
+      Effect.timeoutOrElse({
+        duration: Math.max(patienceMs, 0),
+        orElse: () =>
+          Effect.andThen(
+            Effect.sync(() => void running.send({ type: "answer", requestId: id, answers: null })),
+            Effect.fail(failure(SECRET_TIMED_OUT)),
+          ),
+      }),
+      Effect.flatMap((answers) => {
+        // Stopped meanwhile wins over an answer.
+        if (Deferred.isDoneUnsafe(stop)) return Effect.fail(failure(CANCELLED));
+        if (answers === null) return Effect.fail(failure(SECRET_DECLINED));
+        const value = at(answers, "answer");
+        if (typeof value !== "string" || value === "") return Effect.fail(failure("The user left it empty. The command did not run."));
+        return Effect.succeed(value);
+      }),
+    );
+  };
+
+  /** The card of `run_as_admin` on Windows, which asks for no password: Windows does, on that PC. */
+  const askAdmin = (session: string, asked: SecretAsked, patienceMs: number, stop: Deferred.Deferred<void>, lasting: boolean): Effect.Effect<void, Failure> => {
+    const detail = `${asked.reason}\n\n${asked.command}\n\nIn ${asked.folder}`;
+    const shown = approvalQuestion(asked.title, detail, "Windows then asks for the administrator on that PC.", "Do not run this command.");
+    const { approve, withdraw } = approvals(lasting);
+    // Closed rather than left open when time runs out: an answer after that would allow nothing.
+    return awaitApproval({ approve, withdraw, defer: withdraw }, session, shown, stop, Math.max(patienceMs, 0)).pipe(
+      Effect.flatMap((verdict) => {
+        if (verdict === "allowed") return Effect.void;
+        if (verdict === "timedOut") return Effect.fail(failure(SECRET_TIMED_OUT));
+        return Effect.fail(failure(verdict === "cancelled" ? CANCELLED : SECRET_DECLINED));
+      }),
+    );
+  };
+
   /** `ask_user_async`: shows the question and returns at once. */
   const askLater = (session: string, args: unknown): Effect.Effect<string, Failure> =>
     Effect.suspend(() => {
@@ -117,5 +173,5 @@ export function questions(host: Host) {
   });
 
   // A check that outlasts its call asks on after the turn that started it has ended.
-  return { askUser, askLater, approval: approvals(false), lastingApproval: approvals(true) };
+  return { askUser, askLater, askSecret, askAdmin, approval: approvals(false), lastingApproval: approvals(true) };
 }

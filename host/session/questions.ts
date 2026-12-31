@@ -29,7 +29,11 @@ export class Questions {
   }
 
   get shown(): PendingRequest[] {
-    return this.#waiting.map((waiting) => waiting.shown);
+    return this.#waiting.map(({ shown, asker }) =>
+      shown.kind === "question" && asker.kind === "tool" && asker.lasting === true
+        ? { ...shown, lasting: true }
+        : shown,
+    );
   }
 
   add(waiting: Waiting): void {

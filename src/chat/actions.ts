@@ -488,12 +488,12 @@ function pendingRequest(threadId: string, requestId: string): PendingRequest | n
 export function dismissPendingQuestions(threadId: string): () => void {
   const detail = useAppStore.getState().details[threadId];
   const state = detail?.state ?? null;
-  const questions = state?.pending.filter((item) => item.kind === "question") ?? [];
+  const questions = state?.pending.filter((item) => item.kind === "question" && item.lasting !== true) ?? [];
   if (state === null || questions.length === 0) return () => undefined;
   const afterEntry = detail?.entries.length ?? 0;
   const takeBackRequests = patchThreadStateOptimistic(threadId, (current) => ({
     ...current,
-    pending: current.pending.filter((item) => item.kind !== "question"),
+    pending: current.pending.filter((item) => item.kind !== "question" || item.lasting === true),
   }));
   const takeBackSettled = questions.flatMap((request) => {
     const entry = settledQuestion(request, null, afterEntry);

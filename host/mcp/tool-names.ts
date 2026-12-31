@@ -36,6 +36,9 @@ export const BRIDGE_TOOLS = [
 /** Interactive UI tools, for every harness, including ones whose own question tool is not bridged over ACP. */
 export const INTERACTIVE_TOOLS = ["ask_user", "ask_user_async"] as const;
 
+/** Run a command with a password or key the user types, which the agent never gets. */
+export const SECRET_TOOLS = ["run_as_admin", "run_with_secret"] as const;
+
 /** Read-only tools over the project's architecture map, which m4code keeps for the Architecture pane. */
 export const ARCHITECTURE_TOOLS = ["architecture_map", "architecture_lookup"] as const;
 
@@ -48,6 +51,7 @@ export const UNASKED_TOOLS: readonly string[] = [
   PROGRESS_TOOL,
   ...MODEL_TOOLS,
   ...INTERACTIVE_TOOLS,
+  ...SECRET_TOOLS,
   ...ARCHITECTURE_TOOLS,
   ...LSP_TOOLS,
   ...BRIDGE_TOOLS,

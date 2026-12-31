@@ -44,21 +44,36 @@ export interface ShellResult {
 }
 const optString = (args: unknown, key: string): string | null => text(at(args, key))?.trim() || null;
 
-/** Wait for the shell's exit, not pipe closure: a helper can keep a pipe open after its parent exits. */
-export const executeShell = (
-  command: string,
-  cwd: string,
-  timeoutMs: number,
-  stop: Deferred.Deferred<void>,
-  onStarted?: () => void,
+export interface Execution {
+  readonly cwd: string;
+  readonly timeoutMs: number;
+  readonly stop: Deferred.Deferred<void>;
+  readonly onStarted?: (() => void) | undefined;
+  readonly env?: Readonly<Record<string, string>>;
+  /** Drops what it prints instead of answering with it. */
+  readonly quiet?: boolean;
+  /** Written to its input, which is then closed. Without it the program has none. */
+  readonly input?: string;
+}
+
+export const executeShell = (command: string, cwd: string, timeoutMs: number, stop: Deferred.Deferred<void>, onStarted?: () => void) => {
+  const windows = process.platform === "win32";
+  return execute(windows ? powershell : "sh", windows ? powershellArgs(command) : ["-c", command], { cwd, timeoutMs, stop, onStarted });
+};
+
+/** Wait for the program's exit, not pipe closure: a helper can keep a pipe open after its parent exits. */
+export const execute = (
+  program: string,
+  args: readonly string[],
+  { cwd, timeoutMs, stop, onStarted, env, quiet, input }: Execution,
 ): Effect.Effect<ShellResult, Failure> =>
   Effect.scoped(
     Effect.gen(function* () {
       if (yield* Deferred.isDone(stop)) return yield* failure(CANCELLED);
       const path = yield* loginPathEnv;
-      const shell = process.platform === "win32" ? powershell : "sh";
-      const args = process.platform === "win32" ? powershellArgs(command) : ["-c", command];
-      const child = yield* startScoped(shell, args, { cwd, env: childEnv(path), stdio: ["ignore", "pipe", "pipe"] }).pipe(
+      // Finding the `PATH` can take seconds.
+      if (yield* Deferred.isDone(stop)) return yield* failure(CANCELLED);
+      const child = yield* startScoped(program, args, { cwd, env: childEnv({ ...path, ...env }), stdio: [input === undefined ? "ignore" : "pipe", quiet ? "ignore" : "pipe", quiet ? "ignore" : "pipe"] }).pipe(
         Effect.mapError((e) => failure(`Could not start command: ${e.message}`, e)),
       );
       const captured: Buffer[][] = [[], []];
@@ -90,6 +105,9 @@ export const executeShell = (
         Effect.map((code) => ({ code, timedOut: false })),
         Effect.timeoutOrElse({ duration: timeoutMs, orElse: () => Effect.succeed({ code: -1, timedOut: true }) }),
       );
+      // A program may exit without reading its input; its exit code says what happened.
+      child.stdin?.on("error", () => undefined);
+      child.stdin?.end(input);
       onStarted?.();
       const result = yield* Effect.raceFirst(execution, Effect.andThen(Deferred.await(stop), Effect.fail(failure(CANCELLED))));
       // The scope finalizer kills the complete group before this returns, also after a timeout or cancellation.
@@ -101,7 +119,7 @@ export const executeShell = (
     }),
   );
 
-const resolveFolder = (host: Host, session: string, sub: string | null): Effect.Effect<string, Failure> =>
+export const resolveFolder = (host: Host, session: string, sub: string | null): Effect.Effect<string, Failure> =>
   Effect.gen(function* () {
     const root = yield* guarded(host.folders, session).pipe(Effect.mapError((e) => failure(e.message)));
     if (sub === null) return root;

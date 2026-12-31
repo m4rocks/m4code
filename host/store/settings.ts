@@ -126,7 +126,7 @@ export interface Settings {
 /** Context tokens in thousands at which automatic compaction runs unless the user set another. */
 export const DEFAULT_COMPACT_K = 400;
 
-export const FEATURES = ["github", "sessions", "model", "lsp", "check"] as const;
+export const FEATURES = ["github", "sessions", "model", "lsp", "check", "secrets"] as const;
 
 const TRIMS = [
   "bundled_skills",

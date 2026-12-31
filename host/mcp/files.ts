@@ -11,9 +11,12 @@ import { messageOf } from "../base/errors.ts";
 import { at, text } from "../base/json.ts";
 import { v7 } from "../base/uuid.ts";
 import { safeFileStem, writeAtomic } from "../datadir.ts";
+import { SECRET_TOOLS } from "./tool-names.ts";
 
 /** How long a request stays valid: the helper gives up after this, and the host ignores older ones. */
 export const PATIENCE_MS = 300_000;
+/** The same for `SECRET_TOOLS`: the user may have to go and find a key, and what they allowed may be a long install. */
+export const SECRET_PATIENCE_MS = 600_000;
 const TICK_MS = 200;
 
 /** Filed when the helper stops waiting for an `ask_user` answer (`args.id` names that request): the host keeps the
@@ -130,8 +133,8 @@ export async function askHost(
   // Takes the request back, or, once the host has it, says that nobody waits for it any more. A question it already shows
   // stays open, and its answer then comes as a message; a command it runs is stopped.
   const giveUp = async () => {
-    // A check that runs, and a question whether to do something, must not go on for a caller that is gone.
-    const word = tool === "ask_user" ? DETACH_ASK : tool === "run_check" || GATED_TOOLS.has(tool) ? CANCEL : null;
+    // A check that runs, a card asking for a password or key and a question whether to do something must not go on for a caller that is gone.
+    const word = tool === "ask_user" ? DETACH_ASK : tool === "run_check" || (SECRET_TOOLS as readonly string[]).includes(tool) || GATED_TOOLS.has(tool) ? CANCEL : null;
     const takenBack = await unlink(file(data, "req", id)).then(
       () => true,
       () => false,

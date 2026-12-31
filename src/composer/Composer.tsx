@@ -2,6 +2,7 @@ import { isImeKey } from "@/lib/ime";
 import { messageOf } from "@/lib/errors";
 import { dismissPendingQuestions, interruptThread, notifyFailure, restoreOutboxRowDoc, scrollTimelineToEnd, showPending, useStopping } from "@/chat/actions";
 import { GUTTER } from "@/chat/column";
+import { asksSecret } from "@/chat/dock/question.logic";
 import { plural } from "@/chat/markdown/markdown.logic";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { Editor, JSONContent } from "@tiptap/react";
@@ -554,6 +555,8 @@ export function Composer({
   // With a space in it and nothing matching, an `@` is just part of the sentence: Enter sends and Escape stops.
   const openMenu = menu !== null && !(menu.kind === "mention" && /\s/.test(menu.query) && rows.length === 0) ? menu : null;
   const asked = state?.pending[0];
+  // What is typed in this box goes to the agent, so a password or key must not be.
+  const secretAsked = state?.pending.some(asksSecret) === true;
   const canStart = threadId !== null || newSession.harness !== null;
   const stoppable = threadId !== null && (working || sentPending);
   const nothingToSend = empty && attachmentCount === 0 && uploading === 0;
@@ -1244,7 +1247,7 @@ export function Composer({
                       </Button>
                     }
                   >
-                    {asked.kind === "question" ? "Question waiting for your answer" : "Approval needed to continue"}
+                    {secretAsked ? "Type it on the card, not here" : asked.kind === "question" ? "Question waiting for your answer" : "Approval needed to continue"}
                     {state !== null && state.pending.length > 1 ? ` (+${state.pending.length - 1} more)` : null}
                   </ComposerNotice>
                 ) : null}
@@ -1387,7 +1390,7 @@ export function Composer({
             <MessageEditor
               ref={editorRef}
               label={threadId === null ? "First message" : beside ? "Message the session beside" : "Message the agent"}
-              placeholder={state?.pending.length ? "Or send the agent a message instead…" : !working ? "Ask anything…" : primaryFollowUp === "steer" ? "Steer the agent while it works…" : "Queue a message for after this turn…"}
+              placeholder={secretAsked ? "Message the agent, no secrets here…" : state?.pending.length ? "Or send the agent a message instead…" : !working ? "Ask anything…" : primaryFollowUp === "steer" ? "Steer the agent while it works…" : "Queue a message for after this turn…"}
               enterKeyHint={narrow ? "enter" : "send"}
               initial={initial}
               empty={empty}
