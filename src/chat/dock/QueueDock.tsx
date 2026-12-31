@@ -1,5 +1,5 @@
 import { ArrowLeftRight, ChevronDown, ImageIcon, ListOrdered, Paperclip, Pencil, Send, X } from "lucide-react";
-import { useState } from "react";
+import { memo, useMemo, useState } from "react";
 
 import { ImageViewer } from "@/components/ImageViewer";
 import { usePicture } from "@/components/InlineBadge";
@@ -9,7 +9,6 @@ import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import { useAppStore } from "@/runtime/store";
 import { Badge } from "@/ui/badge";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
-import { Reveal } from "@/ui/reveal";
 
 import { editQueuedInComposer, removeQueued, sendQueuedNow } from "../actions";
 import { firstLine, plural } from "../markdown/markdown.logic";
@@ -76,7 +75,7 @@ function QueueImage({ threadId, id, name, compact = false }: {
 const iconAction =
   "flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-subtle-foreground transition-colors outline-none hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40";
 
-function QueueRow({
+const QueueRow = memo(function QueueRow({
   threadId,
   message,
   order,
@@ -93,8 +92,11 @@ function QueueRow({
 
   const run = async (work: Promise<unknown>) => {
     setBusy(true);
-    await work;
-    setBusy(false);
+    try {
+      await work;
+    } finally {
+      setBusy(false);
+    }
   };
 
   const target = message.handoff?.harness;
@@ -102,7 +104,7 @@ function QueueRow({
   // One for another agent does not join the running turn: it ends it, and the session moves.
   const canSend = canSteer || target !== undefined;
 
-  const { text, images } = queueContent(message);
+  const { text, images } = useMemo(() => queueContent(message), [message]);
   const attachmentCount = message.attachments.length - images.length;
 
   return (
@@ -178,7 +180,7 @@ function QueueRow({
       </span>
     </div>
   );
-}
+});
 
 export function QueueDock({
   threadId,
@@ -205,6 +207,13 @@ export function QueueDock({
     setTray({ count: queued.length, open: queued.length > tray.count || tray.open });
   }
 
+  if (queued.length === 0) {
+    if (held.ids !== ids || held.rows.length > 0 || held.entering.size > 0) {
+      setHeld({ ids, rows: [], entering: new Set() });
+    }
+    return null;
+  }
+
   if (held.ids !== ids) {
     const rows = [...queued];
     held.rows.forEach((row, at) => {
@@ -217,7 +226,6 @@ export function QueueDock({
     setHeld({ ids, rows, entering: new Set([...held.entering, ...joined.map(({ id }) => id)]) });
   }
 
-  if (queued.length === 0) return null;
   const open = tray.open;
   const preview = open ? null : queueContent(queued[0]!);
   const byId = new Map(queued.map((message) => [message.id, message]));
@@ -251,15 +259,20 @@ export function QueueDock({
       </CollapsibleTrigger>
       <CollapsibleContent className="overflow-hidden duration-200 data-open:animate-accordion-down data-closed:animate-accordion-up">
         <div className="scroll-thumb mx-1 max-h-[min(24dvh,210px)] overflow-y-auto border-t border-border/50 py-1">
-          {held.rows.map((row) => {
+          {held.rows.map((row, index) => {
             const message = byId.get(row.id);
+            const leaving = message === undefined;
             return (
               <div
                 key={row.id}
                 data-queue-row={row.id}
-                className={cn(held.entering.has(row.id) && "grid animate-shelf-open *:min-h-0 *:overflow-hidden")}
+                inert={leaving || undefined}
+                className={cn(
+                  held.entering.has(row.id) && "grid animate-shelf-open *:min-h-0 *:overflow-hidden",
+                  leaving && "grid animate-shelf-close [animation-fill-mode:forwards] *:min-h-0 *:overflow-hidden",
+                )}
                 onAnimationEnd={({ animationName }) => {
-                  const left = animationName === "accordion-up" && !byId.has(row.id);
+                  const left = animationName === "shelf-close" && !byId.has(row.id);
                   if (!left && animationName !== "shelf-open") return;
                   setHeld((current) => ({
                     ...current,
@@ -268,17 +281,25 @@ export function QueueDock({
                   }));
                 }}
               >
-                <Reveal>
-                  {message ? (
+                {leaving ? (
+                  <div className="animate-out fade-out slide-out-to-bottom-1 duration-150">
                     <QueueRow
                       threadId={threadId}
-                      message={message}
-                      order={order.get(message.id)!}
+                      message={row}
+                      order={index + 1}
                       canSteer={canSteer}
                       steeringReason={steeringReason}
                     />
-                  ) : null}
-                </Reveal>
+                  </div>
+                ) : (
+                  <QueueRow
+                    threadId={threadId}
+                    message={message}
+                    order={order.get(message.id)!}
+                    canSteer={canSteer}
+                    steeringReason={steeringReason}
+                  />
+                )}
               </div>
             );
           })}

@@ -1,5 +1,6 @@
 import { Plus, X } from "lucide-react";
 import { useEffect } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import { cn } from "@/lib/utils";
 import { api } from "@/runtime/api";
@@ -132,9 +133,14 @@ export function TerminalPane() {
   const scopes = useTerminals((state) => state.scopes);
   const { tabs, activeKey } = scopeIn({ scopes }, scope);
   const threadId = useSelection((state) => state.threadId);
-  const threads = useAppStore((state) => state.threads);
-  const threadHosts = useAppStore((state) => state.threadHosts);
-  const threadHost = useAppStore((state) => (threadId === null ? null : (state.threadHosts[threadId] ?? null)));
+  // Only this session's folder and closed state steer the pane's own shell; an unrelated thread streaming must
+  // not re-render every `TerminalView`. The whole threads record is never subscribed to directly.
+  const threadCwd = useAppStore((state) => (threadId === null ? null : (state.threads[threadId]?.cwd ?? null)));
+  const closed = useAppStore((state) => threadId !== null && state.threads[threadId]?.closedAt != null);
+  // One shallow host map feeds both the shell's owner below and the follow-hosts effect, which must react to
+  // any session being re-homed; a separate single-thread selector would only duplicate that subscription.
+  const threadHosts = useAppStore(useShallow((state) => state.threadHosts));
+  const threadHost = threadId === null ? null : (threadHosts[threadId] ?? null);
   const activeHost = useAppStore((state) => state.activeSessionHostId);
   const primaryHost = useAppStore((state) => state.primaryHostId);
   const newSessionHostId = useNewSessionTarget((state) => state.hostId);
@@ -142,7 +148,6 @@ export function TerminalPane() {
   const newSessionEnv = useAppStore((state) =>
     newSessionHostId !== null ? state.environments[newSessionHostId] : undefined,
   );
-  const closed = threadId !== null && threads[threadId]?.closedAt != null;
   const paneOpen = useTerminalOpen();
 
   // The host a new shell in this scope would run on, resolved the way TerminalView resolves it, so the folder and
@@ -155,17 +160,23 @@ export function TerminalPane() {
   const ownerEnv = useAppStore((state) => (ownerHostId !== null ? state.environments[ownerHostId] : undefined));
 
   const cwd = closed ? null : preferredCwd({
-    threadCwd: threadId === null ? null : (threads[threadId]?.cwd ?? null),
+    threadCwd,
     projects: ownerEnv?.projects ?? [],
     home: ownerEnv?.welcome?.home ?? null,
   });
 
-  // A session that moves into a worktree, or back, takes its shells with it.
+  // A session that moves into a worktree, or back, takes its shells with it. Shallow-compared, so another
+  // session's streaming (a new summary object with the same folder) does not re-run this or re-render the pane.
+  const threadFolders = useAppStore(useShallow((state) => {
+    const folders: Record<string, string | null> = {};
+    for (const thread of Object.values(state.threads)) {
+      folders[thread.id] = thread.closedAt == null ? thread.cwd : null;
+    }
+    return folders;
+  }));
   useEffect(() => {
-    useTerminals.getState().follow(
-      Object.fromEntries(Object.values(threads).map((thread) => [thread.id, thread.closedAt == null ? thread.cwd : null])),
-    );
-  }, [threads]);
+    useTerminals.getState().follow(threadFolders);
+  }, [threadFolders]);
 
   // A scope whose host explicitly changes takes its shells with it: a session re-homed to another desktop
   // (threadHosts), or a different device picked in the new-session composer (useNewSessionTarget). Selecting a

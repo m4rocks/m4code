@@ -10,7 +10,7 @@ import type { Welcome } from "@/protocol/Welcome";
 import { api } from "./api";
 import { useHosts } from "./hosts";
 import { forgetHost, pendingCloses, queueClose, rememberHost, syncCloses } from "./sessionCache";
-import { createAppStore, findLiveRelay, machineOf, placeEntry, removeThreadOptimistic, useAppStore, type EnvironmentState } from "./store";
+import { createAppStore, findLiveRelay, machineOf, patchThreadOptimistic, placeEntry, removeThreadOptimistic, useAppStore, type EnvironmentState } from "./store";
 import { setClosed, setSnoozed } from "./writes";
 
 function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
@@ -117,6 +117,23 @@ describe("workspace store", () => {
     rollback?.();
     expect(useAppStore.getState().threadHosts.t1).toBe("env-1");
     expect(useAppStore.getState().environments["env-1"]?.threads.t1?.title).toBe("Thread one");
+  });
+
+  it("lets a host event confirming an optimistic patch disarm its rollback", () => {
+    useAppStore.getState().applyEnvironmentWelcome("env-1", welcome());
+    const rollback = patchThreadOptimistic("t1", { title: "Optimistic" });
+    expect(useAppStore.getState().threads.t1?.title).toBe("Optimistic");
+
+    // The host confirms the same values in a new object: it replaces the optimistic one.
+    const confirming = thread({ title: "Optimistic" });
+    useAppStore.getState().applyEnvironmentEvent("env-1", { type: "thread", seq: 5, thread: confirming });
+    expect(useAppStore.getState().threads.t1).toBe(confirming);
+
+    // The late rejection path must not undo what the host accepted.
+    rollback?.();
+    expect(useAppStore.getState().threads.t1).toBe(confirming);
+
+    useAppStore.getState().applyEnvironmentWelcome("env-1", welcome());
   });
 
   it("applies host.hello in one go", () => {

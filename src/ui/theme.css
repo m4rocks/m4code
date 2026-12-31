@@ -61,7 +61,14 @@
   from { opacity: 0.12; }
 }
 
-/* A new keyframe that loops belongs in `LOOPS` too (`lib/loopBeat.ts`), or it redraws the window on every frame. */
+/* A new keyframe that loops belongs in `LOOPS` too (`lib/loopBeat.ts`), or it redraws the window on every frame. The
+   spinner is the exception: stepped at 12 FPS it jumps 30° at a time, so `spin-smooth` runs on the GPU compositor
+   instead, and stops under `prefers-reduced-motion` at the bottom of this file. */
+@keyframes spin-smooth {
+  to {
+    transform: rotate(360deg);
+  }
+}
 
 /* What shadcn's AI Elements (`message`, `bubble`, `trace`) rely on, from the `shadcn/tailwind.css` the registry
    ships: the open/closed variants Radix's `data-state` maps to, the collapsible's height animation, and the text
@@ -868,6 +875,10 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+
+  [class~="animate-[spin-smooth_0.8s_linear_infinite]"] {
+    animation: none;
+  }
 }
 
 /* The message box's editor (TipTap): plain text at the box's size, markdown formatting kept compact so a heading or a
@@ -923,11 +934,6 @@
   }
 }
 
-/* Panes the app opens, closes or resizes ease to their new width (`PaneLayout` marks only the group whose pane moved,
-   so toggling the left sidebar never transitions the right column's flex-grow behind its pixel-size recalculation). */
-[data-panes-moving] > [data-panel] {
-  transition: flex-grow 220ms cubic-bezier(0.32, 0.72, 0, 1);
-}
 /* Monaco's right-click menu lives in a shadow root under `.shadow-root-host`, outside the `.monaco-editor` its colour
    variables are defined on, so without these it has no background. Custom properties inherit into the shadow root. */
 .shadow-root-host,

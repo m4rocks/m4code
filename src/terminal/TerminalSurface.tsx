@@ -37,12 +37,16 @@ function cssTheme() {
  * Fits the terminal to its container, unless the container has no size: a collapsed pane would fit to a couple of
  * columns and make the process reflow everything it has drawn into them.
  */
-function fitQuietly(addon: FitAddon, element: HTMLElement | null): void {
-  if (element === null || element.clientWidth === 0 || element.clientHeight === 0) return;
+function fitQuietly(addon: FitAddon, element: HTMLElement | null): boolean {
+  if (element === null || element.clientWidth === 0 || element.clientHeight === 0) return false;
   try {
+    // With no cell size yet xterm cannot propose columns or rows; report failure so the same size is retried.
+    if (addon.proposeDimensions() === undefined) return false;
     addon.fit();
+    return true;
   } catch {
     // The next ResizeObserver tick fits it once the container has been measured.
+    return false;
   }
 }
 
@@ -146,8 +150,12 @@ export function TerminalSurface({
   className,
 }: TerminalSurfaceProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  /** Mirrors `active` for the mount-once effects below, which must not fit or blink a hidden terminal. */
+  const activeRef = useRef(active);
   const terminalRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
+  /** The mount effect's size-deduping fit, shared so refitting on becoming active also records the size it fitted. */
+  const fitNowRef = useRef<(() => void) | null>(null);
   /** Ends the terminal that is running, if one is: the process exited, or its connection went. */
   const endRef = useRef<((code: number | null | "disconnected") => void) | null>(null);
   /** Reattaches the running terminal after its socket came back, if the host keeps PTYs across sockets. */
@@ -208,15 +216,34 @@ export function TerminalSurface({
       fontSize: 13,
       lineHeight: 1.25,
       letterSpacing: 0,
-      cursorBlink: true,
+      cursorBlink: activeRef.current,
       scrollback: 5000,
       macOptionIsMeta: true,
     });
     const addon = new FitAddon();
+    /**
+     * The content-box size the last successful fit used, so a same-size resize tick does not fit (and reflow)
+     * again. Content-box, to match what a `ResizeObserver` entry reports: the container's padding is excluded.
+     */
+    const inset = getComputedStyle(element);
+    const paddingX = (parseFloat(inset.paddingLeft) || 0) + (parseFloat(inset.paddingRight) || 0);
+    const paddingY = (parseFloat(inset.paddingTop) || 0) + (parseFloat(inset.paddingBottom) || 0);
+    let lastFitWidth = 0;
+    let lastFitHeight = 0;
+    const fitNow = () => {
+      const width = element.clientWidth - paddingX;
+      const height = element.clientHeight - paddingY;
+      if (width <= 0 || height <= 0 || (width === lastFitWidth && height === lastFitHeight)) return;
+      if (fitQuietly(addon, element)) {
+        lastFitWidth = width;
+        lastFitHeight = height;
+      }
+    };
+    fitNowRef.current = fitNow;
     term.loadAddon(addon);
     linkTerminal(term);
     term.open(element);
-    fitQuietly(addon, element);
+    fitNow();
     if (latest.current.autoFocus) term.focus();
     terminalRef.current = term;
     fitRef.current = addon;
@@ -395,7 +422,26 @@ export function TerminalSurface({
       return clipboard === null;
     });
 
-    const sizes = new ResizeObserver(() => fitQuietly(addon, element));
+    // Dragging a pane edge reports every frame: coalesce those fits into one per frame, skip a size already
+    // fitted, and leave a hidden terminal alone (becoming active refits it below). The latest size wins.
+    let fitFrame = 0;
+    let pendingFit: { width: number; height: number } | null = null;
+    const sizes = new ResizeObserver((entries) => {
+      if (!activeRef.current) return;
+      const rect = entries[0]?.contentRect;
+      if (rect === undefined) return;
+      if (rect.width === lastFitWidth && rect.height === lastFitHeight) return;
+      pendingFit = { width: rect.width, height: rect.height };
+      if (fitFrame !== 0) return;
+      fitFrame = window.requestAnimationFrame(() => {
+        fitFrame = 0;
+        const next = pendingFit;
+        pendingFit = null;
+        if (next === null || closed || !activeRef.current) return;
+        if (next.width === lastFitWidth && next.height === lastFitHeight) return;
+        fitNow();
+      });
+    });
     sizes.observe(element);
     const stopTheme = subscribeTheme(() => {
       term.options.theme = cssTheme();
@@ -405,7 +451,7 @@ export function TerminalSurface({
     // cycle in dev from spawning a duplicate PTY (which fails `harness.signIn`'s in-flight guard).
     const startTimer = window.setTimeout(() => {
       if (closed) return;
-      fitQuietly(addon, element);
+      fitNow();
       const openedCols = term.cols || 80;
       const openedRows = term.rows || 24;
       void latest.current
@@ -461,6 +507,7 @@ export function TerminalSurface({
       closed = true;
       window.clearTimeout(startTimer);
       window.clearTimeout(resizeTimer);
+      if (fitFrame !== 0) window.cancelAnimationFrame(fitFrame);
       sizes.disconnect();
       stopTheme();
       typed.dispose();
@@ -481,13 +528,18 @@ export function TerminalSurface({
       term.dispose();
       terminalRef.current = null;
       fitRef.current = null;
+      fitNowRef.current = null;
       endRef.current = null;
     };
   }, []);
 
   useEffect(() => {
+    activeRef.current = active;
+    // A hidden terminal keeps no blink timer alive; showing it again resumes the blink (and refits below).
+    if (terminalRef.current !== null) terminalRef.current.options.cursorBlink = active;
     if (!active) return;
-    if (fitRef.current !== null) fitQuietly(fitRef.current, containerRef.current);
+    if (fitNowRef.current !== null) fitNowRef.current();
+    else if (fitRef.current !== null) fitQuietly(fitRef.current, containerRef.current);
     if (autoFocus || latest.current.shouldFocus?.()) terminalRef.current?.focus();
   }, [active, autoFocus]);
 

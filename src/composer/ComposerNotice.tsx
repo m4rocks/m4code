@@ -147,7 +147,11 @@ export function SessionStatusNotice({ thread, offer = null, others = [] }: {
   /** Every other agent the session can go to, with how full its tightest window is. */
   others?: { name: string; room: string | null; onSwitch: () => void }[];
 }) {
-  const entries = useAppStore((store) => (thread ? store.details[thread.id]?.entries : undefined));
+  // The entries are only read for the retry prompt on a failed or limited turn; subscribing to them otherwise
+  // re-renders this notice on every streamed token.
+  const entries = useAppStore((store) =>
+    thread && (thread.status === "failed" || thread.status === "limited") ? store.details[thread.id]?.entries : undefined,
+  );
   const settings = useAppStore((store) => store.settings);
   const harnesses = useAppStore((store) => store.harnesses);
   const now = useNow();

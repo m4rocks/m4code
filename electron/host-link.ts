@@ -34,15 +34,38 @@ export class HostMirror {
   readonly #rows = new Map<string, Row>();
   #closeToTray = true;
   #autoResumeOnStartup = false;
+  /** The host's boot token and last event sequence from its welcome pair, advanced by events: a reconnect offers
+   * both back so an unchanged host need not resend every thread. */
+  #bootId: string | null = null;
+  #seq: number | null = null;
 
-  welcome(welcome: { threads: readonly Row[]; settings: unknown }): void {
-    this.#rows.clear();
-    for (const row of welcome.threads) this.#rows.set(row.id, row);
+  get bootId(): string | null {
+    return this.#bootId;
+  }
+
+  get seq(): number | null {
+    return this.#seq;
+  }
+
+  welcome(welcome: { threads: readonly Row[]; settings: unknown; seq?: unknown; bootId?: unknown; threadsUnchanged?: unknown }): void {
+    // An unchanged welcome omits the threads: the rows already held are the host's rows, so they stand.
+    if (welcome.threadsUnchanged !== true) {
+      this.#rows.clear();
+      for (const row of welcome.threads) this.#rows.set(row.id, row);
+    }
+    if (typeof welcome.bootId === "string" && welcome.bootId !== "") {
+      this.#bootId = welcome.bootId;
+      if (typeof welcome.seq === "number") this.#seq = welcome.seq;
+    } else if (typeof welcome.seq === "number" && this.#bootId === null) {
+      this.#seq = welcome.seq;
+    }
     this.#settings(welcome.settings);
   }
 
   /** Whether the event changed anything the shell shows. */
   event(event: Event): boolean {
+    const seq = (event as { seq?: unknown }).seq;
+    if (typeof seq === "number" && (this.#seq === null || seq >= this.#seq)) this.#seq = seq;
     if (event.type === "thread") {
       const prev = this.#rows.get(event.thread.id);
       this.#rows.set(event.thread.id, event.thread);
@@ -108,9 +131,14 @@ export function followHost(
     let id = 0;
     let asked = 0;
     const pending = new Map<number, (error?: Error) => void>();
-    const hello = () => {
+    const hello = (force = false) => {
       asked = ++id;
-      const params = { clientKind: "desktop", clientId: "shell", deviceName: "m4code shell", protocolVersion: PROTOCOL_VERSION };
+      // On a reconnect, offer the boot token and sequence already tracked: an unchanged host answers with no thread
+      // list to re-hydrate, and the mirror keeps the rows it holds. A forced resync asks for the whole welcome, since
+      // events may have been dropped even when the sequence matches.
+      const conditional =
+        !force && mirror.bootId !== null && mirror.seq !== null ? { ifBootId: mirror.bootId, ifSeq: mirror.seq } : {};
+      const params = { clientKind: "desktop", clientId: "shell", deviceName: "m4code shell", protocolVersion: PROTOCOL_VERSION, ...conditional };
       opened.send(JSON.stringify({ jsonrpc: "2.0", id: asked, method: "host.hello", params }));
     };
     // A new socket starts with no presence on the host, so each one says the attention again.
@@ -218,7 +246,7 @@ export function followHost(
         }
         return;
       }
-      if (message.method === "resync") return hello();
+      if (message.method === "resync") return hello(true);
       if (message.method === "event") {
         const event = message.params as Event;
         if (event?.type === "updateCommand") {

@@ -109,13 +109,36 @@ function fitImage(natural: Size, container: Size): Size {
   return { width: natural.width * scale, height: natural.height * scale };
 }
 
+interface Padding {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+/** Padding per element, read once: a resize stream must not restyle the page to learn the same padding again. */
+const paddingCache = new WeakMap<HTMLElement, Padding>();
+
+function paddingOf(element: HTMLElement): Padding {
+  let padding = paddingCache.get(element);
+  if (padding === undefined) {
+    const style = window.getComputedStyle(element);
+    padding = {
+      left: Number.parseFloat(style.paddingLeft) || 0,
+      right: Number.parseFloat(style.paddingRight) || 0,
+      top: Number.parseFloat(style.paddingTop) || 0,
+      bottom: Number.parseFloat(style.paddingBottom) || 0,
+    };
+    paddingCache.set(element, padding);
+  }
+  return padding;
+}
+
 function contentSizeOf(element: HTMLElement, rect: Rect): Size {
-  const style = window.getComputedStyle(element);
-  const padX = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
-  const padY = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
+  const padding = paddingOf(element);
   return {
-    width: Math.max(0, rect.width - padX),
-    height: Math.max(0, rect.height - padY),
+    width: Math.max(0, rect.width - padding.left - padding.right),
+    height: Math.max(0, rect.height - padding.top - padding.bottom),
   };
 }
 
@@ -171,6 +194,20 @@ export function ImageCanvas({
   const pinchedRef = useRef(false);
   const lastZoomedRef = useRef(false);
   const wheelTimerRef = useRef<number | null>(null);
+  const animatingTimerRef = useRef<number | null>(null);
+  /** Whether a settle animation is running, for `will-change` below. */
+  const animatingRef = useRef(false);
+  /** Whether a wheel-zoom burst is still arriving, for `will-change` below. */
+  const wheelActiveRef = useRef(false);
+  /** The container's last measured rect, so wheel zoom need not read layout on every event. */
+  const rectCacheRef = useRef<Rect | null>(null);
+  const measureFrameRef = useRef<number | null>(null);
+  const pendingMeasureRef = useRef<Size | null>(null);
+
+  /** Remembers a freshly read container rect (and its size where only the size is new). */
+  const cacheRect = useCallback((rect: Rect) => {
+    rectCacheRef.current = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+  }, []);
 
   const [layout, setLayout] = useState<ReadyLayout | null>(null);
   const ready = layout !== null && layout.src === src ? layout : null;
@@ -208,11 +245,43 @@ export function ImageCanvas({
     };
   });
 
-  const setAnimating = useCallback((animate: boolean) => {
+  /** `will-change-transform` only while a finger, the wheel or a settle animation is moving the image. */
+  const syncWillChange = useCallback(() => {
     const img = imgRef.current;
     if (!img) return;
-    for (const name of TRANSITION_CLASSES) img.classList.toggle(name, animate);
+    img.classList.toggle(
+      "will-change-transform",
+      pointersRef.current.size > 0 || animatingRef.current || wheelActiveRef.current,
+    );
   }, []);
+
+  const setAnimating = useCallback(
+    (animate: boolean) => {
+      if (animatingTimerRef.current !== null) {
+        window.clearTimeout(animatingTimerRef.current);
+        animatingTimerRef.current = null;
+      }
+      animatingRef.current = animate;
+      const img = imgRef.current;
+      if (img) {
+        for (const name of TRANSITION_CLASSES) img.classList.toggle(name, animate);
+      }
+      syncWillChange();
+      if (animate) {
+        // The transition's duration; once it has settled, stop keeping a compositing layer alive for nothing.
+        animatingTimerRef.current = window.setTimeout(() => {
+          animatingTimerRef.current = null;
+          animatingRef.current = false;
+          const current = imgRef.current;
+          if (current) {
+            for (const name of TRANSITION_CLASSES) current.classList.remove(name);
+          }
+          syncWillChange();
+        }, 220);
+      }
+    },
+    [syncWillChange],
+  );
 
   const updateCursor = useCallback((zoomed: boolean, grabbing = false) => {
     const container = containerRef.current;
@@ -365,33 +434,101 @@ export function ImageCanvas({
     getScale: () => viewRef.current.scale,
   }));
 
-  const measure = useCallback(() => {
-    const containerEl = containerRef.current;
-    const natural = naturalRef.current;
-    if (!containerEl || !natural) return;
-    const rect = containerEl.getBoundingClientRect();
-    const container = { width: rect.width, height: rect.height };
-    const fitted = fitImage(natural, contentSizeOf(containerEl, rect));
-    const nextLayout: ReadyLayout = { src: latestRef.current.src, natural, container, fitted };
-    layoutRef.current = nextLayout;
-    setLayout(nextLayout);
-    const next = settleView(viewRef.current, container, fitted, maxScaleOf(nextLayout));
-    applyView(next, false);
-    lastZoomedRef.current = next.scale > 1.01;
-    updateCursor(lastZoomedRef.current);
-    emitScale();
-  }, [applyView, emitScale, updateCursor]);
+  const measure = useCallback(
+    (borderSize?: Size) => {
+      const containerEl = containerRef.current;
+      const natural = naturalRef.current;
+      if (!containerEl || !natural) return;
+      let container: Size;
+      if (borderSize !== undefined) {
+        container = borderSize;
+        const cached = rectCacheRef.current;
+        if (cached !== null) rectCacheRef.current = { ...cached, width: container.width, height: container.height };
+      } else {
+        const rect = containerEl.getBoundingClientRect();
+        cacheRect(rect);
+        container = { width: rect.width, height: rect.height };
+      }
+      const padding = paddingOf(containerEl);
+      const fitted = fitImage(natural, {
+        width: Math.max(0, container.width - padding.left - padding.right),
+        height: Math.max(0, container.height - padding.top - padding.bottom),
+      });
+      const srcNow = latestRef.current.src;
+      const current = layoutRef.current;
+      // A resize that lands on the size already laid out changes nothing: no state, no transform, no callback.
+      if (
+        current !== null &&
+        current.src === srcNow &&
+        current.natural.width === natural.width &&
+        current.natural.height === natural.height &&
+        current.container.width === container.width &&
+        current.container.height === container.height &&
+        current.fitted.width === fitted.width &&
+        current.fitted.height === fitted.height
+      ) {
+        return;
+      }
+      const nextLayout: ReadyLayout = { src: srcNow, natural, container, fitted };
+      layoutRef.current = nextLayout;
+      setLayout(nextLayout);
+      const next = settleView(viewRef.current, container, fitted, maxScaleOf(nextLayout));
+      applyView(next, false);
+      lastZoomedRef.current = next.scale > 1.01;
+      updateCursor(lastZoomedRef.current);
+      emitScale();
+    },
+    [applyView, cacheRect, emitScale, updateCursor],
+  );
+
+  /** Coalesces a stream of resizes into one measure per frame, with the latest size. */
+  const scheduleMeasure = useCallback(
+    (borderSize?: Size) => {
+      if (borderSize !== undefined) pendingMeasureRef.current = borderSize;
+      if (measureFrameRef.current !== null) return;
+      measureFrameRef.current = requestAnimationFrame(() => {
+        measureFrameRef.current = null;
+        const pending = pendingMeasureRef.current;
+        pendingMeasureRef.current = null;
+        measure(pending ?? undefined);
+      });
+    },
+    [measure],
+  );
+
+  useEffect(
+    () => () => {
+      if (measureFrameRef.current !== null) cancelAnimationFrame(measureFrameRef.current);
+      if (animatingTimerRef.current !== null) window.clearTimeout(animatingTimerRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!containerEl) return;
+    // A new element or a new padding class re-reads the padding once; resizes themselves never do.
+    paddingCache.delete(containerEl);
     if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", measure);
-      return () => window.removeEventListener("resize", measure);
+      const onResize = () => scheduleMeasure();
+      window.addEventListener("resize", onResize);
+      return () => window.removeEventListener("resize", onResize);
     }
-    const observer = new ResizeObserver(() => measure());
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry === undefined) return;
+      const padding = paddingOf(containerEl);
+      // contentRect is the content box; the border size the layout works in is that plus the cached padding.
+      const border = {
+        width: entry.contentRect.width + padding.left + padding.right,
+        height: entry.contentRect.height + padding.top + padding.bottom,
+      };
+      const cached = rectCacheRef.current;
+      if (cached !== null) rectCacheRef.current = { ...cached, width: border.width, height: border.height };
+      scheduleMeasure(border);
+    });
     observer.observe(containerEl);
     return () => observer.disconnect();
-  }, [containerEl, measure]);
+  }, [containerEl, className, scheduleMeasure]);
 
   useEffect(() => {
     if (!containerEl) return;
@@ -400,8 +537,14 @@ export function ImageCanvas({
       setAnimating(false);
       const currentLayout = layoutRef.current;
       if (!currentLayout) return;
+      wheelActiveRef.current = true;
+      syncWillChange();
       const limit = maxScaleOf(currentLayout);
-      const rect = containerEl.getBoundingClientRect();
+      // Read the rect once at the start of each burst, so a pane moved since the last burst zooms around its new
+      // center; events within the burst reuse the measured rect instead of reading layout on every wheel event.
+      const burstStart = wheelTimerRef.current === null;
+      const rect = burstStart ? containerEl.getBoundingClientRect() : (rectCacheRef.current ?? containerEl.getBoundingClientRect());
+      if (burstStart) cacheRect(rect);
       const center = centerOf(rect);
       const current = viewRef.current;
       const nextScale = wheelNextScale(current.scale, event.deltaY, event.ctrlKey, limit);
@@ -418,6 +561,8 @@ export function ImageCanvas({
       if (wheelTimerRef.current !== null) window.clearTimeout(wheelTimerRef.current);
       wheelTimerRef.current = window.setTimeout(() => {
         wheelTimerRef.current = null;
+        wheelActiveRef.current = false;
+        syncWillChange();
         notifySettled();
       }, 120);
     };
@@ -428,8 +573,9 @@ export function ImageCanvas({
         window.clearTimeout(wheelTimerRef.current);
         wheelTimerRef.current = null;
       }
+      wheelActiveRef.current = false;
     };
-  }, [containerEl, applyView, checkZoomCrossing, notifySettled, setAnimating]);
+  }, [containerEl, applyView, cacheRect, checkZoomCrossing, notifySettled, setAnimating, syncWillChange]);
 
   // A different image starts fresh: fit, no leftover pointers, and the backdrop fully visible again.
   useLayoutEffect(() => {
@@ -448,6 +594,7 @@ export function ImageCanvas({
       window.clearTimeout(wheelTimerRef.current);
       wheelTimerRef.current = null;
     }
+    wheelActiveRef.current = false;
     setAnimating(false);
     const img = imgRef.current;
     if (img) img.style.transform = "translate3d(0px, 0px, 0) scale(1)";
@@ -486,6 +633,7 @@ export function ImageCanvas({
     };
     const containerEl = containerRef.current;
     const rect = containerEl?.getBoundingClientRect();
+    if (rect) cacheRect(rect);
     const container = { width: rect?.width ?? 0, height: rect?.height ?? 0 };
     const fitted = fitImage(natural, containerEl && rect ? contentSizeOf(containerEl, rect) : container);
     const nextLayout: ReadyLayout = { src, natural, container, fitted };
@@ -521,11 +669,13 @@ export function ImageCanvas({
     }
     setAnimating(false);
     const rect = container.getBoundingClientRect();
+    cacheRect(rect);
     pointersRef.current.set(event.pointerId, {
       x: event.clientX,
       y: event.clientY,
       type: event.pointerType,
     });
+    syncWillChange();
     try {
       event.currentTarget.setPointerCapture?.(event.pointerId);
     } catch {
@@ -610,6 +760,7 @@ export function ImageCanvas({
     if (!pointers.has(event.pointerId)) return;
     const hadMultiple = pointers.size > 1;
     pointers.delete(event.pointerId);
+    syncWillChange();
     releasePointer(event);
     const finished = gestureRef.current;
 
@@ -665,6 +816,7 @@ export function ImageCanvas({
     const pointers = pointersRef.current;
     if (!pointers.has(event.pointerId)) return;
     pointers.delete(event.pointerId);
+    syncWillChange();
     const finished = gestureRef.current;
     if (pointers.size > 0) {
       const rect = finished?.rect ?? containerRef.current?.getBoundingClientRect();
@@ -708,7 +860,7 @@ export function ImageCanvas({
             onLoad={handleLoad}
             onError={() => onError?.()}
             onDragStart={(event) => event.preventDefault()}
-            className="max-h-full max-w-full shrink-0 object-contain will-change-transform select-none"
+            className="max-h-full max-w-full shrink-0 object-contain select-none"
             style={{
               width: ready ? ready.fitted.width : undefined,
               height: ready ? ready.fitted.height : undefined,

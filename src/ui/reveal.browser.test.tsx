@@ -79,6 +79,21 @@ it("clips its contents only while it moves, so a sticky header or focus ring ins
   expect(getComputedStyle(content).overflow).toBe("visible");
 });
 
+it("closes over the latest content it showed, not what it opened with", async () => {
+  mount(null);
+  await frames();
+  show(<div style={{ height: 300 }}><button type="button">First</button></div>);
+  await frames();
+  show(<div style={{ height: 300 }}><button type="button">Second</button></div>);
+  await frames();
+  show(null);
+  const closing = await at(80);
+  expect(host.querySelector("button")?.textContent).toBe("Second");
+  closing.forEach((animation) => animation.finish());
+  await frames();
+  expect(host.querySelector("button")).toBeNull();
+});
+
 it("plays the entrances the components ask for", () => {
   mount(<div className="fade-in-0 zoom-in-95 slide-in-from-bottom-2 animate-in duration-200"><b className="animate-in">inside</b></div>);
   const [outer, inner] = [host.querySelector(".zoom-in-95")!, host.querySelector("b")!];

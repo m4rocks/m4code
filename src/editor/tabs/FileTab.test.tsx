@@ -91,6 +91,22 @@ it("asks before saving over newer text, and saves once told to", async () => {
   expect(disk.text).toBe("mine");
 });
 
+it("keeps a missing file's tab open with the unreadable view", async () => {
+  disk.text = null;
+  render(<FileTab tab={tab} root={null} />);
+  expect(await screen.findByText("This file could not be read.")).toBeDefined();
+  expect(useEditor.getState().tabs).toHaveLength(1);
+});
+
+it("re-reads after a failed save so a disk change that arrived meanwhile is shown", async () => {
+  await edit("mine");
+  disk.text = "the agent's";
+  writeFile.mockRejectedValueOnce(new Error("disk full"));
+  await act(async () => disk.save());
+  expect(await screen.findByRole("button", { name: "Overwrite with mine" })).toBeDefined();
+  expect(draft()).toBe("mine");
+});
+
 it("has nothing left to save once the disk holds the same text", async () => {
   await edit("same");
   disk.text = "same";

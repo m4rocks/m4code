@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, ExternalLink } from "lucide-react";
-import { useState } from "react";
+import { memo, useCallback, useState } from "react";
 
 import { cn } from "@/lib/utils";
 import type { GithubFile } from "@/protocol/GithubFile";
@@ -70,13 +70,14 @@ export function Files() {
   const { detail, repo, openUrl } = useOpenItem();
   const { files, pr } = detail;
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
-  if (files.length === 0) return <Note>{pr === null || pr.files === 0 ? "No files changed." : "GitHub did not hand over the changed files."}</Note>;
-  const toggle = (path: string) => setOpen((now) => {
+  const toggle = useCallback((path: string) => setOpen((now) => {
     const next = new Set(now);
     if (!next.delete(path)) next.add(path);
     return next;
-  });
+  }), []);
   const url = `${repo.repo.url}/pull/${detail.item.number}/files`;
+  const onOpenUrl = useCallback(() => openUrl(url), [openUrl, url]);
+  if (files.length === 0) return <Note>{pr === null || pr.files === 0 ? "No files changed." : "GitHub did not hand over the changed files."}</Note>;
   // The host reads the first 300 of them.
   const total = Math.max(pr?.files ?? 0, files.length);
   return (
@@ -87,19 +88,25 @@ export function Files() {
           <button type="button" data-touch="off" onClick={() => openUrl(url)} className="text-foreground underline underline-offset-2">See the rest on GitHub</button>
         </Note>
       )}
-      {files.map((file) => <FileDiff key={file.path} file={file} open={open.has(file.path)} onToggle={() => toggle(file.path)} onOpenUrl={() => openUrl(url)} />)}
+      {files.map((file) => <FileDiff key={file.path} file={file} open={open.has(file.path)} onToggle={toggle} onOpenUrl={onOpenUrl} />)}
     </div>
   );
 }
 
-function FileDiff({ file, open, onToggle, onOpenUrl }: { file: GithubFile; open: boolean; onToggle: () => void; onOpenUrl: () => void }) {
-  const [all, setAll] = useState(false);
-  const shown = all ? file.lines : file.lines.slice(0, MAX_DIFF_LINES);
+const FileDiff = memo(function FileDiff({ file, open, onToggle, onOpenUrl }: {
+  file: GithubFile;
+  open: boolean;
+  onToggle: (path: string) => void;
+  onOpenUrl: () => void;
+}) {
+  const [shownCount, setShownCount] = useState(MAX_DIFF_LINES);
+  const shown = file.lines.slice(0, shownCount);
   const hidden = file.lines.length - shown.length;
+  const nextLines = Math.min(MAX_DIFF_LINES, hidden);
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
     <section className={cn("-mx-2 flex min-w-0 flex-col rounded-md", open && "bg-background")}>
-      <button type="button" onClick={onToggle} aria-expanded={open}
+      <button type="button" onClick={() => onToggle(file.path)} aria-expanded={open}
         className="flex min-h-8 w-full items-center gap-1.5 rounded-md px-2 text-left hover:bg-row-hover">
         <Chevron aria-hidden size={14} className="shrink-0 text-subtle-foreground" />
         <PathName path={file.path} />
@@ -118,15 +125,15 @@ function FileDiff({ file, open, onToggle, onOpenUrl }: { file: GithubFile; open:
               {shown.map((line, i) => <DiffLine key={i} line={line} path={file.path} />)}
             </div>
             {hidden > 0 && (
-              <Button variant="ghost" size="xs" onClick={() => setAll(true)} className="sticky left-2 mt-1 font-sans text-muted-foreground">
-                Show {plural(hidden, "more line")}
+              <Button variant="ghost" size="xs" onClick={() => setShownCount((count) => count + nextLines)} className="sticky left-2 mt-1 font-sans text-muted-foreground">
+                Show {plural(nextLines, "more line")}
               </Button>
             )}
           </div>
         ))}
     </section>
   );
-}
+});
 
 export function Delta({ additions, deletions }: { additions: number; deletions: number }) {
   return (
@@ -138,7 +145,7 @@ export function Delta({ additions, deletions }: { additions: number; deletions: 
 }
 
 /** One line of a diff. Its number opens a comment on that line. */
-function DiffLine({ line, path }: { line: GithubLine; path: string }) {
+const DiffLine = memo(function DiffLine({ line, path }: { line: GithubLine; path: string }) {
   const { detail, repo, change } = useOpenItem();
   const [writing, setWriting] = useState(false);
   if (line.kind === "hunk") return <div className="px-3 whitespace-pre text-subtle-foreground">{line.text}</div>;
@@ -166,4 +173,4 @@ function DiffLine({ line, path }: { line: GithubLine; path: string }) {
       )}
     </>
   );
-}
+});

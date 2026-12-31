@@ -312,6 +312,13 @@ describe("keyboard layouts and terminal desktop chords", () => {
     expect(matchesCombo(key({ key: "t", code: "KeyK", ctrlKey: true }), "mod+t")).toBe(true);
   });
 
+  it("keeps shifted Latin letters on event.key for Dvorak, Colemak and AZERTY", () => {
+    onPlatform(MAC);
+    expect(matchesCombo(key({ key: "P", code: "KeyL", metaKey: true, shiftKey: true }), "mod+shift+p")).toBe(true);
+    onPlatform(LINUX);
+    expect(matchesCombo(key({ key: "P", code: "KeyL", ctrlKey: true, shiftKey: true }), "mod+shift+p")).toBe(true);
+  });
+
   it("lets Ctrl+Tab and Ctrl+Shift+Tab through from a focused terminal on desktop only", () => {
     onPlatform(MAC);
     expect(appTakesKeyFromTerminal(key({ key: "Tab", code: "Tab", ctrlKey: true }))).toBe(false);

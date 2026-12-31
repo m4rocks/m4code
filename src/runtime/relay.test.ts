@@ -133,6 +133,45 @@ describe("relay nudge", () => {
     expect(mocks.replicasList).toHaveBeenCalledWith({}, "env-1");
     stop();
   });
+
+  it("does not let a slow nudge skipped during a long exchange bypass the 5s throttle", async () => {
+    vi.useFakeTimers();
+    mocks.readReplicas.mockResolvedValue([]);
+    mocks.writeReplicas.mockResolvedValue(undefined);
+    mocks.replicasList.mockResolvedValue({ heads: {}, rows: [], changes: [] });
+    let releaseFirst!: (value: { heads: Record<string, unknown>; rows: unknown[]; changes: unknown[] }) => void;
+    mocks.replicasList.mockReturnValueOnce(
+      new Promise((resolve) => {
+        releaseFirst = resolve;
+      }),
+    );
+
+    openDesktop(["session-replication-v2"]);
+
+    const { nudgeRelay, startRelay } = await import("./relay");
+    const stop = startRelay();
+    // Flush the initial load so the first exchange starts and hangs in replicasList.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.replicasList).toHaveBeenCalledTimes(1);
+
+    // A slow nudge arrives while that exchange is in flight.
+    nudgeRelay(false);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(mocks.replicasList).toHaveBeenCalledTimes(1);
+
+    // The long exchange settles well past the throttle window since it started.
+    releaseFirst({ heads: {}, rows: [], changes: [] });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Not back-to-back (and not at the 50 ms fast cadence): the slow follow-up waits out a
+    // fresh throttle window measured from the settle.
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(mocks.replicasList).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.replicasList).toHaveBeenCalledTimes(2);
+    stop();
+  });
 });
 
 describe("persisted evictions", () => {
@@ -225,6 +264,7 @@ describe("persisted evictions", () => {
 
     setCacheBudget(128);
     await vi.waitFor(() => expect(mocks.clearEvictions).toHaveBeenCalledWith("evicted"));
+    expect(mocks.clearEvictions).toHaveBeenCalledWith("failedCapture");
     stop();
   });
 });

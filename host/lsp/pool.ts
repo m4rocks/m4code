@@ -6,7 +6,8 @@
  * fresh diagnostics after edits, bounds cold-start waits and outputs, and reaps idle servers so language servers do
  * not linger in RAM.
  */
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
+import { readFile as readFileAsync } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
 import { Clock, Deferred, Effect, Exit, Scope, Semaphore } from "effect";
@@ -38,6 +39,8 @@ const INIT_TIMEOUT_MS = 8_000;
 const QUERY_TIMEOUT_MS = 6_000;
 const DIAG_WAIT_MS = 1_500;
 const PULL_DIAG_TIMEOUT_MS = 3_000;
+/** Files larger than this are rejected rather than synced to a language server. */
+const MAX_SYNC_BYTES = 5 * 1024 * 1024;
 
 /** Subset of a stored project needed to verify workspace trust for `lsp_*` tools. */
 export interface LspProject {
@@ -118,10 +121,28 @@ function fileUri(filePath: string): Effect.Effect<string, Failure> {
   return uri === null ? Effect.fail(failure(`Could not form a file URI for ${filePath}`)) : Effect.succeed(uri);
 }
 
-function normalizeUriKey(uri: string): string {
+const uriKeyCache = new Map<string, string>();
+const URI_KEY_CACHE_MAX = 4_096;
+
+/** A URI's map key: its decoded, resolved path. Resolving is a filesystem call, so a successful answer is kept
+ * (bounded); a fallback for a missing file is not cached, so it is resolved again once the file exists. */
+export function normalizeUriKey(uri: string): string {
+  const hit = uriKeyCache.get(uri);
+  if (hit !== undefined) return hit;
   const filePath = uriToFilePath(uri);
-  const decoded = filePath === null ? uri : (canonical(filePath) ?? filePath);
-  return process.platform === "win32" ? decoded.toLowerCase() : decoded;
+  if (filePath === null) {
+    const key = process.platform === "win32" ? uri.toLowerCase() : uri;
+    if (uriKeyCache.size >= URI_KEY_CACHE_MAX) uriKeyCache.clear();
+    uriKeyCache.set(uri, key);
+    return key;
+  }
+  const real = canonical(filePath);
+  const key = process.platform === "win32" ? (real ?? filePath).toLowerCase() : (real ?? filePath);
+  if (real !== null) {
+    if (uriKeyCache.size >= URI_KEY_CACHE_MAX) uriKeyCache.clear();
+    uriKeyCache.set(uri, key);
+  }
+  return key;
 }
 
 function isFile(path: string): boolean {
@@ -285,43 +306,59 @@ export const startPoolClient = (
       });
 
     const syncFile = (filePath: string, languageId: string): Effect.Effect<SyncResult, Failure> =>
-      Effect.gen(function* () {
-        const meta = yield* Effect.try({
-          try: () => statSync(filePath, { bigint: true }),
-          catch: (error) => failure(`Could not read ${filePath}: ${messageOf(error)}`, error),
-        });
-        const uri = yield* fileUri(filePath);
-        const key = normalizeUriKey(uri);
-        return yield* openedLock.withPermit(
-          Effect.gen(function* () {
-            const existing = opened.get(key);
-            if (existing !== undefined && existing.mtimeNs === meta.mtimeNs && existing.len === meta.size) {
-              return { uri, changed: false, beforeGen: diagGen };
-            }
-            const source = yield* Effect.try({
-              try: () => readFileSync(filePath, "utf8"),
-              catch: (error) => failure(`Could not read ${filePath}: ${messageOf(error)}`, error),
+      openedLock.withPermit(
+        Effect.gen(function* () {
+          const meta = yield* Effect.try({
+            try: () => statSync(filePath, { bigint: true }),
+            catch: (error) => failure(`Could not read ${filePath}: ${messageOf(error)}`, error),
+          });
+          const uri = yield* fileUri(filePath);
+          const key = normalizeUriKey(uri);
+          const stamp = (openedAt: FileStamp) => openedAt.mtimeNs === meta.mtimeNs && openedAt.len === meta.size;
+          const existing = opened.get(key);
+          const tooLarge = (size: number) =>
+            failure(`${filePath} is too large for the language server (${size} bytes, limit ${MAX_SYNC_BYTES}).`);
+          const closeOpen = (): Effect.Effect<void, Failure> =>
+            existing === undefined
+              ? Effect.void
+              : notify("textDocument/didClose", { textDocument: { uri } }).pipe(
+                  Effect.tap(() => Effect.sync(() => void opened.delete(key))),
+                );
+          if (Number(meta.size) > MAX_SYNC_BYTES) {
+            yield* closeOpen();
+            return yield* tooLarge(Number(meta.size));
+          }
+          if (existing !== undefined && stamp(existing)) {
+            return { uri, changed: false, beforeGen: diagGen };
+          }
+          const bytes = yield* Effect.tryPromise({
+            try: () => readFileAsync(filePath),
+            catch: (error) => failure(`Could not read ${filePath}: ${messageOf(error)}`, error),
+          });
+          if (bytes.byteLength > MAX_SYNC_BYTES) {
+            yield* closeOpen();
+            return yield* tooLarge(bytes.byteLength);
+          }
+          const source = bytes.toString("utf8");
+          const beforeGen = diagGen;
+          if (existing !== undefined) {
+            const nextVersion = existing.version + 1;
+            yield* notify("textDocument/didChange", {
+              textDocument: { uri, version: nextVersion },
+              contentChanges: [{ text: source }],
             });
-            const beforeGen = diagGen;
-            if (existing !== undefined) {
-              const nextVersion = existing.version + 1;
-              yield* notify("textDocument/didChange", {
-                textDocument: { uri, version: nextVersion },
-                contentChanges: [{ text: source }],
-              });
-              existing.version = nextVersion;
-              existing.mtimeNs = meta.mtimeNs;
-              existing.len = meta.size;
-            } else {
-              yield* notify("textDocument/didOpen", {
-                textDocument: { uri, languageId, version: 1, text: source },
-              });
-              opened.set(key, { version: 1, mtimeNs: meta.mtimeNs, len: meta.size });
-            }
-            return { uri, changed: true, beforeGen };
-          }),
-        );
-      });
+            existing.version = nextVersion;
+            existing.mtimeNs = meta.mtimeNs;
+            existing.len = meta.size;
+          } else {
+            yield* notify("textDocument/didOpen", {
+              textDocument: { uri, languageId, version: 1, text: source },
+            });
+            opened.set(key, { version: 1, mtimeNs: meta.mtimeNs, len: meta.size });
+          }
+          return { uri, changed: true, beforeGen };
+        }),
+      );
 
     const waitFreshDiagnostics = (uri: string, sinceGen: number): Effect.Effect<readonly unknown[] | null> =>
       Effect.gen(function* () {

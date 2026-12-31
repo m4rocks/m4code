@@ -52,23 +52,43 @@ export function useDragToComposer(list: RefObject<HTMLElement | null>) {
     stop.current?.();
     carrying = true;
     setCarriedId(id);
-    const move = (event: PointerEvent) => {
-      const { clientX: x, clientY: y } = event;
-      const box = list.current?.getBoundingClientRect();
-      outside.current = box !== undefined && (x < box.left || x > box.right);
+    // The list's place for the whole drag, read once: a rect per move forced a layout a frame.
+    const box = list.current?.getBoundingClientRect() ?? null;
+    let frame = 0;
+    let latest: { x: number; y: number } | null = null;
+    const apply = (x: number, y: number) => {
+      const rect = box ?? list.current?.getBoundingClientRect();
+      outside.current = rect !== undefined && rect !== null && (x < rect.left || x > rect.right);
       const under = outside.current ? document.elementFromPoint(x, y)?.closest("[data-composer-key]") : null;
       const key = under?.getAttribute("data-composer-key") ?? null;
       // A session's own box has nothing to gain from naming it.
-      useComposerDraft.getState().setDropTarget(key === id ? null : key);
+      const target = key === id ? null : key;
+      if (target !== useComposerDraft.getState().dropTarget) useComposerDraft.getState().setDropTarget(target);
       pointer.current = { x, y };
       place();
       setChip(outside.current ? title : null);
+    };
+    const move = (event: PointerEvent) => {
+      latest = { x: event.clientX, y: event.clientY };
+      // The release settles at once, ahead of the drag's own ending; moves between frames share one.
+      if (event.type === "pointerup") {
+        cancelAnimationFrame(frame);
+        frame = 0;
+        apply(latest.x, latest.y);
+        return;
+      }
+      if (frame !== 0) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (latest !== null) apply(latest.x, latest.y);
+      });
     };
     // Ahead of the drag's own listener, so the move that leaves the list already finds the row back in its place.
     // The release too: a flick can leave the list on the very move that started the drag.
     window.addEventListener("pointermove", move, true);
     window.addEventListener("pointerup", move, true);
     stop.current = () => {
+      cancelAnimationFrame(frame);
       window.removeEventListener("pointermove", move, true);
       window.removeEventListener("pointerup", move, true);
     };

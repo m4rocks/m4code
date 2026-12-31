@@ -7,7 +7,7 @@ import type { ConversationCheckpoint } from "@/protocol/ConversationCheckpoint";
 import type { Replica } from "@/protocol/Replica";
 
 import { api } from "./api";
-import { evictCachedThread, showCheckpoint } from "./details";
+import { evictCachedThread, primeCheckpointDetail, showCheckpoint } from "./details";
 import { useHosts } from "./hosts";
 import { lazyToast } from "./lazyToast";
 import { peerListIgnoredIn } from "./networkState";
@@ -87,7 +87,9 @@ export function cacheBudget(): number {
 export function setCacheBudget(mb: number): void {
   localStorage.setItem(budgetKey, String(mb));
   evicted.clear();
+  failedCapture.clear();
   persistClearEvictions("evicted");
+  persistClearEvictions("failedCapture");
   void trimCache().catch(storageFailure);
 }
 
@@ -152,7 +154,7 @@ function headsFor(env: EnvironmentState, requested?: string): Heads {
   return heads;
 }
 
-function install(rows: Replica[]) {
+function install(rows: Replica[], deferRefresh = false): boolean {
   let changed = false;
   for (const row of rows) {
     if (dismissed(row.hostId)) continue;
@@ -165,7 +167,9 @@ function install(rows: Replica[]) {
       if (upgradePendingCloses(merged)) changed = true;
     }
   }
-  if (changed) refreshReplicas();
+  // A caller downloading several rows defers the full merged-list rebuild until its loop is done, and says so
+  // back through the return value so it can refresh exactly once.
+  if (changed && !deferRefresh) refreshReplicas();
   for (const row of rows) {
     if (useSelection.getState().threadId === row.id && row.checkpoint && replicaFor(row.hostId, row.id)?.summary !== null) {
       useAppStore.getState().openThread(row.id);
@@ -173,12 +177,13 @@ function install(rows: Replica[]) {
     }
   }
   tryRestoreSelection();
+  return changed;
 }
 
-async function persist(rows: Replica[]): Promise<void> {
-  if (!rows.length) return;
+async function persist(rows: Replica[], deferRefresh = false): Promise<boolean> {
+  if (!rows.length) return false;
   await writeReplicas(rows);
-  install(rows);
+  return install(rows, deferRefresh);
 }
 
 async function download(via: string, row: Replica, cp: ConversationCheckpoint): Promise<Replica> {
@@ -186,10 +191,17 @@ async function download(via: string, row: Replica, cp: ConversationCheckpoint): 
     throw new Error("That computer is not linked by the session’s owner.");
   }
   const previous = replicaFor(row.hostId, row.id)?.checkpoint;
+  // Held blocks by their hash, built once, instead of a linear scan of every block for each one wanted.
+  const cachedByHash = new Map<string, string>();
+  if (previous?.chunks !== undefined) {
+    for (const [index, hash] of previous.blocks.entries()) {
+      const chunk = previous.chunks[index];
+      if (chunk !== undefined) cachedByHash.set(hash, chunk);
+    }
+  }
   const chunks: string[] = [];
   for (const hash of cp.blocks) {
-    const index = previous?.blocks.indexOf(hash) ?? -1;
-    const cached = previous?.chunks?.[index];
+    const cached = cachedByHash.get(hash);
     if (cached !== undefined) { chunks.push(cached); continue; }
     const data = await api.replicasBlock(hash, via);
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data));
@@ -198,8 +210,16 @@ async function download(via: string, row: Replica, cp: ConversationCheckpoint): 
     }
     chunks.push(data);
   }
-  if (!Array.isArray(JSON.parse(chunks.join("")))) throw new Error("Invalid conversation.");
-  return { ...row, checkpoint: { ...cp, chunks } };
+  const parsed: unknown = JSON.parse(chunks.join(""));
+  if (!Array.isArray(parsed)) throw new Error("Invalid conversation.");
+  const checkpoint: ConversationCheckpoint = { ...cp, chunks };
+  // The parse that just validated the transfer is the conversation's rows: hand them to the checkpoint cache
+  // instead of discarding them and parsing the same text again when the conversation is shown — but only for
+  // the conversation on screen. Priming every background download would retain each parsed conversation.
+  if (useSelection.getState().threadId === row.id) {
+    primeCheckpointDetail(checkpoint, parsed as Parameters<typeof primeCheckpointDetail>[1]);
+  }
+  return { ...row, checkpoint };
 }
 
 /** A snooze that ran out says the same as none: the owner drops it on its own. */
@@ -215,9 +235,14 @@ async function send(host: string, rows: Replica[], changes: CloseChange[], optio
   for (const row of outgoingRows) {
     const cp = row.checkpoint;
     if (!cp?.chunks) { manifests.push(row); continue; }
+    const chunkByHash = new Map<string, string>();
+    for (const [index, hash] of cp.blocks.entries()) {
+      const chunk = cp.chunks[index];
+      if (chunk !== undefined) chunkByHash.set(hash, chunk);
+    }
     const missing = await api.replicasMissing(cp.blocks, host);
     for (const hash of missing) {
-      await api.replicasUpload(hash, cp.chunks[cp.blocks.indexOf(hash)]!, host);
+      await api.replicasUpload(hash, chunkByHash.get(hash)!, host);
     }
     manifests.push({ ...row, checkpoint: { ...cp, chunks: undefined } });
   }
@@ -276,8 +301,10 @@ async function sync(id: string, requested?: string) {
   if (advertisedChanged) remoteCheckpoints.set(id, advertised);
   const incoming = inventory.rows.filter((row) => allowed(row.hostId));
   if (!allowed(id)) return;
-  await persist(incoming.map((row) => ({ ...row, checkpoint: undefined })));
-  if (advertisedChanged && incoming.length === 0) refreshReplicas();
+  // The persist below refreshes the merged lists itself when its rows changed them; refresh here only when
+  // they did not, so one sync never rebuilds the lists twice for the same news.
+  const changedRows = await persist(incoming.map((row) => ({ ...row, checkpoint: undefined })));
+  if (!changedRows && advertisedChanged) refreshReplicas();
   const current = useAppStore.getState().environments[id];
   if (!current || !allowed(id)) return;
   const owners = ownersThrough(current);
@@ -335,32 +362,42 @@ async function sync(id: string, requested?: string) {
   const priority = candidates.find((row) => row.id === selected);
   if (priority) targets.unshift(priority);
   let count = 0;
-  for (const row of new Set(targets)) {
-    if (!allowed(row.hostId) || useAppStore.getState().environments[id]?.status !== "open") break;
-    if (!requested && (evicted.get(key(row)) === row.contentVersion || failedCapture.get(key(row)) === row.contentVersion)) continue;
-    const current = row.checkpoint?.version ?? 0;
-    const owner = id === row.hostId;
-    const available = inventory.heads[row.hostId]?.[row.id]?.[1] ?? 0;
-    if (current >= row.contentVersion && !requested) continue;
-    const capture = owner && !active(row) && (available < row.contentVersion || requested);
-    if (!capture && available <= current) continue;
-    try {
-      const cp = capture
-        ? await api.replicasSnapshot(row.id, row.contentVersion, id)
-        : incoming.find((r) => r.hostId === row.hostId && r.id === row.id)?.checkpoint;
-      if (!cp || !allowed(row.hostId) || cp.version < row.floor) continue;
-      const full = await download(id, row, cp);
-      if (allowed(row.hostId)) await persist([full]);
-    } catch (error) {
-      if (requested || error instanceof DOMException) throw error;
-      if (capture && error instanceof Error && error.message.toLowerCase().includes("limit")) {
-        failedCapture.set(key(row), row.contentVersion);
-        persistEviction(key(row), row.hostId, row.contentVersion, "failedCapture");
+  // Installed as they land, but the merged-list rebuild is deferred until the loop is done: up to eight
+  // downloads used to cost eight full rebuilds of every session list.
+  let downloadedChanged = false;
+  try {
+    for (const row of new Set(targets)) {
+      if (!allowed(row.hostId) || useAppStore.getState().environments[id]?.status !== "open") break;
+      if (!requested && (evicted.get(key(row)) === row.contentVersion || failedCapture.get(key(row)) === row.contentVersion)) continue;
+      const current = row.checkpoint?.version ?? 0;
+      const owner = id === row.hostId;
+      const available = inventory.heads[row.hostId]?.[row.id]?.[1] ?? 0;
+      if (current >= row.contentVersion && !requested) continue;
+      const capture = owner && !active(row) && (available < row.contentVersion || requested);
+      if (!capture && available <= current) continue;
+      try {
+        const cp = capture
+          ? await api.replicasSnapshot(row.id, row.contentVersion, id)
+          : incoming.find((r) => r.hostId === row.hostId && r.id === row.id)?.checkpoint;
+        if (!cp || !allowed(row.hostId) || cp.version < row.floor) continue;
+        const full = await download(id, row, cp);
+        if (allowed(row.hostId)) downloadedChanged = (await persist([full], true)) || downloadedChanged;
+      } catch (error) {
+        if (requested || error instanceof DOMException) throw error;
+        if (capture && error instanceof Error && error.message.toLowerCase().includes("limit")) {
+          failedCapture.set(key(row), row.contentVersion);
+          persistEviction(key(row), row.hostId, row.contentVersion, "failedCapture");
+        }
+        // A turn may have started between list and snapshot. Other sessions are still available.
+        continue;
       }
-      // A turn may have started between list and snapshot. Other sessions are still available.
-      continue;
+      if (++count >= 8) break;
     }
-    if (++count >= 8) break;
+  } finally {
+    if (downloadedChanged) {
+      refreshReplicas();
+      tryRestoreSelection();
+    }
   }
   if (count && !requested) await trimCache();
 }
@@ -380,9 +417,11 @@ async function exchange(env: EnvironmentState, requested?: string) {
 
 const FAST_RELAY_MS = 50;
 const NORMAL_RELAY_MS = 350;
+/** The least a non-fast nudge may follow the last exchange by: thread churn alone never syncs more often than this. */
+const NONFAST_THROTTLE_MS = 5_000;
 let relayNudge: ((fast?: boolean) => void) | null = null;
 
-/** Schedules a replica exchange immediately (50 ms coalesce when `fast`) on host push or app wake. */
+/** Schedules a replica exchange (50 ms coalesce when `fast`; otherwise at most one exchange per throttle window) on host push or app wake. */
 export function nudgeRelay(fast = false): void {
   relayNudge?.(fast);
 }
@@ -392,8 +431,32 @@ export function startRelay(): () => void {
   let ready = false;
   let timer: number | undefined;
   let timerFast = false;
+  let lastRunAt: number | null = null;
+  /** The exchange each skipped environment was waiting on, and whether the skipped nudge was fast. */
+  const retryAfter = new Map<string, { task: Promise<void>; fast: boolean }>();
+
+  const followUpWhenFinished = (envId: string, task: Promise<void>, fast: boolean) => {
+    const pending = retryAfter.get(envId);
+    if (pending?.task === task) {
+      pending.fast = pending.fast || fast;
+      return;
+    }
+    const entry = { task, fast };
+    retryAfter.set(envId, entry);
+    void task.catch(() => undefined).finally(() => {
+      if (retryAfter.get(envId) !== entry) return;
+      retryAfter.delete(envId);
+      if (stopped) return;
+      // A slow follow-up is throttled from when the exchange settled, not from when it started:
+      // an exchange that itself ran past the throttle window must not loop straight back into another.
+      if (!entry.fast) lastRunAt = Date.now();
+      schedule(entry.fast);
+    });
+  };
 
   const run = () => {
+    const wasFast = timerFast;
+    if (timer !== undefined) window.clearTimeout(timer);
     timer = undefined;
     timerFast = false;
     if (stopped || !ready) return;
@@ -401,21 +464,41 @@ export function startRelay(): () => void {
     // A single local desktop with no linked peers has nothing to replicate across devices.
     const loneLocal = envs.length === 1 && envs[0]!.isLocal && envs[0]!.peers.length === 0;
     if (loneLocal) return;
+    let started = false;
     for (const env of envs) {
-      if (!supported(env) || inFlight.has(env.id)) continue;
+      if (!supported(env)) continue;
+      const running = inFlight.get(env.id);
+      if (running !== undefined) {
+        // A nudge that arrives mid-exchange must not be dropped: run again once that exchange settles,
+        // at the speed that nudge asked for.
+        followUpWhenFinished(env.id, running, wasFast);
+        continue;
+      }
+      started = true;
       void exchange(env).catch((error: unknown) => {
         if (error instanceof DOMException && error.name === "QuotaExceededError") lazyToast.error("Offline session storage is full.", { id: "session-quota" });
         else console.warn("Session sync failed", error);
       });
     }
+    if (started) lastRunAt = Date.now();
   };
   const schedule = (fast = false) => {
     if (timer !== undefined) {
       if (!fast || timerFast) return;
+      // A fast nudge upgrades a pending slow one; last-run time is irrelevant to it.
       window.clearTimeout(timer);
+      timerFast = true;
+      timer = window.setTimeout(run, FAST_RELAY_MS);
+      return;
     }
     timerFast = fast;
-    timer = window.setTimeout(run, fast ? FAST_RELAY_MS : NORMAL_RELAY_MS);
+    if (fast) {
+      timer = window.setTimeout(run, FAST_RELAY_MS);
+      return;
+    }
+    // Deferred, not dropped: the exchange still happens once the throttle window since the last run closes.
+    const throttled = lastRunAt === null ? 0 : NONFAST_THROTTLE_MS - (Date.now() - lastRunAt);
+    timer = window.setTimeout(run, Math.max(NORMAL_RELAY_MS, throttled));
   };
   relayNudge = schedule;
   const detach = useAppStore.subscribe((state, last) => {
@@ -447,8 +530,11 @@ export function startRelay(): () => void {
     if (!state.threadId) return;
     const owner = useAppStore.getState().threadHosts[state.threadId];
     if (owner) {
+      // Opening a session undoes either skip: an evicted revision and one whose capture hit the storage limit
+      // are both wanted now, in memory and in the persisted evictions alike.
       const evictionKey = replicaKey(owner, state.threadId);
       evicted.delete(evictionKey);
+      failedCapture.delete(evictionKey);
       persistDeleteEviction(evictionKey);
     }
     schedule(true);
@@ -467,6 +553,7 @@ export function startRelay(): () => void {
   }).catch(() => {}).finally(() => { ready = true; run(); });
   return () => {
     stopped = true;
+    retryAfter.clear();
     if (relayNudge === schedule) relayNudge = null;
     window.clearTimeout(timer);
     window.clearInterval(poll);

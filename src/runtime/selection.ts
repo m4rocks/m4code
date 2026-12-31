@@ -33,14 +33,14 @@ function unreadReplyOf(id: string | null): object | null {
   return thread !== undefined && showsUnreadDot(thread, Date.now()) ? {} : null;
 }
 
-function markReadOptimistically(id: string): void {
+/** Patches a thread read locally when it was not already, returning how to roll it back if the host refuses. */
+function markReadOptimistically(id: string): (() => void) | null {
   const thread = useAppStore.getState().threads[id];
-  if (thread !== undefined && thread.lastActivity > (thread.lastVisitedAt ?? 0)) {
-    patchThreadOptimistic(id, (current) => ({
-      ...current,
-      lastVisitedAt: Math.max(Date.now(), current.lastActivity),
-    }));
-  }
+  if (thread === undefined || thread.lastActivity <= (thread.lastVisitedAt ?? 0)) return null;
+  return patchThreadOptimistic(id, (current) => ({
+    ...current,
+    lastVisitedAt: Math.max(Date.now(), current.lastActivity),
+  }));
 }
 
 const LAST_THREAD_KEY = "m4code.selection.threadId";
@@ -108,9 +108,14 @@ export const useSelection = create<SelectionState>()((set, get) => ({
     const previous = get().threadId;
     set(previous !== id || returning ? { threadId: id, unreadReply: unreadReplyOf(id) } : { threadId: id });
     if (previous !== null && previous !== id) {
-      // Everything that arrived while it was on screen was seen: leaving it must not leave it unread.
-      markReadOptimistically(previous);
-      void api.triageThread(previous, "read").catch(() => undefined);
+      // Everything that arrived while it was on screen was seen: leaving it must not leave it unread. A thread
+      // already read here needs no word to the host either: it was told when it was patched.
+      const rollback = markReadOptimistically(previous);
+      if (rollback !== null) {
+        void api.triageThread(previous, "read").catch(() => {
+          rollback();
+        });
+      }
       // Park it warm instead of releasing: its subscription and details stay live so switching back is instant.
       parkThread(previous);
     }
@@ -121,9 +126,14 @@ export const useSelection = create<SelectionState>()((set, get) => ({
     if (owner !== null) {
       useAppStore.getState().setActiveSessionHost(owner);
     }
-    // Every select, not only the first: an agent reply to the thread already on screen must clear its unread dot.
-    markReadOptimistically(id);
-    void api.triageThread(id, "read").catch(() => undefined);
+    // Not every select: re-selecting a thread already read here (its dot already cleared) needs no redundant
+    // `read` round trip. A reply that landed since is unread here by the same check, so it still clears.
+    const rollbackSelected = markReadOptimistically(id);
+    if (rollbackSelected !== null) {
+      void api.triageThread(id, "read").catch(() => {
+        rollbackSelected();
+      });
+    }
     // On screen now, so not parked: warm-limit eviction must never take the thread being viewed.
     activateThread(id);
     void loadThread(id);

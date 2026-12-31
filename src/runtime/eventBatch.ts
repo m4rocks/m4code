@@ -8,7 +8,8 @@ import type { Event } from "@/protocol/Event";
  *
  * Events go out in the order they came. An `entry` event replaces an earlier queued one for the same entry, when no
  * other event about that thread came between them: an entry event carries the whole entry, so the later one says
- * everything the earlier did.
+ * everything the earlier did. A `thread` event likewise replaces an earlier queued one for the same thread, under
+ * the same condition: the later summary says everything the earlier did.
  */
 
 type Append = Extract<Event, { type: "append" }>;
@@ -59,8 +60,10 @@ export function createEventBatcher(
 ): EventBatcher {
   let queue: (BatchedEvent | null)[] = [];
   /** Where each thread's queued entries sit, by `host|thread|index`, since the last other event about that thread. */
-  let entries = new Map<string, number>();
-  let byThread = new Map<string, string[]>();
+  const entries = new Map<string, number>();
+  const byThread = new Map<string, string[]>();
+  /** Where each thread's queued `thread` summary sits, by `host|thread`, since the last other event about that thread. */
+  const threadSummaries = new Map<string, number>();
   let frame: number | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -69,6 +72,7 @@ export function createEventBatcher(
   const forgetThread = (key: string) => {
     for (const entryKey of byThread.get(key) ?? []) entries.delete(entryKey);
     byThread.delete(key);
+    threadSummaries.delete(key);
   };
 
   const flush = () => {
@@ -78,8 +82,10 @@ export function createEventBatcher(
     timer = null;
     const batch = queue;
     queue = [];
-    entries = new Map();
-    byThread = new Map();
+    // Reused across frames: clearing keeps the maps' buckets instead of allocating new ones every frame.
+    entries.clear();
+    byThread.clear();
+    threadSummaries.clear();
     if (applyBatch !== undefined) {
       const items = batch.filter((item): item is BatchedEvent => item !== null);
       if (items.length > 0) applyBatch(items);
@@ -99,6 +105,8 @@ export function createEventBatcher(
   const append = (hostId: string, event: Event) => {
     if (event.type === "entry" || event.type === "append") {
       const thread = threadKey(hostId, event.threadId);
+      // An event about this thread came between any queued summary and a later one: it no longer replaces it.
+      threadSummaries.delete(thread);
       const key = `${thread}\u0000${event.index}`;
       const at = entries.get(key);
       const held = at === undefined ? null : queue[at];
@@ -111,6 +119,17 @@ export function createEventBatcher(
       const keys = byThread.get(thread);
       if (keys === undefined) byThread.set(thread, [key]);
       else keys.push(key);
+    } else if (event.type === "thread") {
+      const thread = threadKey(hostId, event.thread.id);
+      const at = threadSummaries.get(thread);
+      const held = at === undefined ? null : queue[at];
+      if (at !== undefined && held && held.event.type === "thread") {
+        queue[at] = { hostId, event };
+        return;
+      }
+      threadSummaries.set(thread, queue.length);
+      queue.push({ hostId, event });
+      return;
     } else if (event.type === "truncate" || event.type === "state") {
       forgetThread(threadKey(hostId, event.threadId));
     } else if (event.type === "threadRemoved") {
@@ -120,10 +139,13 @@ export function createEventBatcher(
   };
 
   const drop = (hostId: string) => {
+    // Nothing of this host's is queued: leave the batch (and its coalescing) exactly as it is.
+    if (!queue.some((item) => item !== null && item.hostId === hostId)) return;
     const remaining = queue.filter((item) => item === null || item.hostId !== hostId);
     queue = [];
-    entries = new Map();
-    byThread = new Map();
+    entries.clear();
+    byThread.clear();
+    threadSummaries.clear();
     for (const item of remaining) {
       if (item !== null) append(item.hostId, item.event);
     }

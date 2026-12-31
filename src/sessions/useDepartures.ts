@@ -4,18 +4,24 @@ import { without } from "@/lib/utils";
 
 import { sendOff } from "./sendOff";
 import { departures, type Departure, type SessionThread } from "./sessionList.logic";
+import { clockNow } from "./useClock";
 
 /**
  * The sessions as the list draws them: one that was just closed or snoozed, here or on another device, keeps its place
  * until its send-off has played, so every way out of the list looks the same.
  */
-export function useDepartures(threads: Readonly<Record<string, SessionThread>>, now: number): SessionThread[] {
-  const [seen, setSeen] = useState(threads);
+export function useDepartures(threads: Readonly<Record<string, SessionThread>>, _now: number): SessionThread[] {
   const [leaving, setLeaving] = useState<Record<string, Departure>>({});
+  const [seen, setSeen] = useState(threads);
   if (seen !== threads) {
     setSeen(threads);
-    const left = departures(seen, threads, now);
-    if (left.length > 0) setLeaving({ ...leaving, ...Object.fromEntries(left.map((departure) => [departure.thread.id, departure])) });
+    const left = departures(seen, threads, clockNow());
+    if (left.length > 0) {
+      setLeaving((current) => ({
+        ...current,
+        ...Object.fromEntries(left.map((departure) => [departure.thread.id, departure])),
+      }));
+    }
   }
 
   const playing = useRef(new Set<string>());

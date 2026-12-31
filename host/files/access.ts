@@ -42,9 +42,11 @@ export function landing(asked: string): string | null {
   }
 }
 
-/** The user's home folder, resolved the same way every listed path is, so the two compare equal. */
+let cachedHome: string | null = null;
+
+/** The user's home folder, resolved the same way every listed path is, so the two compare equal. Resolved once. */
 export function home(): string {
-  return canonical(homedir()) ?? homedir();
+  return (cachedHome ??= canonical(homedir()) ?? homedir());
 }
 
 const notAPath = (raw: string) => refuse("bad_request", `${raw} is not a path.`);
@@ -77,19 +79,26 @@ const resolved = (raw: string): Effect.Effect<string, RpcError> =>
 
 const SENSITIVE_HOME_DIRS = [".ssh", ".aws", ".gnupg", ".kube"] as const;
 
+/** The credential stores under home, resolved fresh each time: a folder may become a symlink after the last check. */
+function sensitiveHomeDirs(userHome: string): readonly string[] {
+  return SENSITIVE_HOME_DIRS.map((dir) => canonical(join(userHome, dir)) ?? join(userHome, dir));
+}
+
+/** The guard's roots resolved now, because a root that is a link may point somewhere else than it did before. */
+function resolvedRoots(access: Access): readonly (string | null)[] {
+  return access.roots().map((root) => canonical(root));
+}
+
 /** Sensitive credential stores directly under the user's home folder are never opened via the ambient home root. */
 function isSensitiveHomePath(path: string, access: Access): boolean {
   const userHome = home();
-  for (const dir of SENSITIVE_HOME_DIRS) {
-    const blocked = canonical(join(userHome, dir)) ?? join(userHome, dir);
-    if (isSameOrUnder(path, blocked)) {
-      // Allow only if the user explicitly added that folder (or a subfolder) as a project root, not via the home root.
-      const explicitlyAdded = access.roots().some((root) => {
-        const real = canonical(root) ?? root;
-        return real !== userHome && isSameOrUnder(real, blocked) && isSameOrUnder(path, real);
-      });
-      if (!explicitlyAdded) return true;
-    }
+  for (const blocked of sensitiveHomeDirs(userHome)) {
+    if (!isSameOrUnder(path, blocked)) continue;
+    // Allow only if the user explicitly added that folder (or a subfolder) as a project root, not via the home root.
+    const explicitlyAdded = resolvedRoots(access).some(
+      (real) => real !== null && real !== userHome && isSameOrUnder(real, blocked) && isSameOrUnder(path, real),
+    );
+    if (!explicitlyAdded) return true;
   }
   return false;
 }
@@ -99,10 +108,7 @@ function isSensitiveHomePath(path: string, access: Access): boolean {
 function allowed(access: Access, path: string): boolean {
   if (isSensitiveHomePath(path, access)) return false;
   if (access.allows(path)) return true;
-  return access.roots().some((root) => {
-    const real = canonical(root);
-    return real !== null && isSameOrUnder(path, real);
-  });
+  return resolvedRoots(access).some((real) => real !== null && isSameOrUnder(path, real));
 }
 
 const outside = () => refuse("forbidden", "That path is outside what this host can open.");

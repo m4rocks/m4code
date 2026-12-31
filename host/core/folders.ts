@@ -17,14 +17,23 @@ const SYSTEM_FOLDERS =
 /**
  * Folders that are never a project: a filesystem root, the home folder itself, and the system folders that hold the
  * machine's own programs and settings. `path` is resolved already, so the roots are resolved too: `/etc` is a link to
- * `/private/etc` on macOS.
+ * `/private/etc` on macOS. Only resolved roots are cached, so one missing now is looked for again later.
  */
+const canonicalSystemFolders = new Map<string, string>();
+
 export function isReservedFolder(path: string, homeFolder: string = home()): boolean {
   if (dirname(path) === path || pathKey(path) === pathKey(homeFolder)) return true;
-  return SYSTEM_FOLDERS.some((root) => {
-    const real = canonical(root);
-    return real !== null && isSameOrUnder(path, real);
-  });
+  for (const root of SYSTEM_FOLDERS) {
+    let real = canonicalSystemFolders.get(root);
+    if (real === undefined) {
+      const found = canonical(root);
+      if (found === null) continue;
+      canonicalSystemFolders.set(root, found);
+      real = found;
+    }
+    if (isSameOrUnder(path, real)) return true;
+  }
+  return false;
 }
 
 function isFolder(path: string): boolean {
@@ -35,11 +44,17 @@ function isFolder(path: string): boolean {
   }
 }
 
+interface RootCache {
+  readonly key: string;
+  readonly roots: readonly string[];
+}
+
 /** The folders this host works in, and which paths a client may name. */
 export class Folders implements Access {
   readonly #db: Db;
   readonly #data: string;
   readonly #home: string;
+  #rootCache: RootCache | null = null;
 
   constructor(db: Db, data: string, homeFolder: string = home()) {
     this.#db = db;
@@ -58,8 +73,22 @@ export class Folders implements Access {
     return landing(asked);
   }
 
+  /**
+   * The raw roots, rebuilt when the projects list changes. Their canonical targets are resolved on every check, because
+   * a project path may be a link that is retargeted while the host runs.
+   */
+  #rootInfo(): RootCache {
+    const projects = this.#db.projects();
+    const data = dataDir();
+    const key = `${data}\0${projects.map((project) => project.path).join("\0")}`;
+    if (this.#rootCache?.key === key) return this.#rootCache;
+    const roots = [this.#data, data, this.#home, ...projects.map((project) => project.path)];
+    this.#rootCache = { key, roots };
+    return this.#rootCache;
+  }
+
   roots(): readonly string[] {
-    return [this.#data, dataDir(), this.#home, ...this.#db.projects().map((project) => project.path)];
+    return this.#rootInfo().roots;
   }
 
   /** Whether a client may read or write this path: under a project, the user's home, or the host's data folder. Both sides

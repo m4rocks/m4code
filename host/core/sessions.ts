@@ -138,8 +138,12 @@ export class Sessions {
     this.#needs.live.forget(threadId);
   }
 
+  /** Open busy sessions, counted in the store without hydrating every thread row. */
   get busyCount(): number {
-    return this.#needs.db.threads().filter((thread) => thread.closedAt === null && isBusy(thread.status)).length;
+    const row = this.#needs.db
+      .prepare("SELECT COUNT(*) AS n FROM threads WHERE closed_at IS NULL AND status IN ('working', 'starting', 'needsYou')")
+      .get();
+    return row === undefined ? 0 : Number(row["n"]);
   }
 
   /** End every idle session so the app can be replaced, or say what is in the way. A session is asked too, not only its
@@ -202,9 +206,14 @@ export class Sessions {
 /** A delegated worker of another session; a side chat has a parent too but is the user's. */
 export const isSubagent = (thread: ThreadSummary): boolean => thread.parentId !== null && !thread.side;
 
-/** Whether a thread still has subagents working under it, whose reports would start turns of their own. */
+/** Whether a thread still has subagents working under it, whose reports would start turns of their own, asked of the
+ * store directly instead of hydrating every thread row. */
 export const workingChildren = (db: Db, threadId: string): boolean =>
-  db.threads().some((thread) => thread.parentId === threadId && !thread.side && thread.closedAt === null && isBusy(thread.status));
+  db
+    .prepare(
+      "SELECT 1 FROM threads WHERE parent_id = ?1 AND side = 0 AND closed_at IS NULL AND status IN ('working', 'starting', 'needsYou') LIMIT 1",
+    )
+    .get(threadId) !== undefined;
 
 /** Whether a thread was the user's own work that the host stopped on its way out: open, not a subagent, and not failed
  * or limited. */

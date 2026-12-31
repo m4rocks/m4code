@@ -138,6 +138,9 @@ describe("UpdateIndicator", () => {
     });
     render(<UpdateIndicator narrow={false} />);
     expect(screen.getByText("Updating…")).toBeDefined();
+    const icon = screen.getByRole("button", { name: "updating" }).querySelector("svg");
+    expect(icon?.getAttribute("class")).toContain("animate-[spin-smooth_0.8s_linear_infinite]");
+    expect(icon?.getAttribute("class")).not.toContain("animate-spin");
   });
 
   it("shows a compact badge with readyCount in narrow mode", () => {

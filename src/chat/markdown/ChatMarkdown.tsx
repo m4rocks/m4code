@@ -48,24 +48,35 @@ function textOf(node: ReactNode): string {
   return "";
 }
 
+/** Whether the window is narrow, read once by `ChatMarkdown` for every code block in it. */
+const Narrow = createContext(false);
+
 function FencedCode({ language, code }: { language: string; code: string }) {
   const theme = useThemeMode();
   const streaming = useContext(Streaming) !== false;
   const cached = getCachedHighlight(code, language, theme);
-  const [highlighted, setHighlighted] = useState<{ code: string; look: string; html: string } | null>(null);
+  const [highlighted, setHighlighted] = useState<{ code: string; look: string; html: string; settled: boolean } | null>(null);
   const look = `${theme}\u0000${language}`;
   const [copied, copy] = useCopy(code);
   // A phone has no room to scroll a line sideways beside the page itself.
-  const narrow = useNarrow();
+  const narrow = useContext(Narrow);
   const [chosen, setWrap] = useState<boolean | null>(null);
   const wrap = chosen ?? narrow;
 
   useEffect(() => {
     if (cached !== null) return;
+    // The colors already match this code and look: resolving the state must not schedule another pass. While
+    // streaming stops at any matching colors; once streaming ends, run one final pass so the result is cached.
+    if (
+      highlighted !== null &&
+      highlighted.look === look &&
+      highlighted.code === code &&
+      (streaming || highlighted.settled)
+    ) return;
     const superseded = new AbortController();
     const start = () => {
       highlightCode(code, language, theme, superseded.signal, !streaming).then(
-        (html) => setHighlighted({ code, look, html }),
+        (html) => setHighlighted({ code, look, html, settled: !streaming }),
         // It stays plain.
         () => undefined,
       );
@@ -400,20 +411,23 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   const text = sent ? referenceLinks(source) : referenceLinks(stripSuggestionsFences(source), { strictFiles: true });
   // One renderer per top-level block, each skipped while its text holds: a streaming reply re-parses only the block
   // still growing. react-markdown renders a fragment, so the blocks' elements stay direct children of this element and
-  // its `first:` and `last:` spacing still applies.
-  const blocks = markdownBlocks(text);
+  // its `first:` and `last:` spacing still applies. The split is kept across renders that draw the same text.
+  const blocks = useMemo(() => markdownBlocks(text), [text]);
   const [opening] = useState(source);
   const sentWith = useMemo(() => (sentIn === null ? null : { threadId: sentIn, images: sentImages }), [sentIn, sentImages]);
+  const narrow = useNarrow();
   return (
     <SentIn.Provider value={sentWith}>
-      <div
-        onClick={(event) => handleLinkClick(event, inThread)}
-        className={cn("min-w-0 text-base leading-[1.6] break-words text-foreground select-text", className)}
-      >
-        {blocks.map((block, index) => (
-          <MarkdownBlock key={index} text={block} sent={sent} streaming={streaming && index === blocks.length - 1 && (source === opening ? "held" : "growing")} />
-        ))}
-      </div>
+      <Narrow.Provider value={narrow}>
+        <div
+          onClick={(event) => handleLinkClick(event, inThread)}
+          className={cn("min-w-0 text-base leading-[1.6] break-words text-foreground select-text", className)}
+        >
+          {blocks.map((block, index) => (
+            <MarkdownBlock key={index} text={block} sent={sent} streaming={streaming && index === blocks.length - 1 && (source === opening ? "held" : "growing")} />
+          ))}
+        </div>
+      </Narrow.Provider>
     </SentIn.Provider>
   );
 });

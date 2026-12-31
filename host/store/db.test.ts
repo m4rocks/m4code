@@ -548,6 +548,34 @@ describe("conversation", () => {
     expect(db.entries("t")).toEqual([{ User: "a" }, { Thought: "b" }]);
   });
 
+  it("keeps logical array indexes after unreadable rows in entriesFrom and lastUserIndex", () => {
+    const db = memory();
+    db.connection.exec(
+      `INSERT INTO thread_items (thread_id, position, item) VALUES
+        ('t', 0, '{"User":"start"}'), ('t', 1, 'not json'), ('t', 2, '{"Agent":"two"}'),
+        ('t', 3, '{"Later":1}'), ('t', 4, '{"User":"last"}'), ('t', 5, '{"Agent":"tail"}')`,
+    );
+    expect(db.entries("t")).toEqual([{ User: "start" }, { Agent: "two" }, { User: "last" }, { Agent: "tail" }]);
+    expect(db.entriesFrom("t", 0)).toEqual(db.entries("t"));
+    expect(db.entriesFrom("t", 2)).toEqual([{ User: "last" }, { Agent: "tail" }]);
+    expect(db.entriesFrom("t", 3)).toEqual([{ Agent: "tail" }]);
+    expect(db.lastUserIndex("t")).toBe(2);
+  });
+
+  it("does not trust the SQL shape check for malformed tool content", () => {
+    const db = memory();
+    db.connection.exec(
+      `INSERT INTO thread_items (thread_id, position, item) VALUES
+        ('t', 0, '{"Tool":{"id":"1","title":"T","kind":"read","status":"Done","content":[{"Diff":{"path":"a"}}],"locations":[]}}'),
+        ('t', 1, '{"Tool":{"id":"2","title":"T","kind":"read","status":"Done","content":[{"Audio":{}}],"locations":[]}}'),
+        ('t', 2, '{"Tool":{"id":"3","title":"T","kind":"read","status":"Done","content":[{"Text":null}],"locations":[]}}'),
+        ('t', 3, '{"User":"start"}'), ('t', 4, '{"Agent":"tail"}')`,
+    );
+    expect(db.entries("t")).toEqual([{ User: "start" }, { Agent: "tail" }]);
+    expect(db.entriesFrom("t", 1)).toEqual([{ Agent: "tail" }]);
+    expect(db.lastUserIndex("t")).toBe(0);
+  });
+
   it("throws on SQL errors from claimCommand instead of reporting a conflict", () => {
     const db = memory();
     expect(db.claimCommand("cmd-1", null)).toBe(true);

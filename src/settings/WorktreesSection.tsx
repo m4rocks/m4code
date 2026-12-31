@@ -77,7 +77,7 @@ export function WorktreesSection({ hostId }: { hostId?: string | null }) {
             title="Look again"
             onClick={() => void stored.refetch()}
           >
-            <RefreshCw aria-hidden className={cn(stored.isFetching && "animate-spin")} />
+            <RefreshCw aria-hidden className={cn(stored.isFetching && "animate-[spin-smooth_0.8s_linear_infinite]")} />
           </Button>
         }
         footnote={

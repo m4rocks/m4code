@@ -133,7 +133,7 @@ export function ImageViewer({ src, alt, open, onOpenChange, filename }: ImageVie
               aria-label="Copy image"
               title="Copy image"
               onClick={copyImage}
-              className="pointer-events-auto grid size-10 place-items-center rounded-full bg-black/55 text-white ring-1 ring-white/15 outline-none backdrop-blur-md focus-visible:ring-2 focus-visible:ring-white/60 active:bg-black/75"
+              className="pointer-events-auto grid size-10 place-items-center rounded-full bg-black/55 text-white ring-1 ring-white/15 outline-none focus-visible:ring-2 focus-visible:ring-white/60 active:bg-black/75"
             >
               <Copy className="size-4" aria-hidden />
             </button>
@@ -142,7 +142,7 @@ export function ImageViewer({ src, alt, open, onOpenChange, filename }: ImageVie
               aria-label="Download image"
               title="Download image"
               onClick={download}
-              className="pointer-events-auto grid size-10 place-items-center rounded-full bg-black/55 text-white ring-1 ring-white/15 outline-none backdrop-blur-md focus-visible:ring-2 focus-visible:ring-white/60 active:bg-black/75"
+              className="pointer-events-auto grid size-10 place-items-center rounded-full bg-black/55 text-white ring-1 ring-white/15 outline-none focus-visible:ring-2 focus-visible:ring-white/60 active:bg-black/75"
             >
               <Download className="size-4" aria-hidden />
             </button>
@@ -151,7 +151,7 @@ export function ImageViewer({ src, alt, open, onOpenChange, filename }: ImageVie
               aria-label="Close"
               title="Close"
               onClick={() => handleOpenChange(false)}
-              className="pointer-events-auto grid size-10 place-items-center rounded-full bg-black/55 text-white ring-1 ring-white/15 outline-none backdrop-blur-md focus-visible:ring-2 focus-visible:ring-white/60 active:bg-black/75"
+              className="pointer-events-auto grid size-10 place-items-center rounded-full bg-black/55 text-white ring-1 ring-white/15 outline-none focus-visible:ring-2 focus-visible:ring-white/60 active:bg-black/75"
             >
               <X className="size-4" aria-hidden />
             </button>
@@ -163,12 +163,12 @@ export function ImageViewer({ src, alt, open, onOpenChange, filename }: ImageVie
               aria-label="Close"
               title="Close"
               onClick={() => handleOpenChange(false)}
-              className="absolute top-4 right-4 z-10 grid size-9 place-items-center rounded-full bg-background/85 text-foreground shadow-lg ring-1 ring-border outline-none backdrop-blur-md transition-colors hover:bg-background focus-visible:ring-2 focus-visible:ring-ring"
+              className="absolute top-4 right-4 z-10 grid size-9 place-items-center rounded-full bg-background/85 text-foreground shadow-lg ring-1 ring-border outline-none transition-colors hover:bg-background focus-visible:ring-2 focus-visible:ring-ring"
             >
               <X className="size-4" aria-hidden />
             </button>
             <div className="pointer-events-none absolute inset-x-0 bottom-6 z-10 flex justify-center px-4">
-              <div className="pointer-events-auto flex items-center gap-1 rounded-full bg-background/85 p-1 shadow-lg ring-1 ring-border backdrop-blur-md">
+              <div className="pointer-events-auto flex items-center gap-1 rounded-full bg-background/85 p-1 shadow-lg ring-1 ring-border">
                 <Button
                   variant="ghost"
                   size="icon-compact"

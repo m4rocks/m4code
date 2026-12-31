@@ -47,9 +47,13 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
   const { path, hostId } = tab;
   const key = tabKey(tab);
   const mode = useThemeMode();
-  const draft = useEditor((store) => store.drafts[key]);
+  // Subscribe only to whether a draft exists, not its text: Monaco is uncontrolled, so a keystroke must not
+  // re-render this tab (and recreate the editor element) on every character. The dirty dot reads the store
+  // itself; the current text is read imperatively where a pressed button or the mount actually needs it.
+  const hasDraft = useEditor((store) => store.drafts[key] !== undefined);
   const base = useEditor((store) => store.bases[key]);
   const setDraft = useEditor((store) => store.setDraft);
+  const currentDraft = () => useEditor.getState().drafts[key];
   const revision = useFileChanged(path, hostId);
   const [reread, setReread] = useState(0);
   /** The file was deleted under an unsaved edit, which stays on screen to be saved again or dropped. */
@@ -65,13 +69,16 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
   const previous = useRef<string | null>(null);
   const editorRef = useRef<{ getValue: () => string; getModel: () => { setValue: (v: string) => void } | null } | null>(null);
   const applyingDisk = useRef(false);
+  /** Bumped when a save starts or succeeds, so a read that began before it cannot land over the save. */
+  const writeEpoch = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
+    const epoch = writeEpoch.current;
     api
       .readFile(path, hostId)
       .then((file) => {
-        if (cancelled) return;
+        if (cancelled || writeEpoch.current !== epoch) return;
         setGone(false);
         const problem = fileProblem(file);
         if (problem !== null) {
@@ -102,11 +109,12 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
         }
       })
       .catch((error: unknown) => {
-        if (cancelled) return;
+        if (cancelled || writeEpoch.current !== epoch) return;
         if (error instanceof RpcError && error.code === "not_found" && useEditor.getState().drafts[key] !== undefined) {
           setGone(true);
           return;
         }
+        // A missing file without a draft keeps its tab and shows the unreadable view instead of vanishing silently.
         toast.error("Cannot read the file", { description: String(error) });
         setView({ kind: "problem", problem: "unreadable", size: 0 });
       });
@@ -120,6 +128,8 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
       // Read once its turn comes: an earlier save moves what this one starts from, or leaves it nothing to do.
       const { drafts, bases } = useEditor.getState();
       if (drafts[key] === undefined) return false;
+      // Only a save that actually proceeds invalidates reads already on their way.
+      writeEpoch.current += 1;
       await api.writeFile(path, text, hostId, recreate ? null : bases[key]);
       return true;
     };
@@ -127,6 +137,7 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
       .then(write)
       .then((written) => {
         if (!written) return;
+        writeEpoch.current += 1;
         setGone(false);
         useEditor.getState().saved(key, text);
         // The saved text is the new baseline, whatever the view held before; a problem view stays put until reread.
@@ -137,6 +148,8 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
         // The bar above the editor says what happened once the newer text is here.
         if (error instanceof RpcError && error.code === "conflict") return setReread((current) => current + 1);
         toast.error("Cannot save the file", { description: String(error) });
+        // The write bumped the epoch; re-read so a change that arrived meanwhile is not dropped with the failed save.
+        setReread((current) => current + 1);
       })
       .finally(() => {
         if (saving.get(key) === work) saving.delete(key);
@@ -153,13 +166,16 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
   }
 
   // A tab opened again with unsaved text has a draft before the disk answer arrives; show the draft, not a spinner.
-  if (view.kind === "loading" && draft === undefined) {
+  if (view.kind === "loading" && !hasDraft) {
     return <LoadingRows label="Reading file…" rows={8} />;
   }
 
   const baseline = view.kind === "ready" ? view.text : null;
-  const text = draft ?? baseline ?? "";
-  const conflict = !gone && draft !== undefined && base !== undefined && baseline !== null && baseline !== base && baseline !== draft;
+  // Only the editor's first value needs the draft text; Monaco owns it from there, and keystrokes update the
+  // store without re-rendering this tab. A disk copy equal to the draft clears the draft in the read effect
+  // above, so no separate text comparison is needed for the conflict below.
+  const text = (hasDraft ? currentDraft() : undefined) ?? baseline ?? "";
+  const conflict = !gone && hasDraft && base !== undefined && baseline !== null && baseline !== base;
 
   const editor = (
     <Editor
@@ -174,7 +190,7 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
         editorRef.current = editor;
         // Go to definition / references can create a Monaco model before the tab opens, and @monaco-editor/react
         // reuses that model without applying defaultValue; sync it to the fresh disk text when there is no draft.
-        if (draft === undefined && editor.getValue() !== text) {
+        if (currentDraft() === undefined && editor.getValue() !== text) {
           applyingDisk.current = true;
           try {
             editor.setValue(text);
@@ -193,14 +209,17 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {gone && draft !== undefined ? (
+      {gone && hasDraft ? (
         <Notice
           choices={[
             ["Discard mine", () => {
               setDraft(key, null);
               setReread((current) => current + 1);
             }],
-            ["Save it again", () => save(draft, true)],
+            ["Save it again", () => {
+              const textNow = currentDraft();
+              if (textNow !== undefined) save(textNow, true);
+            }],
           ]}
         >
           This file was deleted while you were editing it.
@@ -222,7 +241,8 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
             }],
             ["Overwrite with mine", () => {
               useEditor.getState().rebase(key, baseline);
-              save(draft);
+              const textNow = currentDraft();
+              if (textNow !== undefined) save(textNow);
             }],
           ]}
         >

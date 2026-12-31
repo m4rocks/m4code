@@ -58,12 +58,78 @@ function triggerAt(editor: Editor): EditorTrigger | null {
   return { kind: trigger.kind, query: trigger.query, from: $from.start() + trigger.start, to: $from.pos };
 }
 
-function attachmentIds(editor: Editor): string[] {
-  const ids: string[] = [];
-  editor.state.doc.descendants((node) => {
-    if (node.type.name === "attachmentRef") ids.push(String(node.attrs.id));
+/** One attached file in the document: its id, and the preview URL its chip carries (empty when none). */
+export interface EditorAttachment {
+  id: string;
+  preview: string;
+}
+
+function scanAttachments(doc: Editor["state"]["doc"]): EditorAttachment[] {
+  const attachments: EditorAttachment[] = [];
+  doc.descendants((node) => {
+    if (node.type.name === "attachmentRef") {
+      attachments.push({ id: String(node.attrs.id), preview: typeof node.attrs.preview === "string" ? node.attrs.preview : "" });
+    }
   });
-  return ids;
+  return attachments;
+}
+
+/**
+ * Whether the first non-empty block starts with `/`, for the composer's slash-command handling. Blank leading lines
+ * are skipped and leading whitespace is ignored, matching what `submit` trims and sends as a slash command. Only the
+ * leading inline text is read — serializing the whole document to markdown on every keystroke just for this was the
+ * expensive way to learn it. An atom chip first, or a code block, is never a slash command.
+ */
+function firstBlockIsSlash(editor: Editor): boolean {
+  const doc = editor.state.doc;
+  for (let blockAt = 0; blockAt < doc.childCount; blockAt++) {
+    const block = doc.child(blockAt);
+    if (!block.isTextblock || block.type.spec.code) return false;
+    for (let at = 0; at < block.childCount; at++) {
+      const child = block.child(at);
+      if (!child.isText) return false;
+      const text = (child.text ?? "").trimStart();
+      if (text !== "") return text.startsWith("/");
+    }
+  }
+  return false;
+}
+
+interface StepLike {
+  from?: unknown;
+  to?: unknown;
+  slice?: { content: { descendants: (visit: (node: { type: { name: string } }) => void) => void } };
+  apply?: (doc: Editor["state"]["doc"]) => { doc?: Editor["state"]["doc"] | null };
+}
+
+/**
+ * Whether a transaction's steps insert or remove an `attachmentRef`, by walking only the ranges each step
+ * replaces (against the document as it stood before that step), never the whole document. Anything that is not a
+ * plain replace step counts as touching, so the caller falls back to a full recount.
+ */
+function transactionTouchesAttachments(
+  steps: readonly StepLike[],
+  before: Editor["state"]["doc"],
+): boolean {
+  let working = before;
+  for (const step of steps) {
+    if (typeof step.from !== "number" || typeof step.to !== "number" || !step.slice) return true;
+    let touches = false;
+    const visit = (node: { type: { name: string } }) => {
+      if (node.type.name === "attachmentRef") touches = true;
+    };
+    working.slice(step.from, step.to).content.descendants(visit);
+    step.slice.content.descendants(visit);
+    if (touches) return true;
+    try {
+      const applied = step.apply?.(working);
+      if (!applied?.doc) return true;
+      working = applied.doc;
+    } catch {
+      return true;
+    }
+  }
+  return false;
 }
 
 function insertContent(insert: MenuInsert): JSONContent[] {
@@ -145,8 +211,12 @@ export function MessageEditor({
   menuControls?: string;
   /** Id of the highlighted completion option, for `aria-activedescendant`. */
   activeOptionId?: string;
-  /** After every edit: whether the editor is empty, and whether any attachment nodes exist. */
-  onChange: (empty: boolean, attachmentCount: number) => void;
+  /**
+   * After every edit: whether the editor is empty, how many attachment nodes exist, whether the first block
+   * starts with `/`, and those attachments themselves (the same array until one is added or removed, so callers
+   * can skip work when it has not changed).
+   */
+  onChange: (empty: boolean, attachmentCount: number, isSlash: boolean, attachments: readonly EditorAttachment[]) => void;
   /** `selecting` when there is none only because text is selected. */
   onTrigger: (trigger: EditorTrigger | null, selecting?: boolean) => void;
   /** Gets each key first; returning true keeps it from the editor. Dropped files are the box's to catch. */
@@ -157,6 +227,21 @@ export function MessageEditor({
 }) {
   // The editor is made once; the props it calls back into change every render, so it reads them through a ref.
   const latest = useRef({ onChange, onTrigger, onKeyDown, onFiles, onFocus, onBlur });
+  // The attachments as of the last scan, with the document they came from: an edit that inserts or removes no
+  // attachment chip reuses them instead of walking the whole document again.
+  const attachmentsCache = useRef<{ doc: Editor["state"]["doc"] | null; items: EditorAttachment[] }>({ doc: null, items: [] });
+  const currentAttachments = (current: Editor, transaction?: { docChanged: boolean; steps: readonly StepLike[] }): EditorAttachment[] => {
+    const cached = attachmentsCache.current;
+    if (cached.doc === current.state.doc) return cached.items;
+    if (transaction?.docChanged && cached.doc !== null && !transactionTouchesAttachments(transaction.steps, cached.doc)) {
+      cached.doc = current.state.doc;
+      return cached.items;
+    }
+    const items = scanAttachments(current.state.doc);
+    cached.doc = current.state.doc;
+    cached.items = items;
+    return items;
+  };
   useLayoutEffect(() => {
     latest.current = { onChange, onTrigger, onKeyDown, onFiles, onFocus, onBlur };
   });
@@ -187,8 +272,9 @@ export function MessageEditor({
         return true;
       },
     },
-    onUpdate: ({ editor: current }) => {
-      latest.current.onChange(current.isEmpty, attachmentIds(current).length);
+    onUpdate: ({ editor: current, transaction }) => {
+      const attachments = currentAttachments(current, transaction);
+      latest.current.onChange(current.isEmpty, attachments.length, firstBlockIsSlash(current), attachments);
       latest.current.onTrigger(triggerAt(current));
     },
     onSelectionUpdate: ({ editor: current }) => latest.current.onTrigger(triggerAt(current), !current.state.selection.empty),
@@ -226,7 +312,7 @@ export function MessageEditor({
       clear: () => void editor.commands.clearContent(true),
       isEmpty: () => editor.isEmpty,
       markdown: () => editor.getMarkdown().trim(),
-      attachmentIds: () => attachmentIds(editor),
+      attachmentIds: () => currentAttachments(editor).map((attachment) => attachment.id),
       json: () => editor.getJSON(),
       pick: (trigger, insert) => {
         editor.chain().focus().insertContentAt({ from: trigger.from, to: trigger.to }, insertContent(insert)).run();

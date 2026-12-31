@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -29,6 +30,7 @@ import {
   type LspPoolHost,
   type LspProject,
   type LspThread,
+  normalizeUriKey,
   resolveInWorkspace,
   serverRootFor,
   startPoolClient,
@@ -64,7 +66,8 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { stdin, stdout, pid } from "node:process";
 let buf = Buffer.alloc(0);
-let openCount = 0, changeCount = 0, cfgAnswered = 0, pendingHoverId = null;
+let openCount = 0, changeCount = 0, closeCount = 0, cfgAnswered = 0, pendingHoverId = null;
+let lastText = "";
 function send(obj) {
   const body = Buffer.from(JSON.stringify(obj), "utf8");
   stdout.write("Content-Length: " + body.length + "\\r\\n\\r\\n");
@@ -94,6 +97,7 @@ stdin.on("data", (chunk) => {
       send({ jsonrpc: "2.0", id: msg.id, result: { capabilities: {}, pid } });
     } else if (msg.method === "textDocument/didOpen") {
       openCount++;
+      lastText = msg.params.textDocument.text;
       send({
         jsonrpc: "2.0",
         method: "textDocument/publishDiagnostics",
@@ -101,11 +105,16 @@ stdin.on("data", (chunk) => {
       });
     } else if (msg.method === "textDocument/didChange") {
       changeCount++;
+      lastText = msg.params.contentChanges?.[0]?.text ?? lastText;
       send({
         jsonrpc: "2.0",
         method: "textDocument/publishDiagnostics",
         params: { uri: msg.params.textDocument.uri, diagnostics: [{ range: { start: { line: 0, character: 0 } }, severity: 1, message: "changed:" + changeCount }] }
       });
+    } else if (msg.method === "textDocument/didClose") {
+      closeCount++;
+    } else if (msg.method === "custom/state") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { openCount, changeCount, closeCount, lastText } });
     } else if (msg.method === "textDocument/hover") {
       // Emit a server-to-client request with colliding id=2 BEFORE answering hover!
       pendingHoverId = msg.id;
@@ -315,6 +324,69 @@ describe("LSP pool client and MCP tools", () => {
     await Effect.runPromise(Scope.close(poolScope, Exit.void));
     await expect.poll(() => processRunning(pid2), { timeout: 20_000, interval: 20 }).toBe(false);
   }, 90_000);
+
+  it.skipIf(process.platform === "win32")("serializes overlapping syncs so older text never follows newer", async () => {
+    const dir = tempDir();
+    const script = join(dir, "fake-lsp.mjs");
+    writeFileSync(script, FAKE_LSP_SCRIPT);
+    const file = join(dir, "race.ts");
+    execFileSync("mkfifo", [file]);
+    const { value: client } = await inScope(startPoolClient("Fake", dir, process.execPath, [script], 60_000));
+    const state = await Effect.runPromise(
+      Effect.gen(function* () {
+        const first = yield* Effect.forkChild(client.syncFile(file, "typescript"));
+        yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
+        const writer = openSync(file, "w");
+        rmSync(file);
+        writeFileSync(file, "NEW");
+        const second = yield* Effect.forkChild(client.syncFile(file, "typescript"));
+        yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
+        writeSync(writer, "OLD");
+        closeSync(writer);
+        yield* Fiber.join(first);
+        yield* Fiber.join(second);
+        return (yield* client.request("custom/state", {}, 30_000)) as { readonly lastText: string };
+      }),
+    );
+    expect(state.lastText).toBe("NEW");
+  }, 30_000);
+
+  it("refuses files too large for the language server and closes one already open", async () => {
+    const dir = tempDir();
+    const script = join(dir, "fake-lsp.mjs");
+    writeFileSync(script, FAKE_LSP_SCRIPT);
+    const file = join(dir, "sample.ts");
+    writeFileSync(file, "export const a = 1;\n");
+    const { value: client } = await inScope(startPoolClient("Fake", dir, process.execPath, [script], 60_000));
+    expect((await Effect.runPromise(client.syncFile(file, "typescript"))).changed).toBe(true);
+    writeFileSync(file, Buffer.alloc(5 * 1024 * 1024 + 1));
+    const error = await Effect.runPromise(Effect.flip(client.syncFile(file, "typescript")));
+    expect(error.message).toContain("too large for the language server");
+    const state = await Effect.runPromise(
+      client.request("custom/state", {}, 30_000),
+    ) as { readonly closeCount: number };
+    expect(state.closeCount).toBe(1);
+    const fresh = join(dir, "fresh.ts");
+    writeFileSync(fresh, Buffer.alloc(5 * 1024 * 1024 + 1));
+    const freshError = await Effect.runPromise(Effect.flip(client.syncFile(fresh, "typescript")));
+    expect(freshError.message).toContain("too large for the language server");
+    const after = await Effect.runPromise(
+      client.request("custom/state", {}, 30_000),
+    ) as { readonly closeCount: number };
+    expect(after.closeCount).toBe(1);
+  });
+
+  it.skipIf(process.platform === "win32")("resolves URI keys again when a missing file appears under a symlink", () => {
+    const dir = tempDir();
+    const real = join(dir, "real");
+    const link = join(dir, "link");
+    mkdirSync(real);
+    symlinkSync(real, link, "dir");
+    const uri = pathToUri(join(link, "file.ts"))!;
+    expect(normalizeUriKey(uri)).toBe(join(link, "file.ts"));
+    writeFileSync(join(real, "file.ts"), "x");
+    expect(normalizeUriKey(uri)).toBe(join(real, "file.ts"));
+  });
 
   it("reports server exit mid-request and timeout via TestClock", async () => {
     const dir = tempDir();

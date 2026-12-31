@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import type { FileDiff } from "@/protocol/FileDiff";
+import type { GitStatus } from "@/protocol/GitStatus";
 
 import { DiffTab } from "./DiffTab";
 
@@ -19,7 +20,8 @@ vi.mock("@/hooks/useMediaQuery", () => ({
 
 vi.mock("@/chat/actions", () => ({ notifyFailure: vi.fn() }));
 
-vi.mock("@/context/useGitStatus", () => ({ useGitStatus: () => ({ status: null, reload: vi.fn() }) }));
+const gitStatus = vi.hoisted(() => ({ value: null as GitStatus | null }));
+vi.mock("@/context/useGitStatus", () => ({ useGitStatus: () => ({ status: gitStatus.value, reload: vi.fn() }) }));
 
 const gitDiff = vi.hoisted(() => vi.fn());
 vi.mock("@/runtime/api", () => ({
@@ -51,6 +53,7 @@ beforeAll(() => {
 beforeEach(() => {
   localStorage.clear();
   narrow.value = false;
+  gitStatus.value = null;
   gitDiff.mockReset();
   gitDiff.mockResolvedValue([file]);
 });
@@ -80,6 +83,20 @@ it("resumes the saved choice back on desktop", async () => {
   render(<DiffTab tab={tab} />);
   const pierre = await screen.findByTestId("pierre-diff");
   expect(pierre.getAttribute("data-style")).toBe("split");
+});
+
+it("keeps the commit message while hiding the commit bar when nothing is committable", async () => {
+  const view = render(<DiffTab tab={tab} />);
+  await screen.findByTestId("pierre-diff");
+  const message = screen.getByLabelText("Commit message") as HTMLTextAreaElement;
+  const wrapper = message.closest("form")?.parentElement;
+  expect(wrapper?.className).toContain("hidden");
+  fireEvent.change(message, { target: { value: "my message" } });
+
+  gitStatus.value = { branch: "main", upstream: null, ahead: 0, behind: 0, files: [{ path: "a.ts", status: "M", added: 1, removed: 0 }] };
+  view.rerender(<DiffTab tab={tab} />);
+  await waitFor(() => expect(message.closest("form")?.parentElement?.className).not.toContain("hidden"));
+  expect((screen.getByLabelText("Commit message") as HTMLTextAreaElement).value).toBe("my message");
 });
 
 it("wraps long lines on request and remembers it across tabs", async () => {

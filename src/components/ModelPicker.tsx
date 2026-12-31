@@ -1,5 +1,5 @@
 import { Bot, ChevronDown, Star } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { ComposerChip } from "@/components/ComposerChip";
 import { HarnessLogo } from "@/components/HarnessLogo";
@@ -76,6 +76,24 @@ export interface PickerModel {
   thinking: ChoiceRow | null;
 }
 
+/**
+ * The lowercased text a model is searched by (harness, name and id), worked out once per distinct model and
+ * remembered here, so filtering the list on each keystroke never rebuilds it. Kept off the model objects
+ * themselves: they are plain data compared by value elsewhere.
+ */
+const searchTextByKey = new Map<string, string>();
+
+export function modelSearchText(model: ModelChoice): string {
+  const key = `${model.harness}\u0000${model.id}\u0000${model.name}\u0000${model.harnessName}`;
+  let text = searchTextByKey.get(key);
+  if (text === undefined) {
+    text = `${model.harnessName} ${model.name} ${model.id} ${model.harness}:${model.id}`.toLowerCase();
+    if (searchTextByKey.size > 512) searchTextByKey.clear();
+    searchTextByKey.set(key, text);
+  }
+  return text;
+}
+
 /** Every model of every harness that can run, keeping each harness's own model order. */
 export function modelCatalog(
   harnesses: HarnessInfo[],
@@ -91,7 +109,12 @@ export function modelCatalog(
       const checking = info.checking === true;
       const modelsError = info.modelsError ?? null;
       const signedOut = info.signedOut;
-      return models.map(([id, name]) => ({ harness: info.harness, harnessName: info.name, id, name, checking, modelsError, signedOut }));
+      return models.map(([id, name]) => {
+        const choice: ModelChoice = { harness: info.harness, harnessName: info.name, id, name, checking, modelsError, signedOut };
+        // Precompute the model's search text now, once, rather than on every keystroke of the picker's filter.
+        modelSearchText(choice);
+        return choice;
+      });
     });
 }
 
@@ -376,6 +399,199 @@ function ModelRow({
   );
 }
 
+/** The rows inside the popover, mounted only while the popover content is present. */
+function ModelPickerList({
+  picker,
+  openedAt,
+  sliderGlide,
+  setSliderGlide,
+  favorites,
+  onToggleFavorite: onToggleFavoriteProp,
+}: {
+  picker: PickerModel;
+  openedAt: number;
+  sliderGlide: boolean;
+  setSliderGlide: (glide: boolean) => void;
+  favorites: readonly string[];
+  onToggleFavorite?: (key: string) => void;
+}) {
+  const toggleFavorite =
+    onToggleFavoriteProp ??
+    ((key: string) => {
+      writeSetting(FAVORITE_MODELS_PATH, toggledFavoriteModel(favorites, key));
+    });
+  const modelByKey = useMemo(
+    () => new Map(picker.models.map((model) => [encodeModel(model.harness, model.id), model])),
+    [picker.models],
+  );
+  const favoriteSet = new Set(favorites);
+  const favoriteModels = favorites
+    .map((key) => modelByKey.get(key))
+    .filter((model): model is ModelChoice => model !== undefined);
+  const topOptions = [picker.defaultOption ?? []].flat() as DefaultOption[];
+  const topOptionValue = (index: number) => (index === 0 ? DEFAULT_VALUE : `${DEFAULT_VALUE}_${index}`);
+  const selectedTopIndex = topOptions.findIndex((option) => option.selected);
+  const selectedKey =
+    selectedTopIndex >= 0
+      ? topOptionValue(selectedTopIndex)
+      : `${picker.selected.harness}:${picker.selected.model}`;
+  const defaultCommandValue =
+    selectedTopIndex < 0 && favoriteSet.has(selectedKey) && modelByKey.has(selectedKey)
+      ? `fav:${selectedKey}`
+      : selectedKey;
+  const shownUsage = picker.shownUsage ?? picker.usage;
+  // A spent agent reads dim: picking it only waits for its reset.
+  const spent = (group: ModelChoice[]) =>
+    picker.usage !== undefined && group.every((model) => (agentRoom(picker.usage ?? [], model.harness, openedAt, model.id)?.used ?? 0) >= 100);
+  // Each model's precomputed search text, keyed by its command value, so the filter is a lookup per keystroke.
+  const searchHaystacks = useMemo(() => {
+    const haystacks = new Map<string, string>();
+    for (const model of picker.models) {
+      const key = encodeModel(model.harness, model.id);
+      const haystack = modelSearchText(model);
+      haystacks.set(key, haystack);
+      haystacks.set(`fav:${key}`, haystack);
+    }
+    return haystacks;
+  }, [picker.models]);
+
+  // Picking a model can move the effort slider under it; the thumb jumps there rather than gliding.
+  const pickModel = (model: ModelChoice) => {
+    setSliderGlide(false);
+    picker.onPickModel(model);
+  };
+
+  return (
+    <>
+      <Command
+        // The list is filtered on the model's name, id and harness, so "codex gpt" finds GPT under Codex.
+        filter={(value, search, keywords = []) => {
+          const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+          // Models carry a precomputed haystack; anything else (the default options) falls back to its keywords.
+          const hay = searchHaystacks.get(value) ?? [value, ...keywords].join(" ").toLowerCase();
+          return words.every((word) => hay.includes(word)) ? 1 : 0;
+        }}
+        defaultValue={defaultCommandValue}
+        className="min-h-0 flex-1"
+        // Up and down move through the models; left and right step the thinking level, as the old picker did.
+        onKeyDown={(event) => {
+          const thinking = picker.thinking;
+          if (thinking === null || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+          // With text in the search box they move through it.
+          if (event.target instanceof HTMLInputElement && event.target.value !== "") return;
+          event.preventDefault();
+          const next = stepChoice(thinking, event.key === "ArrowLeft" ? -1 : 1);
+          if (next !== null) {
+            setSliderGlide(true);
+            thinking.onPick(next);
+          }
+        }}
+      >
+        <PickerSearch placeholder="Search models" />
+        <CommandList className="max-h-[344px] min-h-0 flex-1">
+          <CommandEmpty className="py-4 text-center text-2sm text-subtle-foreground">No models match.</CommandEmpty>
+          {topOptions.length > 0 ? (
+            <PickerGroup>
+              {topOptions.map((option, index) => {
+                const value = topOptionValue(index);
+                return (
+                  <CommandItem
+                    key={value}
+                    value={value}
+                    keywords={option.model ? [option.label, option.model.name] : [option.label]}
+                    onSelect={() => {
+                      setSliderGlide(false);
+                      option.onPick();
+                    }}
+                    className={cn(PICKER_ROW, "gap-2 data-[selected=true]:bg-foreground/6", option.selected && "bg-foreground/4")}
+                  >
+                    {option.model ? (
+                      <HarnessLogo harness={option.model.harness} className={MARK_CLASS} />
+                    ) : null}
+                    <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                    {option.model ? (
+                      <span className="shrink-0 text-xs text-subtle-foreground">{option.model.name}</span>
+                    ) : null}
+                    {option.selected ? <PickerCheck /> : null}
+                  </CommandItem>
+                );
+              })}
+            </PickerGroup>
+          ) : null}
+          {favoriteModels.length > 0 ? (
+            <>
+              <PickerGroup heading="Favorites">
+                {favoriteModels.map((model) => {
+                  const key = encodeModel(model.harness, model.id);
+                  return (
+                    <ModelRow
+                      key={`fav:${key}`}
+                      model={model}
+                      value={`fav:${key}`}
+                      selected={key === selectedKey}
+                      favorite
+                      showHarnessLogo
+                      onSelect={() => pickModel(model)}
+                      onToggleFavorite={() => toggleFavorite(key)}
+                    />
+                  );
+                })}
+              </PickerGroup>
+            </>
+          ) : null}
+          {byHarness(picker.models).map((group) => (
+            <PickerGroup key={group[0].harness} className={cn(spent(group) && "[&_[cmdk-group-items]]:opacity-55")} heading={
+              <span className="flex w-full items-center gap-1.5">
+                <HarnessLogo harness={group[0].harness} className="size-3.5 shrink-0" />
+                {group[0].harnessName}
+                {group[0].checking === true ? (
+                  <span className="text-2xs font-normal text-subtle-foreground">checking…</span>
+                ) : null}
+                {(group[0].modelsError ?? null) !== null ? (
+                  <span className="text-2xs font-normal text-warning" title={group[0].modelsError ?? undefined}>
+                    last known
+                  </span>
+                ) : null}
+                {group[0].signedOut === true ? (
+                  <span className="ms-auto text-2xs font-normal text-warning">Signed out</span>
+                ) : shownUsage ? (
+                  <AgentUsage harness={group[0].harness} windows={shownUsage} />
+                ) : null}
+              </span>
+            }>
+              {group.map((model) => {
+                const key = encodeModel(model.harness, model.id);
+                return (
+                  <ModelRow
+                    key={key}
+                    model={model}
+                    value={key}
+                    selected={key === selectedKey}
+                    favorite={favoriteSet.has(key)}
+                    onSelect={() => pickModel(model)}
+                    onToggleFavorite={() => toggleFavorite(key)}
+                  />
+                );
+              })}
+            </PickerGroup>
+          ))}
+        </CommandList>
+      </Command>
+
+      {picker.thinking ? (
+        // A rule ends the scrolling list above, so its last heading never runs into the slider.
+        <PickerFooter className="p-4 pt-3">
+          <ThinkingSlider
+            row={{ ...picker.thinking, label: picker.selected.model === null ? picker.thinking.label : `${picker.thinking.label} for ${picker.modelName}` }}
+            glide={sliderGlide}
+            onGlideChange={setSliderGlide}
+          />
+        </PickerFooter>
+      ) : null}
+    </>
+  );
+}
+
 export function ModelPicker({
   picker,
   disabled = false,
@@ -416,39 +632,23 @@ export function ModelPicker({
   // Whether the effort slider glides between checkpoints. False on open and while dragging, so the thumb never
   // animates into place; discrete changes (keys, label picks, the snap on release) turn it on.
   const [sliderGlide, setSliderGlide] = useState(false);
-  const openedAt = useNow();
-  const settings = useAppStore((state) => state.settings);
-  const favorites = favoritesProp ?? favoriteModelsSetting(settings);
-  const favoriteSet = new Set(favorites);
-  const toggleFavorite =
-    onToggleFavoriteProp ??
-    ((key: string) => {
-      writeSetting(FAVORITE_MODELS_PATH, toggledFavoriteModel(favorites, key));
-    });
-
-  const modelByKey = new Map(picker.models.map((model) => [encodeModel(model.harness, model.id), model]));
-  const favoriteModels = favorites
-    .map((key) => modelByKey.get(key))
-    .filter((model): model is ModelChoice => model !== undefined);
-
-  const topOptions = [picker.defaultOption ?? []].flat() as DefaultOption[];
-  const topOptionValue = (index: number) => (index === 0 ? DEFAULT_VALUE : `${DEFAULT_VALUE}_${index}`);
-  const selectedTopIndex = topOptions.findIndex((option) => option.selected);
-  const selectedKey =
-    selectedTopIndex >= 0
-      ? topOptionValue(selectedTopIndex)
-      : `${picker.selected.harness}:${picker.selected.model}`;
-  const defaultCommandValue =
-    selectedTopIndex < 0 && favoriteSet.has(selectedKey) && modelByKey.has(selectedKey)
-      ? `fav:${selectedKey}`
-      : selectedKey;
-  // A spent agent reads dim: picking it only waits for its reset.
-  const spent = (group: ModelChoice[]) =>
-    picker.usage !== undefined && group.every((model) => (agentRoom(picker.usage ?? [], model.harness, openedAt, model.id)?.used ?? 0) >= 100);
   const isComposer = appearance === "composer";
-  const shownUsage = picker.shownUsage ?? picker.usage;
   const isDisabled = disabled || modelPickerDisabled(picker);
   const isOpen = !isDisabled && open;
+  // The clock only ticks while the picker is open; a closed picker must not re-render every minute for a
+  // reset time nobody can see. Opening it refreshes the time on the next frame.
+  const [openedAt, setOpenedAt] = useState(() => Date.now());
+  useEffect(() => {
+    if (!isOpen) return;
+    const frame = requestAnimationFrame(() => setOpenedAt(Date.now()));
+    const timer = setInterval(() => setOpenedAt(Date.now()), 60_000);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearInterval(timer);
+    };
+  }, [isOpen]);
+  const settings = useAppStore((state) => state.settings);
+  const favorites = favoritesProp ?? favoriteModelsSetting(settings);
   // Reset the glide whenever the picker opens or closes or the slider appears or leaves, so a remount never glides
   // on its own; adjusted during render, as the repo's lint rules require.
   const glideScope = `${isOpen}:${picker.thinking !== null}`;
@@ -457,12 +657,6 @@ export function ModelPicker({
     setLastGlideScope(glideScope);
     setSliderGlide(false);
   }
-
-  // Picking a model can move the effort slider under it; the thumb jumps there rather than gliding.
-  const pickModel = (model: ModelChoice) => {
-    setSliderGlide(false);
-    picker.onPickModel(model);
-  };
 
   return (
     <Popover open={isOpen} onOpenChange={setOpen} modal={modal}>
@@ -493,130 +687,14 @@ export function ModelPicker({
         </ComposerChip>
       </PopoverTrigger>
       <PickerContent align={align} side={side} className="w-[340px]">
-        <Command
-          // The list is filtered on the model's name, id and harness, so "codex gpt" finds GPT under Codex.
-          filter={(value, search, keywords = []) => {
-            const words = search.toLowerCase().split(/\s+/).filter(Boolean);
-            const hay = [value, ...keywords].join(" ").toLowerCase();
-            return words.every((word) => hay.includes(word)) ? 1 : 0;
-          }}
-          defaultValue={defaultCommandValue}
-          className="min-h-0 flex-1"
-          // Up and down move through the models; left and right step the thinking level, as the old picker did.
-          onKeyDown={(event) => {
-            const thinking = picker.thinking;
-            if (thinking === null || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
-            // With text in the search box they move through it.
-            if (event.target instanceof HTMLInputElement && event.target.value !== "") return;
-            event.preventDefault();
-            const next = stepChoice(thinking, event.key === "ArrowLeft" ? -1 : 1);
-            if (next !== null) {
-              setSliderGlide(true);
-              thinking.onPick(next);
-            }
-          }}
-        >
-          <PickerSearch placeholder="Search models" />
-          <CommandList className="max-h-[344px] min-h-0 flex-1">
-            <CommandEmpty className="py-4 text-center text-2sm text-subtle-foreground">No models match.</CommandEmpty>
-            {topOptions.length > 0 ? (
-              <PickerGroup>
-                {topOptions.map((option, index) => {
-                  const value = topOptionValue(index);
-                  return (
-                    <CommandItem
-                      key={value}
-                      value={value}
-                      keywords={option.model ? [option.label, option.model.name] : [option.label]}
-                      onSelect={() => {
-                        setSliderGlide(false);
-                        option.onPick();
-                      }}
-                      className={cn(PICKER_ROW, "gap-2 data-[selected=true]:bg-foreground/6", option.selected && "bg-foreground/4")}
-                    >
-                      {option.model ? (
-                        <HarnessLogo harness={option.model.harness} className={MARK_CLASS} />
-                      ) : null}
-                      <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                      {option.model ? (
-                        <span className="shrink-0 text-xs text-subtle-foreground">{option.model.name}</span>
-                      ) : null}
-                      {option.selected ? <PickerCheck /> : null}
-                    </CommandItem>
-                  );
-                })}
-              </PickerGroup>
-            ) : null}
-            {favoriteModels.length > 0 ? (
-              <>
-                <PickerGroup heading="Favorites">
-                  {favoriteModels.map((model) => {
-                    const key = encodeModel(model.harness, model.id);
-                    return (
-                      <ModelRow
-                        key={`fav:${key}`}
-                        model={model}
-                        value={`fav:${key}`}
-                        selected={key === selectedKey}
-                        favorite
-                        showHarnessLogo
-                        onSelect={() => pickModel(model)}
-                        onToggleFavorite={() => toggleFavorite(key)}
-                      />
-                    );
-                  })}
-                </PickerGroup>
-              </>
-            ) : null}
-            {byHarness(picker.models).map((group) => (
-              <PickerGroup key={group[0].harness} className={cn(spent(group) && "[&_[cmdk-group-items]]:opacity-55")} heading={
-                <span className="flex w-full items-center gap-1.5">
-                  <HarnessLogo harness={group[0].harness} className="size-3.5 shrink-0" />
-                  {group[0].harnessName}
-                  {group[0].checking === true ? (
-                    <span className="text-2xs font-normal text-subtle-foreground">checking…</span>
-                  ) : null}
-                  {(group[0].modelsError ?? null) !== null ? (
-                    <span className="text-2xs font-normal text-warning" title={group[0].modelsError ?? undefined}>
-                      last known
-                    </span>
-                  ) : null}
-                  {group[0].signedOut === true ? (
-                    <span className="ms-auto text-2xs font-normal text-warning">Signed out</span>
-                  ) : shownUsage ? (
-                    <AgentUsage harness={group[0].harness} windows={shownUsage} />
-                  ) : null}
-                </span>
-              }>
-                {group.map((model) => {
-                  const key = encodeModel(model.harness, model.id);
-                  return (
-                    <ModelRow
-                      key={key}
-                      model={model}
-                      value={key}
-                      selected={key === selectedKey}
-                      favorite={favoriteSet.has(key)}
-                      onSelect={() => pickModel(model)}
-                      onToggleFavorite={() => toggleFavorite(key)}
-                    />
-                  );
-                })}
-              </PickerGroup>
-            ))}
-          </CommandList>
-        </Command>
-
-        {picker.thinking ? (
-          // A rule ends the scrolling list above, so its last heading never runs into the slider.
-          <PickerFooter className="p-4 pt-3">
-            <ThinkingSlider
-              row={{ ...picker.thinking, label: picker.selected.model === null ? picker.thinking.label : `${picker.thinking.label} for ${picker.modelName}` }}
-              glide={sliderGlide}
-              onGlideChange={setSliderGlide}
-            />
-          </PickerFooter>
-        ) : null}
+        <ModelPickerList
+          picker={picker}
+          openedAt={openedAt}
+          sliderGlide={sliderGlide}
+          setSliderGlide={setSliderGlide}
+          favorites={favorites}
+          onToggleFavorite={onToggleFavoriteProp}
+        />
       </PickerContent>
     </Popover>
   );

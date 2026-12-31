@@ -1,5 +1,5 @@
 import { ChevronDown, ListFilter, MessageSquare, Search } from "lucide-react";
-import { useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
@@ -67,10 +67,14 @@ export function GithubList({
   onOpen: (item: GithubItem) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const chips = chipsOf(query);
+  const chips = useMemo(() => chipsOf(query), [query]);
   const sort = chips.find((chip) => chip.id === "sort");
-  const filters = chips.filter((chip) => chip.id !== "sort" && (expanded || chip.active));
+  const filters = useMemo(
+    () => chips.filter((chip) => chip.id !== "sort" && (expanded || chip.active)),
+    [chips, expanded],
+  );
   const items = page?.items ?? [];
+  const handleOpen = useCallback((target: GithubItem) => onOpen(target), [onOpen]);
 
   const filtered = hasFilters(query);
   return (
@@ -110,7 +114,7 @@ export function GithubList({
         // A failed refresh keeps the rows it already had, with the reason above them.
         <div className="px-2 pb-2">
           {items.map((item) => (
-            <ItemRow key={`${item.kind}-${item.number}`} item={item} now={now} selected={item.number === selected} onOpen={() => onOpen(item)} />
+            <ItemRow key={`${item.kind}-${item.number}`} item={item} now={now} selected={item.number === selected} onOpen={handleOpen} />
           ))}
           {page ? (
             <div className="flex items-center justify-between gap-2 px-2 pt-2 text-xs text-subtle-foreground">
@@ -214,10 +218,11 @@ function ChipButton({ chip, query, page, choices, onAction }: {
   choices: GithubChoices | undefined;
   onAction: (action: QueryAction) => void;
 }) {
+  const options = useMemo(() => optionsFor(chip, page, choices), [chip, page, choices]);
   return (
     <Picker
       label={chip.id === "sort" ? "Sort by" : `Filter by ${chip.id}`}
-      options={optionsFor(chip, page, choices)}
+      options={options}
       selected={query[chip.id]}
       none={ANY_LABELS[chip.id]}
       onPick={(value) => onAction({ type: "filter", field: chip.id, value })}
@@ -237,14 +242,19 @@ function ChipButton({ chip, query, page, choices, onAction }: {
   );
 }
 
-function ItemRow({ item, now, selected, onOpen }: { item: GithubItem; now: number; selected: boolean; onOpen: () => void }) {
+const ItemRow = memo(function ItemRow({ item, now, selected, onOpen }: {
+  item: GithubItem;
+  now: number;
+  selected: boolean;
+  onOpen: (item: GithubItem) => void;
+}) {
   const style = stateStyle(item);
   const tag = item.kind === "pulls" ? reviewTag(item.review) : null;
   const checks = item.kind === "pulls" && item.checks !== null ? checkTone(item.checks) : null;
   return (
     <button
       type="button"
-      onClick={onOpen}
+      onClick={() => onOpen(item)}
       aria-current={selected}
       className={cn(
         "flex w-full items-start gap-2.5 rounded-md px-2 py-2 text-left transition-colors",
@@ -281,7 +291,7 @@ function ItemRow({ item, now, selected, onOpen }: { item: GithubItem; now: numbe
       </span>
     </button>
   );
-}
+});
 
 /** Seven rows of what a row looks like, pulsing while the first page is on its way. */
 function ListSkeleton() {

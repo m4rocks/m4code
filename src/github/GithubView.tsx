@@ -9,7 +9,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { toast } from "sonner";
 
 import { RefreshButton } from "@/components/RefreshButton";
@@ -77,7 +77,7 @@ export function GithubView() {
 }
 
 function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string | null; hostId: string | null; threadId: string | null; requestedRepo: string | null }) {
-  const attach = (id: string, target: Pick<GithubItem, "kind" | "number" | "title" | "state">) => {
+  const attach = useCallback((id: string, target: Pick<GithubItem, "kind" | "number" | "title" | "state">) => {
     const store = useAppStore.getState();
     const settings = hostId ? store.environments[hostId]?.settings : store.settings;
     const off = readSetting(settings ?? null, "m4code_tools_off");
@@ -87,7 +87,7 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
     }, hostId).catch((error: unknown) => {
       toast.error("Could not attach the GitHub item", { description: messageOf(error) });
     });
-  };
+  }, [hostId, requestedRepo]);
   const closeGithub = useShellLayout((s) => s.closeSplit);
   const requestedItem = useShellLayout((s) => s.split?.kind === "github" ? s.split.item ?? null : null);
   const projects = useAppStore((s) => s.projects);
@@ -158,6 +158,11 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
     setOpened(item);
     setDirectNumber(null);
   };
+  const onOpenItem = useCallback((target: GithubItem) => {
+    setOpened(target);
+    setDirectNumber(null);
+    if (threadId) attach(threadId, target);
+  }, [threadId, attach]);
 
   // The number is available even while an item opened from a link is still loading.
   useBackCloses(narrow && activeNumber !== null, () => setSelected(null));
@@ -180,11 +185,12 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
   });
 
   const pages = listQueryResult.data?.pages;
-  const page = pages && {
+  const hasNextPage = listQueryResult.hasNextPage;
+  const page = useMemo(() => pages && {
     ...pages[0],
     items: [...new Map(pages.flatMap((p) => p.items).map((item) => [item.number, item])).values()],
-    next: listQueryResult.hasNextPage ? pages.at(-1)?.next ?? null : null,
-  };
+    next: hasNextPage ? pages.at(-1)?.next ?? null : null,
+  }, [pages, hasNextPage]);
   /** How many are open in each tab, for the search it was last on. */
   const openCount = (kind: GithubKind) =>
     client.getQueryData<InfiniteData<GithubPage>>(keyOf("items", itemsParams(queries[kind])))?.pages[0]?.open;
@@ -193,11 +199,11 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
   // The conversation across every loaded page: one timeline, the first page's item and files, and the last
   // page's cursor while more activity exists.
   const detailPages = detailQuery.data?.pages;
-  const detail = detailPages && {
+  const detail = useMemo(() => detailPages && {
     ...detailPages[0],
     timeline: detailPages.flatMap((entry) => entry.timeline),
     next: detailPages.at(-1)?.next ?? null,
-  };
+  }, [detailPages]);
   const item = detail?.item ?? selected;
 
   const showKind = (next: GithubKind) => {
@@ -410,10 +416,7 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
                   choices={choicesQuery.data}
                   now={now}
                   onAction={(action) => setQueries((cur) => ({ ...cur, [kind]: listQuery(cur[kind], action) }))}
-                  onOpen={(target) => {
-                    setSelected(target);
-                    if (threadId) attach(threadId, target);
-                  }}
+                  onOpen={onOpenItem}
                 />
               </div>
             )}
@@ -547,7 +550,9 @@ function PhaseState({
 }
 
 function useIsWide(ref: RefObject<HTMLDivElement | null>, threshold: number): boolean {
-  const [wide, setWide] = useState(false);
+  const [wide, setWide] = useState(
+    () => typeof matchMedia === "function" && matchMedia(`(min-width: ${threshold}px)`).matches,
+  );
   useEffect(() => {
     const node = ref.current;
     if (!node) return;

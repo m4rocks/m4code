@@ -4,7 +4,7 @@ import { interruptThread, notifyFailure, respondQuestion, restoreOutboxRowDoc, s
 import { GUTTER } from "@/chat/column";
 import { ownAnswerField } from "@/chat/dock/question.logic";
 import { plural } from "@/chat/markdown/markdown.logic";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { Editor, JSONContent } from "@tiptap/react";
 import { ArrowLeftRight, ArrowUp, Bot, CircleHelp, Clock, CornerDownRight, GitBranch, Paperclip, ShieldAlert, Square, WifiOff } from "lucide-react";
 import { toast } from "sonner";
@@ -15,12 +15,13 @@ import { ModelPicker, modelCatalog, modelPickerDisabled, type ModelChoice } from
 import { agentRoom, shownUsageWindows, roomLabel } from "@/context/usage.logic";
 import { config as intelligenceConfig } from "@/intelligence/config";
 import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
-import { attachmentsIn, rememberSentImages } from "@/composer/sentImages";
+import { attachmentsIn, ownsPreview, rememberSentImages } from "@/composer/sentImages";
 import { TOUCH_QUERY, useMediaQuery, useNarrow } from "@/hooks/useMediaQuery";
 import { useNow } from "@/hooks/useNow";
 import { useModifierHeld } from "@/hooks/useModifierHeld";
 import { cn } from "@/lib/utils";
 import type { CodeSymbol } from "@/protocol/CodeSymbol";
+import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { api, callForSession } from "@/runtime/api";
 import { preSendAfter, usePendingSends } from "@/runtime/pendingSends";
@@ -38,7 +39,7 @@ import {
 import { useCheckpoint } from "@/runtime/relay";
 import { useSelection } from "@/runtime/selection";
 import { whileChanging } from "@/runtime/sessionChanges";
-import { hostOffline, patchThreadOptimistic, useAppStore } from "@/runtime/store";
+import { hostOffline, patchThreadOptimistic, useAppStore, type EnvironmentState } from "@/runtime/store";
 import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
 import { closedWithParent, placeName, wakeTimeLabel } from "@/sessions/sessionList.logic";
 import { HarnessActionButton, HarnessTerminal } from "@/settings/harness/HarnessAction";
@@ -75,10 +76,52 @@ import {
 } from "./composer.logic";
 import { availableHarnesses, defaultEffort, initialNewSession, type NewSessionDraft, NO_PROJECT } from "./controls.logic";
 import { addToDraft, attachmentNodes, countAttachments, draftContent, nextImageNumber } from "./editor/draft.logic";
-import { MessageEditor, type EditorTrigger, type MessageEditorHandle } from "./editor/MessageEditor";
+import { MessageEditor, type EditorAttachment, type EditorTrigger, type MessageEditorHandle } from "./editor/MessageEditor";
 import { registerModelPickerOpener } from "./modelPicker";
 
 const drafts = localDrafts();
+
+/** The stable empty record an open session's composer subscribes to instead of every environment (see below). */
+const EMPTY_ENVIRONMENTS: Record<string, EnvironmentState> = {};
+
+/** The stable empty harness list while a picked host is missing, so memoized derivations keep their identity. */
+const EMPTY_HARNESSES: HarnessInfo[] = [];
+
+/** Mounted composers that have shown each blob preview URL, so one unmount never revokes a URL another still uses. */
+const previewOwners = new Map<string, Set<object>>();
+
+function retainPreview(owner: object, url: string): void {
+  let owners = previewOwners.get(url);
+  if (owners === undefined) {
+    owners = new Set();
+    previewOwners.set(url, owners);
+  }
+  owners.add(owner);
+}
+
+function releasePreview(owner: object, url: string): void {
+  const owners = previewOwners.get(url);
+  if (owners === undefined) return;
+  owners.delete(owner);
+  if (owners.size === 0) previewOwners.delete(url);
+}
+
+function previewInUse(url: string): boolean {
+  return (previewOwners.get(url)?.size ?? 0) > 0 || ownsPreview(url);
+}
+
+/** Whether a restored draft starts with `/`, skipping blank leading blocks and leading whitespace like `submit`. */
+function initialIsSlash(doc: JSONContent | undefined): boolean {
+  for (const block of doc?.content ?? []) {
+    if (block.type !== "paragraph" && block.type !== "heading") return false;
+    for (const node of block.content ?? []) {
+      if (node.type !== "text") return false;
+      const text = (node.text ?? "").trimStart();
+      if (text !== "") return text.startsWith("/");
+    }
+  }
+  return false;
+}
 
 const EMPTY_NEW_SESSION: NewSessionDraft = {
   projectId: null,
@@ -136,28 +179,36 @@ export function Composer({
   const allThreads = useAppStore((s) => (threadId === null ? s.threads : null));
   const allHarnesses = useAppStore((s) => s.harnesses);
   const primaryUsage = useAppStore((s) => s.usage);
-  const environments = useAppStore((s) => s.environments);
-  const threadHosts = useAppStore((s) => s.threadHosts);
-  const remoteHosts = useAppStore((s) => s.remoteHosts);
+  // An open session's composer needs only its own host's environment here (the device chip reads the full list
+  // itself), so it must not subscribe to the whole record and re-render on every other device's news. A new
+  // session still resolves its target from the full record, and only then is the record subscribed.
+  const environments = useAppStore((s) => (threadId === null ? s.environments : EMPTY_ENVIRONMENTS));
+  const threadHostId = useAppStore((s) => (threadId === null ? null : (s.threadHosts[threadId] ?? s.primaryHostId)));
   const primaryHostId = useAppStore((s) => s.primaryHostId);
   const targetProjectId = useNewSessionTarget((s) => s.projectId);
   const targetHostPref = useNewSessionTarget((s) => s.hostId);
 
-  const resolvedTarget = resolveNewSessionTarget({
-    environments,
-    primaryHostId,
-    allProjects,
-    allThreads: allThreads ?? {},
-    preferredHostId: targetHostPref,
-    preferredProjectId: targetProjectId,
-  });
-  const orderedEnvironments = resolvedTarget.orderedEnvironments;
-  const targetHostId = threadId !== null ? (threadHosts[threadId] ?? primaryHostId) : resolvedTarget.hostId;
-  const targetEnv = targetHostId !== null ? environments[targetHostId] : undefined;
+  const resolvedTarget =
+    threadId === null
+      ? resolveNewSessionTarget({
+          environments,
+          primaryHostId,
+          allProjects,
+          allThreads: allThreads ?? {},
+          preferredHostId: targetHostPref,
+          preferredProjectId: targetProjectId,
+        })
+      : null;
+  const orderedEnvironments = resolvedTarget?.orderedEnvironments ?? [];
+  const targetHostId = threadId !== null ? threadHostId : (resolvedTarget?.hostId ?? null);
+  const targetEnv = useAppStore((s) => (targetHostId !== null ? s.environments[targetHostId] : undefined));
   const usage = targetEnv?.usage ?? primaryUsage;
   // A session on a desktop this client is not connected to is listed as last heard, with nowhere to send to; one on a
   // connected desktop that dropped keeps what is sent until it is back.
-  const remoteHost = threadId !== null && targetHostId !== null && targetEnv === undefined ? (remoteHosts[targetHostId] ?? null) : null;
+  const remoteHostForThread = useAppStore((s) =>
+    threadId !== null && threadHostId !== null ? (s.remoteHosts[threadHostId] ?? null) : null,
+  );
+  const remoteHost = threadId !== null && targetHostId !== null && targetEnv === undefined ? remoteHostForThread : null;
   const remoteHostName = remoteHost?.name ?? null;
   const liveRelayed = remoteHost !== null && remoteHost.liveVia !== undefined;
   const unreachable = threadId !== null && targetEnv === undefined && !liveRelayed;
@@ -172,7 +223,7 @@ export function Composer({
   // host's — substituting would look like the target switched on its own.
   const stickyHostMissing = threadId === null && targetHostPref !== null && targetEnv === undefined;
   const projects = stickyHostMissing ? [] : targetEnv ? targetEnv.projects : allProjects;
-  const harnesses = stickyHostMissing ? [] : targetEnv ? targetEnv.harnesses : allHarnesses;
+  const harnesses = stickyHostMissing ? EMPTY_HARNESSES : targetEnv ? targetEnv.harnesses : allHarnesses;
   const settings = useAppStore((s) => (targetHostId !== null ? s.environments[targetHostId]?.settings : null) ?? s.settings);
   const shownUsage = shownUsageWindows(usage, settings);
 
@@ -182,7 +233,73 @@ export function Composer({
 
   const [initial] = useState(() => draftContent(readDraft(drafts, threadId)));
   const [empty, setEmpty] = useState(initial === undefined);
-  const [isSlash, setIsSlash] = useState(false);
+  const [isSlash, setIsSlash] = useState(() => initialIsSlash(initial));
+  // Blob preview URLs of this box's attachment chips, by attachment id: adopted from the restored draft and
+  // from every edit, and revoked once their chip has left the box and the composer unmounts — unless a sent
+  // message still shows the URL (`sentImages` owns it), or the send is still in flight. Deferring the revoke past
+  // an undo restores the same URL, and lets a chip added during a send keep its preview.
+  const [ownedPreviews] = useState(() => new Map<string, string>());
+  /** This mounted box's token in the module-level preview owner registry. */
+  const previewOwnerRef = useRef<object>({});
+  const retainedPreviewsRef = useRef(new Set<string>());
+  const sentPreviewsRef = useRef(new Set<string>());
+  const doomedPreviewsRef = useRef(new Set<string>());
+  const lastAttachmentsRef = useRef<readonly EditorAttachment[] | null>(null);
+  const markPreviews = (doc: JSONContent, sent: boolean) => {
+    for (const attrs of attachmentsIn(doc)) {
+      if (typeof attrs.preview !== "string") continue;
+      if (!sent) sentPreviewsRef.current.delete(attrs.preview);
+      else if (attrs.preview.startsWith("blob:")) sentPreviewsRef.current.add(attrs.preview);
+    }
+  };
+  useEffect(() => {
+    for (const attrs of attachmentsIn(initial)) {
+      if (typeof attrs.id === "string" && typeof attrs.preview === "string" && attrs.preview.startsWith("blob:")) {
+        ownedPreviews.set(attrs.id, attrs.preview);
+        if (!retainedPreviewsRef.current.has(attrs.preview)) {
+          retainedPreviewsRef.current.add(attrs.preview);
+          retainPreview(previewOwnerRef.current, attrs.preview);
+        }
+      }
+    }
+  }, [initial, ownedPreviews]);
+  useEffect(
+    () => () => {
+      for (const url of retainedPreviewsRef.current) releasePreview(previewOwnerRef.current, url);
+      retainedPreviewsRef.current.clear();
+      for (const url of doomedPreviewsRef.current) {
+        if (!sentPreviewsRef.current.has(url) && !previewInUse(url)) URL.revokeObjectURL(url);
+      }
+      doomedPreviewsRef.current.clear();
+    },
+    [],
+  );
+  /** Adopts the previews now in the box and defers revoking each owned URL whose chip is gone to unmount. */
+  const reconcilePreviews = (attachments: readonly EditorAttachment[]) => {
+    if (lastAttachmentsRef.current === attachments) return;
+    lastAttachmentsRef.current = attachments;
+    const presentIds = new Set<string>();
+    const presentUrls = new Set<string>();
+    for (const { id, preview } of attachments) {
+      presentIds.add(id);
+      if (preview.startsWith("blob:")) {
+        presentUrls.add(preview);
+        if (!retainedPreviewsRef.current.has(preview)) {
+          retainedPreviewsRef.current.add(preview);
+          retainPreview(previewOwnerRef.current, preview);
+        }
+        doomedPreviewsRef.current.delete(preview);
+        if (!sentPreviewsRef.current.has(preview) && !ownedPreviews.has(id)) {
+          ownedPreviews.set(id, preview);
+        }
+      }
+    }
+    for (const [id, url] of ownedPreviews) {
+      if (presentIds.has(id)) continue;
+      ownedPreviews.delete(id);
+      if (url.startsWith("blob:") && !presentUrls.has(url)) doomedPreviewsRef.current.add(url);
+    }
+  };
   // A restored draft already holds its attachment chips; count them from the first frame, before any edit.
   const [attachmentCount, setAttachmentCount] = useState(() => countAttachments(initial));
   /** Files attached while the target host was offline, staged in IndexedDB under the draft key until a send, keyed by their chip ids. Async submit paths read this ref, so it is the source of truth. */
@@ -396,11 +513,14 @@ export function Composer({
 
   const mentionRoot = `${targetHostId ?? ""}\u0000${cwd ?? ""}`;
   const mentionQuery = menu?.kind === "mention" ? menu.query : null;
-  /** The computer a session is on, when that is not the one this message goes to. */
+  /** The computer a session is on, when that is not the one this message goes to. Read fresh from the store, as it is only consulted when a menu opens or a handoff lands. */
   const deviceOf = (id: string) => {
-    const owner = threadHosts[id] ?? targetHostId;
-    return owner === null || owner === targetHostId ? null : (environments[owner]?.name ?? remoteHosts[owner]?.name ?? null);
+    const store = useAppStore.getState();
+    const owner = store.threadHosts[id] ?? targetHostId;
+    return owner === null || owner === targetHostId ? null : (store.environments[owner]?.name ?? store.remoteHosts[owner]?.name ?? null);
   };
+  // Project names by id, built once per project list instead of a linear scan per session in the mention menu.
+  const projectNameById = useMemo(() => new Map(allProjects.map((project) => [project.id, project.name])), [allProjects]);
   const sessions =
     menu?.kind === "mention"
       ? Object.values(useAppStore.getState().threads)
@@ -409,7 +529,7 @@ export function Composer({
             id: t.id,
             title: t.title,
             // A desktop this client is not connected to passes on its sessions without its projects.
-            project: placeName(t, allProjects.find((p) => p.id === t.projectId)?.name),
+            project: placeName(t, t.projectId === null ? undefined : projectNameById.get(t.projectId)),
             device: deviceOf(t.id),
             // One that appeared since the menu opened goes last.
             lastActivity: menu.activity[t.id] ?? 0,
@@ -578,6 +698,9 @@ export function Composer({
 
   /** Puts a message the host refused back where its writer is: this box, the one that replaced it, or the saved draft. */
   const giveBack = (doc: JSONContent) => {
+    // The send was refused, so no sent message shows these previews: they are this box's to revoke again when
+    // their chips next leave it.
+    markPreviews(doc, false);
     const back = editorRef.current;
     if (back !== null) back.restore(doc);
     else if (useSelection.getState().threadId === threadId) useComposerDraft.getState().insert(draftKey, { kind: "message", doc });
@@ -649,9 +772,18 @@ export function Composer({
   };
 
   const createSession = async (prompt: string, attachmentIds: string[], doc: JSONContent, offlineIds: string[]) => {
-    if (!project && !projectless) return void toast.error("Pick a project first", { description: "That one is not available right now." });
-    if (!newSession.harness) return void toast.error("No agent can run", { description: "Enable one in Settings, or sign it in." });
-    if (!prompt) return void toast.error("Write the first message", { description: "A session starts from what you ask it." });
+    if (!project && !projectless) {
+      markPreviews(doc, false);
+      return void toast.error("Pick a project first", { description: "That one is not available right now." });
+    }
+    if (!newSession.harness) {
+      markPreviews(doc, false);
+      return void toast.error("No agent can run", { description: "Enable one in Settings, or sign it in." });
+    }
+    if (!prompt) {
+      markPreviews(doc, false);
+      return void toast.error("Write the first message", { description: "A session starts from what you ask it." });
+    }
     const harness = newSession.harness;
     const agentName = harnesses.find((info) => info.harness === harness)?.name ?? harness;
     const payload = {
@@ -709,6 +841,7 @@ export function Composer({
         files: stagedEntries.map((entry) => entry.file),
       });
     } catch (error) {
+      markPreviews(doc, false);
       notifyFailure("Could not save the session to start when the device reconnects", error);
       return;
     }
@@ -781,6 +914,9 @@ export function Composer({
     }
     // A signed-out agent takes no message, however it would be sent; the draft stays in the box.
     if (signedOut) return;
+    // The captured document's previews belong to the send from here on, before any await lets an edit or unmount
+    // touch them; refused sends unmark them in `giveBack`.
+    markPreviews(sent, true);
     if (threadId === null) {
       sendingRef.current = true;
       setSending(true);
@@ -834,6 +970,7 @@ export function Composer({
       row = await enqueueSend({ hostId: targetHostId, threadId, params, doc: sent, files: stagedEntries.map((entry) => entry.file) });
     } catch (error) {
       sendingRef.current = false;
+      markPreviews(sent, false);
       rollbackHandoff?.();
       if (handoff !== null) useComposerDraft.getState().setHandoff(threadId, handoff);
       notifyFailure("Could not save the message to send when the device reconnects", error);
@@ -891,7 +1028,7 @@ export function Composer({
       modKey: event.metaKey || event.ctrlKey,
       working,
       followUp,
-      isSlash: editor.getText().trimStart().startsWith("/"),
+      isSlash,
       canSteer,
       composing,
       menu: openMenu !== null,
@@ -951,11 +1088,14 @@ export function Composer({
     }
     useNewSessionTarget.getState().setHost(nextHostId);
   };
+  // The catalog rebuilt only when the harness list itself changes, not on every render of the box.
+  const catalog = useMemo(() => modelCatalog(harnesses), [harnesses]);
   const picker =
     threadId === null
       ? newSessionPicker({
           value: newSession,
           harnesses,
+          catalog,
           onChange: pick,
           defaults: {
             effort: readSetting(settings, "new_session.effort"),
@@ -977,9 +1117,10 @@ export function Composer({
   );
 
   // Two agents in one folder overwrite each other's work: a new session there is offered a checkout of its own.
+  const threadHostsNow = useAppStore.getState().threadHosts;
   const busyHere = allThreads === null || !project ? undefined : Object.values(allThreads).find((thread) =>
     thread.cwd === project.path && !closedWithParent(allThreads, thread) && (thread.status === "working" || thread.status === "needsYou") && thread.permission !== "read-only"
-    && (threadHosts[thread.id] ?? primaryHostId) === targetHostId);
+    && (threadHostsNow[thread.id] ?? primaryHostId) === targetHostId);
 
   const isolate = async (folder: string) => {
     try {
@@ -996,7 +1137,7 @@ export function Composer({
   const shownNudge = auto.suggestions && nudge !== null && !nudgeSignedOut && nudge.key.startsWith(nudgeKey + ":") && !dismissed.includes(nudge.key)
     && !working && staged === null ? nudge : null;
   const nudgeChoice = shownNudge === null ? undefined
-    : modelCatalog(harnesses).find((m) => m.signedOut !== true && m.harness === shownNudge.harness && (shownNudge.model === null || m.id === shownNudge.model));
+    : catalog.find((m) => m.signedOut !== true && m.harness === shownNudge.harness && (shownNudge.model === null || m.id === shownNudge.model));
 
   const takeNudge = (choice: ModelChoice, key: string) => {
     picker.onPickModel(choice);
@@ -1009,7 +1150,7 @@ export function Composer({
 
   const now = useNow();
   const left = settingChoice(settings, "usage_display", ["used", "left"] as const, "used") === "left";
-  const otherAgents = summary?.status !== "limited" ? [] : modelCatalog(harnesses)
+  const otherAgents = summary?.status !== "limited" ? [] : catalog
     .filter((model, at, all) => model.signedOut !== true && model.harness !== summary.harness && all.findIndex((other) => other.harness === model.harness) === at)
     .map((model) => {
       // The model a press would switch to: its own limits, not those of the agent's other models.
@@ -1263,10 +1404,11 @@ export function Composer({
               autoFocus={!beside && summary?.status !== "needsYou"}
               menuControls={openMenu !== null ? menuId : undefined}
               activeOptionId={openMenu !== null && rows.length > 0 ? `${menuId}-row-${highlighted}` : undefined}
-              onChange={(isEmpty, attachments) => {
+              onChange={(isEmpty, attachments, slash, attachmentList) => {
                 setEmpty(isEmpty);
                 setAttachmentCount(attachments);
-                setIsSlash(!isEmpty && (editorRef.current?.markdown().trimStart().startsWith("/") ?? false));
+                setIsSlash(slash);
+                reconcilePreviews(attachmentList);
                 scheduleDraftSave(isEmpty);
                 if (!isEmpty) startAhead();
               }}
@@ -1401,7 +1543,7 @@ export function Composer({
           {!hideContextStrip && (
             <div className="mt-2 flex items-center gap-1.5 px-1 md:px-2 tight:gap-0.5">
               <DeviceChip
-                environments={orderedEnvironments}
+                environments={threadId === null ? orderedEnvironments : undefined}
                 value={targetHostId}
                 locked={threadId !== null}
                 remoteName={remoteHostName}

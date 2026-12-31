@@ -1,5 +1,5 @@
 import { Pin } from "lucide-react";
-import { Fragment, useMemo } from "react";
+import { Fragment, memo, useMemo } from "react";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { useSelection } from "@/runtime/selection";
@@ -22,7 +22,7 @@ import {
 import { StatusIndicator } from "./SessionRow";
 import { useClock } from "./useClock";
 
-function RailItem({ thread, status }: { thread: SessionThread; status: SessionStatus }) {
+const RailItem = memo(function RailItem({ thread, status }: { thread: SessionThread; status: SessionStatus }) {
   const selected = useSelection((state) => state.threadId === thread.id);
   const unread = useClock((now) => !selected && showsUnreadDot(thread, now, status));
   return (
@@ -52,7 +52,7 @@ function RailItem({ thread, status }: { thread: SessionThread; status: SessionSt
       </TooltipContent>
     </Tooltip>
   );
-}
+});
 
 /** The session list at its narrowest, while a wide pane has its room: which sessions there are, and how each is doing. */
 export function SessionRail() {

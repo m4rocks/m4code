@@ -3,17 +3,17 @@ import { useEffect, useRef, useState } from "react";
 /** Minimum vertical viewport shrinkage (px) treated as an open soft keyboard rather than browser chrome resizing. */
 const KEYBOARD_THRESHOLD_PX = 120;
 
-export interface VisualViewportState {
-  /** Exact visual viewport height (px) on narrow viewports; null when disabled or unavailable. */
+interface VisualViewportReading {
+  /** Exact visual viewport height (px); null when the visual viewport is unavailable or zoomed. */
   height: number | null;
   /** Vertical offset (px) when iOS Safari pans the visual viewport above the keyboard. */
   offsetTop: number;
   keyboardOpen: boolean;
 }
 
-const CLOSED: VisualViewportState = { height: null, offsetTop: 0, keyboardOpen: false };
+const CLOSED: VisualViewportReading = { height: null, offsetTop: 0, keyboardOpen: false };
 
-function readVisualViewport(baselineHeight: number): VisualViewportState {
+function readVisualViewport(baselineHeight: number): VisualViewportReading {
   const vv = typeof window === "undefined" ? null : window.visualViewport;
   if (!vv) return CLOSED;
   // Ignore pinch-zoomed viewports where `vv.height` shrinks by `1 / vv.scale` without a keyboard.
@@ -25,34 +25,71 @@ function readVisualViewport(baselineHeight: number): VisualViewportState {
   return { height, offsetTop, keyboardOpen };
 }
 
-function writeVars(state: VisualViewportState): void {
-  const style = document.documentElement.style;
-  if (state.height !== null) style.setProperty("--vvh", `${state.height}px`);
-  else style.removeProperty("--vvh");
-  if (state.offsetTop > 0) style.setProperty("--vv-top", `${state.offsetTop}px`);
-  else style.removeProperty("--vv-top");
+/** Whether the focused element is one that can raise a soft keyboard. */
+function hasEditableFocus(): boolean {
+  const active = typeof document === "undefined" ? null : document.activeElement;
+  return active instanceof Element && active.matches("input, textarea, select, [contenteditable]");
 }
 
 /**
  * Tracks the mobile visual viewport and soft keyboard via `window.visualViewport`. On iOS Safari / standalone PWAs,
  * focusing an input pans the layout viewport instead of shrinking `100dvh`, pushing the top bar off screen. Pinning
  * the shell (and `--vvh` / `--vv-top`) to `visualViewport.height` + `offsetTop` keeps the top bar and composer in view.
+ *
+ * Every resize/scroll/focus event funnels through one rAF-coalesced sync, and the CSS variables are written only
+ * when they change, so a keyboard animation costs style writes — not renders. The only React state is the
+ * `keyboardOpen` boolean, which flips once per keyboard open/close rather than once per frame.
  */
-export function useVisualViewport(enabled: boolean): VisualViewportState {
+export function useVisualViewport(enabled: boolean): boolean {
   const baselineRef = useRef(0);
-  const [state, setState] = useState<VisualViewportState>(() => (enabled ? readVisualViewport(0) : CLOSED));
+  const [keyboardOpen, setKeyboardOpen] = useState(() =>
+    enabled ? readVisualViewport(0).keyboardOpen : false,
+  );
+  // Follow `enabled` during render: turning it off forgets an open keyboard, so turning it back on waits for a reading.
+  if (!enabled && keyboardOpen) setKeyboardOpen(false);
 
   useEffect(() => {
     const vv = window.visualViewport;
+    // What the CSS variables currently hold, so an unchanged frame writes nothing.
+    let writtenHeight: string | null | undefined;
+    let writtenTop: string | null | undefined;
+    const writeVars = (reading: VisualViewportReading) => {
+      const style = document.documentElement.style;
+      const height = reading.height === null ? null : `${reading.height}px`;
+      if (height !== writtenHeight) {
+        writtenHeight = height;
+        if (height === null) style.removeProperty("--vvh");
+        else style.setProperty("--vvh", height);
+      }
+      const top = reading.offsetTop > 0 ? `${reading.offsetTop}px` : null;
+      if (top !== writtenTop) {
+        writtenTop = top;
+        if (top === null) style.removeProperty("--vv-top");
+        else style.setProperty("--vv-top", top);
+      }
+    };
     if (!enabled || !vv) {
       writeVars(CLOSED);
+      baselineRef.current = 0;
       return;
     }
     let rafId: number | null = null;
+    let lastWidth = window.innerWidth;
     const sync = () => {
-      // Update baseline when no keyboard is shrinking the viewport (and handle orientation changes).
+      // Update baseline when no keyboard is shrinking the viewport (and handle orientation changes). On Android
+      // Chrome a keyboard shrinks innerHeight and clientHeight together with vv.height, so a matching layout height
+      // is not enough: keep the taller baseline while an editable field has focus, until the view returns to it,
+      // unless the width changed (rotation). A shrink with nothing editable focused is a window resize, not a keyboard.
       const layoutHeight = Math.max(window.innerHeight, document.documentElement.clientHeight);
-      if (vv.scale <= 1.01 && Math.abs(layoutHeight - vv.height) < KEYBOARD_THRESHOLD_PX) {
+      const width = window.innerWidth;
+      const rotated = width !== lastWidth;
+      lastWidth = width;
+      const shrunk = baselineRef.current > 0 && baselineRef.current - layoutHeight >= KEYBOARD_THRESHOLD_PX;
+      if (
+        vv.scale <= 1.01 &&
+        Math.abs(layoutHeight - vv.height) < KEYBOARD_THRESHOLD_PX &&
+        (!shrunk || rotated || !hasEditableFocus())
+      ) {
         baselineRef.current = Math.max(layoutHeight, Math.round(vv.height));
       }
       if (window.scrollY !== 0) {
@@ -60,36 +97,31 @@ export function useVisualViewport(enabled: boolean): VisualViewportState {
       }
       const next = readVisualViewport(baselineRef.current);
       writeVars(next);
-      setState((cur) =>
-        cur.height === next.height && cur.offsetTop === next.offsetTop && cur.keyboardOpen === next.keyboardOpen
-          ? cur
-          : next,
-      );
+      setKeyboardOpen((open) => (open === next.keyboardOpen ? open : next.keyboardOpen));
     };
     const scheduleSync = () => {
-      sync();
-      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (rafId !== null) return;
       rafId = requestAnimationFrame(() => {
         rafId = null;
         sync();
       });
     };
     sync();
-    vv.addEventListener("resize", sync);
-    vv.addEventListener("scroll", sync);
-    window.addEventListener("scroll", sync, { passive: true });
+    vv.addEventListener("resize", scheduleSync);
+    vv.addEventListener("scroll", scheduleSync);
+    window.addEventListener("scroll", scheduleSync, { passive: true });
     window.addEventListener("focusin", scheduleSync);
     window.addEventListener("focusout", scheduleSync);
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
-      vv.removeEventListener("resize", sync);
-      vv.removeEventListener("scroll", sync);
-      window.removeEventListener("scroll", sync);
+      vv.removeEventListener("resize", scheduleSync);
+      vv.removeEventListener("scroll", scheduleSync);
+      window.removeEventListener("scroll", scheduleSync);
       window.removeEventListener("focusin", scheduleSync);
       window.removeEventListener("focusout", scheduleSync);
       writeVars(CLOSED);
     };
   }, [enabled]);
 
-  return enabled ? state : CLOSED;
+  return enabled ? keyboardOpen : false;
 }

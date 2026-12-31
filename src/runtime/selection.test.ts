@@ -187,14 +187,13 @@ describe("selection", () => {
     expect(useAppStore.getState().openThreads).toEqual(["t1", "t3", "t4", "t5", "t6"]);
   });
 
-  it("marks a thread read on every select, including the one already on screen", async () => {
+  it("skips redundant read triage when re-selecting an already-read thread", async () => {
     useSelection.getState().select("t1");
     await settle();
     useSelection.getState().select("t1");
     await settle();
 
     expect(mocks.triageThread.mock.calls).toEqual([
-      ["t1", "read"],
       ["t1", "read"],
     ]);
     expect(mocks.getThread).toHaveBeenCalledTimes(1);
@@ -328,5 +327,26 @@ describe("selection", () => {
     tryRestoreSelection();
     await settle();
     expect(useSelection.getState().threadId).toBe("t1");
+  });
+
+  it("rolls back an optimistic read when the host rejects it, so selecting again retries", async () => {
+    const thread = { ...detail("t1", []).summary, lastActivity: 10, lastVisitedAt: 1 };
+    useAppStore.setState({
+      threads: { t1: thread },
+      details: { t1: { entries: [], state: state() } },
+      openThreads: ["t1"],
+    });
+    mocks.triageThread.mockRejectedValueOnce(new Error("offline"));
+
+    useSelection.getState().select("t1");
+    expect(useAppStore.getState().threads.t1?.lastVisitedAt).toBeGreaterThanOrEqual(10);
+    await settle();
+
+    expect(useAppStore.getState().threads.t1?.lastVisitedAt).toBe(1);
+    expect(mocks.triageThread).toHaveBeenCalledTimes(1);
+
+    useSelection.getState().select("t1");
+    expect(mocks.triageThread).toHaveBeenCalledTimes(2);
+    expect(useAppStore.getState().threads.t1?.lastVisitedAt).toBeGreaterThanOrEqual(10);
   });
 });

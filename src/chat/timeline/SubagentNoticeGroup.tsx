@@ -6,6 +6,7 @@ import { HarnessLogo } from "@/components/HarnessLogo";
 import { harnessColorClass } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import type { Entry } from "@/protocol/Entry";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useModelName } from "@/runtime/modelName";
 import { useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
@@ -146,7 +147,23 @@ export const SubagentNoticeGroup = memo(function SubagentNoticeGroup({
   /** Force expanded while Find in Session is searching. */
   forceOpen?: boolean;
 }) {
-  const threads = useAppStore((state) => state.threads);
+  // Only the threads this group's notices can resolve to: the session itself, its own subagents, and any thread a
+  // notice names. A stream in an unrelated session then leaves this group's record untouched.
+  const threads = useAppStore(
+    useShallow((state) => {
+      const scoped: Record<string, ThreadSummary> = {};
+      const own = state.threads[threadId];
+      if (own !== undefined) scoped[own.id] = own;
+      for (const thread of Object.values(state.threads)) {
+        if (thread.parentId === threadId) scoped[thread.id] = thread;
+      }
+      for (const notice of group.notices) {
+        const named = notice.threadId ? state.threads[notice.threadId] : undefined;
+        if (named !== undefined) scoped[named.id] = named;
+      }
+      return scoped;
+    }),
+  );
   const details = useAppStore(
     useShallow((state) => {
       const scoped: typeof state.details = {};

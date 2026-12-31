@@ -135,6 +135,37 @@ describe("ImageCanvas", () => {
     expect(canvasRef.current?.getScale()).toBeCloseTo(1.953125);
   });
 
+  it("does not leave will-change stuck after a wheel event before the image is ready", () => {
+    render(<ImageCanvas src="blob:photo" alt="Photo" />);
+    const canvas = document.querySelector('[data-slot="image-canvas"]') as HTMLElement;
+    const image = within(canvas).getByRole("img") as HTMLImageElement;
+    act(() => {
+      canvas.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: -120, clientX: 400, clientY: 400, bubbles: true, cancelable: true }),
+      );
+    });
+    expect(image.classList.contains("will-change-transform")).toBe(false);
+  });
+
+  it("re-reads the container rect at the start of each wheel burst", () => {
+    render(<ImageCanvas src="blob:photo" alt="Photo" />);
+    const { canvas } = preparedCanvas();
+    const rectSpy = vi.mocked(canvas.getBoundingClientRect);
+    rectSpy.mockReturnValue(rect(120, 80, 800, 800));
+    rectSpy.mockClear();
+    const wheel = () => {
+      act(() => {
+        canvas.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: -120, clientX: 400, clientY: 400, bubbles: true, cancelable: true }),
+        );
+      });
+    };
+    wheel();
+    expect(rectSpy).toHaveBeenCalledTimes(1);
+    wheel();
+    expect(rectSpy).toHaveBeenCalledTimes(1);
+  });
+
   it("toggles zoom on double-click and touch double-tap, and ignores right mouse buttons", () => {
     render(<ImageCanvas src="blob:photo" alt="Photo" />);
     const { canvas, image } = preparedCanvas();
@@ -259,7 +290,8 @@ describe("ImageViewer", () => {
     expect(screen.getByRole("button", { name: "Zoom 100%, reset to fit" })).toBeTruthy();
 
     const backdrop = dialog.querySelector('[aria-hidden="true"]') as HTMLElement;
-    expect(backdrop.className).toContain("backdrop-blur-sm");
+    expect(backdrop.className).toContain("bg-background/50");
+    expect(backdrop.className).not.toContain("backdrop-blur");
 
     const canvas = dialog.querySelector('[data-slot="image-canvas"]') as HTMLElement;
     vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(rect(0, 0, 1000, 800));

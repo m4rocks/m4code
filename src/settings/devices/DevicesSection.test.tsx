@@ -170,16 +170,17 @@ function renderSection({
   envs,
   hostId,
   kind = "browser",
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   envs: EnvironmentState[];
   hostId: string;
   kind?: "desktop" | "browser";
+  client?: QueryClient;
 }) {
   useAppStore.setState({
     environments: Object.fromEntries(envs.map((entry) => [entry.id, entry])),
     primaryHostId: hostId,
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <PlatformProvider platform={platform(kind)}>
@@ -890,6 +891,29 @@ describe("DevicesSection device network", () => {
     await waitFor(() =>
       expect(sonner.toast.success).toHaveBeenCalledWith("Connecting to Work Mac at the new address"),
     );
+  });
+
+  it("scans again when reopened after environment and peer changes while closed", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const devices = vi.spyOn(api, "devices").mockResolvedValue([]);
+    const first = renderSection({
+      envs: [env({ id: "a", name: "Alpha", isLocal: true })],
+      hostId: "a",
+      kind: "desktop",
+      client,
+    });
+    await waitFor(() => expect(devices).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const callsBefore = devices.mock.calls.length;
+    first.unmount();
+
+    renderSection({
+      envs: [env({ id: "a", name: "Alpha", isLocal: true, peers: [peer("b", "Bravo")] })],
+      hostId: "a",
+      kind: "desktop",
+      client,
+    });
+    await waitFor(() => expect(devices.mock.calls.length).toBeGreaterThan(callsBefore));
   });
 
   it("shows a renamed host's new alias in the client rows without waiting for the next scan", async () => {

@@ -34,10 +34,13 @@ export interface TrayNeeds {
   readonly show: () => void;
 }
 
-/** Shows or removes the icon and keeps its tooltip true. Electron cannot hide a tray icon, so it is made and destroyed. */
+/** Shows or removes the icon and keeps its tooltip true. Electron cannot hide a tray icon, so it is made and destroyed.
+ * The generated image is made once and reused: recreating the tray (every show after a hide) must not rerun the
+ * pixel loop that letters it. */
 export function createTray(needs: TrayNeeds): (visible: boolean, working: number) => void {
   let tray: Tray | null = null;
   let lastTooltip: string | null = null;
+  let image: ReturnType<typeof trayImage> | null = null;
   const items: MenuItemConstructorOptions[] = [
     { label: `Show ${needs.name}`, click: needs.show },
     { label: "Quit", click: () => app.quit() },
@@ -50,7 +53,8 @@ export function createTray(needs: TrayNeeds): (visible: boolean, working: number
       return;
     }
     if (tray === null) {
-      const made = new Tray(trayImage(needs.icons));
+      image ??= trayImage(needs.icons);
+      const made = new Tray(image);
       const menu = Menu.buildFromTemplate(items);
       made.setContextMenu(menu);
       // Windows gives Electron's tray only a right-click menu, so a click opens the same menu.

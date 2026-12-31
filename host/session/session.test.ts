@@ -96,6 +96,23 @@ describe("a turn", () => {
     expect(b.db.turnSpans(thread.id)).toMatchObject([{ entryIndex: 0 }]);
   });
 
+  it("publishes every checkpoint and turn, not just the newest hundred", async () => {
+    const b = bench();
+    const thread = b.add();
+    for (let i = 1; i <= 105; i++) {
+      b.db.addCheckpoint(thread.id, "/repo", { ordinal: i, gitRef: `refs/test/${i}`, entryIndex: i - 1, createdAt: i, prompt: "p" });
+      const run = b.db.startRun(thread.id, "claude", null, null, null, i - 1);
+      b.db.endRun(run, "completed", null, null);
+    }
+    b.send(thread.id, "hello");
+    await b.settle();
+    const state = b.published.findLast((event) => event.type === "state");
+    if (state?.type !== "state") throw new Error("No state was published.");
+    expect(state.state.checkpoints.length).toBeGreaterThan(100);
+    expect(state.state.checkpoints[0]?.ordinal).toBe(1);
+    expect(state.state.turns.length).toBeGreaterThan(100);
+  });
+
   it("publishes the agent's plan live, keeps it at the turn's end, and clears it for the next turn", async () => {
     const b = bench();
     const thread = b.add();

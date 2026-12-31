@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync } from "node:fs";
 import { basename, join } from "node:path";
 
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { refused, repo, run, tempDir, write } from "../git/test-repo.ts";
 import { linkDir } from "../platform/links.ts";
@@ -161,6 +161,27 @@ describe("files", () => {
     // A link to nothing yet: writing through it would make its target.
     linkDir(join(outside, "later"), join(real, "dangling"));
     expect(await code(guarded(access, join(real, "dangling")))).toBe("forbidden");
+  });
+
+  it.skipIf(process.platform === "win32")("resolves a credential folder again after it becomes a symlink", async () => {
+    const homeDir = tempDir();
+    const creds = join(homeDir, "creds");
+    mkdirSync(creds, { recursive: true });
+    write(creds, { "id_rsa": "secret" });
+    write(homeDir, { "readme.txt": "hi" });
+    const previousHome = process.env["HOME"];
+    process.env["HOME"] = homeDir;
+    vi.resetModules();
+    try {
+      const fresh = await import("./access.ts");
+      expect(await run(fresh.guarded(accessTo(homeDir), join(homeDir, "readme.txt")))).toBe(join(homeDir, "readme.txt"));
+      symlinkSync(creds, join(homeDir, ".ssh"), "dir");
+      expect(await code(fresh.guarded(accessTo(homeDir), join(homeDir, ".ssh", "id_rsa")))).toBe("forbidden");
+    } finally {
+      if (previousHome === undefined) delete process.env["HOME"];
+      else process.env["HOME"] = previousHome;
+      vi.resetModules();
+    }
   });
 
   it("keeps a listing inside its project", async () => {

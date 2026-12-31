@@ -723,10 +723,71 @@ function mergeOneThread(
   return thread !== undefined && hostId !== undefined ? { hostId, thread } : null;
 }
 
+/** Whether two summaries say the same, field by field (`context` by the numbers it holds). */
+function sameThreadSummary(a: ThreadSummary, b: ThreadSummary): boolean {
+  if (a === b) return true;
+  const sameContext =
+    a.context === b.context ||
+    (a.context != null && b.context != null && a.context.used === b.context.used && a.context.size === b.context.size);
+  return (
+    sameContext &&
+    a.id === b.id &&
+    a.projectId === b.projectId &&
+    a.cwd === b.cwd &&
+    a.title === b.title &&
+    a.harness === b.harness &&
+    a.model === b.model &&
+    a.effort === b.effort &&
+    a.permission === b.permission &&
+    a.status === b.status &&
+    a.statusReason === b.statusReason &&
+    a.createdAt === b.createdAt &&
+    a.lastActivity === b.lastActivity &&
+    a.lastVisitedAt === b.lastVisitedAt &&
+    a.snoozedUntil === b.snoozedUntil &&
+    a.pinnedAt === b.pinnedAt &&
+    a.closedAt === b.closedAt &&
+    a.parentId === b.parentId &&
+    a.side === b.side &&
+    a.worktree === b.worktree &&
+    a.tokens === b.tokens &&
+    a.costUsd === b.costUsd &&
+    a.position === b.position &&
+    a.currentStep === b.currentStep &&
+    a.titlePending === b.titlePending &&
+    a.limitResetsAt === b.limitResetsAt &&
+    a.resumes === b.resumes &&
+    a.native === b.native
+  );
+}
+
+/**
+ * Summaries an optimistic patch put in place and has not yet rolled back. A host event confirming those same
+ * values must still replace the object: the rollback compares identity, so leaving the optimistic object in
+ * place would let a late rejection undo a change the host already accepted.
+ */
+const optimisticSummaries = new WeakSet<ThreadSummary>();
+
 /** One session's summary put into its host's list and the merged one. */
 function withThread(state: AppState, hostId: string, thread: ThreadSummary, seq?: number): Partial<AppState> {
   const env = state.environments[hostId] ?? emptyEnvironment(hostId);
   const lastSeq = seq !== undefined && seq > 0 ? Math.max(env.lastSeq ?? 0, seq) : env.lastSeq;
+  // Unchanged everywhere it is listed: no clone of the environment, its threads, or the merged list — the
+  // references downstream selectors key on stay put. Only a sequence the host has moved past still lands.
+  const listed = env.threads[thread.id];
+  const mergedSummary = state.threads[thread.id];
+  if (
+    listed !== undefined &&
+    mergedSummary !== undefined &&
+    state.threadHosts[thread.id] === hostId &&
+    sameThreadSummary(listed, thread) &&
+    sameThreadSummary(mergedSummary, thread) &&
+    !optimisticSummaries.has(mergedSummary)
+  ) {
+    return lastSeq === env.lastSeq
+      ? {}
+      : { environments: { ...state.environments, [hostId]: { ...env, lastSeq } } };
+  }
   const environments = { ...state.environments, [hostId]: { ...env, lastSeq, threads: { ...env.threads, [thread.id]: thread } } };
   const sameOwner = state.threadHosts[thread.id] === hostId;
   if (sameOwner || Object.keys(environments).length <= 1) {
@@ -906,8 +967,10 @@ export function patchThreadOptimistic(
   const prev = useAppStore.getState().threads[id];
   if (prev === undefined) return null;
   const next = typeof patch === "function" ? patch(prev) : { ...prev, ...patch };
+  optimisticSummaries.add(next);
   writeThread(id, next);
   return () => {
+    optimisticSummaries.delete(next);
     if (useAppStore.getState().threads[id] === next) writeThread(id, prev);
   };
 }

@@ -52,13 +52,28 @@ interface BoxData extends Record<string, unknown> {
 
 type BoxNode = Node<BoxData, "component">;
 
+/** Measured heights by label string, for one loaded-font state: a name measured once is never probed again. */
+const heightCache = new Map<string, number>();
+let heightCacheFaces = -1;
+let oneLineCache: number | null = null;
+
 /**
  * The names' natural heights, read from hidden probes that wear the box's own classes. The browser, not a
  * simulation, decides how a name wraps — hyphens, CJK glyphs and unbroken tokens included — so the measurement
  * cannot drift from the render. Every probe is in the document before any height is read: one reflow per level.
+ * Heights are cached by label string (cleared when a font face finishes loading), so only new names are probed.
  */
 function measureNames(level: Level, faces: number): { natural: Map<string, number>; oneLine: number } {
   if (typeof document === "undefined") return { natural: new Map(), oneLine: 0 };
+  if (faces !== heightCacheFaces) {
+    heightCache.clear();
+    heightCacheFaces = faces;
+    oneLineCache = null;
+  }
+  const misses = level.nodes.filter((node) => !heightCache.has(node.name));
+  if (misses.length === 0 && oneLineCache !== null) {
+    return { natural: new Map(level.nodes.map((node) => [node.key, heightCache.get(node.name) ?? 0])), oneLine: oneLineCache };
+  }
   const host = document.createElement("div");
   host.style.cssText = "position:absolute;visibility:hidden;left:-9999px;top:0;pointer-events:none;";
   // Which font state measured this layout, for debugging a box that looks wrong in devtools.
@@ -76,9 +91,15 @@ function measureNames(level: Level, faces: number): { natural: Map<string, numbe
   };
   try {
     document.body.appendChild(host);
-    const one = probe("x");
-    const spans = new Map(level.nodes.map((node) => [node.key, probe(node.name)]));
-    return { natural: new Map([...spans].map(([key, span]) => [key, span.offsetHeight])), oneLine: one.offsetHeight };
+    const one = oneLineCache === null ? probe("x") : null;
+    // Dedupe by string: two nodes sharing a name measure once.
+    const spans = new Map([...new Set(misses.map((node) => node.name))].map((name) => [name, probe(name)]));
+    if (one !== null) oneLineCache = one.offsetHeight;
+    for (const [name, span] of spans) heightCache.set(name, span.offsetHeight);
+    return {
+      natural: new Map(level.nodes.map((node) => [node.key, heightCache.get(node.name) ?? 0])),
+      oneLine: oneLineCache ?? 0,
+    };
   } finally {
     host.remove();
   }

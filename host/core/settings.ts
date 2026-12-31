@@ -6,6 +6,7 @@ import type { JsonValue } from "@/protocol/serde_json/JsonValue";
 import { type Failure, failure } from "../base/errors.ts";
 import { isObject } from "../base/json.ts";
 import type { Db } from "../store/db.ts";
+import { parseJson } from "../store/decode.ts";
 import { readStoredSettings, settingError, type Settings, type StoredSettings, storedSettingsValue } from "../store/settings.ts";
 
 export type SettingUpdate = readonly [path: string, value: unknown];
@@ -68,6 +69,8 @@ function define<T>(object: Record<string, unknown>, key: string, value: T): T {
 export class SettingsService {
   readonly #db: Db;
   readonly #effects: SettingEffects;
+  /** The decoded settings as last read or written here; `set` replaces it, so reads cost no decode. */
+  #cached: StoredSettings | null = null;
 
   constructor(db: Db, effects: SettingEffects) {
     this.#db = db;
@@ -79,7 +82,15 @@ export class SettingsService {
   }
 
   #stored(): StoredSettings {
-    return readStoredSettings(this.#db.setting("environment", "settings"));
+    if (this.#cached !== null) return this.#cached;
+    let stored: unknown;
+    try {
+      stored = parseJson(this.#db.prepare("SELECT value FROM settings_kv WHERE scope = ?1 AND path = ?2").get("environment", "settings")?.["value"]) ?? null;
+    } catch {
+      // A read the database refused is not an empty store; read again next time instead of caching defaults.
+      return readStoredSettings(null);
+    }
+    return (this.#cached = readStoredSettings(stored));
   }
 
   /** What clients see: the settings, with the clients' own keys beside them. */
@@ -109,17 +120,32 @@ export class SettingsService {
         changed.push(path.split(".")[0] ?? path);
       }
     }
+    let stored: StoredSettings | null = null;
     if (current !== null) {
-      const stored = readStoredSettings(current);
-      const refused = changed.find((key) => Object.hasOwn(stored.unreadable, key));
+      const next = readStoredSettings(current);
+      stored = next;
+      const refused = changed.find((key) => Object.hasOwn(next.unreadable, key));
       if (refused !== undefined) {
-        const why = settingError(refused, stored.unreadable[refused]) ?? "it is an older name of a setting that has a value.";
+        const why = settingError(refused, next.unreadable[refused]) ?? "it is an older name of a setting that has a value.";
         return failure(`That setting is not valid: ${why}`);
       }
-      this.#db.setSetting("environment", "settings", storedSettingsValue(stored));
+    }
+    try {
+      this.#db.transaction(() => {
+        if (stored !== null && !this.#db.setSetting("environment", "settings", storedSettingsValue(stored))) {
+          throw new Error("settings");
+        }
+        if (client !== null && !this.#db.setSetting("environment", "client", client)) {
+          throw new Error("client");
+        }
+      });
+    } catch {
+      return failure("The settings could not be saved.");
+    }
+    if (stored !== null) {
+      this.#cached = stored;
       this.#effects.wakeLock();
     }
-    if (client !== null) this.#db.setSetting("environment", "client", client);
     if (shared) for (const [path, value] of updates) this.#effects.recordChange(path, value);
     this.#effects.publish({ type: "settings", settings: this.value });
     // After the save and the publish, so a push error cannot prevent the setting from being saved or announced.

@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, Ellipsis, GitCommitHorizontal, SmilePlus } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 
 import { copyText } from "@/chat/actions";
 import { ChatMarkdown } from "@/chat/markdown/ChatMarkdown";
@@ -24,7 +24,7 @@ import { WriteBox } from "./WriteBox";
 const QUIET_SHOWN = 3;
 const PROSE = "text-base";
 
-export function Conversation({ onQuote, onLoadMore, loadingMore }: {
+export const Conversation = memo(function Conversation({ onQuote, onLoadMore, loadingMore }: {
   /** Puts a quote of this text in the comment box. */
   onQuote: (body: string) => void;
   onLoadMore?: () => void;
@@ -32,6 +32,7 @@ export function Conversation({ onQuote, onLoadMore, loadingMore }: {
 }) {
   const { detail, now } = useOpenItem();
   const { item } = detail;
+  const rows = useMemo(() => conversationRows(detail.timeline), [detail.timeline]);
   return (
     <div className="flex flex-col gap-6">
       <Post author={item.author} assoc={detail.assoc} when={`${ago(item.created, now)}${detail.edited ? ", edited" : ""}`}
@@ -44,7 +45,7 @@ export function Conversation({ onQuote, onLoadMore, loadingMore }: {
         <Reactions subject={item.id} reactions={detail.reactions} />
       </Post>
 
-      {conversationRows(detail.timeline).map((row, index) => (
+      {rows.map((row, index) => (
         <Row key={rowKey(row, index)} row={row} onQuote={onQuote} />
       ))}
 
@@ -55,7 +56,7 @@ export function Conversation({ onQuote, onLoadMore, loadingMore }: {
       ) : null}
     </div>
   );
-}
+});
 
 function rowKey(row: ConversationRow, index: number): string {
   if (row.type === "comment") return `comment-${row.comment.id}`;
@@ -63,7 +64,7 @@ function rowKey(row: ConversationRow, index: number): string {
   return `quiet-${index}`;
 }
 
-function Row({ row, onQuote }: { row: ConversationRow; onQuote: (body: string) => void }) {
+const Row = memo(function Row({ row, onQuote }: { row: ConversationRow; onQuote: (body: string) => void }) {
   switch (row.type) {
     case "comment":
       return <Comment comment={row.comment} onQuote={onQuote} />;
@@ -72,7 +73,7 @@ function Row({ row, onQuote }: { row: ConversationRow; onQuote: (body: string) =
     case "quiet":
       return <Quiet entries={row.entries} />;
   }
-}
+});
 
 /** Something a person wrote: who and when, then the words, with no box around them. */
 function Post({ author, assoc, said, when, menu, children }: {

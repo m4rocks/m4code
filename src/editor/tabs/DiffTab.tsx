@@ -41,6 +41,13 @@ type View = { kind: "loading" } | { kind: "error"; message: string } | { kind: "
 
 const NO_COMMENTS: ReviewComment[] = [];
 
+const NO_FILES: FileDiff[] = [];
+
+/** Whether two path lists name the same paths, so a kept array can stand in for a recomputed one. */
+function samePaths(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((path) => b.includes(path));
+}
+
 /** Sends a review to its session: queued behind a turn that runs, and kept when the host refuses it. */
 const sendingComments = new Set<string>();
 
@@ -201,8 +208,8 @@ const DiffFile = memo(function DiffFile({
   onTick: (path: string) => void;
   /** Puts back the steps given, of this file; null while the file cannot be written. */
   onRevert: ((file: FileDiff, steps: PutFile[], what: string) => void) | null;
-  onToggle: () => void;
-  onMountSection: (node: HTMLDivElement | null) => void;
+  onToggle: (path: string) => void;
+  onMountSection: (path: string, node: HTMLDivElement | null) => void;
 }) {
   // Parse hunks lazily only while expanded so folding a large file skips the diff parser entirely.
   const diff = useMemo(
@@ -245,9 +252,10 @@ const DiffFile = memo(function DiffFile({
     if (draft !== null) notes.push({ side: draft.side, lineNumber: draft.line, metadata: { kind: "draft" } });
     return notes;
   }, [diff, onRevert, comments, file.path, draft]);
+  const sectionRef = useCallback((node: HTMLDivElement | null) => onMountSection(file.path, node), [file.path, onMountSection]);
 
   return (
-    <div ref={onMountSection} className="mb-2">
+    <div ref={sectionRef} className="mb-2 [contain-intrinsic-block-size:auto_240px] [content-visibility:auto]">
       <div className="flex w-full items-center gap-1 pr-2 pl-3 transition-colors hover:bg-row-hover">
       {ticked !== null && (
         <label className="inline-flex shrink-0 items-center justify-center max-md:size-(--touch-target) [@media(pointer:coarse)]:size-(--touch-target)">
@@ -256,7 +264,7 @@ const DiffFile = memo(function DiffFile({
       )}
       <button
         type="button"
-        onClick={onToggle}
+        onClick={() => onToggle(file.path)}
         aria-expanded={!collapsed}
         className="flex min-w-0 flex-1 items-center gap-1.5 px-1.5 py-2 text-left text-xs"
       >
@@ -332,7 +340,6 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
   const mode = useThemeMode();
   const narrow = useNarrow();
   const commentOn = tab.threadId;
-  const [message, setMessage] = useState("");
   const [choice, setChoice] = useState(preferredStyle);
   // A phone never gets two narrow columns side by side: unified while narrow, whatever was chosen on desktop.
   const style = narrow ? "unified" : choice;
@@ -350,7 +357,12 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
   const [flipped, setFlipped] = useState<string[]>([]);
   const tick = useCallback((path: string) => setFlipped((current) => toggleCollapsed(current, path)), []);
   const sessionEntries = useAppStore((state) => (tab.kind === "diff" && commentOn !== null ? state.details[commentOn]?.entries : undefined));
-  const edited = useMemo(() => editedPaths(sessionEntries ?? [], cwd ?? ""), [sessionEntries, cwd]);
+  const editedNext = useMemo(() => editedPaths(sessionEntries ?? [], cwd ?? ""), [sessionEntries, cwd]);
+  // Most streamed chunks append text, not edits: keep the previous array while the path set is unchanged, so
+  // the split below (memoized on it) does not recompute on every chunk.
+  const [edited, setEdited] = useState(editedNext);
+  if (!samePaths(edited, editedNext)) setEdited(editedNext);
+  const stableEdited = samePaths(edited, editedNext) ? edited : editedNext;
 
   const id = tabKey(tab);
   // The answer is stamped with the request it belongs to, so a reload shows "loading" without setting state in an
@@ -377,10 +389,16 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
   const view: View = answer !== null && answer.tab === tab && answer.key === key ? answer.view : { kind: "loading" };
 
   const { reload } = git;
+  // `reload` is a fresh closure on every git-status render; reading it through a ref keeps `refresh` (and so
+  // `revert` and every `DiffFile`'s revert button) stable instead of new on each render.
+  const reloadRef = useRef(reload);
+  useEffect(() => {
+    reloadRef.current = reload;
+  });
   const refresh = useCallback(() => {
     setRevision((current) => current + 1);
-    reload();
-  }, [reload]);
+    reloadRef.current();
+  }, []);
   const revert = useCallback(async (file: FileDiff, steps: PutFile[], what: string) => {
     if (cwd === null) return;
     const put = async (list: PutFile[]) => {
@@ -400,6 +418,16 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
       notifyFailure(`Could not revert ${what}`, cause);
     }
   }, [cwd, hostId, refresh]);
+  const revertFile = useCallback((file: FileDiff, steps: PutFile[], what: string) => {
+    void revert(file, steps, what);
+  }, [revert]);
+  const toggleFile = useCallback((path: string) => {
+    setCollapsed((current) => toggleCollapsed(current, path));
+  }, []);
+  const mountSection = useCallback((path: string, node: HTMLDivElement | null) => {
+    if (node === null) sections.current.delete(path);
+    else sections.current.set(path, node);
+  }, []);
 
   function chooseStyle(next: "unified" | "split"): void {
     preferredStyle = next;
@@ -414,21 +442,33 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
 
   function reveal(path: string): void {
     setCollapsed((current) => current.filter((entry) => entry !== path));
-    sections.current.get(path)?.scrollIntoView({ block: "start" });
+    // Scroll after the uncollapsed section has been laid out, so it lands at its header rather than its old height.
+    requestAnimationFrame(() => sections.current.get(path)?.scrollIntoView({ block: "start" }));
   }
 
   // In a folder others change too, this session's files come first and are the ones a commit starts with.
-  const { own, others } = splitChanges(view.kind === "ready" ? view.files : [], edited, cwd ?? "");
+  // Memoized: `diffFileEntries` runs a Myers pass per file, so it must not rerun on unrelated renders
+  // (a folded file, a hovered control) — only when the files themselves change.
+  const readyFiles = view.kind === "ready" ? view.files : NO_FILES;
+  const { own, others } = useMemo(() => splitChanges(readyFiles, stableEdited, cwd ?? ""), [readyFiles, stableEdited, cwd]);
   const shared = own.length > 0 && others.length > 0;
-  const files = shared ? [...own, ...others] : view.kind === "ready" ? view.files : [];
-  const ticked = (path: string) => (shared && others.some((file) => file.path === path)) === flipped.includes(path);
-  const entries = diffFileEntries(files);
-  const totals = diffTotals(entries);
+  const files = useMemo(() => (shared ? [...own, ...others] : readyFiles), [shared, own, others, readyFiles]);
+  const tickedFor = useCallback(
+    (path: string) => (shared && others.some((file) => file.path === path)) === flipped.includes(path),
+    [shared, others, flipped],
+  );
+  const entries = useMemo(() => diffFileEntries(files), [files]);
+  const totals = useMemo(() => diffTotals(entries), [entries]);
   const written = useReviewComments((state) => (commentOn === null ? undefined : state.byThread[commentOn])) ?? NO_COMMENTS;
   // A turn's files stay in its diff once they are committed; only what git still calls changed can be committed.
-  const changed = new Set(git.status?.files.map((file) => file.path));
-  const open = entries.filter((entry) => !entry.binary && changed.has(entry.path));
-  const chosen = files.filter((file) => !file.binary && changed.has(file.path) && ticked(file.path));
+  const status = git.status;
+  const changed = useMemo(() => new Set(status?.files.map((file) => file.path)), [status]);
+  const open = useMemo(() => entries.filter((entry) => !entry.binary && changed.has(entry.path)), [entries, changed]);
+  const chosen = useMemo(
+    () => files.filter((file) => !file.binary && changed.has(file.path) && tickedFor(file.path)),
+    [files, changed, tickedFor],
+  );
+  const chosenPaths = useMemo(() => committedPaths(chosen), [chosen]);
   const summary = view.kind === "ready" ? `${entries.length} ${entries.length === 1 ? "file" : "files"}` : null;
 
   return (
@@ -532,15 +572,12 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
                 wrap={wrap}
                 collapsed={collapsed.includes(file.path)}
                 commentOn={commentOn}
-                ticked={tab.kind === "checkpoint" || file.binary || git.status === null || !changed.has(file.path) ? null : ticked(file.path)}
+                ticked={tab.kind === "checkpoint" || file.binary || git.status === null || !changed.has(file.path) ? null : tickedFor(file.path)}
                 committed={git.status !== null && !changed.has(file.path)}
                 onTick={tick}
-                onRevert={cwd === null ? null : (...args) => void revert(...args)}
-                onToggle={() => setCollapsed((current) => toggleCollapsed(current, file.path))}
-                onMountSection={(node) => {
-                  if (node === null) sections.current.delete(file.path);
-                  else sections.current.set(file.path, node);
-                }}
+                onRevert={cwd === null ? null : revertFile}
+                onToggle={toggleFile}
+                onMountSection={mountSection}
               />
               </Fragment>
             ))}
@@ -564,9 +601,13 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
           </Button>
         </div>
       )}
-      {cwd !== null && tab.kind === "diff" && open.length > 0 && (
-        <CommitBar cwd={cwd} message={message} setMessage={setMessage} hostId={hostId} branch={git.status?.branch ?? null} paths={committedPaths(chosen)} reviewed={chosen}
-          count={chosen.length} of={open.length} quiet={written.length > 0} onDone={refresh} />
+      {cwd !== null && tab.kind === "diff" && (
+        // Keep the bar mounted while there is nothing to commit, so a typed message survives an empty diff or a
+        // folder outside a repository and comes back when there is something to commit again.
+        <div className={cn("shrink-0", open.length === 0 && "hidden")}>
+          <CommitBar cwd={cwd} hostId={hostId} branch={git.status?.branch ?? null} paths={chosenPaths} reviewed={chosen}
+            count={chosen.length} of={open.length} quiet={written.length > 0} onDone={refresh} />
+        </div>
       )}
     </div>
   );

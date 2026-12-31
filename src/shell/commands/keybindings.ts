@@ -36,9 +36,18 @@ export const APP_SHORTCUTS = {
   find: "mod+f",
 } as const;
 
+let macUserAgent: string | null = null;
+let macCached = false;
+
 export function isMac(): boolean {
   if (typeof navigator === "undefined") return false;
-  return /Mac|iPhone|iPad/.test(navigator.userAgent);
+  // The user agent never changes in a real session, so this resolves once; keyed on it so a changed agent re-resolves.
+  const userAgent = navigator.userAgent;
+  if (userAgent !== macUserAgent) {
+    macUserAgent = userAgent;
+    macCached = /Mac|iPhone|iPad/.test(userAgent);
+  }
+  return macCached;
 }
 
 export function parseCombo(combo: string): Combo {
@@ -53,6 +62,18 @@ export function parseCombo(combo: string): Combo {
     shift: parts.includes("shift"),
     alt: parts.includes("alt") || parts.includes("option"),
   };
+}
+
+/** Combos are parsed once and reused: a keydown used to re-split and re-scan every registered chord. */
+const parsedCombos = new Map<string, Combo>();
+
+function parseComboCached(combo: string): Combo {
+  let parsed = parsedCombos.get(combo);
+  if (parsed === undefined) {
+    parsed = parseCombo(combo);
+    parsedCombos.set(combo, parsed);
+  }
+  return parsed;
 }
 
 /** Physical keys that `event.code` and a combo call the same. */
@@ -90,6 +111,9 @@ export function keyOfCode(code: string): string | null {
  */
 function keyMatches(event: KeyboardEvent, expected: string): boolean {
   const code = keyOfCode(event.code);
+  // Shift only capitalizes a Latin letter, and Dvorak/Colemak/AZERTY place letters differently from US `code`:
+  // read the typed letter, not the key's physical position.
+  if (!event.altKey && /^[a-zA-Z]$/.test(event.key)) return event.key.toLowerCase() === expected;
   if (event.shiftKey || event.altKey || /^[0-9]$/.test(expected)) {
     return code !== null ? code === expected : event.key.toLowerCase() === expected;
   }
@@ -105,7 +129,9 @@ function modMatches(event: KeyboardEvent, mod: boolean, ctrl: boolean): boolean 
   return event.ctrlKey === (mod || ctrl) && !event.metaKey;
 }
 
-export function matchesCombo(event: KeyboardEvent, combo: string): boolean {
+function matchesParsed(event: KeyboardEvent, parsed: Combo): boolean {
+  // Every app chord carries Meta or Control (see the module note); without either, no chord can match.
+  if ((parsed.mod || parsed.ctrl) && !event.metaKey && !event.ctrlKey) return false;
   // AltGr on Windows/Linux reports Ctrl+Alt and rewrites event.key to a composed character (e.g. "ń" on KeyN);
   // never hijack character composition as an app shortcut.
   if (
@@ -119,11 +145,14 @@ export function matchesCombo(event: KeyboardEvent, combo: string): boolean {
   ) {
     return false;
   }
-  const parsed = parseCombo(combo);
   if (parsed.shift !== event.shiftKey) return false;
   if (parsed.alt !== event.altKey) return false;
   if (!keyMatches(event, parsed.key)) return false;
   return modMatches(event, parsed.mod, parsed.ctrl);
+}
+
+export function matchesCombo(event: KeyboardEvent, combo: string): boolean {
+  return matchesParsed(event, parseComboCached(combo));
 }
 
 /**
@@ -132,16 +161,19 @@ export function matchesCombo(event: KeyboardEvent, combo: string): boolean {
  * readline own Ctrl+P (history), Ctrl+E and Ctrl+K (end and kill the line) and Ctrl+B (back a character), and taking
  * those would make the terminal unusable.
  */
-const TERMINAL_CHORDS: readonly string[] = [
+const TERMINAL_CHORDS: readonly Combo[] = [
   APP_SHORTCUTS.palette,
   APP_SHORTCUTS.terminal,
   APP_SHORTCUTS.context,
-];
+].map(parseComboCached);
+const CONTROL_TAB = parseComboCached("ctrl+tab");
+const CONTROL_SHIFT_TAB = parseComboCached("ctrl+shift+tab");
 
 /** Whether a keystroke in a focused terminal belongs to the app rather than to the shell. */
 export function appTakesKeyFromTerminal(event: KeyboardEvent): boolean {
-  if (TERMINAL_CHORDS.some((combo) => matchesCombo(event, combo))) return true;
-  return isDesktop() && (matchesCombo(event, "ctrl+tab") || matchesCombo(event, "ctrl+shift+tab"));
+  if (!event.metaKey && !event.ctrlKey) return false;
+  if (TERMINAL_CHORDS.some((parsed) => matchesParsed(event, parsed))) return true;
+  return isDesktop() && (matchesParsed(event, CONTROL_TAB) || matchesParsed(event, CONTROL_SHIFT_TAB));
 }
 
 /** Keys whose names are words in a combo but are drawn as symbols. */
@@ -162,7 +194,7 @@ function keyLabel(key: string): string {
 
 /** `mod+shift+p` as it is drawn in the palette: `⌘⇧P` on macOS, `Ctrl+Shift+P` elsewhere. */
 export function formatShortcut(combo: string): string {
-  const parsed = parseCombo(combo);
+  const parsed = parseComboCached(combo);
   if (isMac()) {
     return `${parsed.ctrl ? "⌃" : ""}${parsed.mod ? "⌘" : ""}${parsed.shift ? "⇧" : ""}${parsed.alt ? "⌥" : ""}${keyLabel(parsed.key)}`;
   }
@@ -196,14 +228,34 @@ export function displayShortcut(command: Command, desktop = isDesktop()): string
   return (desktop ? command.desktopShortcuts?.[0] : undefined) ?? command.shortcut;
 }
 
+/** Each command's chords parsed once, held by the command itself so unregistering it lets the entry go. */
+const commandParsed = new WeakMap<Command, { own: Combo[]; desktop: Combo[] }>();
+
+function parsedFor(command: Command): { own: Combo[]; desktop: Combo[] } {
+  let entry = commandParsed.get(command);
+  if (entry === undefined) {
+    entry = {
+      own: command.shortcut ? [parseComboCached(command.shortcut)] : [],
+      desktop: (command.desktopShortcuts ?? []).map(parseComboCached),
+    };
+    commandParsed.set(command, entry);
+  }
+  return entry;
+}
+
 /** The command a keystroke asks for, or undefined when no registered shortcut matches it. */
 export function matchingCommand(event: KeyboardEvent): Command | undefined {
   if (event.repeat) return undefined;
+  // No registered shortcut works without Meta or Control, so a plain keystroke (typing included) costs two reads.
+  if (!event.metaKey && !event.ctrlKey) return undefined;
   const desktop = isDesktop() && !overlayOpen();
-  return commandList().find(
-    (command) =>
-      commandShortcuts(command, desktop).some((combo) => matchesCombo(event, combo)) && (command.when?.() ?? true),
-  );
+  return commandList().find((command) => {
+    const parsed = parsedFor(command);
+    const hit =
+      parsed.own.some((combo) => matchesParsed(event, combo)) ||
+      (desktop && parsed.desktop.some((combo) => matchesParsed(event, combo)));
+    return hit && (command.when?.() ?? true);
+  });
 }
 
 /**
@@ -213,6 +265,7 @@ export function installKeybindings(): () => void {
   if (typeof window === "undefined") return () => {};
   const handler = (event: KeyboardEvent) => {
     if (event.defaultPrevented) return;
+    if (!event.metaKey && !event.ctrlKey) return;
     const command = matchingCommand(event);
     if (command === undefined) return;
     event.preventDefault();

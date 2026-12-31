@@ -11,11 +11,18 @@ const DARK_QUERY = "(prefers-color-scheme: dark)";
  * A single shared observer and media listener serve every mounted code block, diff, and editor tab.
  */
 
+let darkMedia: MediaQueryList | null = null;
+
+function darkMediaQuery(): MediaQueryList {
+  if (darkMedia === null) darkMedia = window.matchMedia(DARK_QUERY);
+  return darkMedia;
+}
+
 function read(): ThemeMode {
   const declared = document.documentElement.dataset.theme;
   if (declared === "dark") return "dark";
   if (declared === "light") return "light";
-  return window.matchMedia(DARK_QUERY).matches ? "dark" : "light";
+  return darkMediaQuery().matches ? "dark" : "light";
 }
 
 const listeners = new Set<() => void>();
@@ -27,7 +34,7 @@ function notify(): void {
 
 function attach(): void {
   if (detach !== null) return;
-  const media = window.matchMedia(DARK_QUERY);
+  const media = darkMediaQuery();
   media.addEventListener("change", notify);
   const observer = new MutationObserver(notify);
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "class"] });

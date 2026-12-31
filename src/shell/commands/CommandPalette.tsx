@@ -1,6 +1,8 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
+import type { Project } from "@/protocol/Project";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import {
@@ -17,11 +19,15 @@ import { displayShortcut, formatShortcut } from "./keybindings";
 import { paletteSessions, sortedGroups } from "./palette.logic";
 import { commandList, runCommand, subscribeCommands } from "./registry";
 
+/** What the sessions subscriptions read while the palette is closed: stable, so a closed palette never re-renders. */
+const EMPTY_THREADS: Record<string, ThreadSummary> = {};
+const EMPTY_PROJECTS: Project[] = [];
+
 /** Mod+Shift+P: the sessions to go to, those waiting on the user first, then everything the app registered. */
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const commands = useSyncExternalStore(subscribeCommands, commandList);
-  const threads = useAppStore((state) => state.threads);
-  const projects = useAppStore((state) => state.projects);
+  const threads = useAppStore((state) => (open ? state.threads : EMPTY_THREADS));
+  const projects = useAppStore((state) => (open ? state.projects : EMPTY_PROJECTS));
   const current = useSelection((state) => state.threadId);
   const [query, setQuery] = useState("");
 

@@ -40,10 +40,10 @@ export function isFolder(path: string): boolean {
   }
 }
 
-/** A `[core]` setting of a repository's own config file. */
-function coreSetting(commonDir: string, key: string): string | null {
+/** The `[core]` settings of a repository's own config file, read and parsed once; a later line wins, as before. */
+function coreSettings(commonDir: string): ReadonlyMap<string, string> {
+  const found = new Map<string, string>();
   let core = false;
-  let found: string | null = null;
   for (const raw of (read(join(commonDir, "config")) ?? "").split("\n")) {
     const line = raw.trim();
     if (line.startsWith("[")) {
@@ -51,9 +51,12 @@ function coreSetting(commonDir: string, key: string): string | null {
       continue;
     }
     const at = line.indexOf("=");
-    if (!core || at < 0 || line.slice(0, at).trim().toLowerCase() !== key) continue;
+    if (!core || at < 0) continue;
     const value = line.slice(at + 1).trim();
-    found = value.startsWith('"') ? value.slice(1, value.indexOf('"', 1)).replaceAll("\\\\", "\\") : (value.split(/[#;]/)[0] as string).trim();
+    found.set(
+      line.slice(0, at).trim().toLowerCase(),
+      value.startsWith('"') ? value.slice(1, value.indexOf('"', 1)).replaceAll("\\\\", "\\") : (value.split(/[#;]/)[0] as string).trim(),
+    );
   }
   return found;
 }
@@ -69,8 +72,9 @@ function fromGitDir(gitDir: string, folder: string | null): Repo | null {
   const linked = common !== null;
   let workdir = folder;
   if (!linked) {
-    const set = coreSetting(commonDir, "worktree");
-    if (coreSetting(commonDir, "bare")?.toLowerCase() === "true") workdir = null;
+    const core = coreSettings(commonDir);
+    const set = core.get("worktree") ?? null;
+    if (core.get("bare")?.toLowerCase() === "true") workdir = null;
     else if (set !== null) workdir = resolve(gitDir, set);
     else if (workdir === null && basename(gitDir) === ".git") workdir = dirname(gitDir);
   } else if (workdir === null) {

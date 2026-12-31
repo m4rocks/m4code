@@ -263,15 +263,19 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
         const old = Object.hasOwn(known, row.hostId) ? known[row.hostId]?.[row.id] : undefined;
         if (old?.[0] !== versions[0] || old[1] !== versions[1]) rows.push(row);
       };
-      for (const row of db.prepare("SELECT * FROM session_versions").all()) {
+      for (const row of db
+        .prepare("SELECT *, COALESCE(json_extract(checkpoint, '$.version'), 0) AS cp_version FROM session_versions")
+        .all()) {
         const id = d.string(row["id"]);
-        const cp = row["checkpoint"] == null ? null : checkpoint(JSON.parse(d.string(row["checkpoint"])));
         const held = Object.hasOwn(known, host.environmentId) ? known[host.environmentId]?.[id] : undefined;
-        if (held?.[0] === Number(row["version"]) && held[1] === (cp?.version ?? 0)) {
+        // The checkpoint version comes from the store here, so a session the caller already holds is skipped without
+        // parsing its checkpoint at all; the parse below runs only for one that will be sent.
+        if (held?.[0] === Number(row["version"]) && held[1] === Number(row["cp_version"] ?? 0)) {
           // The caller has this one: nothing of it is read.
           (resultHeads[host.environmentId] ??= Object.create(null) as Record<string, readonly [number, number]>)[id] = held;
           continue;
         }
+        const cp = row["checkpoint"] == null ? null : checkpoint(JSON.parse(d.string(row["checkpoint"])));
         const deleted = Number(row["deleted"]) !== 0;
         const thread = deleted
           ? null

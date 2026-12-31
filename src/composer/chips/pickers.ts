@@ -1,5 +1,5 @@
 import { notifyFailure } from "@/chat/actions";
-import { modelCatalog, type Choice, type ChoiceRow, type PickerModel } from "@/components/ModelPicker";
+import { modelCatalog, type Choice, type ChoiceRow, type ModelChoice, type PickerModel } from "@/components/ModelPicker";
 import type { Effort } from "@/protocol/Effort";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { ThreadState } from "@/protocol/ThreadState";
@@ -158,11 +158,14 @@ export function newSessionPicker({
   value,
   onChange,
   harnesses,
+  catalog,
   defaults,
 }: {
   value: NewSessionDraft;
   onChange: (patch: Partial<NewSessionDraft>) => void;
   harnesses: HarnessInfo[];
+  /** The memoized `modelCatalog(harnesses)`, when the caller keeps one across renders. */
+  catalog?: ModelChoice[];
   /** The Settings defaults (`new_session.effort`, `new_session.permission_mode`) a harness switch falls back to. */
   defaults: { effort: unknown; permission: unknown };
 }): PickerModel {
@@ -178,7 +181,7 @@ export function newSessionPicker({
         : (info?.name ?? "No harness");
 
   return {
-    models: modelCatalog(harnesses),
+    models: catalog ?? modelCatalog(harnesses),
     selected: { harness: value.harness, model: value.model },
     modelName,
     effortName: value.effort ? effortLabel(value.effort) : null,

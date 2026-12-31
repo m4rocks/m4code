@@ -94,7 +94,8 @@ export function sendOff(id: string, kind: SendOffKind, landed: () => void): void
     landed();
     return;
   }
-  flying.set(id, [landed]);
+  const waiting = [landed];
+  flying.set(id, waiting);
   const look = LOOK[kind];
 
   // The copy flies above everything, where the row was; the row stays behind as an empty slot that folds shut.
@@ -102,7 +103,13 @@ export function sendOff(id: string, kind: SendOffKind, landed: () => void): void
   for (const backdrop of ghost.querySelectorAll<HTMLElement>("[data-swipe-backdrop]")) {
     backdrop.remove();
   }
+  let swipeX = 0;
   for (const content of ghost.querySelectorAll<HTMLElement>("[data-swipe-content]")) {
+    const stored = content.dataset.swipeX === undefined ? Number.NaN : Number(content.dataset.swipeX);
+    const match = /translateX\((-?[\d.]+)px\)/.exec(content.style.transform);
+    const shown = match === null ? Number.NaN : Number(match[1]);
+    const value = Number.isFinite(stored) ? stored : shown;
+    if (Number.isFinite(value) && value !== 0) swipeX = value;
     content.style.transform = "";
   }
   for (const marked of [ghost, ...ghost.querySelectorAll<HTMLElement>("[data-session-id],[data-session-group]")]) {
@@ -162,19 +169,19 @@ export function sendOff(id: string, kind: SendOffKind, landed: () => void): void
     ],
     { duration: total, fill: "forwards" },
   );
-  // Close drops briskly with a small tilt; snooze lifts a little, then drifts down and blurs, as if dozing off.
+  // Close drops briskly with a small tilt; snooze lifts a little, then drifts down, as if dozing off.
   const flight: Keyframe[] =
     kind === "closed"
       ? [
-          { transform: "translate(0, 0) scale(1) rotate(0deg)", opacity: 1, offset: 0 },
-          { transform: "translate(0, 0) scale(1.02) rotate(0deg)", opacity: 1, offset: marked },
-          { transform: `translate(${dx * 0.25}px, ${dy * 0.15 - 6}px) scale(0.95) rotate(-1.5deg)`, opacity: 1, offset: marked + (1 - marked) * 0.3 },
+          { transform: `translate(${swipeX}px, 0) scale(1) rotate(0deg)`, opacity: 1, offset: 0 },
+          { transform: `translate(${swipeX}px, 0) scale(1.02) rotate(0deg)`, opacity: 1, offset: marked },
+          { transform: `translate(${swipeX + (dx - swipeX) * 0.25}px, ${dy * 0.15 - 6}px) scale(0.95) rotate(-1.5deg)`, opacity: 1, offset: marked + (1 - marked) * 0.3 },
           { transform: `translate(${dx}px, ${dy}px) scale(0.45) rotate(2deg)`, opacity: 0, offset: 1 },
         ]
       : [
-          { transform: "translate(0, 0) scale(1)", opacity: 1, filter: "blur(0px)", offset: 0 },
-          { transform: "translate(0, -5px) scale(1.01)", opacity: 1, filter: "blur(0px)", offset: marked },
-          { transform: `translate(${dx}px, ${dy}px) scale(0.55)`, opacity: 0, filter: "blur(3px)", offset: 1 },
+          { transform: `translate(${swipeX}px, 0) scale(1)`, opacity: 1, offset: 0 },
+          { transform: `translate(${swipeX}px, -5px) scale(1.01)`, opacity: 1, offset: marked },
+          { transform: `translate(${dx}px, ${dy}px) scale(0.55)`, opacity: 0, offset: 1 },
         ];
   const drop = ghost.animate(flight, {
     duration: total,
@@ -193,10 +200,10 @@ export function sendOff(id: string, kind: SendOffKind, landed: () => void): void
   source.style.overflow = "hidden";
 
   const land = () => {
-    const waiting = flying.get(id);
-    if (waiting === undefined || !ghost.isConnected) return;
-    ghost.remove();
+    if (flying.get(id) !== waiting) return;
     flying.delete(id);
+    window.clearTimeout(fallback);
+    ghost.remove();
     // Drawn before the row gets its look back below, or it would show again for a frame.
     flushSync(() => {
       for (const done of waiting) done();
@@ -211,7 +218,7 @@ export function sendOff(id: string, kind: SendOffKind, landed: () => void): void
   };
   void Promise.all([drop.finished, fold.finished]).then(land, land);
   // A tab in the background may hold the animations back; the list must not wait on them.
-  window.setTimeout(land, total + 400);
+  const fallback = window.setTimeout(land, total + 400);
 }
 
 /** The shelf header bumps its count and glows briefly as the session lands in it. */

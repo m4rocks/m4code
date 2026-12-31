@@ -10,6 +10,7 @@ import { labeledOutput, titleInCwd, toolTextContent } from "@/chat/timeline/time
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { harnessColorClass } from "@/lib/harness";
 import { cn } from "@/lib/utils";
+import type { PendingRequest } from "@/protocol/PendingRequest";
 import type { ToolCall } from "@/protocol/ToolCall";
 import { useSelection } from "@/runtime/selection";
 import { useModelName } from "@/runtime/modelName";
@@ -26,6 +27,8 @@ import { nativeToolPhase, subagentCurrentStep, subagentPhaseOfStatus, type Subag
  */
 
 const PILL = "inline-flex h-5 items-center gap-1 rounded-full px-2 text-xs font-medium";
+
+const NO_PENDING: PendingRequest[] = [];
 
 const PHASES: Record<SubagentPhase, { icon?: LucideIcon; label: string; tone: string }> = {
   running: { label: "Running", tone: "bg-info/15 text-info" },
@@ -109,17 +112,32 @@ export function SubagentPane({
   toolCallId?: string | null;
 }) {
   const thread = useAppStore((state) => state.threads[threadId]);
-  const detail = useAppStore((state) => state.details[threadId]);
   // Held here too while this pane still needs it, including for a native tool call shown from the previous parent.
   useFollowThread(threadId);
   const selected = useSelection((s) => s.threadId === threadId);
   const harness = thread?.harness ?? "claude";
   const model = useModelName(threadId, harness, thread?.model ?? null);
+  const own = thread !== undefined && thread.parentId === null;
+  // Targeted detail selectors, never the whole detail: a streamed token replaces the entries array, and
+  // subscribing to it re-rendered this header on every chunk. Each selector below stands still unless the
+  // one thing it names actually changes, and stands still permanently in the branch that never reads it.
+  const entriesLength = useAppStore((state) =>
+    toolCallId !== null ? 0 : (state.details[threadId]?.entries.length ?? 0),
+  );
+  const call = useAppStore((state) =>
+    toolCallId === null
+      ? undefined
+      : (state.details[threadId]?.entries ?? []).find(
+          (entry): entry is { Tool: ToolCall } => "Tool" in entry && entry.Tool.id === toolCallId,
+        )?.Tool,
+  );
+  const pending = useAppStore((state) =>
+    toolCallId !== null || selected
+      ? NO_PENDING
+      : (state.details[threadId]?.state?.pending ?? NO_PENDING),
+  );
 
   if (toolCallId !== null) {
-    const call = (detail?.entries ?? []).find(
-      (entry): entry is { Tool: ToolCall } => "Tool" in entry && entry.Tool.id === toolCallId,
-    )?.Tool;
     const parentWorking = thread !== undefined && subagentPhaseOfStatus(thread.status) === "running";
     const phase: SubagentPhase = call === undefined ? "stopped" : nativeToolPhase(call, parentWorking);
 
@@ -147,11 +165,11 @@ export function SubagentPane({
   }
 
   // A session of the user's own, opened beside another: it is talked to here as it is in the main pane.
-  const own = thread !== undefined && thread.parentId === null;
   const phase = thread ? subagentPhaseOfStatus(thread.status, thread.statusReason) : "stopped";
-  const step = thread ? subagentCurrentStep(thread, detail) : null;
-  const hasEntries = (detail?.entries.length ?? 0) > 0;
-  const pending = selected || own ? [] : detail?.state?.pending ?? [];
+  // The step is only drawn in the no-transcript placeholder, where the entries are empty by definition, so
+  // it never needs the entries themselves; with a transcript the timeline carries the live step.
+  const step = entriesLength > 0 || thread === undefined ? null : subagentCurrentStep(thread, undefined);
+  const hasEntries = entriesLength > 0;
 
   return (
     <SplitPaneFrame

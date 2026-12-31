@@ -26,6 +26,7 @@ import type { Adapter } from "../harness/adapter.ts";
 import { allows } from "../harness/capabilities.ts";
 import { cacheMinutes, callNews, type CompactionNews, compactionNews, MIN_IDLE_TOKENS } from "../harness/compaction.ts";
 import { isFolder } from "../git/repository.ts";
+import { worktreeDigest } from "../git/snapshot.ts";
 import { usageLimitMessage } from "../harness/limits/message.ts";
 import type { PaceNudge } from "../harness/limits/pace.ts";
 import { RunwayTracker } from "../harness/limits/runway.ts";
@@ -73,7 +74,6 @@ const BRIEF_CHARS = 24_000;
 /** Enough of a compact command's reply to recognize a provider limit in it. */
 const COMPACT_REPLY_CHARS = 4_096;
 const NEW_SESSION = "New session";
-
 const BUSY: readonly ThreadStatus[] = ["working", "starting", "needsYou"];
 const isFollowUp = (message: QueuedMessage | undefined) => message?.origin?.kind === "steer" || message?.origin?.kind === "answer";
 const samePlan = (a: readonly PlanItem[], b: readonly PlanItem[]) =>
@@ -172,6 +172,9 @@ export class Session {
   #reportedMinutes: number | null = null;
   /** Kept with the turns that add them and reread after a rewind, so comparing states costs no query. */
   #checkpoints: Checkpoint[];
+  /** HEAD + worktree digest at the last checkpoint taken here, and the folder it was taken in: a turn that starts with
+   * the same digest reuses that checkpoint's snapshot instead of taking another. */
+  #checkpointDigest: { readonly folder: string; readonly digest: string } | null = null;
   #spans: TurnSpan[];
   #lastState: ThreadState | null = null;
   /** Something other than the conversation's text may have changed since the last published state. */
@@ -1051,6 +1054,7 @@ export class Session {
       this.#owed.published = Math.min(this.#owed.published, length);
       // The rewind dropped the later checkpoints before it asked for this cut.
       this.#checkpoints = host.db.checkpoints(id);
+      this.#checkpointDigest = null;
       host.db.setSessionId(id, null);
       // A fresh session forgets what was cut; the next prompt carries what is left.
       const agent = this.#agent;
@@ -1337,15 +1341,36 @@ export class Session {
       if (!slash && !hidden && own) host.maybeTitle(id, message.text);
     });
 
-  /** Captured before the turn starts, never mid-turn. */
+  /** Captured before the turn starts, never mid-turn. A start whose HEAD and working tree digest matches the last
+   * checkpoint's reuses its snapshot for this turn's checkpoint, instead of taking the same snapshot again. */
   readonly #checkpoint = (from: number, words: string) =>
     Effect.gen({ self: this }, function* () {
+      const last = this.#checkpoints.at(-1);
+      const digest = yield* worktreeDigest(this.#folder);
+      const record = (gitRef: string) => {
+        const checkpoint: Checkpoint = {
+          ordinal: (last?.ordinal ?? 0) + 1,
+          gitRef,
+          entryIndex: from,
+          createdAt: this.#now(),
+          prompt: firstChars(words, 200),
+        };
+        this.#host.db.addCheckpoint(this.#id, this.#folder, checkpoint);
+        this.#checkpoints = [...this.#checkpoints, checkpoint];
+      };
+      if (
+        digest !== null &&
+        last !== undefined &&
+        this.#checkpointDigest?.folder === this.#folder &&
+        this.#checkpointDigest.digest === digest
+      ) {
+        record(last.gitRef);
+        return;
+      }
       const gitRef = yield* this.#host.workspace.checkpoint(this.#folder, this.#id);
       if (gitRef === null) return;
-      const ordinal = (this.#checkpoints.at(-1)?.ordinal ?? 0) + 1;
-      const checkpoint: Checkpoint = { ordinal, gitRef, entryIndex: from, createdAt: this.#now(), prompt: firstChars(words, 200) };
-      this.#host.db.addCheckpoint(this.#id, this.#folder, checkpoint);
-      this.#checkpoints = [...this.#checkpoints, checkpoint];
+      record(gitRef);
+      this.#checkpointDigest = digest === null ? null : { folder: this.#folder, digest };
     });
 
   /** The message, with the conversation before it when the agent has lost its own memory of it. */
@@ -1584,13 +1609,15 @@ export class Session {
       const previousPlan = kind === "plan" ? thread.plan : null;
       if (kind === "usage_update" && this.#turn !== null && count(at(update, "used")) !== null && count(at(update, "size")) !== null) this.#turn.contextUpdated = true;
       const index = thread.apply(update);
-      const entry = index === null ? undefined : thread.entries[index];
+      const entry = index === null ? undefined : thread.entryAt(index);
       if (index !== null && entry !== undefined) {
         this.#changed(index);
-        const tool = "Tool" in entry ? entry.Tool : null;
-        host.github.observe(id, this.#folder, entry, tool === null ? null : thread.toolFolder(tool.id));
-        if (tool !== null && tool.subagent !== null) this.#children.sync(index, update);
-        if (tool !== null) yield* this.#maybeNudgeAdvisor(index);
+        if ("Tool" in entry) {
+          const tool = entry.Tool;
+          host.github.observe(id, this.#folder, entry, thread.toolFolder(tool.id));
+          if (tool.subagent !== null) this.#children.sync(index, update);
+          yield* this.#maybeNudgeAdvisor(index);
+        }
       } else {
         this.#stateStale = true;
         // A hand-off echo that turned out to carry nothing was taken back after it went out.
@@ -1774,7 +1801,10 @@ export class Session {
     // Whoever waits for this run to end reads the reply from the store next.
     this.#save();
     this.#host.db.endRun(turn.run, status, usage, error);
-    this.#spans = this.#host.db.turnSpans(this.#id);
+    // This turn's span is the last still open at its first entry; close it here instead of rereading every span.
+    const at = this.#spans.findLastIndex((span) => span.entryIndex === turn.from && span.endedAt === null);
+    if (at < 0) this.#spans = this.#host.db.turnSpans(this.#id);
+    else this.#spans[at] = { ...this.#spans[at]!, endedAt: Date.now() };
   }
 
   /** The status between turns. A question answered by a later message is still open once the turn that asked it ends. */

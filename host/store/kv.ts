@@ -9,12 +9,15 @@ export const withSettingsTable = <T extends Base>(Parent: T) =>
       return parseJson(this.row("SELECT value FROM settings_kv WHERE scope = ?1 AND path = ?2", scope, path)?.["value"]) ?? null;
     }
 
-    setSetting(scope: string, path: string, value: unknown): void {
-      this.write(
-        "INSERT INTO settings_kv (scope, path, value) VALUES (?1, ?2, ?3) ON CONFLICT(scope, path) DO UPDATE SET value = excluded.value",
-        scope,
-        path,
-        JSON.stringify(value),
+    /** Stores a value, answering false when the database refused the write. */
+    setSetting(scope: string, path: string, value: unknown): boolean {
+      return (
+        this.write(
+          "INSERT INTO settings_kv (scope, path, value) VALUES (?1, ?2, ?3) ON CONFLICT(scope, path) DO UPDATE SET value = excluded.value",
+          scope,
+          path,
+          JSON.stringify(value),
+        ) > 0
       );
     }
 

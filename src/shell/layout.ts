@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import type { Layout } from "react-resizable-panels";
 import { create } from "zustand";
 
@@ -109,6 +110,52 @@ export const COLUMN_WIDTHS: Record<SideColumn, { initial: number; min: number; m
 /** The narrowest the conversation may get before a pane beside it opens over it instead. */
 export const CHAT_MIN_WIDTH = 440;
 
+/**
+ * Stored widths and sizes, parsed once and then kept current by the saves below. Renders read these instead of
+ * re-parsing storage on every frame; `onLayoutChanged` fires on release, not per frame, so each save updates its
+ * cache and writes straight to storage.
+ */
+let widthsCache: Partial<Record<SideColumn, unknown>> | null = null;
+let sizesCache: Sizes | null = null;
+let storageHooked = false;
+
+/** Follows dragged column widths, so a layout that depends on them can update while the drag is still going. */
+const widthListeners = new Set<() => void>();
+let widthsVersion = 0;
+
+function notifyWidths(): void {
+  widthsVersion += 1;
+  for (const listener of widthListeners) listener();
+}
+
+function subscribeWidths(listener: () => void): () => void {
+  widthListeners.add(listener);
+  return () => {
+    widthListeners.delete(listener);
+  };
+}
+
+const widthsVersionSnapshot = () => widthsVersion;
+
+/** A revision that changes whenever a column width changes. */
+export function useColumnWidths(): number {
+  return useSyncExternalStore(subscribeWidths, widthsVersionSnapshot);
+}
+
+function hookStorageInvalidation(): void {
+  if (storageHooked || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+  storageHooked = true;
+  // Another tab or window changed or cleared what was saved: read it again next time.
+  window.addEventListener("storage", (event) => {
+    if (event.key !== null && event.key !== WIDTHS_KEY && event.key !== SIZES_KEY) return;
+    if (event.key === null || event.key === WIDTHS_KEY) {
+      widthsCache = null;
+      notifyWidths();
+    }
+    if (event.key === null || event.key === SIZES_KEY) sizesCache = null;
+  });
+}
+
 /** A column's remembered width, held to its limits. */
 export function loadWidth(column: SideColumn): number {
   const { initial, min, max } = COLUMN_WIDTHS[column];
@@ -117,11 +164,25 @@ export function loadWidth(column: SideColumn): number {
 }
 
 function readWidths(): Partial<Record<SideColumn, unknown>> {
-  return (readStoredJson(WIDTHS_KEY) ?? {}) as Partial<Record<SideColumn, unknown>>;
+  hookStorageInvalidation();
+  if (widthsCache === null) {
+    const stored = readStoredJson(WIDTHS_KEY);
+    widthsCache =
+      stored !== null && typeof stored === "object" && !Array.isArray(stored)
+        ? (stored as Partial<Record<SideColumn, unknown>>)
+        : {};
+  }
+  return widthsCache;
 }
 
 export function saveWidth(column: SideColumn, width: number): void {
-  if (width > 0) writeStored(WIDTHS_KEY, JSON.stringify({ ...readWidths(), [column]: Math.round(width) }));
+  if (!(width > 0)) return;
+  const rounded = Math.round(width);
+  const widths = readWidths();
+  if (widths[column] === rounded) return;
+  widths[column] = rounded;
+  notifyWidths();
+  writeStored(WIDTHS_KEY, JSON.stringify(widths));
 }
 
 export const DEFAULT_LAYOUT: StoredLayout = {
@@ -172,7 +233,13 @@ export const useShellLayout = create<ShellLayoutState>()((set, get) => {
 type Sizes = Record<string, Layout>;
 
 function readSizes(): Sizes {
-  return (readStoredJson(SIZES_KEY) ?? {}) as Sizes;
+  hookStorageInvalidation();
+  if (sizesCache === null) {
+    const stored = readStoredJson(SIZES_KEY);
+    sizesCache =
+      stored !== null && typeof stored === "object" && !Array.isArray(stored) ? (stored as Sizes) : {};
+  }
+  return sizesCache;
 }
 
 /** The remembered sizes of one pane group, if this device has any. */
@@ -209,5 +276,7 @@ export function withoutCollapsed(layout: Layout): Layout {
 }
 
 export function saveSizes(group: string, layout: Layout): void {
-  writeStored(SIZES_KEY, JSON.stringify({ ...readSizes(), [group]: layout }));
+  const sizes = readSizes();
+  sizes[group] = layout;
+  writeStored(SIZES_KEY, JSON.stringify(sizes));
 }

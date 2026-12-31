@@ -196,9 +196,11 @@ export class NativeChildren {
     const { host, folder, schedule } = this.#parent;
     const child = this.#ensure(key, text(at(update, "_meta", "m4code", "subagentTitle")), null);
     const index = child.thread.apply(update);
-    const entry = index === null ? undefined : child.thread.entries[index];
-    if (index === null || entry === undefined) return;
-    host.github.observe(child.threadId, folder(), entry, "Tool" in entry ? child.thread.toolFolder(entry.Tool.id) : null);
+    if (index === null) return;
+    const entry = child.thread.entryAt(index);
+    if (entry !== undefined && "Tool" in entry) {
+      host.github.observe(child.threadId, folder(), entry, child.thread.toolFolder(entry.Tool.id));
+    }
     child.owed.changed(index);
     schedule();
   }

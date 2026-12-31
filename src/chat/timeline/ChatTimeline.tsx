@@ -3,12 +3,14 @@ import { ArrowDownToLine } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { shallow } from "zustand/shallow";
+import { useShallow } from "zustand/react/shallow";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { deliverSends, NOTHING_DELIVERED, pendingFor, usePendingSends, type Delivered, type PendingSend } from "@/runtime/pendingSends";
 import { loadThread, useLoadFailures } from "@/runtime/details";
 import { useSelection } from "@/runtime/selection";
@@ -172,6 +174,11 @@ export function ChatTimeline({
 
   /** The steps and blocks the reader opened. */
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
+  // The same set, kept current by the toggle itself, so the stable `onToggle` does not change identity. `isStepOpen`
+  // deliberately changes with `opened`: `ActivityBlock`'s `sameBlock` memo compares props shallowly, so a stable
+  // identity would let a toggle skip redrawing the row that just opened.
+  const openedRef = useRef(opened);
+  const isStepOpen = useCallback((key: string) => opened.has(key), [opened]);
   const spans = state?.turns ?? EMPTY;
   const turnStartedAt = state?.turnStartedAt ?? null;
   const checkpoints = state?.checkpoints ?? EMPTY;
@@ -195,6 +202,9 @@ export function ChatTimeline({
   );
   const [atEnd, setAtEnd] = useState(true);
   const [atStart, setAtStart] = useState(true);
+  // The same readings, so a scroll that leaves them be does not set state at all.
+  const atEndRef = useRef(true);
+  const atStartRef = useRef(true);
 
   // What the user sent that the host has not shown yet goes at the end, as their own messages.
   const pending = usePendingSends(pendingFor(threadId));
@@ -309,7 +319,16 @@ export function ChatTimeline({
   // Until the host starts the turn (which can take seconds while the agent's CLI loads), the status says so already.
   const lastPending = pendingRows[pendingRows.length - 1];
   const sending = lastPending !== undefined && !lastPending.origin;
-  const threads = useAppStore((store) => store.threads);
+  // The status reads only this session's own subagent threads, so a stream in an unrelated session does not redraw the timeline.
+  const threads = useAppStore(
+    useShallow((store) => {
+      const scoped: Record<string, ThreadSummary> = {};
+      for (const thread of Object.values(store.threads)) {
+        if (thread.parentId === threadId) scoped[thread.id] = thread;
+      }
+      return scoped;
+    }),
+  );
   const status = useMemo(
     () => timelineStatus(entries, { spans, running: busy, turnStartedAt, work, sending, waiting, threadId, threads }),
     [entries, spans, busy, turnStartedAt, work, sending, waiting, threadId, threads],
@@ -577,7 +596,10 @@ export function ChatTimeline({
               run: () => {
                 userScrolling.current = false;
                 follow.current = "idle";
-                setAtEnd(false);
+                if (atEndRef.current) {
+                  atEndRef.current = false;
+                  setAtEnd(false);
+                }
                 scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
               },
             },
@@ -593,7 +615,11 @@ export function ChatTimeline({
     if (!scroller || !content || !loaded) return;
     const syncEnd = () => {
       place();
-      setAtEnd(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1);
+      const endNow = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1;
+      if (endNow !== atEndRef.current) {
+        atEndRef.current = endNow;
+        setAtEnd(endNow);
+      }
     };
     syncEnd();
     const sizes = new ResizeObserver(syncEnd);
@@ -709,18 +735,14 @@ export function ChatTimeline({
   useLayoutEffect(() => {
     opening.current = false;
     shownKinds.current.settled = items.filter((item) => item.kind === "settled").length;
-  });
+  }, [items]);
 
-  const onToggle = useCallback(
-    (key: string) =>
-      setOpened((keys) => {
-        const next = new Set(keys);
-        if (!next.delete(key)) next.add(key);
-        return next;
-      }),
-    [],
-  );
-  const isStepOpen = useCallback((key: string) => opened.has(key), [opened]);
+  const onToggle = useCallback((key: string) => {
+    const next = new Set(openedRef.current);
+    if (!next.delete(key)) next.add(key);
+    openedRef.current = next;
+    setOpened(next);
+  }, []);
 
   // Esc closes the find bar, or stops the turn.
   useEffect(() => {
@@ -748,7 +770,10 @@ export function ChatTimeline({
     userScrolling.current = false;
     follow.current = "latest";
     pinToEnd();
-    setAtEnd(true);
+    if (!atEndRef.current) {
+      atEndRef.current = true;
+      setAtEnd(true);
+    }
   }, [pinToEnd]);
 
   // A notice above the composer sends the reader here: the waiting request (aligned to its top when taller than the
@@ -764,7 +789,11 @@ export function ChatTimeline({
         const top = card.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 16;
         scroller.scrollTop = Math.max(0, top);
         lastTop.current = scroller.scrollTop;
-        setAtEnd(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1);
+        const endNow = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1;
+        if (endNow !== atEndRef.current) {
+          atEndRef.current = endNow;
+          setAtEnd(endNow);
+        }
       } else {
         jumpToLatest();
       }
@@ -779,7 +808,8 @@ export function ChatTimeline({
 
   const jump = (
     // The composer's own column and gutter, so the pill lines up with the box's end rather than the pane's.
-    <div className={cn("pointer-events-none flex", GUTTER)}>
+    // It rises over the pinned status line by a transform, not `bottom`: a layout property would reflow the page every frame.
+    <div className={cn("pointer-events-none flex transition-transform", GUTTER, pinned && "-translate-y-7.5")}>
       <div className="mx-auto flex w-full max-w-3xl justify-end [&>*]:pointer-events-auto">
         <DockChip
           lead={<ArrowDownToLine className="size-3.5" aria-hidden />}
@@ -807,18 +837,27 @@ export function ChatTimeline({
               scrollbarTimer.current = null;
               delete scroller.dataset.scrolling;
             }, SCROLLBAR_VISIBLE_MS);
-            const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+            const top = scroller.scrollTop;
+            const distance = scroller.scrollHeight - top - scroller.clientHeight;
             // Only moving up leaves the end: a reply growing under the finger puts it further away as well.
             // Do not gate leaving the end on `userScrolling` alone so iOS momentum scrolling after finger lift
             // can never be yanked back to the bottom. The slide to a sent message is not the reader's: a fling from
             // before the send, or rows measured shorter on the way, must not end it. A new gesture does (`beginScroll`).
             if (userScrolling.current && distance <= 1) follow.current = "latest";
-            else if (follow.current !== "sending" && scroller.scrollTop < lastTop.current - 1 && distance > 2) follow.current = "idle";
-            lastTop.current = scroller.scrollTop;
+            else if (follow.current !== "sending" && top < lastTop.current - 1 && distance > 2) follow.current = "idle";
+            lastTop.current = top;
             movedAt.current = performance.now();
             hold();
-            setAtEnd(distance <= 1);
-            setAtStart(scroller.scrollTop <= 1);
+            const endNow = distance <= 1;
+            if (endNow !== atEndRef.current) {
+              atEndRef.current = endNow;
+              setAtEnd(endNow);
+            }
+            const startNow = top <= 1;
+            if (startNow !== atStartRef.current) {
+              atStartRef.current = startNow;
+              setAtStart(startNow);
+            }
           }}
           onScrollEnd={() => { userScrolling.current = false; }}
           onWheel={(event) => {
@@ -900,7 +939,7 @@ export function ChatTimeline({
                   onAnimationEnd={virtual.index === latestUserIndex ? (event) => {
                     if (event.animationName === "sent-message") setAnimated(turn.count);
                   } : undefined}
-                  className={`transition-[padding] duration-200 ${SCROLLED_GUTTER} ${lastEntryRow ? "pb-8" : item.kind === "row" && item.row.kind === "user" && item.row.origin?.kind !== "answer" ? "pb-0" : "pb-2"}`}
+                  className={`${SCROLLED_GUTTER} ${lastEntryRow ? "pb-8" : item.kind === "row" && item.row.kind === "user" && item.row.origin?.kind !== "answer" ? "pb-0" : "pb-2"}`}
                 >
                   <div className={matchedRows.includes(virtual.index) ? `${COLUMN} rounded-sm bg-card` : COLUMN}>
                     {item.kind === "settled" ? (
@@ -990,7 +1029,7 @@ export function ChatTimeline({
           ) : null}
         </Reveal>
 
-        <Reveal fade className={cn("pointer-events-none absolute inset-x-0 z-20 transition-[bottom]", pinned ? "bottom-10" : "bottom-2.5")}>
+        <Reveal fade className="pointer-events-none absolute inset-x-0 bottom-2.5 z-20">
           {atEnd || waiting !== null ? null : jump}
         </Reveal>
       </div>

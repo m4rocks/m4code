@@ -4,7 +4,7 @@ import type { ToolCall } from "@/protocol/ToolCall";
 import type { TurnSpan } from "@/protocol/TurnSpan";
 
 import { stripSuggestionsFences } from "../markdown/suggestions.logic";
-import { classifyNotice, noticeStep, parseSubagentNotice, type NoticeStepInfo } from "./notice.logic";
+import { classifyNotice, noticeStep, parseSubagentNotice, type NoticeStepInfo, type ParsedSubagentNotice } from "./notice.logic";
 import { isPassingUpdate, isProgressNote, isSubstantial } from "./reply.logic";
 import { isHiddenPrompt, typedPart } from "./report.logic";
 import { cardCall, type CardRef } from "./subagentNotice.logic";
@@ -86,9 +86,68 @@ type Part = { run: number; index: number } & (
 
 const QUESTION_TOOL_RE = /ask_user|askuserquestion|ask_question/i;
 
+/**
+ * What one entry draws as, parsed once. Entries are immutable — the store replaces an entry rather than editing it —
+ * so a streaming frame reuses every previous entry's facts instead of re-running the classifiers over the whole
+ * conversation. Nothing here reads the fold's changing inputs (spans, timestamps, origins, what is open): only the
+ * entry itself, so a cached fact can never go stale.
+ */
+interface EntryFacts {
+  /** A hidden system or subagent prompt, not the user's words. */
+  hidden: boolean;
+  /** The user's words with any hand-off transcript cut away. */
+  typed: string | null;
+  /** An agent message's words without suggestion fences, trimmed: what the note classifiers read. */
+  agent: string;
+  /** A short progress note, which folds into the work beside it once the next message is there. */
+  progress: boolean;
+  /** A usage-limit error notice, which lives in the status strip rather than the conversation. */
+  limit: boolean;
+  /** The subagent action a notice names, whatever its error flag. */
+  parsed: ParsedSubagentNotice | null;
+  /** The step a small notice becomes. */
+  small: NoticeStepInfo | null;
+  /** The subagent a tool call started or messaged, when the call's answer says. */
+  card: { ref: CardRef | null } | null;
+  /** A scout context call, whose card the scout's notice stands for. */
+  scout: boolean;
+  /** An ask-user call, which keeps the work line open for the answer. */
+  question: boolean;
+}
+
+const factsCache = new WeakMap<Entry, EntryFacts>();
+
+function factsOf(entry: Entry): EntryFacts {
+  const cached = factsCache.get(entry);
+  if (cached !== undefined) return cached;
+  const facts: EntryFacts = {
+    hidden: false, typed: null, agent: "", progress: false, limit: false,
+    parsed: null, small: null, card: null, scout: false, question: false,
+  };
+  if ("User" in entry) {
+    facts.hidden = isHiddenPrompt(entry.User);
+    facts.typed = typedPart(entry.User);
+  } else if ("Agent" in entry) {
+    facts.agent = stripSuggestionsFences(entry.Agent).trim();
+    facts.progress = isProgressNote(facts.agent);
+  } else if ("Notice" in entry) {
+    const { text, error } = entry.Notice;
+    const event = entry.Notice.event ?? null;
+    facts.limit = error && classifyNotice({ text, error, event }).kind === "limit";
+    facts.parsed = parseSubagentNotice(text);
+    facts.small = noticeStep({ text, error, event });
+  } else if ("Tool" in entry) {
+    facts.card = cardCall(entry.Tool);
+    facts.scout = /scout_context/i.test(entry.Tool.title) && entry.Tool.status !== "Failed";
+    facts.question = QUESTION_TOOL_RE.test(entry.Tool.title);
+  }
+  factsCache.set(entry, facts);
+  return facts;
+}
+
 /** Whether the span at the entry continues the step before it instead of starting a new run. */
 function continuesRun(entry: Entry | undefined, last: Part | undefined): boolean {
-  const visibleUser = entry !== undefined && "User" in entry && !isHiddenPrompt(entry.User);
+  const visibleUser = entry !== undefined && "User" in entry && !factsOf(entry).hidden;
   return !visibleUser && last?.kind === "step";
 }
 
@@ -132,33 +191,34 @@ function partsOf(entries: ReadonlyArray<Entry>, input: FoldInput): { parts: Part
     } else if (index < timed && "User" in entry && origins[index]?.kind !== "steer") run = index;
     const at = { run, index };
     const timestamp = timestamps[index] ?? null;
+    const facts = factsOf(entry);
     if ("Tool" in entry) {
       const call = entry.Tool;
       // A subagent's card stands for the call that started or messaged it.
-      if (cardCall(call) === null && !scouted.has(index)) parts.push({ ...at, kind: "step", step: { kind: "tool", key: `tool-${call.id}`, index, call } });
+      if (facts.card === null && !scouted.has(index)) parts.push({ ...at, kind: "step", step: { kind: "tool", key: `tool-${call.id}`, index, call } });
     } else if ("Thought" in entry) {
       parts.push({ ...at, kind: "step", step: { kind: "thought", key: `thought-${index}`, index, text: entry.Thought } });
     } else if ("User" in entry) {
       const ordinal = seenUsers;
       seenUsers += 1;
       // Hidden system and subagent prompts are not the user's words.
-      if (isHiddenPrompt(entry.User)) return;
-      const text = typedPart(entry.User) ?? entry.User;
+      if (facts.hidden) return;
+      const text = facts.typed ?? entry.User;
       const key = input.userKeys?.(index) ?? `user-${index}`;
       parts.push({ ...at, kind: "row", row: { kind: "user", key, index, text, ordinal, timestamp, origin: origins[index] ?? null } });
     } else if ("Agent" in entry) {
-      if (stripSuggestionsFences(entry.Agent).trim() === "") return;
+      if (facts.agent === "") return;
       parts.push({ ...at, kind: "row", row: { kind: "agent", key: `agent-${index}`, index, text: entry.Agent, timestamp } });
     } else if ("Notice" in entry) {
       const { text, error } = entry.Notice;
       const event = entry.Notice.event ?? null;
       // Usage-limit errors live in the status strip above the composer, not as a second card here.
-      if (error && classifyNotice({ text, error, event }).kind === "limit") return;
-      const action = error ? undefined : parseSubagentNotice(text)?.action;
+      if (facts.limit) return;
+      const action = error ? undefined : facts.parsed?.action;
       // A report coming back is told by the card of the run it ends.
       if (action === "reported" || action === "limited") return;
       const row = { kind: "notice" as const, key: `notice-${index}`, index, text, error, event, threadId: entry.Notice.threadId ?? null, timestamp };
-      const small = noticeStep(row);
+      const small = facts.small;
       if (action !== undefined) parts.push({ ...at, kind: "card", row });
       else if (small !== null) parts.push({ ...at, kind: "step", step: { kind: "notice", key: row.key, index, text, notice: small } });
       else parts.push({ ...at, kind: "row", row });
@@ -177,9 +237,10 @@ function scoutCalls(entries: ReadonlyArray<Entry>): Set<number> {
   const calls = new Set<number>();
   let asked: number | null = null;
   entries.forEach((entry, index) => {
-    if ("Tool" in entry && /scout_context/i.test(entry.Tool.title) && entry.Tool.status !== "Failed") asked = index;
+    const facts = factsOf(entry);
+    if ("Tool" in entry && facts.scout) asked = index;
     else if ("User" in entry) asked = null;
-    else if (asked !== null && "Notice" in entry && parseSubagentNotice(entry.Notice.text)?.action === "scouted") {
+    else if (asked !== null && "Notice" in entry && facts.parsed?.action === "scouted") {
       calls.add(asked);
       asked = null;
     }
@@ -193,7 +254,7 @@ function withCardsFromCalls(parts: Part[], entries: ReadonlyArray<Entry>, timest
   const cards = parts.filter((part) => part.kind === "card");
   const calls: Array<{ index: number; ref: CardRef }> = [];
   entries.forEach((entry, index) => {
-    const ref = "Tool" in entry ? cardCall(entry.Tool)?.ref : null;
+    const ref = "Tool" in entry ? factsOf(entry).card?.ref : null;
     if (ref) calls.push({ index, ref });
   });
   if (calls.length === 0) return parts;
@@ -248,7 +309,7 @@ function endEarlierRuns(parts: Part[]): void {
  * once the next message is there, and a longer update once a later one has substance too, so the latest of those stays.
  * Later messages only add to that, so nothing that folded comes back.
  */
-function settle(parts: Part[], isOpen: FoldInput["isOpen"]): void {
+function settle(parts: Part[], entries: ReadonlyArray<Entry>, isOpen: FoldInput["isOpen"]): void {
   const isWork = (part: Part) => part.kind === "step" && (part.step.kind === "tool" || part.step.kind === "thought");
   const note = parts.map(() => false);
   let run: number | null = null;
@@ -265,14 +326,15 @@ function settle(parts: Part[], isOpen: FoldInput["isOpen"]): void {
       closed = false;
     }
     if (part.kind === "step") {
-      if (part.step.kind === "tool" && QUESTION_TOOL_RE.test(part.step.call.title)) closed = false;
+      // A part's index is the entry it was built from, so the entry's own facts answer for it.
+      if (part.step.kind === "tool" && factsOf(entries[part.step.index]!).question) closed = false;
       if (isWork(part)) worked = true;
     } else if (part.kind === "row" && part.row.kind === "user") {
       closed = false;
     } else if (part.kind === "row" && part.row.kind === "agent") {
-      const text = stripSuggestionsFences(part.row.text).trim();
-      note[at] = closed && (isProgressNote(text) || (worked && isPassingUpdate(text, replaced)));
-      replaced = (closed && replaced) || isSubstantial(text);
+      const facts = factsOf(entries[part.index]!);
+      note[at] = closed && (facts.progress || (worked && isPassingUpdate(facts.agent, replaced)));
+      replaced = (closed && replaced) || isSubstantial(facts.agent);
       closed = true;
       worked = false;
     }
@@ -325,7 +387,7 @@ export function timelineItems(entries: ReadonlyArray<Entry>, input: FoldInput = 
   const { parts, spanRuns } = partsOf(entries, input);
   const from = liveRun(entries, input, spanRuns);
   endEarlierRuns(parts);
-  settle(parts, input.isOpen);
+  settle(parts, entries, input.isOpen);
   joinCards(parts, input.isOpen);
 
   /** The last message of each run, which keeps its buttons however short it is. */
@@ -385,7 +447,7 @@ export function timelineItems(entries: ReadonlyArray<Entry>, input: FoldInput = 
     group = null;
     const { row } = part;
     const streaming = row.kind === "agent" && row.index >= from && row.index === entries.length - 1;
-    const bare = row.kind === "agent" && (streaming || (isProgressNote(stripSuggestionsFences(row.text).trim()) && !(row.index < from && answers.has(row.index))));
+    const bare = row.kind === "agent" && (streaming || (factsOf(entries[row.index]!).progress && !(row.index < from && answers.has(row.index))));
     out.push({ kind: "row", key: row.key, row, streaming, bare });
   }
   close(from <= entries.length - 1);

@@ -787,18 +787,31 @@ export async function disconnectHost(hostId: string, dismiss: true | "revoked" =
  * open, then close it again.
  */
 function rememberSessions(): () => void {
+  const DEBOUNCE_MS = 2000;
+  const MAX_WAIT_MS = 10_000;
   let timer: number | undefined;
+  let deadline: number | null = null;
   const save = () => {
     timer = undefined;
+    deadline = null;
     const state = useAppStore.getState();
     const environments = Object.values(state.environments);
     // A desktop this client disconnected from is not listed, which says nothing of its sessions.
     const dismissed = useHosts.getState().dismissedPeerIds;
+    // Every listed session under its owner in one pass, instead of rescanning all threads for every host.
+    const byHost = new Map<string, ThreadSummary[]>();
+    for (const thread of Object.values(state.threads)) {
+      const hostId = state.threadHosts[thread.id];
+      if (hostId === undefined) continue;
+      const list = byHost.get(hostId);
+      if (list === undefined) byHost.set(hostId, [thread]);
+      else list.push(thread);
+    }
     for (const id of new Set([...Object.keys(state.environments), ...Object.keys(rememberedHosts())])) {
       const env = state.environments[id];
       const name = env?.welcome ? env.name : rememberedHosts()[id]?.name;
       if (env?.isLocal || name === undefined || dismissed.includes(id)) continue;
-      rememberHost(id, name, Object.values(state.threads).filter((thread) => state.threadHosts[thread.id] === id), machineOf(state, id));
+      rememberHost(id, name, byHost.get(id) ?? [], machineOf(state, id));
     }
     // A desktop nothing names any more (removed, or back under a new id) would stay listed as offline for good.
     // Wait until every mounted host has reported its peers before pruning, so an offline or slow startup cannot
@@ -822,12 +835,26 @@ function rememberSessions(): () => void {
       void deleteReplicas(id).catch(() => undefined);
     }
   };
+  const flush = () => {
+    if (timer === undefined) return;
+    const pending = timer;
+    save();
+    window.clearTimeout(pending);
+  };
   const unsubscribe = useAppStore.subscribe((state, previous) => {
-    if (state.environments !== previous.environments || state.threads !== previous.threads) timer ??= window.setTimeout(save, 2000);
+    // A debounce with a deadline: churn resets the short wait, but continuous streaming cannot postpone the save forever.
+    if (state.environments !== previous.environments || state.threads !== previous.threads) {
+      const now = Date.now();
+      if (deadline === null) deadline = now + MAX_WAIT_MS;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(save, Math.max(0, Math.min(DEBOUNCE_MS, deadline - now)));
+    }
   });
+  window.addEventListener("pagehide", flush);
   return () => {
     unsubscribe();
-    window.clearTimeout(timer);
+    window.removeEventListener("pagehide", flush);
+    flush();
   };
 }
 

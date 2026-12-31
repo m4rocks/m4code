@@ -1,5 +1,5 @@
 import { ArrowUpFromLine, GitCommitHorizontal, Sparkles } from "lucide-react";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { toast } from "sonner";
 
 import { messageOf } from "@/lib/errors";
@@ -12,22 +12,23 @@ import { Textarea } from "@/ui/textarea";
 /**
  * The foot of a review: a message, and the commit of the files ticked above it. An empty message is written by the
  * text generation model as part of the commit, as the side panel's one press does.
+ *
+ * The message lives here, not in the diff above it: typing must not re-run the diff's parse over every file.
  */
-export function CommitBar({ cwd, hostId, branch, paths, reviewed, message, setMessage, count, of, quiet, onDone }: {
+export const CommitBar = memo(function CommitBar({ cwd, hostId, branch, paths, reviewed, count, of, quiet, onDone }: {
   cwd: string;
   hostId: string | null;
   branch: string | null;
   /** The ticked files, old names of renamed ones included. */
   paths: string[];
   reviewed: FileDiff[];
-  message: string;
-  setMessage: (value: string) => void;
   count: number;
   of: number;
   /** Comments wait to be sent, so committing is not the next step. */
   quiet: boolean;
   onDone: () => void;
 }) {
+  const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<"write" | "commit" | "push" | null>(null);
 
   const run = async (kind: "write" | "commit" | "push") => {
@@ -91,4 +92,4 @@ export function CommitBar({ cwd, hostId, branch, paths, reviewed, message, setMe
       </div>
     </form>
   );
-}
+});

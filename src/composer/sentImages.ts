@@ -36,6 +36,14 @@ function rememberPreview(id: string, url: string): void {
   previews.set(id, url);
 }
 
+/** Whether a sent message still shows this preview URL, so the composer must not revoke it. */
+export function ownsPreview(url: string): boolean {
+  for (const preview of previews.values()) {
+    if (preview === url) return true;
+  }
+  return false;
+}
+
 export function imageKey(index: number, name: string): string {
   return `${index}:${name}`;
 }

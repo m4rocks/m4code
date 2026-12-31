@@ -68,6 +68,11 @@ export function settleFrom(card: HTMLElement, from: LeavingCard): void {
 export function slideFrom(element: HTMLElement, row: HTMLElement, top: number): void {
   const by = top - element.getBoundingClientRect().top;
   if (Math.abs(by) < 1) return;
-  play(element, [{ transform: `translateY(${by}px)` }, { transform: "none" }], { duration: 260, easing: EASE });
-  play(row, [{ zIndex: 1 }, { zIndex: 1 }], { duration: 260 });
+  const sliding = play(element, [{ transform: `translateY(${by}px)` }, { transform: "none" }], { duration: 260, easing: EASE });
+  if (sliding === null) return;
+  // Over the rows it passes, for the slide only: the row, not a second animation just to hold a stacking order.
+  row.style.zIndex = "1";
+  sliding.onfinish = sliding.oncancel = () => {
+    row.style.zIndex = "";
+  };
 }

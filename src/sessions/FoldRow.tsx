@@ -25,7 +25,7 @@ export function FoldRow({ label, count, expanded, onToggle, className, ...props 
       <span data-shelf-count className="ms-auto shrink-0 tabular-nums">{count}</span>
       <ChevronDown
         aria-hidden
-        className={cn("size-3.5 shrink-0 transition-transform", !expanded && "-rotate-90")}
+        className={cn("size-3.5 shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)]", !expanded && "-rotate-90")}
       />
     </button>
   );

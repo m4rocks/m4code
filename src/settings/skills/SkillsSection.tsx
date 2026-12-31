@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Search } from "lucide-react";
-import { useState, type ComponentProps, type ReactNode } from "react";
+import { useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -20,7 +20,6 @@ import { Switch } from "@/ui/switch";
 import { SelectRow, SettingRow, SettingsSection, SettingsToolbar } from "../rows";
 import {
   catalogEntryKey,
-  catalogStatus,
   filterInstalled,
   formatInstalls,
   groupBySource,
@@ -30,6 +29,48 @@ import {
 type SkillsTab = "installed" | "browse";
 const GLOBAL_SCOPE = "__global__";
 const POPULAR_LIMIT = 40;
+const EMPTY_INSTALLED: SkillInfo[] = [];
+const EMPTY_CATALOG: SkillCatalogEntry[] = [];
+
+/** Mirrors `folderName`/`validSkillName` in `skills.logic`, so catalog status can read from precomputed lookups. */
+function validSkillName(name: string): boolean {
+  return name.length <= 128 && !name.includes("..") && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name);
+}
+
+function catalogFolder(entry: Pick<SkillCatalogEntry, "name" | "skillId">): string | null {
+  if (validSkillName(entry.name)) return entry.name;
+  if (validSkillName(entry.skillId)) return entry.skillId;
+  return null;
+}
+
+interface InstalledLookup {
+  bySourceSkill: Set<string>;
+  byName: Map<string, SkillInfo>;
+}
+
+function buildInstalledLookup(installed: readonly SkillInfo[]): InstalledLookup {
+  const bySourceSkill = new Set<string>();
+  const byName = new Map<string, SkillInfo>();
+  for (const skill of installed) {
+    bySourceSkill.add(`${skill.source.toLowerCase()}\n${skill.skillId}`);
+    const name = skill.name.toLowerCase();
+    if (!byName.has(name)) byName.set(name, skill);
+  }
+  return { bySourceSkill, byName };
+}
+
+function lookupCatalogStatus(
+  lookup: InstalledLookup,
+  entry: SkillCatalogEntry,
+): { kind: "available" } | { kind: "installed" } | { kind: "nameInUse"; source: string } {
+  if (lookup.bySourceSkill.has(`${entry.source.toLowerCase()}\n${entry.skillId}`)) return { kind: "installed" };
+  const folder = catalogFolder(entry);
+  if (folder !== null) {
+    const conflict = lookup.byName.get(folder.toLowerCase());
+    if (conflict !== undefined) return { kind: "nameInUse", source: conflict.source };
+  }
+  return { kind: "available" };
+}
 
 function SearchInput({
   label,
@@ -223,6 +264,7 @@ export function SkillsSection() {
   const [searchQuery, setSearchQuery] = useState<string | null>(null);
   const [removingSkill, setRemovingSkill] = useState<string | null>(null);
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
+  const [catalogLimit, setCatalogLimit] = useState(POPULAR_LIMIT);
 
   const projectId = scope !== GLOBAL_SCOPE && projects.some((p) => p.id === scope) ? scope : undefined;
   const anyBusy = busyKeys.size > 0;
@@ -245,7 +287,7 @@ export function SkillsSection() {
     retry: false,
   });
 
-  const installed = installedQuery.data ?? [];
+  const installed = installedQuery.data ?? EMPTY_INSTALLED;
   const invalidateSkills = () => queryClient.invalidateQueries({ queryKey: ["skills", "list"] });
 
   /** Runs one operation at a time, under the `keys` whose buttons show it. */
@@ -318,10 +360,19 @@ export function SkillsSection() {
     ...projects.map((p) => ({ value: p.id, label: `Project · ${p.name}` })),
   ];
 
-  const groups = groupBySource(filterInstalled(installed, filterText));
-  const catalogEntries = catalogQuery.data ?? [];
-  const shownCatalog = searchQuery === null ? catalogEntries.slice(0, POPULAR_LIMIT) : catalogEntries;
-  const repo = repoToInstall(searchQuery, shownCatalog);
+  const groups = useMemo(() => groupBySource(filterInstalled(installed, filterText)), [installed, filterText]);
+  const catalogEntries = catalogQuery.data ?? EMPTY_CATALOG;
+  const shownCatalog = useMemo(() => catalogEntries.slice(0, catalogLimit), [catalogEntries, catalogLimit]);
+  const repo = useMemo(() => repoToInstall(searchQuery, catalogEntries), [searchQuery, catalogEntries]);
+  const installedLookup = useMemo(() => buildInstalledLookup(installed), [installed]);
+  const catalogRows = useMemo(
+    () => shownCatalog.map((entry) => ({
+      entry,
+      key: catalogEntryKey(entry),
+      status: lookupCatalogStatus(installedLookup, entry),
+    })),
+    [shownCatalog, installedLookup],
+  );
 
   return (
     <div className="flex flex-col">
@@ -444,6 +495,7 @@ export function SkillsSection() {
             onSubmit={(e) => {
               e.preventDefault();
               setSearchQuery(searchDraft.trim() || null);
+              setCatalogLimit(POPULAR_LIMIT);
             }}
             className="mt-4 flex flex-wrap items-center gap-2 px-4 md:px-6"
           >
@@ -462,6 +514,7 @@ export function SkillsSection() {
                 onClick={() => {
                   setSearchDraft("");
                   setSearchQuery(null);
+                  setCatalogLimit(POPULAR_LIMIT);
                   if (catalogQuery.isError) void catalogQuery.refetch();
                 }}
               >
@@ -483,7 +536,7 @@ export function SkillsSection() {
             </SettingsSection>
           ) : (
             <SettingsSection
-              title={searchQuery !== null ? `Results for ${searchQuery} (${shownCatalog.length})` : "Popular on skills.sh"}
+              title={searchQuery !== null ? `Results for ${searchQuery} (${catalogEntries.length})` : "Popular on skills.sh"}
               action={
                 repo !== null ? (
                   <BusyButton
@@ -500,9 +553,8 @@ export function SkillsSection() {
               {shownCatalog.length === 0 ? (
                 <SettingRow label="No skills found" description="Try a different search or enter a GitHub owner/repo." />
               ) : (
-                shownCatalog.map((entry) => {
-                  const key = catalogEntryKey(entry);
-                  const status = catalogStatus(installed, entry);
+                <>
+                {catalogRows.map(({ entry, key, status }) => {
                   const busy = busyKeys.has(key) || busyKeys.has(`repo:${entry.source}`);
                   const parts = [
                     entry.source,
@@ -527,7 +579,15 @@ export function SkillsSection() {
                       }
                     />
                   );
-                })
+                })}
+                {catalogEntries.length > shownCatalog.length && (
+                  <div className="px-4 py-3">
+                    <Button type="button" variant="ghost" size="compact" onClick={() => setCatalogLimit((limit) => limit + POPULAR_LIMIT)}>
+                      Show more ({catalogEntries.length - shownCatalog.length} more)
+                    </Button>
+                  </div>
+                )}
+                </>
               )}
             </SettingsSection>
           )}

@@ -52,6 +52,17 @@ describe("messages", () => {
     made.apply(agent("b"));
     expect(seen).toEqual({ Agent: "a" });
   });
+
+  it("reads a streaming entry without joining chunks, and tools whole", () => {
+    const made = thread(agent("a", "m1"), agent("b", "m1"), call("t", { title: "Read" }));
+    expect(made.entryAt(0)).toEqual({ Agent: "a" });
+    const entry = made.entryAt(1);
+    expect(entry !== undefined && "Tool" in entry && entry.Tool.id).toBe("t");
+    expect(made.entries).toEqual([
+      { Agent: "ab" },
+      expect.objectContaining({ Tool: expect.objectContaining({ id: "t" }) }),
+    ]);
+  });
 });
 
 describe("echoes of what was sent", () => {

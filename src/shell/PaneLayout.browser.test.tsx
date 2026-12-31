@@ -126,19 +126,6 @@ describe("PaneLayout", () => {
     expect(lockedSeparators()).toBe(2);
   });
 
-  it("animates only the outer columns group when a side column toggles, leaving the panes in the sheet untouched", () => {
-    renderLayout();
-    const columns = document.getElementById("columns");
-    const chatSplit = document.getElementById("chat-split");
-    expect(columns).not.toBeNull();
-    expect(chatSplit).not.toBeNull();
-
-    act(() => useShellLayout.getState().toggleLeft());
-
-    expect(columns?.hasAttribute("data-panes-moving")).toBe(true);
-    expect(chatSplit?.hasAttribute("data-panes-moving")).toBe(false);
-  });
-
   it("keeps a closed terminal and split pane collapsed on start even when saved sizes exist and initial layout is deferred", async () => {
     saveSizes("rows", { content: 70, terminal: 30 });
     saveSizes("chat-split", { main: 56, split: 44 });

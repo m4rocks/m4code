@@ -89,13 +89,26 @@ export function GitChip({
   const [base, setBase] = useState<WorktreeBase>(choice?.base ?? "main");
   const [asking, setAsking] = useState<Asking | null>(null);
   const client = useQueryClient();
-  // Both lists load with the composer and stay cached per folder, so the picker opens on the last answer and
-  // re-reads them behind it (`openPicker`) instead of starting from a spinner.
+  // Both lists stay cached per folder. The branch list loads right away so the chip shows the real current branch;
+  // the worktree list waits until the picker opens (or the chip already holds a cached answer), so a composer that
+  // never opens its menu costs no worktree calls. Opening re-reads both behind the last answer instead of a spinner.
   const branchesKey = ["branches", hostId, cwd];
   const worktreesKey = ["worktrees", hostId, cwd];
-  const caching = { enabled: cwd !== null, staleTime: 15_000, gcTime: KEEP };
-  const branches = useQuery<Branches>({ queryKey: branchesKey, queryFn: () => api.branches(cwd ?? "", hostId), ...caching });
-  const worktrees = useQuery<WorktreeList>({ queryKey: worktreesKey, queryFn: () => api.worktrees(cwd ?? "", hostId), ...caching });
+  const hasCachedData = (key: readonly unknown[]) => client.getQueryCache().find({ queryKey: [...key] })?.state.data !== undefined;
+  const branches = useQuery<Branches>({
+    queryKey: branchesKey,
+    queryFn: () => api.branches(cwd ?? "", hostId),
+    enabled: cwd !== null,
+    staleTime: 15_000,
+    gcTime: KEEP,
+  });
+  const worktrees = useQuery<WorktreeList>({
+    queryKey: worktreesKey,
+    queryFn: () => api.worktrees(cwd ?? "", hostId),
+    enabled: cwd !== null && (open || hasCachedData(worktreesKey)),
+    staleTime: 15_000,
+    gcTime: KEEP,
+  });
   /**
    * Draw `change` at once; the returned undo puts the old answer back if the host refuses. A read already on its way
    * (the picker re-reads on open) is cancelled first so it cannot land over the change.
@@ -111,10 +124,11 @@ export function GitChip({
   const current = branches.data?.current ?? null;
   const folder = threadId !== null ? worktree : (choice?.name ?? null);
   const linked = folder === null ? null : threadId === null && choice?.isNew ? `${folder} (new)` : lastPathSegment(folder);
+  // Only this folder's lists are re-read; invalidating the host prefix would refetch every other composer's folder.
   const refresh = () =>
     Promise.all([
-      client.invalidateQueries({ queryKey: ["branches", hostId] }),
-      client.invalidateQueries({ queryKey: ["worktrees", hostId] }),
+      client.invalidateQueries({ queryKey: branchesKey }),
+      client.invalidateQueries({ queryKey: worktreesKey }),
     ]);
   /** Closes the picker and shows the chip busy while `work` runs, then reads both lists again. */
   const switchWith = async (failure: string, work: () => Promise<void>) => {
@@ -240,8 +254,8 @@ export function GitChip({
         onOpenChange={(next) => {
           setOpen(next);
           if (next) {
-            if (branches.isStale) void branches.refetch();
-            if (worktrees.isStale) void worktrees.refetch();
+            void branches.refetch();
+            void worktrees.refetch();
           } else {
             setQuery("");
             setDraft("");

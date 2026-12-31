@@ -25,7 +25,7 @@ import { createThread, newMessage } from "../threads/create.ts";
 import { treeOf } from "../threads/tree.ts";
 import { originOf, promptIn, timeLeft, word } from "./args.ts";
 import { effortRefusal, modelEffortRefusal, modelToRun } from "./models.ts";
-import { endedInError, failedBefore, lastSaid, Reports, saidInLastTurn, saidSince, type Turn } from "./reports.ts";
+import { endedInError, failedBefore, Reports, saidInLastTurn, saidSince, type Turn } from "./reports.ts";
 
 /**
  * m4code's subagent tools, answered for any agent. A subagent is a child session on the agent its parent picked, in the
@@ -244,8 +244,8 @@ export class SubagentTools implements Subagents, SubagentSupport {
       .map(({ id, title, harness, status, statusReason }) => {
         const why =
           (status === "limited" || status === "failed") && (statusReason ?? "").trim() !== "" ? ` (${statusReason})` : "";
-        // Where a busy one is now, and what a finished one concluded.
-        const said = isBusy(status) ? lastSaid(db.entries(id)) : saidInLastTurn(db.entries(id), 0);
+        // Where a busy one is now, and what a finished one concluded. Both read only the tail, not the whole history.
+        const said = isBusy(status) ? db.lastSaid(id) : saidInLastTurn(db.entriesFrom(id, db.lastUserIndex(id) + 1), 0);
         const report = said === null ? "" : `\n  ${isBusy(status) ? "last said" : "latest report"}: ${firstChars(said, 400)}`;
         return `- ${id} · ${title} · ${adapter(harness).name} · ${shown(status)}${why}${report}`;
       });
@@ -482,10 +482,7 @@ export class SubagentTools implements Subagents, SubagentSupport {
     // A child that failed with its parent's follow-up still to send, as its session restarts for it, is not done.
     if (isBusy(status) || (status === "failed" && this.#willFollowUp(id))) return false;
     if (status === "limited" || status === "failed" || seen.began || (status === "stopped" && seen.ran)) return true;
-    return db
-      .entries(id)
-      .slice(at)
-      .some((entry) => "Agent" in entry || "Notice" in entry);
+    return db.entriesFrom(id, at).some((entry) => "Agent" in entry || "Notice" in entry);
   }
 
   /** Send the parent the report of a turn that is over, unless a wait had it. */
@@ -591,18 +588,18 @@ export class SubagentTools implements Subagents, SubagentSupport {
     return child !== null && sessions.running(id) !== null && !queueStopped(db, id) && isFromParent(child, db.queued(id)[0]);
   }
 
-  /** What came of a child's turn, in words. */
+  /** What came of a child's turn, in words. Only the entries from where its report starts are read. */
   outcome(child: ThreadSummary, turn: Pick<Turn, "at" | "from">): string {
-    const entries = this.#host.db.entries(child.id);
+    const entries = this.#host.db.entriesFrom(child.id, turn.from);
     // Only the last attempt shows in the child's status.
-    const earlier = failedBefore(entries, turn.from).map((why) => `An earlier attempt failed: ${why}\n\n`);
+    const earlier = failedBefore(entries, 0).map((why) => `An earlier attempt failed: ${why}\n\n`);
     return earlier.join("") + this.#ending(child, entries, turn);
   }
 
-  /** How the child's last turn ended. */
+  /** How the child's last turn ended, over the entries from where its report starts. */
   #ending(child: ThreadSummary, entries: readonly Entry[], { at, from }: Pick<Turn, "at" | "from">): string {
     // A report that took over an unsent one covers both answers, not only the last.
-    const said = from === at ? saidInLastTurn(entries, from) : saidSince(entries, from);
+    const said = from === at ? saidInLastTurn(entries, 0) : saidSince(entries, 0);
     const reason = child.statusReason?.trim() || null;
     if (child.status === "stopped" && reason === HOST_STOPPED) {
       return said === null ? "The host stopped before it finished." : `The host stopped before it finished. Partial output:\n\n${said}`;
@@ -617,7 +614,7 @@ export class SubagentTools implements Subagents, SubagentSupport {
       return said === null ? `The subagent failed: ${reason}` : `The subagent failed (${reason}). Partial output:\n\n${said}`;
     }
     // A turn that ended right after an error notice (a refused request, say) was cut short, not reported.
-    const cutShort = endedInError(entries, from);
+    const cutShort = endedInError(entries, 0);
     if (cutShort !== null) return said === null ? cutShort : `${cutShort}\n\nPartial output:\n\n${said}`;
     return said ?? "The subagent ended its turn without a report.";
   }

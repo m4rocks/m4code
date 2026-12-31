@@ -18,7 +18,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { LazyBoundary } from "@/components/LazyBoundary";
@@ -40,7 +40,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/ui/input-group";
 import { Spinner } from "@/ui/spinner";
 
 import { AboutSection } from "./AboutSection";
-import { fleetUpdateCounts, useFleetUpdates, type FleetUpdateCounts } from "./fleetUpdates";
+import { fleetUpdateCounts, useFleetUpdates, type FleetDeviceUpdate, type FleetUpdateCounts } from "./fleetUpdates";
 import { GeneralSection } from "./GeneralSection";
 import { HarnessSection } from "./harness/HarnessSection";
 import { NotificationsSection } from "./NotificationsSection";
@@ -196,10 +196,11 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
   );
 }
 
-function PageContent({ page, agent, onSelectAgent, ...scope }: DeviceScope & {
+const PageContent = memo(function PageContent({ page, agent, onSelectAgent, fleetDevices, ...scope }: DeviceScope & {
   page: PageId;
   agent: Harness | null;
   onSelectAgent?: (agent: Harness) => void;
+  fleetDevices?: FleetDeviceUpdate[];
 }) {
   const { hostId } = scope;
   switch (page) {
@@ -215,10 +216,10 @@ function PageContent({ page, agent, onSelectAgent, ...scope }: DeviceScope & {
           <DevicesSection {...scope} />
         </LazyBoundary>
       );
-    case "updates": return <UpdatesSection {...scope} />;
+    case "updates": return <UpdatesSection {...scope} devices={fleetDevices} />;
     case "about": return <AboutSection hostId={hostId} />;
   }
-}
+});
 
 function Scope({ scope, className, ...devices }: DeviceScope & { scope: PageScope; className?: string }) {
   if (scope === "local" || scope === "perDevice") {
@@ -342,7 +343,8 @@ export function SettingsDialogBody({
   const environments = useAppStore((s) => s.environments);
   const primaryHostId = useAppStore((s) => s.primaryHostId);
   const theme = themeSetting(settings);
-  const updateCounts = fleetUpdateCounts(useFleetUpdates());
+  const fleetDevices = useFleetUpdates();
+  const updateCounts = useMemo(() => fleetUpdateCounts(fleetDevices), [fleetDevices]);
 
   const orderedEnvs = useMemo(() => orderEnvironments(environments), [environments]);
   const [pickedHostId, setPickedHostId] = useState<string | null>(null);
@@ -369,7 +371,10 @@ export function SettingsDialogBody({
       row?.animate([{ backgroundColor: "var(--row-active)" }, { backgroundColor: "transparent" }], { duration: 1600, easing: "ease-out" });
     }));
   };
-  const devices: DeviceScope = { envs: orderedEnvs, hostId: selectedHostId, onPickHost: setPickedHostId };
+  const devices: DeviceScope = useMemo(
+    () => ({ envs: orderedEnvs, hostId: selectedHostId, onPickHost: setPickedHostId }),
+    [orderedEnvs, selectedHostId],
+  );
   const primaryHost = primaryHostId !== null ? environments[primaryHostId] : undefined;
   const scopedHost =
     page === "general" || page === "harnesses" || page === "projects" || page === "about"
@@ -380,7 +385,7 @@ export function SettingsDialogBody({
         ? undefined
         : (primaryHost ?? (selectedHostId !== null ? environments[selectedHostId] : undefined));
   const offlineHost = scopedHost !== undefined && hostOffline(scopedHost.status) ? scopedHost : undefined;
-  const content = <PageContent page={page} agent={agent} onSelectAgent={narrow ? onSelectAgent : undefined} {...devices} />;
+  const content = <PageContent page={page} agent={agent} onSelectAgent={narrow ? onSelectAgent : undefined} fleetDevices={fleetDevices} {...devices} />;
 
   if (narrow) {
     // The phone's page transition, matching `Shell`: a subsection pushes in from the right over the list, which
@@ -395,7 +400,7 @@ export function SettingsDialogBody({
             inert={browsing}
             className={cn(
               "flex min-h-0 min-w-0 flex-1 flex-col bg-background pt-[env(safe-area-inset-top)]",
-              motion !== null && "relative z-20 shadow-[-8px_0_24px_rgb(0_0_0/0.28)]",
+              motion !== null && "relative z-20 border-l border-border",
               motion === "push" && "animate-[page-push-in_280ms_cubic-bezier(0.32,0.72,0,1)_both]",
               motion === "pop" && "animate-[page-pop-out_240ms_cubic-bezier(0.32,0.72,0,1)_both]",
             )}
@@ -559,7 +564,6 @@ export function SettingsDialogBody({
           key={page}
           className={cn(
             "scroll-thumb min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto pt-3 pb-8 animate-in fade-in-0 duration-150",
-            "[mask-image:linear-gradient(to_bottom,black_calc(100%-2rem),transparent)]",
             page === "devices" && "flex flex-col",
           )}
         >

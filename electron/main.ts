@@ -106,6 +106,8 @@ async function desktop(): Promise<void> {
   let window: AppWindow | null = null;
   /** Whether the user is at the computer, made once the window exists; `follow` reads it when it runs. */
   let attention: Attention | null = null;
+  /** The timer re-reading attention, cleared when the app leaves so it cannot fire into a closing shell. */
+  let attentionTimer: NodeJS.Timeout | null = null;
   /** The shell's own update state machine, made once the updater exists; `follow` reads it when it runs. */
   let shellUpdater: ShellUpdater | null = null;
   let state: HostState = { working: [], closeToTray: true, autoResumeOnStartup: false };
@@ -192,6 +194,10 @@ async function desktop(): Promise<void> {
   /** Stop everything that runs for this app, then let it end. */
   const finish = () => {
     leaving ??= (async () => {
+      if (attentionTimer !== null) {
+        clearInterval(attentionTimer);
+        attentionTimer = null;
+      }
       unfollow?.();
       await supervisor.stop();
       left = true;
@@ -285,7 +291,7 @@ async function desktop(): Promise<void> {
   powerMonitor.on("unlock-screen", () => tracked.lock(false));
   main.on("focus", () => tracked.refresh());
   main.on("blur", () => tracked.refresh());
-  setInterval(() => tracked.refresh(), REFRESH_MS);
+  attentionTimer = setInterval(() => tracked.refresh(), REFRESH_MS);
 
   let lockHeld: FolderLock | null = null;
   const restartHost = async () => {

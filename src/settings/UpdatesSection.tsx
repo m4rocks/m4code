@@ -31,11 +31,20 @@ import { DeviceScopeSelect, FlagRow, SettingRow, SettingsSection, SettingsToolba
  * Settings → Updates: the single place to inspect and manage m4code and coding-agent updates across all connected
  * devices, plus the automatic-check schedule.
  */
-export function UpdatesSection(scope: DeviceScope) {
+export function UpdatesSection(scope: DeviceScope & { devices?: FleetDeviceUpdate[] }) {
+  if (scope.devices !== undefined) return <UpdatesSectionInner {...scope} devices={scope.devices} />;
+  return <UpdatesSectionWithFleet {...scope} />;
+}
+
+function UpdatesSectionWithFleet(scope: DeviceScope) {
+  const devices = useFleetUpdates();
+  return <UpdatesSectionInner {...scope} devices={devices} />;
+}
+
+function UpdatesSectionInner({ devices, ...scope }: DeviceScope & { devices: FleetDeviceUpdate[] }) {
   const { envs, hostId } = scope;
   const environments = useAppStore((s) => s.environments);
   const primaryHostId = useAppStore((s) => s.primaryHostId);
-  const devices = useFleetUpdates();
   const counts = fleetUpdateCounts(devices);
   const { isBusy, run } = usePendingActions();
 

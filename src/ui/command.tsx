@@ -73,8 +73,7 @@ function CommandList({
   return (
     <ScrollArea
       className={cn("max-h-[300px]", className)}
-      // The list runs out softly, so a row cut by the edge reads as more to scroll to.
-      viewportClassName="scroll-py-1 [mask-image:linear-gradient(to_bottom,black_calc(100%-1.25rem),transparent)]"
+      viewportClassName="scroll-py-1"
     >
       <CommandPrimitive.List
         data-slot="command-list"

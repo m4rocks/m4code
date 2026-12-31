@@ -250,19 +250,22 @@ export const SessionRow = memo(function SessionRow({
   const showSelected = selected && !phone;
   const status = givenStatus ?? sessionStatus(thread);
   // The session on screen is being read as it changes.
-  // Each reading of the clock is a primitive, so a tick that changes none of them does not render the row.
-  const unread = useClock((now) => !showSelected && showsUnreadDot(thread, now, status));
-  const snoozed = useClock((now) => isSnoozed(thread, now));
-  // A snoozed row counts down to its wake instead of up from its last activity; the clock icon says which.
-  const timeValue = useClock((now) =>
-    isSnoozed(thread, now)
-      ? snoozeWakeLabel(thread.snoozedUntil ?? now, now)
-      : relativeTime(thread.lastActivity, now).value,
-  );
-  const elapsedLabel = useClock((now) => relativeTime(thread.lastActivity, now).label);
+  // Each reading of the clock is a primitive, so a tick that changes none of them does not render the row: one
+  // reading for all of them, packed so a tick that changes none still compares equal and skips the row.
+  const clock = useClock((now) => {
+    const snoozedNow = isSnoozed(thread, now);
+    const rel = relativeTime(thread.lastActivity, now);
+    // A snoozed row counts down to its wake instead of up from its last activity; the clock icon says which.
+    const value = snoozedNow ? snoozeWakeLabel(thread.snoozedUntil ?? now, now) : rel.value;
+    // Why it stopped, for the pointer resting on the word that says it did.
+    const resetsNow = thread.limitResetsAt === undefined ? "" : `${thread.resumes ? "Carries on" : "Resets"} at ${wakeTimeLabel(thread.limitResetsAt, now)}`;
+    return [(!showSelected && showsUnreadDot(thread, now, status) ? "1" : "0"), snoozedNow ? "1" : "0", value, rel.label, resetsNow].join("\u0000");
+  });
+  const [unreadBit, snoozedBit, timeValue, elapsedLabel, resetsBit] = clock.split("\u0000");
+  const unread = unreadBit === "1";
+  const snoozed = snoozedBit === "1";
+  const resets = resetsBit === "" ? null : resetsBit!;
   const timeLabel = snoozed ? `wakes in ${timeValue}` : elapsedLabel;
-  // Why it stopped, for the pointer resting on the word that says it did.
-  const resets = useClock((now) => thread.limitResetsAt === undefined ? null : `${thread.resumes ? "Carries on" : "Resets"} at ${wakeTimeLabel(thread.limitResetsAt, now)}`);
   const why = status === "limited" ? (resets ?? thread.statusReason) : status === "failed" ? thread.statusReason : null;
   const worktree = thread.worktree === null ? null : lastPathSegment(thread.worktree);
   const project = placeName(thread, projectName);

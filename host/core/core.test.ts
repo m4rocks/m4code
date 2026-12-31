@@ -404,6 +404,45 @@ describe("settings", () => {
     expect([events.length, harnesses()]).toEqual([2, 1]);
   });
 
+  it("reports a failed settings write and keeps the cached value", () => {
+    const { service, events, wake } = setup();
+    expect(service.set([["scale", 2]], true)).toBeNull();
+    const wakes = wake.length;
+    const published = events.length;
+    db.connection.exec("DROP TABLE settings_kv");
+    expect(service.set([["scale", 3]], true)).not.toBeNull();
+    expect(service.current.scale).toBe(2);
+    expect([wake.length, events.length]).toEqual([wakes, published]);
+  });
+
+  it("writes settings and client together, rolling back the first if the second fails", () => {
+    const { service, events, wake } = setup();
+    db.connection.exec(
+      "CREATE TRIGGER refuse_client BEFORE INSERT ON settings_kv WHEN NEW.path = 'client' BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    );
+    expect(service.set([["scale", 150], ["client.theme.mode", "dark"]], true)).not.toBeNull();
+    expect([stored(), db.setting("environment", "client"), service.current.scale, events.length, wake.length]).toEqual([
+      null,
+      null,
+      null,
+      0,
+      0,
+    ]);
+    db.connection.exec("DROP TRIGGER refuse_client");
+    expect(service.set([["scale", 150], ["client.theme.mode", "dark"]], true)).toBeNull();
+    expect(stored()).toMatchObject({ scale: 150 });
+    expect(db.setting("environment", "client")).toEqual({ theme: { mode: "dark" } });
+  });
+
+  it("does not cache defaults when reading the settings table fails", () => {
+    const { service } = setup();
+    db.connection.exec("ALTER TABLE settings_kv RENAME TO settings_kv_hidden");
+    expect(service.current.scale).toBeNull();
+    db.connection.exec("ALTER TABLE settings_kv_hidden RENAME TO settings_kv");
+    db.setSetting("environment", "settings", { scale: 3 });
+    expect(service.current.scale).toBe(3);
+  });
+
   it("a path cannot reach an object's prototype", () => {
     const target: Record<string, unknown> = {};
     setPath(target, "__proto__.polluted", true);
@@ -438,6 +477,24 @@ describe("folders", () => {
     const folders = new Folders(db, data, join(folder, "home"));
     expect(folders.resolve(join(data, "shortcut", "secret.txt"))).toBe(join(outside, "secret.txt"));
     expect(folders.allows(join(data, "shortcut", "secret.txt"))).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("a project link retargeted to another folder allows only its new target", () => {
+    const data = join(folder, "data");
+    const home = join(folder, "home");
+    const first = join(folder, "first");
+    const second = join(folder, "second");
+    for (const dir of [data, home, first, second]) mkdirSync(dir);
+    writeFileSync(join(first, "a.txt"), "a");
+    writeFileSync(join(second, "b.txt"), "b");
+    const link = join(folder, "project");
+    symlinkSync(first, link);
+    db.addProject(link, "project", true);
+    const folders = new Folders(db, data, home);
+    expect([folders.allows(join(first, "a.txt")), folders.allows(join(second, "b.txt"))]).toEqual([true, false]);
+    rmSync(link);
+    symlinkSync(second, link);
+    expect([folders.allows(join(first, "a.txt")), folders.allows(join(second, "b.txt"))]).toEqual([false, true]);
   });
 
   it("a system folder, or home itself, is never a workspace", async () => {

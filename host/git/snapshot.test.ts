@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vite-plus/test";
 
-import { capture, forget, parseFilePatches, restore, take } from "./snapshot.ts";
+import { capture, forget, MAX_DIGEST_ENTRIES, parseFilePatches, restore, stampPath, take, worktreeDigest } from "./snapshot.ts";
 import { commitAll, repo, run, sh, write } from "./test-repo.ts";
 
 describe("snapshots", () => {
@@ -25,6 +25,72 @@ describe("snapshots", () => {
     expect(parseFilePatches("diff --git nonsense\n")).toEqual({
       error: "Cannot tell which file this part of the checkpoint changes: diff --git nonsense",
     });
+  });
+
+  it("changes the digest when a non-ASCII path's content is edited", async () => {
+    const r = await repo();
+    write(r, { "café.txt": "one\n" });
+    await commitAll(r, "init");
+    const before = await run(worktreeDigest(r));
+    expect(before).not.toBeNull();
+    write(r, { "café.txt": "two and more\n" });
+    expect(await run(worktreeDigest(r))).not.toBe(before);
+  });
+
+  it("changes the digest when a file's mode changes in place", async () => {
+    const r = await repo();
+    write(r, { "run.sh": "echo hi\n" });
+    await commitAll(r, "init");
+    write(r, { "run.sh": "echo hi!\n" });
+    const before = await run(worktreeDigest(r));
+    expect(before).not.toBeNull();
+    chmodSync(join(r, "run.sh"), 0o755);
+    expect(await run(worktreeDigest(r))).not.toBe(before);
+  });
+
+  it.skipIf(process.platform === "win32")("changes the digest when a dangling symlink is retargeted", async () => {
+    const r = await repo();
+    const link = join(r, "link");
+    symlinkSync("missing-a", link);
+    const before = await run(worktreeDigest(r));
+    expect(before).not.toBeNull();
+    rmSync(link);
+    symlinkSync("missing-b", link);
+    expect(await run(worktreeDigest(r))).not.toBe(before);
+  });
+
+  it("only marks a missing path when the status says it was deleted or renamed away", async () => {
+    const r = await repo();
+    expect(stampPath(r, " M", "path", "missing.txt")).toBeNull();
+    expect(stampPath(r, " D", "path", "missing.txt")).toContain("\tmissing");
+    expect(stampPath(r, "R ", "from", "missing.txt")).toContain("\tmissing");
+    expect(stampPath(r, "R ", "path", "missing.txt")).toBeNull();
+    expect(stampPath(r, " M", "path", "bad\uFFFDname")).toBeNull();
+  });
+
+  it("returns no digest for assume-unchanged or skip-worktree files", async () => {
+    const r = await repo();
+    write(r, { "a.txt": "a\n" });
+    await commitAll(r, "init");
+    expect(await run(worktreeDigest(r))).not.toBeNull();
+    await sh(r, "update-index", "--assume-unchanged", "a.txt");
+    expect(await run(worktreeDigest(r))).toBeNull();
+    await sh(r, "update-index", "--no-assume-unchanged", "a.txt");
+    expect(await run(worktreeDigest(r))).not.toBeNull();
+    await sh(r, "update-index", "--skip-worktree", "a.txt");
+    expect(await run(worktreeDigest(r))).toBeNull();
+  });
+
+  it.skipIf(process.platform !== "linux")("returns no digest for a non-UTF-8 path", async () => {
+    const r = await repo();
+    writeFileSync(Buffer.concat([Buffer.from(`${r}/`), Buffer.from([0x66, 0x6f, 0x80])]), "x");
+    expect(await run(worktreeDigest(r))).toBeNull();
+  });
+
+  it("returns no digest when the working tree has more paths than the cap", async () => {
+    const r = await repo();
+    for (let i = 0; i <= MAX_DIGEST_ENTRIES; i++) writeFileSync(join(r, `f${i}.txt`), "");
+    expect(await run(worktreeDigest(r))).toBeNull();
   });
 
   it("leaves the user's index alone and reverts files", async () => {

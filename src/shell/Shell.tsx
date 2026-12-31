@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ChatView } from "@/chat/ChatView";
 import { useFind } from "@/chat/find/useFind";
@@ -38,7 +38,7 @@ import { APP_SHORTCUTS, installKeybindings } from "./commands/keybindings";
 import { registerCommands } from "./commands/registry";
 import { offerInstall } from "./installHint";
 import { applyLaunchIntent, launchIntent, listenForOpenedNotices } from "./launchIntent";
-import { CHAT_MIN_WIDTH, hidesLeft, loadWidth, splitMinWidth, useShellLayout } from "./layout";
+import { CHAT_MIN_WIDTH, hidesLeft, loadWidth, splitMinWidth, useColumnWidths, useShellLayout } from "./layout";
 import { PaneLayout } from "./PaneLayout";
 import { RightOverlay } from "./RightOverlay";
 import { SplitPaneRoot } from "./SplitPane";
@@ -65,7 +65,7 @@ const RAIL_WIDTH = 112;
  */
 export function Shell() {
   const narrow = useNarrow();
-  const viewport = useVisualViewport(narrow);
+  const keyboardOpen = useVisualViewport(narrow);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const split = useShellLayout((state) => state.split);
   const threadId = useSelection((state) => state.threadId);
@@ -144,6 +144,8 @@ export function Shell() {
   const terminalOpen = useTerminalOpen();
   const hasTerminalTabs = useTerminals((state) => allTabs(state).length > 0);
   const railShown = !narrow && leftOpen && hidesLeft(split);
+  // Dragging a side column changes the widths read just below; re-render then so the fit checks follow it.
+  useColumnWidths();
   const leftWidth = railShown ? RAIL_WIDTH : !narrow && leftOpen ? loadWidth("left") : 0;
   // The right column never coexists with `split`, so measure it against the left sidebar's unhidden width.
   const rightMinWidth = (!narrow && leftOpen ? loadWidth("left") : 0) + loadWidth("cards") + CHAT_MIN_WIDTH;
@@ -276,6 +278,7 @@ export function Shell() {
   );
 
   const hideThread = narrow && mobilePage !== "thread";
+  const openMobileSession = useCallback(() => setMobilePage("thread"), []);
 
   useEffect(() => setListCovers(hideThread), [hideThread]);
 
@@ -338,10 +341,10 @@ export function Shell() {
       )}
       // The bottom inset is `[data-shell]` in theme.css: it gives way while the keyboard is up.
       data-shell=""
-      data-keyboard={narrow && viewport.keyboardOpen ? "" : undefined}
+      data-keyboard={narrow && keyboardOpen ? "" : undefined}
       style={{
-        ...(narrow && viewport.height !== null ? { height: `${viewport.height}px` } : undefined),
-        ...(narrow && viewport.offsetTop > 0 ? { transform: `translate3d(0, ${viewport.offsetTop}px, 0)` } : undefined),
+        // The visual viewport's height and pan arrive as CSS variables, updated without a render per keyboard frame.
+        ...(narrow ? { height: "var(--vvh, 100dvh)", top: "var(--vv-top, 0px)" } : undefined),
         paddingTop: "env(safe-area-inset-top)",
         paddingLeft: "env(safe-area-inset-left)",
         paddingRight: "env(safe-area-inset-right)",
@@ -362,7 +365,7 @@ export function Shell() {
               // Its own stacking context, so a side panel left open over it (`RightOverlay`, z-30) stays under the
               // sessions page rather than over it.
               "isolate flex min-h-0 flex-1 flex-col",
-              pageMotion !== null && "relative z-20 bg-background shadow-[-8px_0_24px_rgb(0_0_0/0.28)]",
+              pageMotion !== null && "relative z-20 bg-background",
               pageMotion === "push" && "animate-[page-push-in_280ms_cubic-bezier(0.32,0.72,0,1)_both]",
               pageMotion === "pop" && "animate-[page-pop-out_240ms_cubic-bezier(0.32,0.72,0,1)_both]",
             )}
@@ -417,7 +420,7 @@ export function Shell() {
             )}
           >
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              <SessionsPanel onOpenSession={() => setMobilePage("thread")} />
+              <SessionsPanel onOpenSession={openMobileSession} />
             </div>
           </div>
         ) : null}

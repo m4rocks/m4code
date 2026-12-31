@@ -19,6 +19,7 @@ import {
   ContextMenuTrigger,
 } from "@/ui/context-menu";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/ui/dialog";
+import { Drawer, DrawerContent } from "@/ui/drawer";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -172,6 +173,35 @@ describe("mobile drawer overlays", () => {
     expect(light.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(light);
     expect(onValueChange).not.toHaveBeenCalled();
+  });
+
+  it("stops the closed animation before a swiped drawer dismisses", () => {
+    vi.useFakeTimers();
+    try {
+      const onOpenChange = vi.fn();
+      render(
+        <Drawer open onOpenChange={onOpenChange}>
+          <DrawerContent title="Options"><button type="button">Choice</button></DrawerContent>
+        </Drawer>,
+      );
+      const content = document.querySelector<HTMLElement>('[data-slot="drawer-content"]')!;
+      const handle = content.querySelector<HTMLElement>('[data-slot="drawer-handle"]')!;
+      const captured = new Set<number>();
+      Object.assign(handle, {
+        setPointerCapture: (id: number) => captured.add(id),
+        hasPointerCapture: (id: number) => captured.has(id),
+        releasePointerCapture: (id: number) => captured.delete(id),
+      });
+
+      fireEvent.pointerDown(handle, { button: 0, pointerId: 1, pointerType: "touch", clientY: 0 });
+      fireEvent.pointerUp(handle, { button: 0, pointerId: 1, pointerType: "touch", clientY: 120 });
+      vi.advanceTimersByTime(220);
+
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(content.style.animation).toBe("none");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("renders Dialog and AlertDialog as bottom drawers unless opted out", () => {

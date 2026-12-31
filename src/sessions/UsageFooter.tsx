@@ -1,5 +1,5 @@
 import { ExternalLink, Gauge, LogIn, TrendingDown, TrendingUp } from "lucide-react";
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
@@ -142,29 +142,39 @@ function useUsageSource() {
   const environments = useAppStore((state) => state.environments);
   const primary = useAppStore((state) => state.primaryHostId);
   const picked = useAppStore((state) => state.usageHostId);
-  const devices = Object.values(environments).filter((env) => env.status === "open");
-  const source = devices.find((env) => env.id === picked) ?? devices.find((env) => env.id === primary) ?? devices[0];
+  const devices = useMemo(() => Object.values(environments).filter((env) => env.status === "open"), [environments]);
+  const source = useMemo(
+    () => devices.find((env) => env.id === picked) ?? devices.find((env) => env.id === primary) ?? devices[0],
+    [devices, picked, primary],
+  );
   const settings = useAppStore((state) =>
     source === undefined ? state.settings : (state.environments[source.id]?.settings ?? state.settings),
   );
   const raw = useAppStore((state) => source?.usage ?? state.usage);
-  const windows = shownUsageWindows(raw, settings);
+  const windows = useMemo(() => shownUsageWindows(raw, settings), [raw, settings]);
   const harnesses = useAppStore((state) => source?.harnesses ?? state.harnesses);
 
-  const rows = harnesses
-    .filter((info) => info.enabled)
-    .map((info) => ({
-      harness: info.harness,
-      name: harnessLabel(info.harness, info),
-      signedOut: info.signedOut === true,
-      bars: info.capabilities.includes("usage") && (!PLAN_ONLY.has(info.harness) || windows.some((window) => window.harness === info.harness)),
-      dashboard: DASHBOARDS[info.harness] ?? null,
-    }))
-    .filter((row) => row.signedOut || row.bars || row.dashboard !== null)
-    // Bars stay together, with the lines that stand in for one under them.
-    .sort((a, b) => Number(b.bars || b.signedOut) - Number(a.bars || a.signedOut));
+  const rows = useMemo(
+    () =>
+      harnesses
+        .filter((info) => info.enabled)
+        .map((info) => ({
+          harness: info.harness,
+          name: harnessLabel(info.harness, info),
+          signedOut: info.signedOut === true,
+          bars: info.capabilities.includes("usage") && (!PLAN_ONLY.has(info.harness) || windows.some((window) => window.harness === info.harness)),
+          dashboard: DASHBOARDS[info.harness] ?? null,
+        }))
+        .filter((row) => row.signedOut || row.bars || row.dashboard !== null)
+        // Bars stay together, with the lines that stand in for one under them.
+        .sort((a, b) => Number(b.bars || b.signedOut) - Number(a.bars || a.signedOut)),
+    [harnesses, windows],
+  );
 
-  return { devices, source, windows, rows, empty: rows.length === 0 && devices.length < 2 };
+  return useMemo(
+    () => ({ devices, source, windows, rows, empty: rows.length === 0 && devices.length < 2 }),
+    [devices, source, windows, rows],
+  );
 }
 
 type UsageSource = ReturnType<typeof useUsageSource>;
@@ -294,8 +304,17 @@ function useUsageDetails() {
   });
 }
 
+interface AgentLineProps {
+  harness: Harness;
+  dashboard: string | null;
+  usage: UsageSource;
+  popover: ReturnType<ReturnType<typeof useUsageDetails>>;
+  left: boolean;
+  now: number;
+}
+
 /** One agent: the window that will stop it first, and when that one is back once it is spent. */
-function AgentLine({ harness, dashboard, usage, popover, left, now }: { harness: Harness; dashboard: string | null; usage: UsageSource; popover: ReturnType<ReturnType<typeof useUsageDetails>>; left: boolean; now: number }) {
+const AgentLine = memo(function AgentLine({ harness, dashboard, usage, popover, left, now }: AgentLineProps) {
   const { devices, source, windows } = usage;
   const platform = usePlatform();
   const own = windows.filter((window) => window.harness === harness);
@@ -387,7 +406,9 @@ function AgentLine({ harness, dashboard, usage, popover, left, now }: { harness:
       </PopoverContent>
     </Popover>
   );
-}
+}, (before, after) =>
+  before.harness === after.harness && before.dashboard === after.dashboard && before.usage === after.usage
+  && before.left === after.left && before.now === after.now && before.popover.open === after.popover.open);
 
 /** A sign-in terminal to keep open, and the device it runs on, captured when its line was pressed. */
 type SignInTerminal = { action: HarnessTerminalAction; hostId: string | null };

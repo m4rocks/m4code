@@ -20,7 +20,7 @@ import {
   Unplug,
   type LucideIcon,
 } from "lucide-react";
-import { Fragment, useMemo, useState, type ComponentProps, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { CopyButton } from "@/components/CopyButton";
@@ -510,6 +510,48 @@ export function DevicesSection(scope: DeviceScope) {
   const platformKind = usePlatform()?.kind ?? "browser";
   const isDesktop = platformKind === "desktop";
   const queryClient = useQueryClient();
+  // The scan reads host and peer state, so a signature of what it reads invalidates the one cached map when that
+  // changes — without putting the state into the query key, which would keep a cached snapshot per change.
+  const networkSignature = useMemo(
+    () =>
+      envs
+        .map((env) =>
+          [
+            env.id,
+            env.name,
+            env.url,
+            env.address ?? "",
+            env.status,
+            env.isLocal ? "1" : "0",
+            env.welcome?.host.address ?? "",
+            env.welcome?.access ?? env.access ?? "",
+            env.lastError ?? "",
+            env.peers
+              .map((peer) =>
+                [
+                  peer.hostId,
+                  peer.hostName,
+                  peer.address ?? "",
+                  peer.linked ? "1" : "0",
+                  peer.reachable ? "1" : "0",
+                  peer.access ?? "",
+                  peer.viaHostId ?? "",
+                  peer.lastError ?? "",
+                  peer.clients.length,
+                ].join(","),
+              )
+              .join(";"),
+          ].join("|"),
+        )
+        .join("\n"),
+    [envs],
+  );
+  const previousNetworkSignature = useRef(networkSignature);
+  useEffect(() => {
+    if (previousNetworkSignature.current === networkSignature) return;
+    previousNetworkSignature.current = networkSignature;
+    void queryClient.invalidateQueries({ queryKey: ["network-device-map"] });
+  }, [networkSignature, queryClient]);
   const primaryHostId = useAppStore((s) => s.primaryHostId);
   const conflicts = useAccessConflicts();
   // Until the user says whom to trust, neither side of a dispute has an access level worth showing.
@@ -521,15 +563,14 @@ export function DevicesSection(scope: DeviceScope) {
     () => envs.map((e) => tailnetOf(e.welcome?.host.address ?? e.address ?? e.url)).find(Boolean) ?? null,
     [envs],
   );
-  const envSignature = envs.map((e) => `${e.id}:${e.name}:${e.status}:${e.peers.map((p) => p.hostId).join(",")}`).join("|");
-
   const networkQuery = useQuery<NetworkScanSnapshot>({
-    queryKey: ["network-device-map", envSignature],
+    queryKey: ["network-device-map"],
     queryFn: () => scanNetwork(useAppStore.getState().environments),
     placeholderData: keepPreviousData,
     staleTime: RESCAN_MS / 2,
     refetchInterval: RESCAN_MS,
-    refetchOnWindowFocus: true,
+    // Env and peer changes may have happened while Settings → Devices was closed; scan again on reopen.
+    refetchOnMount: "always",
     gcTime: 1000 * 60 * 30,
   });
 
@@ -659,7 +700,7 @@ export function DevicesSection(scope: DeviceScope) {
           clients: snapshot.clients.flatMap((c) => (c.key === client.key ? rest : [c])),
         };
         saveDeviceMapCache(next);
-        queryClient.setQueryData(["network-device-map", envSignature], next);
+        queryClient.setQueryData(["network-device-map"], next);
         setSelected(null);
         if (left.length) toast.warning(`${client.name} is still paired with ${left.map((pair) => pair.hostName).join(", ")}`);
         else toast.success(`Revoked ${client.name}`);

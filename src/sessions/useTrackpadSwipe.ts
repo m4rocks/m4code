@@ -56,10 +56,22 @@ export function useTrackpadSwipe(list: RefObject<HTMLElement | null>): void {
     const onWheel = (event: WheelEvent) => {
       // A pinch, and a mouse wheel turned sideways by Shift, are not swipes.
       if (event.ctrlKey || event.shiftKey || event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL) return;
-      window.clearTimeout(quiet);
-      quiet = window.setTimeout(finish, QUIET_MS);
       const step = Math.abs(event.deltaX);
       const now = event.timeStamp;
+      // Clearly going up or down, and not already swiping sideways: scrolling, settled without asking which row is
+      // under the pointer. Each turn keeps the quiet timer alive, so a continuous scroll does not unlock mid-scroll.
+      if (Math.abs(event.deltaY) > step && Math.abs(event.deltaY) >= START_PX && gesture?.phase !== "swiping" && Math.abs(gesture?.dx ?? 0) < START_PX) {
+        if (gesture === null) {
+          gesture = { phase: "scrolling", row: null, dx: 0, dy: 0, last: 0, steps: [], peak: 0, peakAt: now };
+        } else if (gesture.phase === "undecided") {
+          gesture.phase = "scrolling";
+        }
+        window.clearTimeout(quiet);
+        quiet = window.setTimeout(finish, QUIET_MS);
+        return;
+      }
+      window.clearTimeout(quiet);
+      quiet = window.setTimeout(finish, QUIET_MS);
       // Inertia only slows, so a turn that speeds up or changes direction is the fingers back for another swipe.
       if (gesture?.phase === "spent" && (step > Math.max(...gesture.steps) * 1.5 + 4 || Math.abs(event.deltaY) > step)) gesture = null;
       gesture ??= { phase: "undecided", row: null, dx: 0, dy: 0, last: 0, steps: [], peak: 0, peakAt: now };
@@ -69,7 +81,8 @@ export function useTrackpadSwipe(list: RefObject<HTMLElement | null>): void {
       gesture.dx -= event.deltaX;
       gesture.dy += event.deltaY;
       if (event.deltaX !== 0) gesture.last = event.deltaX;
-      gesture.steps = [...gesture.steps.slice(-2), step];
+      gesture.steps.push(step);
+      if (gesture.steps.length > 3) gesture.steps.shift();
       if (turned || step >= gesture.peak) {
         gesture.peak = step;
         gesture.peakAt = now;

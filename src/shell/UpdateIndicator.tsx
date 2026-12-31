@@ -31,8 +31,6 @@ import { runCommand } from "./commands/registry";
  */
 export function UpdateIndicator({ narrow }: { narrow: boolean }) {
   const devices = useFleetUpdates();
-  const environments = useAppStore((s) => s.environments);
-  const primaryHostId = useAppStore((s) => s.primaryHostId);
   const counts = fleetUpdateCounts(devices);
   const { isBusy, run } = usePendingActions();
   const [open, setOpen] = useState(false);
@@ -79,7 +77,7 @@ export function UpdateIndicator({ narrow }: { narrow: boolean }) {
       aria-label={ariaLabel}
       title={ariaLabel}
     >
-      <Icon className={cn(narrow ? "size-4" : "size-3.5", hasInstalling && !hasReady && "animate-spin")} />
+      <Icon className={cn(narrow ? "size-4" : "size-3.5", hasInstalling && !hasReady && "animate-[spin-smooth_0.8s_linear_infinite]")} />
       {narrow ? (
         hasReady ? (
           <span className="absolute -right-0.5 -top-0.5 grid min-w-3.5 place-items-center rounded-full bg-info px-0.5 text-2xs font-semibold leading-3.5 text-info-foreground">
@@ -110,7 +108,12 @@ export function UpdateIndicator({ narrow }: { narrow: boolean }) {
               size="xs"
               variant="ghost"
               disabled={isBusy("install-all")}
-              onClick={() => void run("install-all", () => installAllFleetUpdates(devices, environments, primaryHostId))}
+              onClick={() =>
+                void run("install-all", () => {
+                  const { environments, primaryHostId } = useAppStore.getState();
+                  return installAllFleetUpdates(devices, environments, primaryHostId);
+                })
+              }
               className="text-info"
             >
               {isBusy("install-all") ? <Spinner className="size-3" /> : <Download className="size-3" />}

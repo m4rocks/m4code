@@ -1,5 +1,6 @@
 import { CheckCircle2, ChevronDown, Circle, CircleStop, CircleX, type LucideIcon, Users } from "lucide-react";
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import { WORKING_MARK } from "@/components/workingMark";
 import { cn } from "@/lib/utils";
@@ -38,7 +39,29 @@ function activeWorkers(threadId: string, threads: Record<string, ThreadSummary>)
 }
 
 export function SessionProgress({ threadId, state }: { threadId: string; state: ThreadState | null }) {
-  const threads = useAppStore((store) => store.threads);
+  // Only this session's own subagent tree feeds the dock, so a stream in an unrelated session does not redraw it.
+  // Every ancestor `activeWorkers` walks up from a worker is itself a descendant, so the scoped record answers all its lookups.
+  const threads = useAppStore(
+    useShallow((store) => {
+      const byParent = new Map<string, ThreadSummary[]>();
+      for (const thread of Object.values(store.threads)) {
+        if (thread.parentId === null) continue;
+        const siblings = byParent.get(thread.parentId);
+        if (siblings === undefined) byParent.set(thread.parentId, [thread]);
+        else siblings.push(thread);
+      }
+      const scoped: Record<string, ThreadSummary> = {};
+      const queue = [threadId];
+      for (let at = 0; at < queue.length; at += 1) {
+        for (const child of byParent.get(queue[at]!) ?? []) {
+          if (scoped[child.id] !== undefined) continue;
+          scoped[child.id] = child;
+          queue.push(child.id);
+        }
+      }
+      return scoped;
+    }),
+  );
   const agents = useMemo(() => activeWorkers(threadId, threads), [threadId, threads]);
   // The host keeps the last plan while workers finish. Starting a session alone doesn't make that plan live again.
   const listed = state?.plan.filter((item) => item.text.trim()) ?? [];
@@ -87,8 +110,8 @@ export function ProgressDock({ plan, agents }: {
           {plan.length > 0 && (
             <span aria-hidden className="absolute inset-x-0 bottom-0 h-0.5 bg-border/50">
               <span
-                className={cn("block h-full transition-[width] duration-300", finished ? "bg-success" : "bg-info")}
-                style={{ width: `${(done / plan.length) * 100}%` }}
+                className={cn("block h-full w-full origin-left transition-transform duration-300", finished ? "bg-success" : "bg-info")}
+                style={{ transform: `scaleX(${done / plan.length})` }}
               />
             </span>
           )}

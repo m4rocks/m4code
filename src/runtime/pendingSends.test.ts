@@ -267,3 +267,27 @@ it("settles a durable steer whose queued message already landed before markDispa
   pending = [{ id: "p2", threadId: "t", text: "go", after: 0, at: 6, origin: { kind: "steer" }, durable: false }];
   expect(step([said("go")], [5], [])).toEqual(["user-q1", "user-p2"]);
 });
+
+it("updates delivered state when only a key or queue stamp changes at the same positions", () => {
+  const entries: Entry[] = [said("go")];
+  const stamps = [10];
+  const pending: PendingSend[] = [sent("p1", 0)];
+  const keyDelivered: Delivered = {
+    keys: new Map([[0, { key: "user-p1", stamp: 5, owner: "p1" }]]),
+    queue: new Map(),
+    seen: [],
+  };
+  const keyResult = deliverSends({ pending, entries, entryTimestamps: stamps, queued: [], delivered: keyDelivered, isInline: () => false });
+  expect(keyResult.next).not.toBe(keyDelivered);
+  expect(keyResult.next.keys.get(0)?.stamp).toBe(10);
+
+  const queued = [steer("q1", 1)];
+  const queueDelivered: Delivered = {
+    keys: new Map([[0, { key: "user-q1", stamp: 10 }]]),
+    queue: new Map([[0, { id: "q1", stamp: 5 }]]),
+    seen: queued,
+  };
+  const queueResult = deliverSends({ pending: [], entries, entryTimestamps: stamps, queued, delivered: queueDelivered, isInline: () => false });
+  expect(queueResult.next).not.toBe(queueDelivered);
+  expect(queueResult.next.queue.get(0)).toEqual({ id: "q1", stamp: 10 });
+});

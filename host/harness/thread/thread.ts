@@ -37,10 +37,30 @@ export function selectChoices(option: unknown): unknown[] {
 
 /**
  * What a harness session has said so far, built from its ACP `session/update` notifications. Entries are replaced, never
- * changed in place, so anyone holding one keeps what they saw.
+ * changed in place, so anyone holding one keeps what they saw. A growing spoken entry keeps its chunks apart until it is
+ * read, published or saved, so streaming a long message is not a quadratic run of re-made strings; reading `entries`
+ * joins what is growing, and an entry already handed out is left as it was.
  */
 export class Thread {
-  entries: Entry[] = [];
+  #raw: Entry[] = [];
+  /** Chunks not yet joined, by entry index, for entries still being written. The entry holds the first chunk. */
+  readonly #growing = new Map<number, { readonly kind: Spoken; readonly chunks: string[] }>();
+
+  get entries(): Entry[] {
+    this.#materialize();
+    return this.#raw;
+  }
+
+  set entries(next: Entry[]) {
+    this.#raw = next;
+    this.#growing.clear();
+  }
+
+  /** The entry at `index` without joining what is still streaming. Tool entries are complete; a spoken entry being
+   * written holds only its first chunk until `entries` joins it. */
+  entryAt(index: number): Entry | undefined {
+    return this.#raw[index];
+  }
   /** The agent's latest plan; each update replaces the whole list. */
   plan: PlanItem[] = [];
   commands: Command[] = [];
@@ -166,7 +186,7 @@ export class Thread {
 
   /** Add something m4code says, and return where it went. The same words twice in a row are said once. */
   notice(words: string, error: boolean): number {
-    const last = this.entries.at(-1);
+    const last = this.#raw.at(-1);
     const same =
       last !== undefined &&
       "Notice" in last &&
@@ -174,19 +194,20 @@ export class Thread {
       last.Notice.error === error &&
       (last.Notice.event ?? null) === null &&
       (last.Notice.threadId ?? null) === null;
-    if (!same) this.entries.push(notice(words, error));
-    return this.entries.length - 1;
+    if (!same) this.#raw.push(notice(words, error));
+    return this.#raw.length - 1;
   }
 
   /** Add a line about a subagent, linked to its session. */
   subagentNotice(words: string, threadId: string): number {
-    return this.entries.push(subagentNotice(words, threadId)) - 1;
+    return this.#raw.push(subagentNotice(words, threadId)) - 1;
   }
 
   /** A replayed operation belonged to a process that no longer owns it. The entries it changed. */
   settleNotices(): readonly number[] {
     const settled: number[] = [];
-    this.entries = this.entries.map((entry, index) => {
+    this.#materialize();
+    this.#raw = this.#raw.map((entry, index) => {
       if (!("Notice" in entry) || !entry.Notice.event?.active) return entry;
       settled.push(index);
       const words =
@@ -204,21 +225,22 @@ export class Thread {
    * answer back and return the limit message, so the turn fails as limited instead of looking finished.
    */
   takeLimitReply(): string | null {
-    const words = spoken(this.entries.at(-1), "Agent");
+    this.#materializeAt(this.#raw.length - 1);
+    const words = spoken(this.#raw.at(-1), "Agent");
     const message = words === null ? null : usageLimitMessage(words);
-    if (message !== null) this.entries.pop();
+    if (message !== null) this.#raw.pop();
     return message;
   }
 
   /** Add what the user sent, and return where it went. Agents don't echo a live prompt back. */
   sent(words: string): number | null {
     const shown = typedPart(words) ?? words;
-    return shown === "" ? null : this.entries.push({ User: shown }) - 1;
+    return shown === "" ? null : this.#pushSpoken("User", shown);
   }
 
   /** Record that a harness adapter started, shown as the turn's first tool call. */
   harnessStarted(harnessName: string): number {
-    return this.entries.push(adapterStarted(harnessName)) - 1;
+    return this.#raw.push(adapterStarted(harnessName)) - 1;
   }
 
   /** Remember a prompt just sent, so if the agent echoes it back during this turn it is not added to the message. */
@@ -258,7 +280,7 @@ export class Thread {
 
   /** The tool call with this id. */
   tool(id: string): ToolCall | null {
-    const entry = this.entries[this.#toolAt(id) ?? -1];
+    const entry = this.#raw[this.#toolAt(id) ?? -1];
     return entry !== undefined && "Tool" in entry ? entry.Tool : null;
   }
 
@@ -268,23 +290,23 @@ export class Thread {
   }
 
   #toolAt(id: string): number | null {
-    if (this.#indexed > this.entries.length) this.#indexed = 0;
-    for (; this.#indexed < this.entries.length; this.#indexed++) {
-      const entry = this.entries[this.#indexed];
+    if (this.#indexed > this.#raw.length) this.#indexed = 0;
+    for (; this.#indexed < this.#raw.length; this.#indexed++) {
+      const entry = this.#raw[this.#indexed];
       if (entry !== undefined && "Tool" in entry) this.#toolIndex.set(entry.Tool.id, this.#indexed);
     }
     const isIt = (entry: Entry | undefined) => entry !== undefined && "Tool" in entry && entry.Tool.id === id;
     const known = this.#toolIndex.get(id);
-    if (known !== undefined && isIt(this.entries[known])) return known;
+    if (known !== undefined && isIt(this.#raw[known])) return known;
     // History can be replaced directly; repair a stale or missing index on demand.
-    const found = this.entries.findIndex(isIt);
+    const found = this.#raw.findIndex(isIt);
     if (found < 0) return null;
     this.#toolIndex.set(id, found);
     return found;
   }
 
   #startTool(id: string, update: unknown): void {
-    this.entries.push({ Tool: newCall(id) });
+    this.#raw.push({ Tool: newCall(id) });
     // One first heard of when it is over was not timed.
     const status = wordsAt(update, "status");
     if (status !== "completed" && status !== "failed") this.#started.set(id, Date.now());
@@ -292,7 +314,7 @@ export class Thread {
 
   #updateTool(id: string, update: unknown): number | null {
     const at = this.#toolAt(id);
-    const entry = at === null ? undefined : this.entries[at];
+    const entry = at === null ? undefined : this.#raw[at];
     if (at === null || entry === undefined || !("Tool" in entry)) return null;
     let call = mergeTool(entry.Tool, update);
     const started = this.#started.get(id);
@@ -302,7 +324,7 @@ export class Thread {
     }
     const folder = commandFolder(call.kind, update);
     if (folder !== null) this.#folders.set(id, folder);
-    this.entries[at] = { Tool: call };
+    this.#raw[at] = { Tool: call };
     return at;
   }
 
@@ -316,15 +338,16 @@ export class Thread {
     if (newMessage) this.#suppressingTail = false;
     this.#hearing = id;
     if (this.#suppressingTail) return null;
-    const at = newMessage && words !== "" ? this.entries.push({ User: words }) - 1 : this.#append(words, "User");
+    const at = newMessage && words !== "" ? this.#pushSpoken("User", words) : this.#append(words, "User");
     // A replayed hand-off or hidden notice arrives in pieces, so the whole message so far is checked each time.
-    const last = spoken(this.entries.at(-1), "User");
+    this.#materializeAt(this.#raw.length - 1);
+    const last = spoken(this.#raw.at(-1), "User");
     if (last === null) return at;
     let shown = typedPart(last) ?? last;
     if (shown !== "" || last === "") {
       const before = beforeHiddenTail(shown);
       if (before === null) {
-        if (shown !== last) this.entries[this.entries.length - 1] = { User: shown };
+        if (shown !== last) this.#raw[this.#raw.length - 1] = { User: shown };
         return at;
       }
       shown = before;
@@ -332,10 +355,10 @@ export class Thread {
     this.#suppressingTail = true;
     if (shown === "") {
       // An agent's own hand-off or a hidden notice alone: nothing the user typed.
-      this.entries.pop();
+      this.#raw.pop();
       return null;
     }
-    this.entries[this.entries.length - 1] = { User: shown };
+    this.#raw[this.#raw.length - 1] = { User: shown };
     return at;
   }
 
@@ -351,28 +374,63 @@ export class Thread {
     }
     const speaking = this.#speaking;
     if (speaking?.id === id) {
-      const words = spoken(this.entries[speaking.at], "Agent");
+      const growing = this.#growing.get(speaking.at);
+      if (growing?.kind === "Agent") {
+        growing.chunks.push(chunk);
+        return speaking.at;
+      }
+      // It was read since the last chunk, so its joined text is the first piece of the next run of chunks.
+      const words = spoken(this.#raw[speaking.at], "Agent");
       if (words !== null) {
-        this.entries[speaking.at] = { Agent: words + chunk };
+        this.#growing.set(speaking.at, { kind: "Agent", chunks: [words, chunk] });
         return speaking.at;
       }
     }
-    const at = this.entries.push({ Agent: chunk }) - 1;
+    const at = this.#pushSpoken("Agent", chunk);
     this.#speaking = { id, at };
+    return at;
+  }
+
+  /** Start a spoken entry, keeping only its first chunk in the entry until it is read. */
+  #pushSpoken(kind: Spoken, chunk: string): number {
+    const at = this.#raw.push(say(kind, chunk)) - 1;
+    this.#growing.set(at, { kind, chunks: [chunk] });
     return at;
   }
 
   /** Add a chunk to the last entry when it is of the same kind, or start a new one. */
   #append(chunk: string, kind: Spoken): number | null {
     if (chunk === "") return null;
-    const words = spoken(this.entries.at(-1), kind);
-    if (words === null) return this.entries.push(say(kind, chunk)) - 1;
-    this.entries[this.entries.length - 1] = say(kind, words + chunk);
-    return this.entries.length - 1;
+    const at = this.#raw.length - 1;
+    const growing = this.#growing.get(at);
+    if (growing?.kind === kind) {
+      growing.chunks.push(chunk);
+      return at;
+    }
+    const words = spoken(this.#raw.at(-1), kind);
+    if (words === null) return this.#pushSpoken(kind, chunk);
+    this.#growing.set(at, { kind, chunks: [words, chunk] });
+    return at;
+  }
+
+  /** Join one growing entry, replacing it so copies handed out earlier keep what they saw. */
+  #materializeAt(index: number): void {
+    const growing = this.#growing.get(index);
+    if (growing === undefined) return;
+    this.#growing.delete(index);
+    if (this.#raw[index] !== undefined) this.#raw[index] = say(growing.kind, growing.chunks.join(""));
+  }
+
+  /** Join every growing entry: what reading `entries`, publishing and saving all see. */
+  #materialize(): void {
+    if (this.#growing.size === 0) return;
+    // Deleting each key as it is visited is Map-safe: the rest are still to come.
+    for (const at of this.#growing.keys()) this.#materializeAt(at);
   }
 
   /** The conversation as plain text, newest last. */
   transcript(last: number): string {
-    return transcriptOf(this.entries, 0, last);
+    this.#materialize();
+    return transcriptOf(this.#raw, 0, last);
   }
 }

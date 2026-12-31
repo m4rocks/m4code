@@ -32,6 +32,8 @@ const { mocks } = vi.hoisted(() => {
     mocks: {
       listeners,
       instances,
+      fit: vi.fn(),
+      proposeDimensions: vi.fn<() => { cols: number; rows: number } | undefined>(() => ({ cols: 80, rows: 24 })),
       terminalInput: vi.fn(() => Promise.resolve(null)),
       resizeTerminal: vi.fn(() => Promise.resolve(null)),
       forgetTerminal: vi.fn(),
@@ -88,7 +90,12 @@ vi.mock("@xterm/xterm", () => ({
 
 vi.mock("@xterm/addon-fit", () => ({
   FitAddon: class {
-    fit() {}
+    fit() {
+      mocks.fit();
+    }
+    proposeDimensions() {
+      return mocks.proposeDimensions();
+    }
   },
 }));
 
@@ -186,6 +193,9 @@ beforeAll(() => {
 beforeEach(() => {
   mocks.instances.length = 0;
   mocks.listeners.clear();
+  mocks.fit.mockClear();
+  mocks.proposeDimensions.mockReset();
+  mocks.proposeDimensions.mockReturnValue({ cols: 80, rows: 24 });
   mocks.terminalInput.mockClear();
   mocks.resizeTerminal.mockClear();
   mocks.forgetTerminal.mockClear();
@@ -271,6 +281,27 @@ describe("TerminalSurface", () => {
 
     unmount();
     expect(mocks.closeTerminal).toHaveBeenCalledWith("pty-3");
+  });
+
+  it("retries the same container size after xterm has no cell measurements", async () => {
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(200);
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(100);
+    try {
+      mocks.proposeDimensions.mockReturnValue(undefined);
+      const open = vi.fn(() => Promise.resolve("pty-fit"));
+      const view = (active: boolean) => <TerminalSurface open={open} active={active} />;
+      const { rerender } = render(view(true));
+      await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+      expect(mocks.fit).not.toHaveBeenCalled();
+
+      mocks.proposeDimensions.mockReturnValue({ cols: 80, rows: 24 });
+      rerender(view(false));
+      rerender(view(true));
+      expect(mocks.fit).toHaveBeenCalledTimes(1);
+    } finally {
+      width.mockRestore();
+      height.mockRestore();
+    }
   });
 
   it("opens only one PTY under React StrictMode", async () => {

@@ -1,12 +1,12 @@
 import { create } from "zustand";
 
+import type { ConversationCheckpoint } from "@/protocol/ConversationCheckpoint";
 import type { Entry } from "@/protocol/Entry";
 import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import type { Event } from "@/protocol/Event";
 
 import { replicaFor } from "./sessionCache";
 import { api, hasProxiedTerminals, liveSubscription, meshSubscribe, meshUnsubscribe } from "./api";
-import { appendTo } from "./eventBatch";
 import { findLiveRelay, useAppStore, type ThreadDetails } from "./store";
 
 /**
@@ -67,10 +67,12 @@ export function evictCachedThread(id: string): void {
 
 /** Clears all cached snapshots and parked threads (used by tests). */
 export function clearCachedThreads(): void {
+  checkpointDetailCache.clear();
   snapshotCache.clear();
   warm.length = 0;
   liveThreads.clear();
   subscribing.clear();
+  bufferDropped.clear();
 }
 
 /** How many conversations stay live-subscribed at once: the one on screen plus the last ones parked behind it. */
@@ -137,6 +139,26 @@ export function activateThread(id: string): void {
 /** Events that arrived while that thread's `threads.get` was in flight. */
 const buffering = new Map<string, { event: Event; hostId: string }[]>();
 /**
+ * Past this many buffered events the fetch is presumed hung: the buffer is dropped, later events for the thread
+ * are held back rather than piling up behind it, and the replay reports a miss, so the thread is re-fetched whole
+ * (which carries those later events in its snapshot) instead of leaking memory without bound.
+ */
+const MAX_BUFFERED_EVENTS = 1_000;
+/** Threads whose buffered events were dropped at the cap above; the replay treats them as a gap to re-fetch. */
+const bufferDropped = new Set<string>();
+
+function bufferEvent(id: string, item: { event: Event; hostId: string }): void {
+  const held = buffering.get(id);
+  if (held === undefined) return;
+  if (bufferDropped.has(id)) return;
+  if (held.length >= MAX_BUFFERED_EVENTS) {
+    held.length = 0;
+    bufferDropped.add(id);
+    return;
+  }
+  held.push(item);
+}
+/**
  * Threads whose summary a `thread` event updated while their `threads.get` was in flight, with the host the event
  * came from. The answer holds a snapshot from when the host handled it, so applying it would overwrite the newer
  * summary with the older one; `fetchDetails` puts the current summary back once it lands.
@@ -174,6 +196,7 @@ const subscribing = new Map<
     covered: string[];
     terminals: boolean;
     desired: { viaHostId: string; threadIds: string[]; terminals: boolean };
+    retried: boolean;
     promise: Promise<unknown>;
   }
 >();
@@ -192,7 +215,7 @@ const sameIds = (a: readonly string[], b: readonly string[]): boolean =>
  * in-flight call; when that lands it issues at most one follow-up update reusing the established subscription
  * if the desired threads changed meanwhile.
  */
-function syncLiveSubscription(hostId: string | undefined): void {
+function syncLiveSubscription(hostId: string | undefined, retried = false): void {
   if (hostId === undefined) return;
   const store = useAppStore.getState();
   const relay = findLiveRelay(hostId, store.environments);
@@ -235,6 +258,7 @@ function syncLiveSubscription(hostId: string | undefined): void {
     covered: open,
     terminals,
     desired: { viaHostId: relay.viaHostId, threadIds: open, terminals },
+    retried,
     promise: null as unknown as Promise<unknown>,
   };
   entry.promise = meshSubscribe(relay.viaHostId, hostId, {
@@ -260,8 +284,24 @@ function syncLiveSubscription(hostId: string | undefined): void {
     },
     () => {
       if (subscribing.get(hostId) === entry) subscribing.delete(hostId);
-      // Leave no record of a subscription that never happened, so the next sync tries again.
-      if (liveThreads.get(hostId)?.threadIds === entry.covered) liveThreads.delete(hostId);
+      // Leave no record of a subscription that never happened, so the next sync tries again — unless this
+      // was an update to one already established (it still answers `liveSubscription`), whose record must be
+      // restored so closing every thread afterwards can still unsubscribe it cleanly.
+      if (liveThreads.get(hostId)?.threadIds === entry.covered) {
+        if (current !== undefined && liveSubscription(current.viaHostId, hostId) !== null) liveThreads.set(hostId, current);
+        else liveThreads.delete(hostId);
+      }
+      // What was asked for while this subscribe was in flight may still need covering: retry once, but stop on
+      // permanent failures so a rejecting relay never loops.
+      const desired = entry.desired;
+      if (
+        !entry.retried &&
+        (desired.viaHostId !== entry.viaHostId ||
+          !sameIds(desired.threadIds, entry.covered) ||
+          desired.terminals !== entry.terminals)
+      ) {
+        syncLiveSubscription(hostId, true);
+      }
     },
   );
 }
@@ -318,18 +358,62 @@ export function loadThread(id: string, options: { refresh?: boolean } = {}): Pro
   return fetched;
 }
 
-function checkpointDetails(owner: string, id: string): ThreadDetails | undefined {
-  const checkpoint = replicaFor(owner, id)?.checkpoint;
-  const chunks = checkpoint?.chunks;
-  if (!checkpoint || !chunks) return undefined;
-  const rows = JSON.parse(chunks.join("")) as [Entry, number | null, EntryOrigin | null][];
+type CheckpointRows = [Entry, number | null, EntryOrigin | null][];
+
+/**
+ * Parsed checkpoint conversations, by checkpoint object: a checkpoint is immutable for its version, so its parse
+ * is too. Bounded to the last few checkpoints, so background downloads cannot retain every parsed conversation.
+ */
+const MAX_CHECKPOINT_DETAILS = 2;
+const checkpointDetailCache = new Map<ConversationCheckpoint, ThreadDetails>();
+
+function rememberCheckpointDetail(checkpoint: ConversationCheckpoint, detail: ThreadDetails): void {
+  checkpointDetailCache.delete(checkpoint);
+  checkpointDetailCache.set(checkpoint, detail);
+  while (checkpointDetailCache.size > MAX_CHECKPOINT_DETAILS) {
+    const oldest = checkpointDetailCache.keys().next();
+    if (oldest.done) break;
+    checkpointDetailCache.delete(oldest.value);
+  }
+}
+
+function rememberedCheckpointDetail(checkpoint: ConversationCheckpoint): ThreadDetails | undefined {
+  const detail = checkpointDetailCache.get(checkpoint);
+  if (detail === undefined) return undefined;
+  // Refresh recency, so the bound keeps the most recently used parses.
+  checkpointDetailCache.delete(checkpoint);
+  checkpointDetailCache.set(checkpoint, detail);
+  return detail;
+}
+
+function detailFromCheckpointRows(rows: CheckpointRows, version: number): ThreadDetails {
   return {
     entries: rows.map(([entry]) => entry),
     entryTimestamps: rows.map(([, at]) => at),
     entryOrigins: rows.map(([, , origin]) => origin),
     state: null,
-    contentVersion: checkpoint.version,
+    contentVersion: version,
   };
+}
+
+/**
+ * Seeds the checkpoint cache with rows a download already parsed to validate them, so showing the conversation
+ * does not parse the same joined chunks a second time.
+ */
+export function primeCheckpointDetail(checkpoint: ConversationCheckpoint, rows: CheckpointRows): void {
+  rememberCheckpointDetail(checkpoint, detailFromCheckpointRows(rows, checkpoint.version));
+}
+
+function checkpointDetails(owner: string, id: string): ThreadDetails | undefined {
+  const checkpoint = replicaFor(owner, id)?.checkpoint;
+  const chunks = checkpoint?.chunks;
+  if (!checkpoint || !chunks) return undefined;
+  const memoized = rememberedCheckpointDetail(checkpoint);
+  if (memoized !== undefined) return memoized;
+  const rows = JSON.parse(chunks.join("")) as CheckpointRows;
+  const detail = detailFromCheckpointRows(rows, checkpoint.version);
+  rememberCheckpointDetail(checkpoint, detail);
+  return detail;
 }
 
 /**
@@ -394,6 +478,7 @@ async function fetchDetails(id: string, attempt: number): Promise<void> {
       owning.delete(id);
       loading.delete(id);
       buffering.delete(id);
+      bufferDropped.delete(id);
       summaryEvents.delete(id);
     }
   }
@@ -401,24 +486,77 @@ async function fetchDetails(id: string, attempt: number): Promise<void> {
   if (missed && useAppStore.getState().openThreads.includes(id)) refetchAfterGap(id);
 }
 
-/** Whether an event builds on something this conversation does not have, so that applying it would file it wrong. */
-function skipsAhead(event: Event, held: ThreadDetails): boolean {
-  if (event.type === "entry") return event.index > held.entries.length;
-  return event.type === "append" && appendTo(held.entries[event.index], event) === null;
+/** Whether an `append` at `at` follows text `entry` holds: lengths only, with no string or array copies. */
+export function appendFits(entry: Entry | undefined, at: number): boolean {
+  if (entry === undefined) return false;
+  if ("Agent" in entry) return entry.Agent.length >= at;
+  if ("Thought" in entry) return entry.Thought.length >= at;
+  return false;
 }
 
-/** Applies the buffered events over the fresh snapshot, in arrival order. True when one of them skipped a gap. */
+/**
+ * What a batch so far makes of one held conversation, without copying its entries: the length it has, the few
+ * entries the batch itself replaced or extended, and the text length each in-batch append left behind.
+ */
+interface Projection {
+  base: ThreadDetails;
+  length: number;
+  overlay: Map<number, Entry>;
+  textLengths: Map<number, number>;
+}
+
+function projectionOf(base: ThreadDetails): Projection {
+  return { base, length: base.entries.length, overlay: new Map(), textLengths: new Map() };
+}
+
+function projectedEntry(projection: Projection, index: number): Entry | undefined {
+  return index < projection.length ? (projection.overlay.get(index) ?? projection.base.entries[index]) : undefined;
+}
+
+/** Whether an event builds on something this projected conversation does not have, so applying it would file it wrong. */
+function skipsAhead(event: Event, projection: Projection): boolean {
+  if (event.type === "entry") return event.index > projection.length;
+  if (event.type !== "append") return false;
+  const textLength = projection.textLengths.get(event.index);
+  if (textLength !== undefined) return textLength < event.at;
+  return !appendFits(projectedEntry(projection, event.index), event.at);
+}
+
+/** Folds one accepted event into the projection: an entry replaces or extends, an append extends its text, a truncate cuts. */
+function projectEvent(projection: Projection, event: Event): void {
+  if (event.type === "entry") {
+    projection.overlay.set(event.index, event.entry);
+    projection.textLengths.delete(event.index);
+    if (event.index === projection.length) projection.length = event.index + 1;
+  } else if (event.type === "append") {
+    projection.textLengths.set(event.index, event.at + event.text.length);
+  } else if (event.type === "truncate") {
+    const length = Math.min(projection.length, event.len);
+    projection.length = length;
+    for (const index of projection.overlay.keys()) if (index >= length) projection.overlay.delete(index);
+    for (const index of projection.textLengths.keys()) if (index >= length) projection.textLengths.delete(index);
+  }
+}
+
+/**
+ * Applies the buffered events over the fresh snapshot, in arrival order, in a single store commit. True when one
+ * of them skipped a gap (or the buffer was dropped at its cap), so the caller re-fetches.
+ */
 function replay(id: string): boolean {
-  let missed = false;
-  for (const { event, hostId } of buffering.get(id) ?? []) {
-    const current = useAppStore.getState().details[id];
-    if (current === undefined) break;
-    if (skipsAhead(event, current)) {
+  let missed = bufferDropped.delete(id);
+  const current = useAppStore.getState().details[id];
+  if (current === undefined) return missed;
+  const projection = projectionOf(current);
+  const ready: { hostId: string; event: Event }[] = [];
+  for (const item of buffering.get(id) ?? []) {
+    if (skipsAhead(item.event, projection)) {
       missed = true;
       continue;
     }
-    useAppStore.getState().applyEnvironmentEvent(hostId, event);
+    projectEvent(projection, item.event);
+    ready.push(item);
   }
+  if (ready.length > 0) useAppStore.getState().applyEnvironmentEvents(ready);
   return missed;
 }
 
@@ -448,8 +586,9 @@ export function routeEvents(batch: ReadonlyArray<{ hostId: string; event: Event 
   const ready: { hostId: string; event: Event }[] = [];
   const gapThreads = new Set<string>();
   const store = useAppStore.getState();
-  // Track projected lengths within the batch so consecutive appends/entries in one frame don't falsely look like gaps.
-  const projected = new Map<string, ThreadDetails>();
+  // Track each conversation within the batch as a length plus a small overlay, so consecutive appends/entries in
+  // one frame don't falsely look like gaps — and no whole entries array is sliced to find out.
+  const projected = new Map<string, Projection>();
 
   for (const item of batch) {
     const { hostId, event } = item;
@@ -466,32 +605,20 @@ export function routeEvents(batch: ReadonlyArray<{ hostId: string; event: Event 
       ready.push(item);
       continue;
     }
-    const held = buffering.get(id);
-    if (held !== undefined) {
-      held.push(item);
+    if (buffering.has(id)) {
+      bufferEvent(id, item);
       continue;
     }
     if (!store.openThreads.includes(id)) continue;
-    const current = projected.get(id) ?? store.details[id];
-    if (current !== undefined && skipsAhead(event, current)) {
-      gapThreads.add(id);
-      continue;
-    }
-    if (current !== undefined) {
-      if (event.type === "entry") {
-        const nextEntries = current.entries.slice();
-        nextEntries[event.index] = event.entry;
-        projected.set(id, { ...current, entries: nextEntries });
-      } else if (event.type === "append") {
-        const nextEntry = appendTo(current.entries[event.index], event);
-        if (nextEntry !== null) {
-          const nextEntries = current.entries.slice();
-          nextEntries[event.index] = nextEntry;
-          projected.set(id, { ...current, entries: nextEntries });
-        }
-      } else if (event.type === "truncate") {
-        projected.set(id, { ...current, entries: current.entries.slice(0, event.len) });
+    const base = store.details[id];
+    if (base !== undefined) {
+      const projection = projected.get(id) ?? projectionOf(base);
+      projected.set(id, projection);
+      if (skipsAhead(event, projection)) {
+        gapThreads.add(id);
+        continue;
       }
+      projectEvent(projection, event);
     }
     ready.push(item);
   }
@@ -512,6 +639,7 @@ export function routeEvent(event: Event, hostId: string): void {
 function forgetThread(id: string): void {
   owning.delete(id);
   buffering.delete(id);
+  bufferDropped.delete(id);
   loading.delete(id);
   gaps.delete(id);
   clearTimeout(gapRetries.get(id));

@@ -1,5 +1,5 @@
 import { ArrowLeft, Bot, Ellipsis, ExternalLink } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 
 import { copyText } from "@/chat/actions";
 import { cn } from "@/lib/utils";
@@ -65,7 +65,10 @@ export function GithubDetailColumn({
 }) {
   const [editing, setEditing] = useState(false);
   const [deletingBranch, setDeletingBranch] = useState(false);
-  const open: OpenItem | null = detail ? { detail, repo, choices, now, busy, change: onChange, ask: onAsk, openUrl: onOpenUrl } : null;
+  const open: OpenItem | null = useMemo(
+    () => (detail ? { detail, repo, choices, now, busy, change: onChange, ask: onAsk, openUrl: onOpenUrl } : null),
+    [detail, repo, choices, now, busy, onChange, onAsk, onOpenUrl],
+  );
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -178,6 +181,9 @@ function Body({ error, editing, onEdited, onLoadMore, loadingMore }: {
   const { item, pr } = detail;
   const [tab, setTab] = useState<Tab>("conversation");
   const [draft, setDraft] = useState("");
+  const onQuote = useCallback((body: string) => {
+    setDraft((now) => `${now === "" ? "" : `${now.trimEnd()}\n\n`}${quoted(body)}`);
+  }, []);
   const tabs: { id: Tab; label: string; count?: number }[] = [
     { id: "conversation", label: "Conversation" },
     { id: "commits", label: "Commits", count: pr?.commits },
@@ -205,7 +211,7 @@ function Body({ error, editing, onEdited, onLoadMore, loadingMore }: {
           {pr && tab === "commits" ? <Commits />
             : pr && tab === "files" ? <Files />
             : pr && tab === "checks" ? <Checks />
-            : <Conversation onQuote={(body) => setDraft((now) => `${now === "" ? "" : `${now.trimEnd()}\n\n`}${quoted(body)}`)} onLoadMore={onLoadMore} loadingMore={loadingMore} />}
+            : <Conversation onQuote={onQuote} onLoadMore={onLoadMore} loadingMore={loadingMore} />}
         </div>
       </div>
       <Dock draft={draft} onDraft={setDraft} onShowChecks={() => setTab("checks")} />

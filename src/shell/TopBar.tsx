@@ -1,5 +1,6 @@
 import { CircleQuestionMark, ArrowLeft, Ellipsis, Minus, PanelLeft, PanelRight, Square, SquareTerminal, X } from "lucide-react";
 import type { ComponentProps } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import { cn } from "@/lib/utils";
 import { IconButton } from "@/ui/button";
@@ -79,8 +80,10 @@ export function WindowButtons() {
 }
 
 /** The project a session works in and the device it runs on, for the phone's second line. */
-function useSessionPlace(threadId: string | null): string | null {
+function useSessionPlace(threadId: string | null, narrow: boolean): string | null {
   return useAppStore((state) => {
+    // The wide bar never draws the place line, so it should not subscribe the thread/host/project lookup either.
+    if (!narrow) return null;
     const thread = threadId === null ? undefined : state.threads[threadId];
     if (thread === undefined) return null;
     const hostId = state.threadHosts[thread.id] ?? state.primaryHostId;
@@ -100,18 +103,40 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
   const split = useShellLayout((state) => state.split);
   const leftHiddenBySplit = hidesLeft(split);
 
-  const thread = useAppStore((state) => (activeThreadId ? state.threads[activeThreadId] : undefined));
+  // Only the fields the bar draws, so a thread update elsewhere does not re-render it.
+  const thread = useAppStore(
+    useShallow((state) => {
+      const found = activeThreadId ? state.threads[activeThreadId] : undefined;
+      return found === undefined
+        ? undefined
+        : {
+            title: found.title,
+            titlePending: found.titlePending,
+            projectId: found.projectId,
+            parentId: found.parentId,
+            cwd: found.cwd,
+          };
+    }),
+  );
   const changing = useSessionChanges((state) => (activeThreadId ? state.changing[activeThreadId] : undefined));
   const mac = platform?.platformName === "macos";
   // The bar starts right of the session list or its rail, which keep macOS's window buttons; with both gone, the bar does.
   const sidebarShown = !narrow && leftOpen && !leftHiddenBySplit;
   // The rail shows each waiting session itself.
   const railShown = !narrow && leftOpen && leftHiddenBySplit;
-  const waiting = useAppStore((state) => sidebarShown || railShown ? 0 : Object.values(state.threads).filter((other) =>
-    other.status === "needsYou" && other.closedAt === null && other.parentId === null && other.id !== activeThreadId).length);
+  const waiting = useAppStore((state) => {
+    if (sidebarShown || railShown) return 0;
+    let count = 0;
+    for (const other of Object.values(state.threads)) {
+      if (other.status === "needsYou" && other.closedAt === null && other.parentId === null && other.id !== activeThreadId) {
+        count++;
+      }
+    }
+    return count;
+  });
   const barStart = mac && !sidebarShown && !railShown ? 84 : 8;
 
-  const place = useSessionPlace(activeThreadId);
+  const place = useSessionPlace(activeThreadId, narrow);
   const title = mobilePane === "terminal" ? "Terminal" : (thread?.title ?? (narrow ? "New session" : "m4code"));
   // A session with no project works in a scratch folder, whose path says nothing.
   const cwd = thread === undefined || (thread.projectId === null && thread.parentId === null) ? null : thread.cwd;
@@ -121,9 +146,7 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
       // The shell's drag region maximizes on a double click of the bar itself; a handler here would also catch double
       // clicks that bubble up from the buttons.
       data-drag-region
-      // The padding eases on the session list's own curve (`[data-panes-moving]` in theme.css): switched at once, the
-      // bar would run under macOS's window buttons until the list had grown in.
-      className="relative flex shrink-0 select-none items-center gap-1.5 transition-[padding-left] duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)]"
+      className="relative flex shrink-0 select-none items-center gap-1.5"
       style={{ height: "var(--topbar-h)", paddingLeft: barStart, paddingRight: 8 }}
     >
 

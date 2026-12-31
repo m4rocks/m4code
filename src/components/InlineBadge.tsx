@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { Braces, FileCode, ImageIcon, MessageSquare, MessageSquareQuote, Paperclip, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -136,17 +136,51 @@ export interface BadgePicture {
   attachment?: { threadId: string; id: string };
 }
 
-/** The picture's URL, fetched once per attachment when this page holds no blob for it; null while there is none. */
+const blobUrls = new WeakMap<Blob, string>();
+const observedClients = new WeakSet<QueryClient>();
+
+function observePictureCache(client: QueryClient): void {
+  if (observedClients.has(client)) return;
+  observedClients.add(client);
+  client.getQueryCache().subscribe((event) => {
+    if (event.type !== "removed" || event.query.queryKey[0] !== "attachment-picture") return;
+    const data = event.query.state.data;
+    if (!(data instanceof Blob)) return;
+    const url = blobUrls.get(data);
+    if (url !== undefined) {
+      URL.revokeObjectURL(url);
+      blobUrls.delete(data);
+    }
+  });
+}
+
+function urlForBlob(blob: Blob): string {
+  const existing = blobUrls.get(blob);
+  if (existing !== undefined) return existing;
+  const created = URL.createObjectURL(blob);
+  blobUrls.set(blob, created);
+  return created;
+}
+
+/**
+ * The picture's URL, fetched once per attachment when this page holds no blob for it; null while there is none.
+ * The query caches the blob and one object URL per blob is reused across consumers (so collapsing/expanding a queue
+ * swaps seamlessly), then revoked automatically when the query is evicted from the cache.
+ */
 export function usePicture(picture: BadgePicture | undefined): string | null {
+  const client = useQueryClient();
+  observePictureCache(client);
   const attachment = picture?.preview === "" ? picture.attachment : undefined;
   const fetched = useQuery({
-    queryKey: ["attachment-picture", attachment?.id],
-    queryFn: async () => URL.createObjectURL((await api.downloadAttachment(attachment!.threadId, attachment!.id)).blob),
+    queryKey: ["attachment-picture", attachment?.threadId, attachment?.id],
+    queryFn: async () => (await api.downloadAttachment(attachment!.threadId, attachment!.id)).blob,
     enabled: attachment !== undefined,
     staleTime: Infinity,
     retry: false,
   });
-  return picture?.preview || fetched.data || null;
+  const blob = attachment !== undefined ? fetched.data : undefined;
+  const url = blob !== undefined ? urlForBlob(blob) : null;
+  return picture?.preview || url;
 }
 
 /**

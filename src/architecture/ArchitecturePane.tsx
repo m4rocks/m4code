@@ -45,7 +45,6 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
   const [picked, setPicked] = useState<Point[]>([]);
   const [detail, setDetail] = useState<{ path: string; incoming: boolean } | null>(null);
   const narrow = useNarrow();
-  const activity = useAppStore((s) => s.threads[id]?.lastActivity ?? 0);
   const scan = useQuery({
     queryKey: ["architecture", host, root],
     queryFn: () => api.architecture(root, host).then(expand),
@@ -263,11 +262,7 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
           </div>
         </div>
       )}
-      {map && <div className="border-t px-4 py-2 text-xs text-muted-foreground">
-        {activity > scan.dataUpdatedAt && <span className="text-warning">New session activity since scan. </span>}
-        {map.truncated ? "Partial scan: stopped at 2,500 files, 32 MB of source or 8,000 definitions or imports" : "Snapshot"} · {new Date(scan.dataUpdatedAt).toLocaleTimeString()}
-        {map.skipped > 0 && ` · ${map.skipped} unreadable or oversized`} · Imports inferred from source lines. Rescan after edits.
-      </div>}
+      {map && <ScanFooter id={id} scannedAt={scan.dataUpdatedAt} truncated={map.truncated} skipped={map.skipped} />}
     </div>
   );
 
@@ -288,6 +283,18 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
         </>
       ) : <div ref={mount} className="contents" />}
     </SplitPaneFrame>
+  );
+}
+
+/** The scan's footer line. It alone subscribes to the session's last activity, so activity re-renders only this line. */
+function ScanFooter({ id, scannedAt, truncated, skipped }: { id: string; scannedAt: number; truncated: boolean; skipped: number }) {
+  const activity = useAppStore((s) => s.threads[id]?.lastActivity ?? 0);
+  return (
+    <div className="border-t px-4 py-2 text-xs text-muted-foreground">
+      {activity > scannedAt && <span className="text-warning">New session activity since scan. </span>}
+      {truncated ? "Partial scan: stopped at 2,500 files, 32 MB of source or 8,000 definitions or imports" : "Snapshot"} · {new Date(scannedAt).toLocaleTimeString()}
+      {skipped > 0 && ` · ${skipped} unreadable or oversized`} · Imports inferred from source lines. Rescan after edits.
+    </div>
   );
 }
 

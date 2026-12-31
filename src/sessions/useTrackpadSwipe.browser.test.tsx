@@ -99,6 +99,26 @@ it("closes only the one row however long the inertia goes on", async () => {
   expect(shift("two")).toBe("");
 });
 
+it("keeps a vertical scroll locked across continuous turns", async () => {
+  show();
+  const at = middle("one");
+  const wheel = (deltaX: number, deltaY: number) => {
+    document.elementFromPoint(at.x, at.y)!.dispatchEvent(
+      new WheelEvent("wheel", { deltaX, deltaY, bubbles: true, cancelable: true }),
+    );
+  };
+  wheel(2, 20);
+  await frame();
+  await new Promise((done) => setTimeout(done, 60));
+  wheel(2, 20);
+  await new Promise((done) => setTimeout(done, 80));
+  wheel(20, 0);
+  await frame();
+  expect(shift("one")).toBe("");
+  await quiet();
+  expect(host.triageThread).not.toHaveBeenCalled();
+});
+
 it("leaves scrolling, pinching and Shift with a mouse wheel alone", async () => {
   show();
   const scrolled = await turn(middle("one"), [...times(3, [2, 20]), ...times(10, [20, 0])]);

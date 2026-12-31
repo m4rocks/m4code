@@ -22,7 +22,7 @@ import {
   type LucideIcon,
   SquareTerminal,
 } from "lucide-react";
-import { useMemo, useState, type ComponentProps, type ReactNode } from "react";
+import { memo, useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 
@@ -37,6 +37,8 @@ import { messageOf } from "@/lib/errors";
 import { harnessColorClass } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import type { AttachedGithub } from "@/protocol/AttachedGithub";
+import type { Entry } from "@/protocol/Entry";
+import type { GitFile } from "@/protocol/GitFile";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadStatus } from "@/protocol/ThreadStatus";
 import { api } from "@/runtime/api";
@@ -99,6 +101,24 @@ function useTargetFolder(): TargetFolder {
   }));
 }
 
+const NO_FILES: GitFile[] = [];
+
+/** Whether two path lists name the same paths, so a kept array can stand in for a recomputed one. */
+function samePaths(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((path) => b.includes(path));
+}
+
+/**
+ * This session's edited files, keeping the previous array while the path set is unchanged: most streamed
+ * chunks append text, not edits, and a fresh array each chunk would defeat the memoized split below.
+ */
+function useStableEditedPaths(entries: readonly Entry[] | undefined, cwd: string): string[] {
+  const next = useMemo(() => editedPaths(entries ?? [], cwd), [entries, cwd]);
+  const [previous, setPrevious] = useState(next);
+  if (!samePaths(previous, next)) setPrevious(next);
+  return samePaths(previous, next) ? previous : next;
+}
+
 /** One of the tools: an icon over a short word, with the full name and its shortcut on hover. */
 function Tool({ icon: Icon, label, name = label, shortcut = null, busy = false, active = false, disabled = false, ...props }: {
   icon: LucideIcon;
@@ -138,8 +158,11 @@ function Tools({ cwd, hostId }: { cwd: string | null; hostId: string | null }) {
   const terminalOpen = useTerminalOpen();
   const split = useShellLayout((s) => s.split);
   const [continuing, setContinuing] = useState(false);
+  // The editors probe only lists entries under More, so it runs only once that menu has been opened (and
+  // stays enabled afterwards, under its stale time, rather than probing on every panel mount).
+  const [moreOpened, setMoreOpened] = useState(false);
   const client = useQueryClient();
-  const editors = useQuery({ queryKey: ["editors", hostId], queryFn: () => api.editors(hostId), staleTime: 60_000, enabled: !narrow });
+  const editors = useQuery({ queryKey: ["editors", hostId], queryFn: () => api.editors(hostId), staleTime: 60_000, enabled: !narrow && moreOpened });
   const available = (editors.data ?? []).filter((e) => e.available);
   // VS Code stays offered even while the probe has no answer: the host refuses with a clear message when it is not installed.
   const offered: readonly { id: string; label: string }[] = [
@@ -163,7 +186,7 @@ function Tools({ cwd, hostId }: { cwd: string | null; hostId: string | null }) {
             if (!terminalOpen) drawer?.setOpen(false);
           }} />
         <Tool icon={GitPullRequest} label="GitHub" active={split?.kind === "github"} disabled={cwd === null} onClick={() => toggle({ kind: "github", cwd })} />
-        <DropdownMenu>
+        <DropdownMenu onOpenChange={(open) => { if (open) setMoreOpened(true); }}>
           <DropdownMenuTrigger asChild>
             <Tool icon={Ellipsis} label="More" name="More tools" busy={continuing} />
           </DropdownMenuTrigger>
@@ -208,10 +231,13 @@ function Changes({ cwd, hostId, threadStatus }: TargetFolder & { cwd: string }) 
   const [busy, setBusy] = useState<GitOp | null>(null);
   const threadId = useSelection((s) => s.threadId);
   const entries = useAppStore((s) => (threadId === null ? undefined : s.details[threadId]?.entries));
-  const edited = useMemo(() => editedPaths(entries ?? [], cwd), [entries, cwd]);
+  const edited = useStableEditedPaths(entries, cwd);
   const title = useAppStore((s) => (threadId === null ? undefined : s.threads[threadId]?.title));
   const [proposing, setProposing] = useState(false);
-  const files = git.status?.files ?? [];
+  const files = git.status?.files ?? NO_FILES;
+  // Memoized (and above the early returns, as a hook must be): the split is over the same files and edit
+  // paths on most renders, so it should not rebuild its two lists each time.
+  const { own, others } = useMemo(() => splitChanges(files, edited, cwd), [files, edited, cwd]);
   const dirty = files.length > 0;
   const isRepo = git.status !== null;
   const ahead = git.status?.ahead ?? 0;
@@ -239,7 +265,6 @@ function Changes({ cwd, hostId, threadStatus }: TargetFolder & { cwd: string }) 
   };
   const review = () => useEditor.getState().open({ kind: "diff", cwd, hostId, threadId });
   // Another session, or the user, may be changing the same folder: this session's commit takes only its own files.
-  const { own, others } = splitChanges(files, edited, cwd);
   const shared = own.length > 0 && others.length > 0;
   const paths = shared ? own.map((file) => file.path) : undefined;
   const rows = (list: typeof files, shown: number) => (
@@ -343,7 +368,7 @@ function SubagentStatusIcon({ phase }: { phase: SubagentItem["phase"] }) {
   }
 }
 
-function SubagentRow({ item, active }: { item: SubagentItem; active: boolean }) {
+const SubagentRow = memo(function SubagentRow({ item, active }: { item: SubagentItem; active: boolean }) {
   const running = item.phase === "running";
   const model = useModelName(item.toolCallId === null ? item.threadId : null, item.harness, item.model);
   // The model first: what it is doing can be cut short, which model is doing it cannot.
@@ -365,7 +390,7 @@ function SubagentRow({ item, active }: { item: SubagentItem; active: boolean }) 
         <span className={cn("min-w-0 truncate text-sm leading-[1.3] font-medium", running ? "text-foreground" : "text-muted-foreground")}>
           {item.title}
         </span>
-        <span className={cn("min-w-0 truncate text-xs leading-[1.3]", running ? "text-muted-foreground shimmer" : "text-subtle-foreground")}>
+        <span className={cn("min-w-0 truncate text-xs leading-[1.3]", running ? "text-muted-foreground" : "text-subtle-foreground")}>
           {line}
         </span>
       </span>
@@ -374,7 +399,7 @@ function SubagentRow({ item, active }: { item: SubagentItem; active: boolean }) 
       </span>
     </button>
   );
-}
+});
 
 /** A section that lists things, with how many in its heading. */
 function CountedPanel({ label, count, children }: { label: string; count: number; children: ReactNode }) {
@@ -391,7 +416,19 @@ function CountedPanel({ label, count, children }: { label: string; count: number
 
 function SubagentsCard() {
   const threadId = useSelection((s) => s.threadId);
-  const threads = useAppStore((s) => s.threads);
+  // Only this thread and its children, shallow-compared: subscribing to every thread re-rendered (and
+  // re-scanned) the card on any session's streaming update. The selector still walks the record to find
+  // the children — there is no by-parent index — but the card itself only re-renders when one of its own
+  // threads actually changes.
+  const threads = useAppStore(useShallow((s) => {
+    if (threadId === null) return {};
+    const scoped: typeof s.threads = {};
+    if (s.threads[threadId] !== undefined) scoped[threadId] = s.threads[threadId];
+    for (const thread of Object.values(s.threads)) {
+      if (thread.parentId === threadId && !thread.side) scoped[thread.id] = thread;
+    }
+    return scoped;
+  }));
   // Subscribe only to this thread and its children's details so streaming in unrelated sessions does not re-render.
   const details = useAppStore(
     useShallow((s) => {

@@ -71,37 +71,57 @@ function clearConflictTimer(): void {
 }
 
 let lastCheckedEnvironments: NetworkEnvironments | null = null;
+let lastCheckedControlled: readonly string[] | null = null;
+/** When the next waiting standoff becomes a question, as of the last full check; null when none is waiting. */
+let nextConflictAt: number | null = null;
 
-/** Recomputes the snapshot, schedules only the next standoff deadline, and never polls without one. */
-function refreshConflictSnapshot(): ConflictSnapshot {
+function armConflictTimer(due: number, now: number): void {
+  if (conflictTimer !== null && due >= conflictTimerDue) return;
+  clearConflictTimer();
+  conflictTimerDue = due;
+  conflictTimer = setTimeout(() => {
+    conflictTimer = null;
+    conflictTimerDue = 0;
+    const beforeKey = conflictSnapshotKey;
+    refreshConflictSnapshot(true);
+    if (conflictSnapshotKey !== beforeKey) {
+      for (const listener of conflictListeners) listener();
+    }
+  }, Math.max(1, due - now));
+}
+
+/**
+ * Recomputes the snapshot, schedules only the next standoff deadline, and never polls without one. A check whose
+ * inputs are the very references the last full check saw — and whose deadline has not come due — answers from the
+ * snapshot as it stands: store churn that leaves `environments` (and the controlled list) untouched costs nothing.
+ */
+function refreshConflictSnapshot(force = false): ConflictSnapshot {
   const environments = useAppStore.getState().environments;
+  const controlled = useHosts.getState().controlled;
   const now = Date.now();
+  if (!force && lastCheckedEnvironments === environments && lastCheckedControlled === controlled) {
+    if (nextConflictAt === null) return conflictSnapshot;
+    if (now < nextConflictAt) {
+      // A listener that arrived after the timer was let go still gets its deadline.
+      if (conflictTimer === null) armConflictTimer(nextConflictAt, now);
+      return conflictSnapshot;
+    }
+    // Due: fall through and recompute even though nothing referenced changed.
+  }
+  lastCheckedEnvironments = environments;
+  lastCheckedControlled = controlled;
   const conflicts = accessConflictsIn(environments, now);
   const key = keyOf(conflicts);
   if (conflictSnapshotKey !== key) {
     conflictSnapshot = { environments, conflicts };
     conflictSnapshotKey = key;
-  } else if (lastCheckedEnvironments !== environments) {
-    lastCheckedEnvironments = environments;
   }
   const delay = nextConflictDelayIn(environments, now);
+  nextConflictAt = delay === null ? null : now + delay;
   if (delay === null) {
     clearConflictTimer();
   } else {
-    const due = now + delay;
-    if (conflictTimer === null || due < conflictTimerDue) {
-      clearConflictTimer();
-      conflictTimerDue = due;
-      conflictTimer = setTimeout(() => {
-        conflictTimer = null;
-        conflictTimerDue = 0;
-        const beforeKey = conflictSnapshotKey;
-        refreshConflictSnapshot();
-        if (conflictSnapshotKey !== beforeKey) {
-          for (const listener of conflictListeners) listener();
-        }
-      }, delay);
-    }
+    armConflictTimer(now + delay, now);
   }
   return conflictSnapshot;
 }
@@ -471,9 +491,15 @@ export function startNetwork(): () => void {
   return stop;
 }
 
+/** Drops introductions the news window has closed on, so the map holds only what is still suppressing a notice. */
+function pruneIntroducing(now: number): void {
+  for (const [id, until] of introducing) if (until <= now) introducing.delete(id);
+}
+
 /** Shows one member-joined notice per member and join time, never for this client, the local host, or its reporter. */
 export function handleMemberJoined(member: NetworkMember, fromHostId: string): boolean {
   if (member.removed) return false;
+  pruneIntroducing(Date.now());
   const environments = useAppStore.getState().environments;
   if (accessIn(environments, fromHostId) === "controlled") return false;
   if (member.id === fromHostId || (introducing.get(member.id) ?? 0) > Date.now()) return false;

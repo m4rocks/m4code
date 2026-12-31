@@ -9,12 +9,17 @@ import { type Failure, failure, messageOf } from "../base/errors.ts";
 import { safeFileStem } from "../datadir.ts";
 import { disk } from "../platform/disk.ts";
 import { git, gitMaybe, gitSucceeds } from "./exec.ts";
+import { root as repoRoot } from "./root.ts";
+import { changedFiles } from "./status.ts";
 
-const { existsSync } = disk;
+const { existsSync, lstatSync, readlinkSync } = disk;
 const { rm, rmdir } = disk.promises;
 
 /** Snapshots kept per session, newest first. */
 const KEPT = 100;
+
+/** Above this many stamped paths, a digest is skipped rather than stalling turn start. */
+export const MAX_DIGEST_ENTRIES = 2_000;
 
 const IDENTITY = {
   GIT_AUTHOR_NAME: "m4code",
@@ -37,8 +42,86 @@ const temporaryIndex: Effect.Effect<string, never, Scope.Scope> = Effect.acquire
     }),
 );
 
-const topLevel = (cwd: string): Effect.Effect<string, Failure> =>
-  Effect.map(git(cwd, ["rev-parse", "--show-toplevel"]), (out) => resolve(out.trim()));
+/** The working tree root holding `cwd`, read from `.git` where that finds one; git is asked only when it does not. */
+const topLevel = (cwd: string): Effect.Effect<string, Failure> => repoRoot(cwd);
+
+const missingCode = (error: unknown): boolean =>
+  typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT";
+
+/** One path of a status record, or null when its stamp cannot be taken safely (a directory, submodule, unreadable
+ * file, non-UTF-8 path, or one missing when the status does not say it was deleted or renamed away). A path git reports
+ * missing for a deletion or rename source is marked as such without failing the digest. */
+export function stampPath(root: string, code: string, role: string, path: string): string | null {
+  if (path.includes("\uFFFD")) return null;
+  const full = resolve(root, path);
+  try {
+    const meta = lstatSync(full, { bigint: true });
+    if (!meta.isFile() && !meta.isSymbolicLink()) return null;
+    let target = "";
+    if (meta.isSymbolicLink()) {
+      try {
+        target = `\t->${readlinkSync(full)}`;
+      } catch {
+        return null;
+      }
+    }
+    return `${code}\t${role}\t${path}\t${meta.mode}:${meta.size}:${meta.mtimeNs}:${meta.ctimeNs}${target}`;
+  } catch (error) {
+    if (missingCode(error)) {
+      const expected = code.includes("D") || (role === "from" && code.includes("R"));
+      return expected ? `${code}\t${role}\t${path}\tmissing` : null;
+    }
+    return null;
+  }
+}
+
+/** Whether git lists an index entry whose changes status cannot be trusted: assume-unchanged (lowercase tag) or
+ * skip-worktree (`S`). */
+function hiddenIndexEntries(tracked: string): boolean {
+  for (const entry of tracked.split("\0")) {
+    if (entry === "") continue;
+    const tag = entry.charAt(0);
+    if (entry.charAt(1) !== " " || tag === "S" || (tag >= "a" && tag <= "z")) return true;
+  }
+  return false;
+}
+
+/**
+ * A lightweight digest of HEAD and the working tree: `rev-parse HEAD`, `status --porcelain=v1 -z --untracked-files=all`
+ * with raw paths, and each listed path's mode, size, modification and change times, plus a link's target. `null` when no
+ * safe digest can be taken (not a repository, git fails, or a listed entry is a directory, submodule or unreadable file),
+ * which is never a match.
+ */
+export const worktreeDigest = (cwd: string): Effect.Effect<string | null> =>
+  Effect.gen(function* () {
+    const root = yield* topLevel(cwd);
+    const head = (yield* gitMaybe(root, ["rev-parse", "HEAD"]))?.trim() ?? "";
+    const status = yield* gitMaybe(root, [
+      "-c",
+      "core.quotePath=false",
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=all",
+    ]);
+    if (status === null) return null;
+    const tracked = yield* gitMaybe(root, ["-c", "core.quotePath=false", "ls-files", "-v", "-z"]);
+    if (tracked === null || hiddenIndexEntries(tracked)) return null;
+    const stamped: string[] = [];
+    for (const [code, path, from] of changedFiles(status)) {
+      if (stamped.length >= MAX_DIGEST_ENTRIES) return null;
+      const own = stampPath(root, code, "path", path);
+      if (own === null) return null;
+      stamped.push(own);
+      if (from !== null) {
+        if (stamped.length >= MAX_DIGEST_ENTRIES) return null;
+        const source = stampPath(root, code, "from", from);
+        if (source === null) return null;
+        stamped.push(source);
+      }
+    }
+    return `${head}\0${stamped.join("\n")}`;
+  }).pipe(Effect.orElseSucceed(() => null));
 
 /** Save the working tree of the repository at `cwd` as a snapshot of `session`, returning the commit id. */
 export const take = (cwd: string, session: string): Effect.Effect<string, Failure> =>

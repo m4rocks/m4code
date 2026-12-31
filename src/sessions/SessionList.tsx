@@ -106,7 +106,7 @@ function ListFade() {
  * An open shelf's sessions. The Closed shelf grows with every closed session, so it scrolls in a capped box and only
  * draws the rows in view; the cap leaves the live list most of the sidebar, on a phone too.
  */
-function ShelfSessions({ threads, fixed, renaming, draw }: {
+const ShelfSessions = memo(function ShelfSessions({ threads, fixed, renaming, draw }: {
   threads: SessionThread[];
   /** Rows do not lift: under a finger they swipe, and a drag has nowhere to go. */
   fixed: boolean;
@@ -148,7 +148,7 @@ function ShelfSessions({ threads, fixed, renaming, draw }: {
       <ListFade />
     </div>
   );
-}
+});
 
 /**
  * The session list: every session in one list that keeps its order, pinned first and then newest started, each row
@@ -378,7 +378,7 @@ export function SessionList({
               endCarry();
             }}
           >
-            <div className="relative flex min-h-0 flex-1 flex-col">
+            <div className="relative flex min-h-0 flex-1 flex-col [contain:layout_style]">
               <ScrollArea aria-label="Sessions" className="min-h-0 flex-1" viewportClassName="px-2 pb-2">
                 {live.length === 0 && shelves.length === 0 ? (
                   loaded ? (
@@ -409,7 +409,7 @@ export function SessionList({
             </div>
 
             {folded.length === 0 ? null : (
-              <div aria-label="Shelves" className="flex shrink-0 flex-col px-2 py-1">
+              <div aria-label="Shelves" className="flex shrink-0 flex-col px-2 py-1 [contain:layout_style]">
                 {folded.map(({ shelf, count, held }) => {
                   const expanded = shelf === openShelf;
                   return (

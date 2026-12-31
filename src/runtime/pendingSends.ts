@@ -359,15 +359,32 @@ export function deliverSends({ pending, entries, entryTimestamps, queued, delive
   delivered: Delivered;
   isInline: (message: QueuedMessage) => boolean;
 }): { settled: Map<string, Landed>; waiting: Map<string, string>; inline: QueuedMessage[]; next: Delivered } {
+  // Nothing of ours is in flight and nothing was last seen queued: there is nothing new to learn, so the
+  // delivered state (and every reference downstream of it) stands exactly as it was. A `seen` queue still
+  // unlearned is the one exception: its messages may land as entries on this very call.
+  if (pending.length === 0 && queued.length === 0 && delivered.seen.length === 0) {
+    return { settled: new Map(), waiting: new Map(), inline: [], next: delivered };
+  }
   const stampOf = (at: number) => entryTimestamps?.[at] ?? null;
+  // User entries by their trimmed words, built once: each queued message then only looks at entries that could
+  // be its own, instead of rescanning the whole conversation.
+  const userEntriesByText = new Map<string, number[]>();
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index]!;
+    if (!("User" in entry)) continue;
+    const text = entry.User.trim();
+    const at = userEntriesByText.get(text);
+    if (at === undefined) userEntriesByText.set(text, [index]);
+    else at.push(index);
+  }
   // A message joins the conversation a moment before it leaves the queue, or in the same breath.
   const queue = new Map([...delivered.queue].filter(([at, known]) => known.stamp === stampOf(at)));
   const placed = new Set([...queue.values()].map((known) => known.id));
   for (const message of new Map([...delivered.seen, ...queued].map((message) => [message.id, message])).values()) {
     if (placed.has(message.id)) continue;
-    const at = entries.findIndex((entry, index) =>
-      "User" in entry && !queue.has(index) && entry.User.trim() === message.text.trim() && (stampOf(index) ?? 0) >= message.createdAt);
-    if (at === -1) continue;
+    const candidates = userEntriesByText.get(message.text.trim());
+    const at = candidates?.find((index) => !queue.has(index) && (stampOf(index) ?? 0) >= message.createdAt);
+    if (at === undefined) continue;
     queue.set(at, { id: message.id, stamp: stampOf(at) });
     placed.add(message.id);
   }
@@ -391,7 +408,11 @@ export function deliverSends({ pending, entries, entryTimestamps, queued, delive
   const same = delivered.seen === queued && queue.size === delivered.queue.size && keys.size === delivered.keys.size &&
     [...keys].every(([at, known]) => {
       const prev = delivered.keys.get(at);
-      return prev?.key === known.key && prev?.owner === known.owner;
+      return prev?.key === known.key && prev?.owner === known.owner && prev?.stamp === known.stamp;
+    }) &&
+    [...queue].every(([at, known]) => {
+      const prev = delivered.queue.get(at);
+      return prev?.id === known.id && prev?.stamp === known.stamp;
     });
   return { settled, waiting, inline, next: same ? delivered : { keys, queue, seen: queued } };
 }

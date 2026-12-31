@@ -142,14 +142,14 @@ it("closes a removed queue row over itself and slides the rows below up", async 
   await nextFrame();
   const before = topOfC();
   view.rerender(<QueueDock threadId="t1" running={false} queued={[message("a", "First"), message("c", "Third")]} />);
-  const contentB = rowB.querySelector<HTMLElement>('[data-slot="collapsible-content"]')!;
-  const closing = animationFor(contentB, "accordion-up");
+  const closing = animationFor(rowB, "shelf-close");
+  expect(getComputedStyle(rowB).animationFillMode).toBe("forwards");
   closing.pause();
   closing.currentTime = 0;
-  const full = contentB.getBoundingClientRect().height;
+  const full = rowB.getBoundingClientRect().height;
   const startTop = topOfC();
   closing.currentTime = 100;
-  const mid = contentB.getBoundingClientRect().height;
+  const mid = rowB.getBoundingClientRect().height;
   const midTop = topOfC();
   closing.currentTime = 190;
   const endTop = topOfC();
@@ -161,7 +161,7 @@ it("closes a removed queue row over itself and slides the rows below up", async 
   expect(midTop).toBeLessThan(startTop);
   expect(midTop).toBeGreaterThan(endTop);
   // A leaving row is a picture: nothing in it can be clicked.
-  expect(contentB.inert).toBe(true);
+  expect(rowB.inert).toBe(true);
   // What is left renumbers at once.
   expect(within(rowC).getByText("2")).toBeTruthy();
   closing.currentTime = 0;
@@ -178,8 +178,8 @@ it("closes several rows at once and takes a row back under the same id", async (
     <QueueDock threadId="t1" running={false} queued={[message("a", "Message a"), message("d", "Message d")]} />,
   );
   // Both leaving rows close rather than vanish.
-  animationFor(document.querySelector<HTMLElement>('[data-queue-row="b"] [data-slot="collapsible-content"]')!, "accordion-up");
-  animationFor(document.querySelector<HTMLElement>('[data-queue-row="c"] [data-slot="collapsible-content"]')!, "accordion-up");
+  animationFor(document.querySelector<HTMLElement>('[data-queue-row="b"]')!, "shelf-close");
+  animationFor(document.querySelector<HTMLElement>('[data-queue-row="c"]')!, "shelf-close");
   await waitFor(() => {
     expect(document.querySelector('[data-queue-row="b"]')).toBeNull();
     expect(document.querySelector('[data-queue-row="c"]')).toBeNull();

@@ -1,18 +1,41 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it } from "vite-plus/test";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { useAppStore } from "@/runtime/store";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
+
+const highlights = vi.hoisted(() => ({
+  calls: 0,
+  resolvers: [] as ((html: string) => void)[],
+  cached: null as string | null,
+}));
+
+vi.mock("./highlight", () => ({
+  getCachedHighlight: () => highlights.cached,
+  highlightCode: (_code: string, _language: string, _theme: string, _signal: AbortSignal, cacheResult = true) => {
+    highlights.calls += 1;
+    return new Promise<string>((resolve) =>
+      highlights.resolvers.push((html) => {
+        if (cacheResult) highlights.cached = html;
+        resolve(html);
+      }),
+    );
+  },
+}));
 
 import { ChatMarkdown } from "./ChatMarkdown";
 
 beforeEach(() => {
   useAppStore.setState({ threads: {} });
+  highlights.calls = 0;
+  highlights.resolvers.length = 0;
+  highlights.cached = null;
 });
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   useAppStore.setState({ threads: {} });
 });
 
@@ -109,4 +132,42 @@ it("ignores malformed m4ref links, scoped npm packages, and tilde-fenced code bl
   expect(container.textContent).toContain("@types/node");
   expect(container.querySelector("pre")?.textContent).toContain("cat @src/example.ts");
   expect(container.querySelector("pre")?.textContent).not.toContain("m4ref:");
+});
+
+it("stops re-highlighting a streaming block once its current code has colors", async () => {
+  vi.useFakeTimers();
+  const view = render(<ChatMarkdown text={"```ts\nconst x = 1\n```"} streaming />);
+  expect(highlights.calls).toBe(1);
+  await act(async () => {
+    highlights.resolvers.shift()!("<pre><b>const x = 1</b></pre>");
+  });
+  expect(view.container.querySelector("b")?.textContent).toBe("const x = 1");
+  await act(async () => {
+    vi.advanceTimersByTime(1000);
+  });
+  expect(highlights.calls).toBe(1);
+
+  view.rerender(<ChatMarkdown text={"```ts\nconst x = 1 + 2\n```"} streaming />);
+  await act(async () => {
+    vi.advanceTimersByTime(180);
+  });
+  expect(highlights.calls).toBe(2);
+});
+
+it("runs and caches the final highlight once streaming ends", async () => {
+  const view = render(<ChatMarkdown text={"```ts\nconst x = 1\n```"} streaming />);
+  expect(highlights.calls).toBe(1);
+  await act(async () => {
+    highlights.resolvers.shift()!("<pre><b>const x = 1</b></pre>");
+  });
+  expect(highlights.calls).toBe(1);
+
+  view.rerender(<ChatMarkdown text={"```ts\nconst x = 1\n```"} />);
+  expect(highlights.calls).toBe(2);
+  await act(async () => {
+    highlights.resolvers.shift()!("<pre><strong>const x = 1</strong></pre>");
+  });
+  expect(view.container.querySelector("strong")?.textContent).toBe("const x = 1");
+  expect(highlights.cached).toBe("<pre><strong>const x = 1</strong></pre>");
+  expect(highlights.calls).toBe(2);
 });

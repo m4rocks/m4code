@@ -1,7 +1,7 @@
 import { LoadingRows } from "@/ui/loading-rows";
 import { ArrowLeft, Check, ChevronDown, LogOut, X } from "lucide-react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, type ComponentProps } from "react";
+import { useEffect, useMemo, useState, type ComponentProps } from "react";
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
@@ -593,6 +593,9 @@ const notSaved = (title: string) => (error: string) => void toast.error(title, {
 /** Radix Select treats an empty item value as the placeholder, so the all-groups choice has its own sentinel. */
 const ALL_GROUPS = "*";
 
+const EMPTY_HARNESS_UPDATES: HarnessUpdateState[] = [];
+const EMPTY_USAGE: UsageWindow[] = [];
+
 /**
  * Settings → Harnesses: which adapters run and what each one offers. The host holds
  * every rule (`host/harness/page.ts`); this page names them and draws them.
@@ -605,13 +608,14 @@ export function HarnessSection({ hostId, agent, onSelectAgent }: {
   const infos = useAppStore((state) =>
     hostId && state.environments[hostId] ? state.environments[hostId].harnesses : state.harnesses,
   );
-  const env = useAppStore((state) => (hostId ? state.environments[hostId] : undefined));
-  const targetReady = env === undefined || env.status === "open";
+  const envStatus = useAppStore((state) => (hostId ? state.environments[hostId]?.status : undefined));
+  const envName = useAppStore((state) => (hostId ? state.environments[hostId]?.name : undefined));
+  const targetReady = envStatus === undefined || envStatus === "open";
   const [localAgent, setLocalAgent] = useState<Harness | null>(null);
   const open = onSelectAgent ? agent ?? null : localAgent;
   const [terminalAction, setTerminalAction] = useState<HarnessTerminalAction | null>(null);
   const target = useAppStore((state) => hostId ?? state.primaryHostId);
-  const usage = useAppStore((state) => (hostId ? (state.environments[hostId]?.usage ?? []) : state.usage));
+  const usage = useAppStore((state) => (hostId ? (state.environments[hostId]?.usage ?? EMPTY_USAGE) : state.usage));
   const usageSettings = useAppStore((state) =>
     hostId ? (state.environments[hostId]?.settings ?? null) : state.settings,
   );
@@ -624,16 +628,44 @@ export function HarnessSection({ hostId, agent, onSelectAgent }: {
   const fleet = useFleetUpdates();
   const fleetDevice = target !== null ? fleet.find((d) => d.hostId === target) : undefined;
   const { isBusy, run } = usePendingActions();
-  const targetUpdate = useAppStore((state) => (target !== null ? state.environments[target]?.update : undefined));
-  const liveHarnesses = targetUpdate?.harnesses ?? [];
+  const liveHarnesses = useAppStore((state) =>
+    target !== null ? (state.environments[target]?.update?.harnesses ?? EMPTY_HARNESS_UPDATES) : EMPTY_HARNESS_UPDATES,
+  );
   const liveOf = (harness: Harness): HarnessUpdateState | null =>
     liveHarnesses.find((h) => h.harness === harness) ?? null;
   // When the host advertises harness-updates-v1, its live harness data is authoritative — stale report entries
   // for harnesses missing from the live list are never resurrected.
-  const targetEnv = useAppStore((state) => (target !== null ? state.environments[target] : undefined));
-  const authoritative = supportsHarnessUpdates(targetEnv);
+  const authoritative = useAppStore((state) =>
+    target !== null ? supportsHarnessUpdates(state.environments[target]) : false,
+  );
 
-  const known: Harness[] = infos.length > 0 ? infos.map((info) => info.harness) : [...HARNESSES];
+  const infoByHarness = useMemo(() => new Map(infos.map((info) => [info.harness, info])), [infos]);
+  const known: Harness[] = useMemo(
+    () => (infoByHarness.size > 0 ? [...infoByHarness.keys()] : [...HARNESSES]),
+    [infoByHarness],
+  );
+  // A narrow signature of the fields a config read can stale on (models, efforts, permissions, capabilities),
+  // instead of stringifying the whole info into every query key on every render.
+  const infoSignatures = useMemo(() => {
+    const signatures = new Map<Harness, string>();
+    for (const info of infos) {
+      signatures.set(
+        info.harness,
+        [
+          info.enabled ? "1" : "0",
+          info.problem ?? "",
+          info.signedOut ? "1" : "0",
+          info.checking ? "1" : "0",
+          info.modelsError ?? "",
+          info.models.map((model) => `${model.id}:${model.name}:${(model.efforts ?? []).join(",")}`).join(","),
+          info.efforts.join(","),
+          info.permissions.join(","),
+          info.capabilities.join(","),
+        ].join("|"),
+      );
+    }
+    return signatures;
+  }, [infos]);
   const host = hostId ?? null;
 
   // The first visit to a host asks each harness for its models again, so a sign-in made outside m4code since the host
@@ -651,15 +683,12 @@ export function HarnessSection({ hostId, agent, onSelectAgent }: {
   // `harnesses` event (a model lookup finished) changes `infos` and reads them again too. Each harness loads
   // independently so one slow probe does not block the rest, and the last answers stay cached across visits.
   const reads = useQueries({
-    queries: known.map((harness) => {
-      const info = infos.find((item) => item.harness === harness);
-      return {
-        queryKey: ["harnessConfigs", host, harness, JSON.stringify(info)],
-        queryFn: () => readHarness(harness, hostId),
-        enabled: targetReady,
-        gcTime: Infinity,
-      };
-    }),
+    queries: known.map((harness) => ({
+      queryKey: ["harnessConfigs", host, harness, infoSignatures.get(harness)],
+      queryFn: () => readHarness(harness, hostId),
+      enabled: targetReady,
+      gcTime: Infinity,
+    })),
   });
   const configs: Partial<Record<Harness, HarnessConfig>> = {};
   const errors: Partial<Record<Harness, unknown>> = {};
@@ -683,10 +712,10 @@ export function HarnessSection({ hostId, agent, onSelectAgent }: {
   // silently drop the harnesses that failed — disabling them behind the user's back on the next toggle. Only a
   // harness missing from the host's list altogether falls back to its own read.
   const enabled = known.filter((harness) => {
-    const info = infos.find((item) => item.harness === harness);
+    const info = infoByHarness.get(harness);
     return info === undefined ? configs[harness]?.enabled === true : info.enabled;
   });
-  const nameOf = (harness: Harness) => harnessLabel(harness, infos.find((info) => info.harness === harness));
+  const nameOf = (harness: Harness) => harnessLabel(harness, infoByHarness.get(harness));
   const retry = (harness: Harness) => {
     void refreshHarnesses(hostId)
       .then(() => client.invalidateQueries({ queryKey: ["harnessConfigs", host] }))
@@ -754,7 +783,7 @@ export function HarnessSection({ hostId, agent, onSelectAgent }: {
           </SettingsSection>
           {!targetReady ? (
             <p className="mt-2 px-4 md:px-6 text-2sm text-warning">
-              {env?.name ?? "This device"} is currently {env?.status === "offline" ? "offline" : "connecting"}. Connect to it to configure its harnesses.
+              {envName ?? "This device"} is currently {envStatus === "offline" ? "offline" : "connecting"}. Connect to it to configure its harnesses.
             </p>
           ) : failure === null ? null : (
             <p className="mt-2 px-4 md:px-6 text-2sm text-warning">Couldn't read the harness settings: {String(failure)}</p>

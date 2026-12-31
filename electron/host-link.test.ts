@@ -4,7 +4,7 @@ import type { Event } from "@/protocol/Event";
 import type { UpdateState } from "@/protocol/UpdateState";
 
 import { Attention, type IdleState } from "./attention.ts";
-import { followHost, HostMirror } from "./host-link.ts";
+import { followHost, HostMirror, type HostState } from "./host-link.ts";
 import { ShellUpdater } from "./update/updater.ts";
 
 const row = (id: string, status: "working" | "idle" | "needsYou" | "starting") => ({ id, title: `T ${id}`, status });
@@ -111,6 +111,29 @@ const harness = () => {
   };
   return { sockets, openSocket };
 };
+
+describe("followHost resync", () => {
+  it("asks for the full welcome on a forced resync, omitting the boot token and sequence", () => {
+    const { sockets, openSocket } = harness();
+    const seen: HostState[] = [];
+    const stop = followHost(connection, (next) => void seen.push(next), undefined, openSocket);
+    const socket = sockets[0]!;
+    socket.open();
+    socket.receive({
+      jsonrpc: "2.0",
+      id: socket.idAt(0),
+      result: { threads: [row("a", "working")], settings: {}, bootId: "b1", seq: 7 },
+    });
+    expect(seen.at(-1)?.working).toEqual(["T a"]);
+    socket.receive({ jsonrpc: "2.0", method: "resync", params: {} });
+    expect(socket.methods()).toEqual(["host.hello", "host.hello"]);
+    expect(socket.params(1)).not.toHaveProperty("ifBootId");
+    expect(socket.params(1)).not.toHaveProperty("ifSeq");
+    socket.respond(socket.idAt(1), { threads: [row("b", "working")], settings: {}, bootId: "b1", seq: 7 });
+    expect(seen.at(-1)?.working).toEqual(["T b"]);
+    stop();
+  });
+});
 
 describe("followHost attention", () => {
   it("reports the attention on each socket and on every change", () => {

@@ -14,7 +14,8 @@ const FADE = "duration-150 data-open:animate-in data-open:fade-in data-open:slid
  */
 export function Reveal({ children, fade = false, className }: { children: ReactNode; fade?: boolean; className?: string }) {
   const shown = children !== null && children !== undefined && children !== false
-  // What it held last, to close over. Adjusted while rendering, as an effect would show one empty frame.
+  // What it held last, to close over. Adjusted while rendering, as an effect would show one empty frame; keeping it
+  // current while shown means closing over the latest content rather than what it opened with.
   const [last, setLast] = useState(children)
   if (shown && last !== children) setLast(children)
   return (

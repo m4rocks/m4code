@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import type { Layout, LayoutChangedMeta, PanelImperativeHandle } from "react-resizable-panels";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
@@ -71,26 +71,6 @@ const horizontalGutter = cn(
   grip,
 );
 
-/** How long a pane takes to open, close or change width when the app moves it; a drag follows the pointer instead. */
-const PANE_MOTION_MS = 220;
-
-/** Marks only the panel group whose own pane changed, so nested groups keep instant pixel-size layout. */
-function useGroupMotion(root: RefObject<HTMLDivElement | null>, groupId: string, key: string): void {
-  const last = useRef(key);
-  useLayoutEffect(() => {
-    if (last.current === key) return;
-    last.current = key;
-    const element = root.current?.querySelector<HTMLElement>(`#${groupId}`);
-    if (element == null) return;
-    element.setAttribute("data-panes-moving", "");
-    const timer = window.setTimeout(() => element.removeAttribute("data-panes-moving"), PANE_MOTION_MS + 80);
-    return () => {
-      window.clearTimeout(timer);
-      element.removeAttribute("data-panes-moving");
-    };
-  }, [root, groupId, key]);
-}
-
 export function PaneLayout({
   left,
   main,
@@ -155,13 +135,6 @@ export function PaneLayout({
     if (showTerminal) saveSizes("rows", withoutCollapsed(layout));
   };
 
-  // Only the group whose own pane moved eases to its new width; nested groups keep instant layout so
-  // `preserve-pixel-size` never lags behind a CSS transition.
-  const root = useRef<HTMLDivElement | null>(null);
-  useGroupMotion(root, "columns", `${showLeft} ${showRight}`);
-  useGroupMotion(root, "chat-split", String(showSplit));
-  useGroupMotion(root, "rows", String(showTerminal));
-
   // Default split share keeps the conversation larger than the split pane. Saved shares are applied via `defaultSize`
   // and on first expand instead of `defaultLayout` so a deferred initial measurement (e.g. macOS WKWebView starting at
   // 0px before first paint) never re-applies a non-zero saved layout over a collapsed pane.
@@ -210,7 +183,7 @@ export function PaneLayout({
   }, [showTerminal]);
 
   return (
-    <div ref={root} className={cn("flex min-h-0 flex-1", narrow ? "bg-background" : "bg-sidebar", className)}>
+    <div className={cn("flex min-h-0 flex-1", narrow ? "bg-background" : "bg-sidebar", className)}>
       <ResizablePanelGroup orientation="horizontal" id="columns" onLayoutChanged={rememberColumns} className="h-full">
         <ResizablePanel
           id="left"
@@ -233,7 +206,7 @@ export function PaneLayout({
           {/* The session list runs the window's full height; the sheet beside it holds the top bar and everything under
               it. The gutter around the sheet is the window's edge, so it drags the window too. On the left it comes once
               the list has closed: sooner, the open session's row would part from the sheet while still in view. */}
-          <div data-drag-region className={cn("flex h-full min-h-0", !narrow && "py-[var(--panel-gap)]", !narrow && !showRight && "pr-[var(--panel-gap)]", !narrow && !showLeft && rail == null && "pl-[var(--panel-gap)] transition-[padding-left] delay-[180ms] duration-[80ms] motion-reduce:transition-none")}>
+          <div data-drag-region className={cn("flex h-full min-h-0", !narrow && "py-[var(--panel-gap)]", !narrow && !showRight && "pr-[var(--panel-gap)]", !narrow && !showLeft && rail == null && "pl-[var(--panel-gap)]")}>
             {rail == null ? null : <div className="-my-[var(--panel-gap)] flex min-h-0">{rail}</div>}
             <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col bg-background", !narrow && "overflow-hidden rounded-[var(--sheet-radius)]", showRight && "rounded-r-none")}>
             {top}

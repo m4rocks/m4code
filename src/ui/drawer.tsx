@@ -76,42 +76,179 @@ function Drawer(props: React.ComponentProps<typeof DialogPrimitive.Root>) {
 const DrawerTrigger = part(DialogPrimitive.Trigger, "drawer-trigger")
 
 /** Drag-down-to-dismiss handle state for bottom drawers. */
-function useSwipeToDismiss(onDismiss: () => void) {
-  const [dragY, setDragY] = React.useState(0)
-  const dragging = React.useRef<{ startY: number; startTime: number } | null>(null)
+function useSwipeToDismiss(contentRef: React.RefObject<HTMLElement | null>, onDismiss: () => void) {
+  const dragging = React.useRef<{
+    pointerId: number
+    startY: number
+    lastY: number
+    lastMoveTime: number
+    velocity: number
+  } | null>(null)
+  const frame = React.useRef<number | null>(null)
+  const latestDelta = React.useRef(0)
+  const settleCleanup = React.useRef<(() => void) | null>(null)
+
+  const cancelFrame = () => {
+    if (frame.current === null) return
+    cancelAnimationFrame(frame.current)
+    frame.current = null
+  }
+
+  const cancelSettle = () => {
+    settleCleanup.current?.()
+    settleCleanup.current = null
+  }
+
+  const settle = () => {
+    const content = contentRef.current
+    if (!content) return
+    cancelSettle()
+    const onTransitionEnd = (event: TransitionEvent) => {
+      if (event.target !== content || event.propertyName !== "transform") return
+      finish()
+    }
+    const finish = () => {
+      content.removeEventListener("transitionend", onTransitionEnd)
+      window.clearTimeout(timeout)
+      settleCleanup.current = null
+      content.style.transition = ""
+      content.style.transform = ""
+    }
+    const timeout = window.setTimeout(finish, 220)
+    settleCleanup.current = () => {
+      content.removeEventListener("transitionend", onTransitionEnd)
+      window.clearTimeout(timeout)
+      settleCleanup.current = null
+    }
+    content.addEventListener("transitionend", onTransitionEnd)
+    content.style.transition = "transform 180ms cubic-bezier(0.32, 0.72, 0, 1)"
+    content.style.transform = "translate3d(0, 0, 0)"
+  }
+
+  const dismiss = () => {
+    cancelSettle()
+    const content = contentRef.current
+    if (!content) {
+      onDismiss()
+      return
+    }
+    let finished = false
+    const finish = () => {
+      if (finished) return
+      finished = true
+      content.removeEventListener("transitionend", onTransitionEnd)
+      window.clearTimeout(timeout)
+      settleCleanup.current = null
+      content.style.animation = "none"
+      onDismiss()
+    }
+    const onTransitionEnd = (event: TransitionEvent) => {
+      if (event.target !== content || event.propertyName !== "transform") return
+      finish()
+    }
+    const timeout = window.setTimeout(finish, 220)
+    settleCleanup.current = () => {
+      finished = true
+      content.removeEventListener("transitionend", onTransitionEnd)
+      window.clearTimeout(timeout)
+      settleCleanup.current = null
+    }
+    content.addEventListener("transitionend", onTransitionEnd)
+    // Start from the current finger offset instead of snapping back to 0 first.
+    content.style.transition = "none"
+    content.style.transform = `translate3d(0, ${latestDelta.current}px, 0)`
+    void content.getBoundingClientRect()
+    content.style.transition = "transform 180ms cubic-bezier(0.32, 0.72, 0, 1)"
+    content.style.transform = "translateY(100%)"
+  }
+
+  React.useEffect(
+    () => () => {
+      cancelFrame()
+      cancelSettle()
+    },
+    [],
+  )
 
   const handleProps = {
     onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => {
       if (event.button !== 0) return
+      cancelFrame()
+      cancelSettle()
+      const content = contentRef.current
+      if (content) {
+        content.style.transition = "none"
+        content.style.transform = ""
+      }
       event.currentTarget.setPointerCapture(event.pointerId)
-      dragging.current = { startY: event.clientY, startTime: performance.now() }
-      setDragY(0)
+      latestDelta.current = 0
+      dragging.current = {
+        pointerId: event.pointerId,
+        startY: event.clientY,
+        lastY: event.clientY,
+        lastMoveTime: performance.now(),
+        velocity: 0,
+      }
     },
     onPointerMove: (event: React.PointerEvent<HTMLDivElement>) => {
-      if (dragging.current === null) return
-      const delta = Math.max(0, event.clientY - dragging.current.startY)
-      setDragY(delta)
+      const start = dragging.current
+      if (start === null || start.pointerId !== event.pointerId) return
+      latestDelta.current = Math.max(0, event.clientY - start.startY)
+      const now = performance.now()
+      const elapsed = Math.max(1, now - start.lastMoveTime)
+      start.velocity = (event.clientY - start.lastY) / elapsed
+      start.lastY = event.clientY
+      start.lastMoveTime = now
+      if (frame.current !== null) return
+      frame.current = requestAnimationFrame(() => {
+        frame.current = null
+        const content = contentRef.current
+        if (!content) return
+        content.style.transition = "none"
+        content.style.transform = `translate3d(0, ${latestDelta.current}px, 0)`
+      })
     },
     onPointerUp: (event: React.PointerEvent<HTMLDivElement>) => {
       const start = dragging.current
-      if (start === null) return
+      if (start === null || start.pointerId !== event.pointerId) return
       dragging.current = null
+      cancelFrame()
       if (event.currentTarget.hasPointerCapture(event.pointerId)) {
         event.currentTarget.releasePointerCapture(event.pointerId)
       }
       const delta = Math.max(0, event.clientY - start.startY)
-      const elapsed = Math.max(1, performance.now() - start.startTime)
-      const velocity = delta / elapsed
-      setDragY(0)
-      if (delta > 80 || (delta > 24 && velocity > 0.4)) onDismiss()
+      latestDelta.current = delta
+      const now = performance.now()
+      const idle = Math.max(1, now - start.lastMoveTime)
+      const velocity =
+        now - start.lastMoveTime < 100
+          ? event.clientY !== start.lastY
+            ? (event.clientY - start.lastY) / idle
+            : start.velocity
+          : 0
+      if (delta > 80 || (delta > 24 && velocity > 0.4)) {
+        dismiss()
+      } else {
+        settle()
+      }
     },
-    onPointerCancel: () => {
+    onPointerCancel: (event: React.PointerEvent<HTMLDivElement>) => {
+      const start = dragging.current
+      if (start === null || start.pointerId !== event.pointerId) return
       dragging.current = null
-      setDragY(0)
+      cancelFrame()
+      settle()
+    },
+    onLostPointerCapture: (event: React.PointerEvent<HTMLDivElement>) => {
+      const start = dragging.current
+      if (start === null || start.pointerId !== event.pointerId) return
+      dragging.current = null
+      cancelFrame()
+      settle()
     },
   }
 
-  return { dragY, handleProps }
+  return { handleProps }
 }
 
 /** What a modal overlay is made of: Radix's `Dialog`, or its `AlertDialog`. */
@@ -138,22 +275,21 @@ export function SheetContent({
   footing?: React.ReactNode
 }) {
   const drawer = useDrawer()
-  const { dragY, handleProps } = useSwipeToDismiss(() => drawer?.setOpen(false))
+  const contentRef = React.useRef<HTMLDivElement>(null)
+  const { handleProps } = useSwipeToDismiss(contentRef, () => drawer?.setOpen(false))
 
   return (
     <Primitive.Portal data-slot={`${slot}-portal`}>
       <Primitive.Overlay data-slot={`${slot}-overlay`} className={cn("fixed inset-0 z-50", backdropClassName)} />
       <Primitive.Content
         data-slot={`${slot}-content`}
-        style={{
-          ...style,
-          ...(dragY > 0 ? { transform: `translateY(${dragY}px)`, transition: "none" } : undefined),
-        }}
+        style={style}
         className={cn(
           "fixed inset-x-0 bottom-0 z-50 flex max-h-[85dvh] w-full max-w-none flex-col overflow-hidden rounded-t-2xl bg-popover text-popover-foreground shadow-xl outline-none pb-[env(safe-area-inset-bottom)] data-[state=open]:animate-[drawer-slide-up_220ms_cubic-bezier(0.32,0.72,0,1)] data-[state=closed]:animate-[drawer-slide-down_180ms_cubic-bezier(0.32,0.72,0,1)]",
           className,
         )}
         {...props}
+        ref={contentRef}
       >
         {heading}
         <div

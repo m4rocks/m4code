@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Brackets, Clock, FileText, Globe, PanelRightOpen, Pencil, Search, Terminal, type LucideIcon } from "lucide-react";
-import { createElement, useState } from "react";
+import { createElement, memo, useState } from "react";
+import { shallow } from "zustand/shallow";
 
 import { LazyBoundary } from "@/components/LazyBoundary";
 import { HarnessLogo } from "@/components/HarnessLogo";
@@ -122,15 +123,7 @@ function ToolImage({
   );
 }
 
-export function ToolCard({
-  call,
-  open,
-  cwd,
-  threadId,
-  readOnly = false,
-  harness,
-  onToggle,
-}: {
+interface ToolCardProps {
   call: ToolCall;
   open: boolean;
   cwd: string | null;
@@ -139,7 +132,17 @@ export function ToolCard({
   readOnly?: boolean;
   harness?: Harness;
   onToggle: () => void;
-}) {
+}
+
+export const ToolCard = memo(function ToolCard({
+  call,
+  open,
+  cwd,
+  threadId,
+  readOnly = false,
+  harness,
+  onToggle,
+}: ToolCardProps) {
   const [lightbox, setLightbox] = useState<{ mime: string; data: string } | null>(null);
   const details = call.details;
   const expandable = hasToolDetails(call);
@@ -260,4 +263,10 @@ export function ToolCard({
       ) : null}
     </TraceCollapsible>
   );
+}, sameToolCard);
+
+/** The toggle only names this call (`tool:<id>`), so a fresh closure for the same call is the same prop. */
+function sameToolCard(prev: ToolCardProps, next: ToolCardProps): boolean {
+  return prev.open === next.open && prev.cwd === next.cwd && prev.threadId === next.threadId
+    && prev.readOnly === next.readOnly && prev.harness === next.harness && shallow(prev.call, next.call);
 }

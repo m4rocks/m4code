@@ -317,7 +317,7 @@ describe("DeviceChip — existing session (locked=true)", () => {
     await waitFor(() => expect(continueOnDevice).toHaveBeenCalled());
     await waitFor(() => {
       const chip = screen.getByRole("button", { name: "Device: This computer" });
-      expect(chip.querySelector("svg.animate-spin")).toBeTruthy();
+      expect(chip.querySelector('svg[role="status"]')).toBeTruthy();
     });
     resolve();
   });
@@ -339,7 +339,7 @@ describe("DeviceChip — existing session (locked=true)", () => {
     // The chip returns to its idle state after the failure.
     await waitFor(() => {
       const chip = screen.getByRole("button", { name: "Device: This computer" });
-      expect(chip.querySelector("svg.animate-spin")).toBeNull();
+      expect(chip.querySelector('svg[role="status"]')).toBeNull();
     });
   });
 

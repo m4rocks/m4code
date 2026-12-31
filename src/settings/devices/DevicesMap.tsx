@@ -175,7 +175,7 @@ function buildGraph(
   selfLabel: string,
   selected: SelectedMapTarget | null,
   size: (typeof SIZES)[keyof typeof SIZES],
-): { nodes: DeviceBadgeFlowNode[]; edges: Edge[]; padding: FitViewOptions["padding"] } {
+): { nodes: DeviceBadgeFlowNode[]; edges: Edge[] } {
   const isDesktop = platformKind === "desktop";
   const localHost = isDesktop ? (snapshot.hosts.find((host) => host.isLocal) ?? null) : null;
   const others = snapshot.hosts.filter((host) => host !== localHost);
@@ -279,10 +279,7 @@ function buildGraph(
       });
     }
   }
-  // The fit counts the badges only, so each side with links around it keeps room for them.
-  const room = (side: "left" | "right"): `${number}px` =>
-    `${edges.some((edge) => edge.type === "arc" && edge.sourceHandle === `${side}-out`) ? size.arc * 0.8 : 14}px`;
-  return { nodes, edges, padding: { left: room("left"), right: room("right"), y: "18px" } };
+  return { nodes, edges };
 }
 
 export function DevicesMap({ snapshot, platformKind, selfLabel, selected, onSelect, details }: {
@@ -298,11 +295,27 @@ export function DevicesMap({ snapshot, platformKind, selfLabel, selected, onSele
   /** Where the clicked badge sits inside the map, for the details popover to hang from. */
   const [anchor, setAnchor] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const size = useNarrow() ? SIZES.narrow : SIZES.wide;
-  const { nodes, edges, padding } = useMemo(
+  const { nodes, edges } = useMemo(
     () => buildGraph(snapshot, platformKind, selfLabel, selected, size),
     [snapshot, platformKind, selfLabel, selected, size],
   );
-  const layoutSignature = JSON.stringify(nodes.map(({ id, position }) => [id, position.x, position.y]));
+  // The fit counts the badges only, so each side with links around it keeps room for them. Keyed on the two
+  // booleans (not the rebuilt edges), so a selection change alone keeps this padding's identity.
+  const hasLeftArc = edges.some((edge) => edge.type === "arc" && edge.sourceHandle === "left-out");
+  const hasRightArc = edges.some((edge) => edge.type === "arc" && edge.sourceHandle === "right-out");
+  const padding = useMemo<FitViewOptions["padding"]>(
+    () => ({
+      left: `${hasLeftArc ? size.arc * 0.8 : 14}px`,
+      right: `${hasRightArc ? size.arc * 0.8 : 14}px`,
+      y: "18px",
+    }),
+    [hasLeftArc, hasRightArc, size],
+  );
+  // Ids and positions only: selection state rides in node data, and must not refit the camera.
+  const layoutSignature = useMemo(
+    () => JSON.stringify(nodes.map(({ id, position }) => [id, position.x, position.y])),
+    [nodes],
+  );
 
   return (
     <div

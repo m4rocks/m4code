@@ -1,4 +1,4 @@
-import { QueryClientProvider, useQueries, useQuery } from "@tanstack/react-query";
+import { QueryClientProvider, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { queryClient } from "@/runtime/queryClient";
 import {
   ArrowLeft,
@@ -15,7 +15,7 @@ import {
   Terminal,
   Wrench,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { CopyButton } from "@/components/CopyButton";
@@ -154,15 +154,31 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
     queries: HARNESSES.map((harness) => ({
       queryKey: ["setup", connected, harness, harnessReloads, harnesses.find((h) => h.harness === harness)?.problem],
       queryFn: () => readHarness(harness),
+      enabled: step >= 1,
       retry: false,
     })),
   });
 
+  const queryClient = useQueryClient();
+  const visitedAgents = useRef(false);
+  const visitedTools = useRef(false);
   const checksQuery = useQuery<SystemChecks>({
     queryKey: ["platform", "checks"],
     queryFn: () => api.platformChecks(),
-    staleTime: 30_000,
+    enabled: step >= 2,
+    staleTime: 0,
   });
+
+  // Going back to Agents or Tools must show the current probes, not the answers cached when the step was last shown.
+  useEffect(() => {
+    if (step === 1) {
+      if (visitedAgents.current) void queryClient.invalidateQueries({ queryKey: ["setup"] });
+      else visitedAgents.current = true;
+    } else if (step === 2) {
+      if (visitedTools.current) void queryClient.invalidateQueries({ queryKey: ["platform", "checks"] });
+      else visitedTools.current = true;
+    }
+  }, [step, queryClient]);
 
   const checks = checksQuery.data ?? null;
   const tailscale = tailscaleOverride ?? checks?.tailscale ?? null;

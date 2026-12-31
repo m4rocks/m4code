@@ -859,6 +859,12 @@ it("puts a refused message back in the box, ahead of anything typed since", asyn
     expect(createThread.mock.calls[0]?.[0]).toMatchObject({ cwd: null, worktree: false, prompt: "just talk" });
   });
 
+  it("shows the real current branch on load without opening the branch picker", async () => {
+    seed();
+    renderComposer();
+    expect(await screen.findByLabelText("Branch: main")).toBeTruthy();
+  });
+
   it("starts without a project when there is none to start in", async () => {
     seed();
     useAppStore.setState({ projects: [], threads: {} });
@@ -948,6 +954,76 @@ it("puts a refused message back in the box, ahead of anything typed since", asyn
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(editorOf(box).getText()).toBe("/compact "));
     expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("queues a slash command after leading whitespace or a blank leading block", async () => {
+    seed({ status: "working" });
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+
+    type(box, " /review");
+    expect(screen.getByLabelText("Queue message")).toBeTruthy();
+
+    act(() => {
+      editorOf(box).commands.setContent({
+        type: "doc",
+        content: [
+          { type: "paragraph" },
+          { type: "paragraph", content: [{ type: "text", text: "/review" }] },
+        ],
+      });
+    });
+    expect(screen.getByLabelText("Queue message")).toBeTruthy();
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    expect(sendMessage.mock.calls[0][0]).toMatchObject({ text: "/review", steer: false });
+  });
+
+  it("queues a restored slash-command draft with a blank leading line", async () => {
+    seed({ status: "working" });
+    localStorage.setItem("m4code.composer.draft.t1", "\n/review");
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    expect(screen.getByLabelText("Queue message")).toBeTruthy();
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    expect(sendMessage.mock.calls[0][0]).toMatchObject({ text: "/review", steer: false });
+  });
+
+  it("keeps a shared blob preview alive until the last mounted composer lets it go", async () => {
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    seed();
+    const doc = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "attachmentRef",
+              attrs: { id: "a1", name: "shot.png", mime: "image/png", preview: "blob:shared", index: 1 },
+            },
+          ],
+        },
+      ],
+    };
+    localStorage.setItem("m4code.composer.draft.t1", JSON.stringify(doc));
+    const first = renderComposer();
+    const second = renderComposer();
+    const [firstBox, secondBox] = screen.getAllByLabelText("Message the agent");
+
+    act(() => {
+      editorOf(firstBox!).chain().clearContent().run();
+    });
+    first.unmount();
+    expect(revoke).not.toHaveBeenCalledWith("blob:shared");
+
+    act(() => {
+      editorOf(secondBox!).chain().clearContent().run();
+    });
+    second.unmount();
+    expect(revoke).toHaveBeenCalledWith("blob:shared");
+    revoke.mockRestore();
   });
 
   it("renders the composer menu in a custom ScrollArea and keeps slash command names from shrinking", async () => {

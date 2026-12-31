@@ -18,9 +18,9 @@ function tick(): void {
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
+  // Refresh for the reader joining an active clock so a newly mounted row never starts on a stale time.
+  now = Date.now();
   if (timer === null) {
-    // Nobody watched the clock for a while: what the first reader drew may be stale.
-    now = Date.now();
     timer = setInterval(tick, TICK_MS);
   }
   return () => {
@@ -37,7 +37,7 @@ export function useClock<T extends string | number | boolean | null>(select: (no
   return useSyncExternalStore(subscribe, () => select(now));
 }
 
-/** The clock's current reading, for work done at the moment of a click. */
+/** The real time, for work done at the moment of a click (pause, snooze, swipe). */
 export function clockNow(): number {
-  return timer === null ? Date.now() : now;
+  return Date.now();
 }

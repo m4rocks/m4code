@@ -11,6 +11,7 @@ import {
   clearCachedThreads,
   loadThread,
   parkThread,
+  primeCheckpointDetail,
   releaseThread,
   routeEvent,
   routeEvents,
@@ -234,6 +235,29 @@ describe("thread details", () => {
     expect(useAppStore.getState().details.t1?.entries).toEqual([user, agent]);
   });
 
+  it("drops the buffer at the cap instead of replaying events held back after it", async () => {
+    const first = deferred<ThreadDetail>();
+    const second = deferred<ThreadDetail>();
+    mocks.getThread.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+    const loading = loadThread("t1");
+    for (let index = 0; index < 1_000; index++) {
+      routeEvent({ type: "entry", threadId: "t1", index: 1, entry: agent }, "env-1");
+    }
+    // Past the cap: held back, not buffered for a partial replay over the answer.
+    routeEvent({ type: "entry", threadId: "t1", index: 1, entry: { Agent: "bogus" } }, "env-1");
+
+    first.resolve(detail([user]));
+    await loading;
+
+    // The dropped buffer reported a miss and re-fetched whole; nothing partial was replayed.
+    expect(mocks.getThread).toHaveBeenCalledTimes(2);
+    expect(useAppStore.getState().details.t1?.entries).toEqual([user]);
+
+    second.resolve(detail([user, agent]));
+    await vi.waitFor(() => expect(useAppStore.getState().details.t1?.entries).toEqual([user, agent]));
+  });
+
   it("re-fetches a thread whose entry index names something we never received", async () => {
     mocks.getThread.mockResolvedValue(detail([user]));
     await loadThread("t1");
@@ -435,6 +459,44 @@ describe("thread details", () => {
       expect(useAppStore.getState().details.t1).toMatchObject({ entries: [user], seeded: true });
       // Lets go of the fetch that never answers, or the next case would join it.
       releaseThread("t1");
+    });
+
+    it("retains only the last couple of primed checkpoint parses, then re-parses from chunks", async () => {
+      const checkpointOf = (version: number) => ({
+        version,
+        savedAt: 3,
+        branch: null,
+        head: null,
+        dirty: null,
+        blocks: ["block"],
+        chunks: [JSON.stringify([[user, 5, null]])],
+      });
+      const primed = checkpointOf(12);
+      const replica: Replica = {
+        hostId: "source",
+        hostName: "Source",
+        id: "t1",
+        version: 13,
+        guard: 0,
+        contentVersion: 12,
+        floor: 0,
+        summary: detail([user]).summary,
+        projectName: null,
+        checkpoint: primed,
+      };
+      // Prime this checkpoint with rows its chunks do not hold, then push it out of the small cache.
+      primeCheckpointDetail(primed, [[agent, null, null]]);
+      primeCheckpointDetail(checkpointOf(13), [[agent, null, null]]);
+      primeCheckpointDetail(checkpointOf(14), [[agent, null, null]]);
+
+      useAppStore.getState().upsertEnvironment({ id: "source", status: "offline" });
+      useAppStore.setState({ threads: { t1: detail([]).summary }, threadHosts: { t1: "source" } });
+      replicas.set(replicaKey("source", "t1"), replica);
+
+      await loadThread("t1");
+      // Evicted from the bounded cache, the detail is parsed from the chunks again, not the primed rows.
+      expect(useAppStore.getState().details.t1?.entries).toEqual([user]);
+      replicas.delete(replicaKey("source", "t1"));
     });
 
     it("keeps a checkpoint's revision when shown offline, then sends it on the next refresh", async () => {
@@ -669,6 +731,32 @@ describe("a session whose host is reachable through a live relay", () => {
     // The unsubscribe for the last conversation waits for the subscribe still in flight to settle, then goes
     // out as the one follow-up: there is no subscription to kill before it exists.
     await vi.waitFor(() => expect(mocks.meshUnsubscribe).toHaveBeenCalledWith("env-a", "env-b"));
+  });
+
+  it("restores the previous subscription record when an update is rejected, so closing all still unsubscribes", async () => {
+    relayReachesBeta();
+    useAppStore.setState({ threadHosts: { t1: "env-b", t2: "env-b" } });
+    mocks.getThread.mockImplementation((id: string) => Promise.resolve(detailFor(id)));
+
+    await loadThread("t1");
+    await vi.waitFor(() => expect(mocks.meshSubscribe).toHaveBeenCalledTimes(1));
+    await new Promise((done) => setTimeout(done, 0));
+
+    // Updating the established subscription to cover t2 is rejected by the relay.
+    mocks.meshSubscribe.mockRejectedValueOnce(new Error("relay down"));
+    await loadThread("t2");
+    await vi.waitFor(() => expect(mocks.meshSubscribe).toHaveBeenCalledTimes(2));
+    await new Promise((done) => setTimeout(done, 0));
+
+    // The record for the still-established t1 subscription was restored: releasing t2 needs no new subscribe.
+    mocks.meshSubscribe.mockClear();
+    releaseThread("t2");
+    await new Promise((done) => setTimeout(done, 0));
+    expect(mocks.meshSubscribe).not.toHaveBeenCalled();
+
+    // And releasing the last thread unsubscribes the relay subscription cleanly.
+    releaseThread("t1");
+    expect(mocks.meshUnsubscribe).toHaveBeenCalledWith("env-a", "env-b");
   });
 
   it("subscribes nothing when the host is directly open", async () => {

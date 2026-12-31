@@ -73,8 +73,16 @@ export function rememberHost(id: string, name: string, threads: readonly ThreadS
   persist();
 }
 
+/**
+ * Parsed pending closes per host, with the raw storage strings they came from. A cached entry is reused only while
+ * both stored strings still match, so a write from another tab is seen on the next read even when no `storage`
+ * event reaches this tab.
+ */
+const pendingCloseCache = new Map<string, { raw: string | null; legacyRaw: string | null; rows: PendingClose[] }>();
+
 export function forgetHost(id: string): void {
   for (const [key, row] of replicas) if (row.hostId === id) replicas.delete(key);
+  pendingCloseCache.delete(id);
   writeStored(closeKey(id), null);
   writeStored(legacyCloseKey(id), null);
   if (!(id in remembered)) return;
@@ -90,13 +98,15 @@ export interface PendingClose extends Partial<CloseChange> {
   lastActivity: number;
 }
 
-const closeKey = (host: string) => `m4code.closes.${host}`;
+const CLOSE_PREFIX = "m4code.closes.";
+const LEGACY_CLOSE_PREFIX = "m4code.archives.";
+const closeKey = (host: string) => `${CLOSE_PREFIX}${host}`;
 // Read the pre-rename queue once, then keep it only until the new queue is durable.
-const legacyCloseKey = (host: string) => `m4code.archives.${host}`;
+const legacyCloseKey = (host: string) => `${LEGACY_CLOSE_PREFIX}${host}`;
 
-function readPendingCloses(key: string): PendingClose[] | null {
+function parsePendingCloses(raw: string | null): PendingClose[] | null {
   try {
-    const rows: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    const rows: unknown = JSON.parse(raw ?? "[]");
     if (!Array.isArray(rows)) return null;
     return rows.filter((row) => typeof row === "object" && row !== null && !Array.isArray(row))
       .map((row) => migrateCloseChange(row as CloseChange) as PendingClose)
@@ -116,11 +126,23 @@ function comparePending(left: PendingClose, right: PendingClose): number {
 }
 
 export function pendingCloses(host: string): PendingClose[] {
-  const current = readPendingCloses(closeKey(host)) ?? [];
+  let current: PendingClose[] = [];
   try {
-    if (localStorage.getItem(legacyCloseKey(host)) === null) return current;
-    const legacy = readPendingCloses(legacyCloseKey(host));
-    if (legacy === null) return current;
+    // Storage access errors propagate to the catch below so the caller can retry instead of treating it as empty.
+    const raw = localStorage.getItem(closeKey(host));
+    const legacyRaw = localStorage.getItem(legacyCloseKey(host));
+    const cached = pendingCloseCache.get(host);
+    if (cached !== undefined && cached.raw === raw && cached.legacyRaw === legacyRaw) return cached.rows;
+    current = parsePendingCloses(raw) ?? [];
+    if (legacyRaw === null) {
+      pendingCloseCache.set(host, { raw, legacyRaw, rows: current });
+      return current;
+    }
+    const legacy = parsePendingCloses(legacyRaw);
+    if (legacy === null) {
+      pendingCloseCache.set(host, { raw, legacyRaw, rows: current });
+      return current;
+    }
     const merged = new Map<string, PendingClose>();
     for (const row of [...legacy, ...current]) {
       const previous = merged.get(row.id);
@@ -131,17 +153,22 @@ export function pendingCloses(host: string): PendingClose[] {
       saveCloses(host, rows);
       localStorage.removeItem(legacyCloseKey(host));
     } catch {
-      // A failed write leaves the legacy queue in place for the next attempt.
+      // A failed write leaves the legacy queue in place for the next attempt, and nothing is cached as saved.
     }
     return rows;
   } catch {
+    // Do not cache the fallback after a storage failure: try again next time storage is available.
     return current;
   }
 }
 
 function saveCloses(host: string, rows: PendingClose[]): void {
-  if (rows.length) localStorage.setItem(closeKey(host), JSON.stringify(rows));
-  else localStorage.removeItem(closeKey(host));
+  // Write first: only a durable queue may enter the cache, so a throwing write leaves the
+  // previous entry in place for a later retry to recompute and rewrite.
+  const raw = rows.length ? JSON.stringify(rows) : null;
+  if (raw === null) localStorage.removeItem(closeKey(host));
+  else localStorage.setItem(closeKey(host), raw);
+  pendingCloseCache.set(host, { raw, legacyRaw: null, rows });
 }
 
 export function queueClose(host: string, thread: ThreadSummary, closedAt: number | null, snoozedUntil: number | null = null): void {

@@ -40,7 +40,7 @@ import { ToolCard } from "./ToolCard";
 /** Keeps the header of an expanded work line at the top while its steps scroll under it. */
 export const STICKY_WORK_HEADER = "sticky top-0 z-10 -mx-2 bg-background px-2 py-1";
 
-function ThoughtStep({ text, open, streaming, onToggle }: { text: string; open: boolean; streaming: boolean; onToggle: () => void }) {
+const ThoughtStep = memo(function ThoughtStep({ text, open, streaming, onToggle }: { text: string; open: boolean; streaming: boolean; onToggle: () => void }) {
   const line = (
     <TraceLine status={streaming ? "running" : undefined}>
       <TraceIcon>
@@ -59,7 +59,7 @@ function ThoughtStep({ text, open, streaming, onToggle }: { text: string; open: 
       </TraceCollapsibleContent>
     </TraceCollapsible>
   );
-}
+}, (before, after) => before.text === after.text && before.open === after.open && before.streaming === after.streaming);
 
 interface ActivityBlockProps {
   block: ActivityBlockData;
@@ -73,10 +73,17 @@ interface ActivityBlockProps {
   onToggle: (key: string) => void;
 }
 
+// The blocks are built anew with every entry, so they are compared by what they hold.
+const sameBlock = ({ block: before, ...prev }: ActivityBlockProps, { block: after, ...next }: ActivityBlockProps) => {
+  const { steps: old, ...was } = before;
+  const { steps, ...is } = after;
+  return shallow(prev, next) && shallow(was, is) && old.length === steps.length && old.every((step, at) => shallow(step, steps[at]!));
+};
+
 type StepsProps = Omit<ActivityBlockProps, "block"> & { block: ActivityBlockData };
 
 /** Every step of a block, each opening on its own, as a work line and the status show them. */
-export function Steps({ block, cwd, threadId, readOnly, harness, stepOpen, onToggle }: StepsProps) {
+export const Steps = memo(function Steps({ block, cwd, threadId, readOnly, harness, stepOpen, onToggle }: StepsProps) {
   const { steps, streaming } = block;
   const toolCard = (step: ToolStep) => {
     const key = stepExpandKey(step);
@@ -131,14 +138,7 @@ export function Steps({ block, cwd, threadId, readOnly, harness, stepOpen, onTog
                 )}
     </Trace>
   );
-}
-
-// The blocks are built anew with every entry, so they are compared by what they hold.
-const sameBlock = ({ block: before, ...prev }: ActivityBlockProps, { block: after, ...next }: ActivityBlockProps) => {
-  const { steps: old, ...was } = before;
-  const { steps, ...is } = after;
-  return shallow(prev, next) && shallow(was, is) && old.length === steps.length && old.every((step, at) => shallow(step, steps[at]!));
-};
+}, sameBlock);
 
 export const ActivityBlock = memo(function ActivityBlock(props: ActivityBlockProps) {
   const { block, stepOpen, onToggle } = props;
