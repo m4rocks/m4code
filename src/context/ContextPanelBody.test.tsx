@@ -382,7 +382,7 @@ describe("ContextPanelBody", () => {
     draw();
 
     expect(screen.getByText("Subagents")).toBeTruthy();
-    expect(screen.getByLabelText("Antigravity")).toBeTruthy();
+    expect(screen.getByAltText("Antigravity")).toBeTruthy();
     expect(screen.getByText("Inspect shell layout")).toBeTruthy();
     expect(screen.getByText("Read src/shell/Shell.tsx")).toBeTruthy();
 
