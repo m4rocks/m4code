@@ -6,7 +6,7 @@ import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { ToolCall } from "@/protocol/ToolCall";
 import type { TurnSpan } from "@/protocol/TurnSpan";
 
-import { timelineItems, type FoldedItem, type FoldInput } from "./fold.logic";
+import { liveFrom, timelineItems, type FoldedItem, type FoldInput } from "./fold.logic";
 import { isPassingUpdate, isProgressNote } from "./reply.logic";
 import { timelineStatus } from "./status.logic";
 
@@ -100,6 +100,14 @@ class Session {
 
   steer(text: string) {
     return this.push({ User: text }, { kind: "steer" });
+  }
+
+  /** A hidden prompt restarts the running turn: its span ends here and the next entry opens another. */
+  restart(ms: number) {
+    const spans = this.spans.map((span) => (span.endedAt === null ? { ...span, endedAt: span.startedAt + ms } : span));
+    const start = spans.at(-1)!.endedAt!;
+    this.spans = [...spans, { entryIndex: this.entries.length, startedAt: start, endedAt: null }];
+    this.clock = start;
   }
 
   end(ms = 63_000) {
@@ -448,6 +456,104 @@ describe("a conversation replayed as it arrives", () => {
     s.say("No.");
     s.end();
     s.reloaded();
+  });
+
+  it("joins hidden continuation spans mid-work to the run already going", () => {
+    const s = new Session();
+    s.start("Go");
+    s.tool(call("one"));
+    s.say("Checking.");
+    s.tool(call("two"));
+    s.restart(10_000);
+    expect(s.shape()).toEqual(["user:Go", "work(one)", "agent:Checking.", "status(two)"]);
+    s.think("Continuing.");
+    s.say(UPDATE);
+    s.tool(call("three"));
+    s.restart(5_000);
+    s.tool(call("four"));
+    s.say(LONG);
+    const live = ["user:Go", "work(one commentary two thought commentary three four)", "agent:long"];
+    expect(s.shape()).toEqual(live);
+    expect(s.items().find((item) => item.kind === "activity" && !item.block.live))
+      .toMatchObject({ block: { durationMs: null } });
+    s.reloaded();
+    s.end(20_000);
+    expect(s.shape()).toEqual([
+      "user:Go", "work(one commentary two thought commentary three four) 35s", "agent:long",
+    ]);
+    s.reloaded();
+  });
+
+  it("continues through a hidden prompt entry after a step", () => {
+    const entries: Entry[] = [
+      { User: "Go" },
+      { Tool: call("one") },
+      { User: "[m4code notice] Check the progress checklist." },
+      { Thought: "Next." },
+      { Agent: LONG },
+    ];
+    const spans: TurnSpan[] = [
+      { entryIndex: 0, startedAt: 0, endedAt: 1_000 },
+      { entryIndex: 2, startedAt: 1_000, endedAt: 2_000 },
+    ];
+    const input: FoldInput = { spans, running: false };
+    const items = timelineItems(entries, input);
+    expect(items.map((item) => item.kind)).toEqual(["row", "activity", "row"]);
+    expect(items[1]).toMatchObject({
+      kind: "activity",
+      block: { steps: [{ key: "tool-one" }, { key: "thought-3" }], durationMs: 2_000 },
+    });
+    expect(items[2]).toMatchObject({ kind: "row", row: { kind: "agent", text: LONG } });
+    expect(timelineItems(JSON.parse(JSON.stringify(entries)), input)).toEqual(items);
+  });
+
+  it("keeps a trailing live continuation span in the run before it, with no closed block or duration", () => {
+    const entries: Entry[] = [{ User: "Go" }, { Tool: call("one") }];
+    const input: FoldInput = {
+      spans: [
+        { entryIndex: 0, startedAt: 0, endedAt: 1_500 },
+        { entryIndex: entries.length, startedAt: 1_500, endedAt: null },
+      ],
+      running: true,
+      turnStartedAt: 1_500,
+    };
+    expect(liveFrom(entries, input)).toBe(0);
+    const items = timelineItems(entries, input);
+    expect(items.map((item) => item.kind)).toEqual(["row", "activity"]);
+    expect(items[1]).toMatchObject({
+      kind: "activity",
+      block: { live: true, durationMs: null, steps: [{ key: "tool-one" }] },
+    });
+    expect(timelineItems(JSON.parse(JSON.stringify(entries)), input)).toEqual(items);
+  });
+
+  it("starts a new run when a visible user steer span arrives mid-work", () => {
+    const entries: Entry[] = [
+      { User: "Do it" },
+      { Tool: call("one") },
+      { Thought: "Working." },
+      { User: "No, the new one" },
+      { Thought: "Switching." },
+      { Tool: call("two") },
+      { Agent: LONG },
+    ];
+    const origins: (EntryOrigin | null)[] = [null, null, null, { kind: "steer" }, null, null, null];
+    const spans: TurnSpan[] = [
+      { entryIndex: 0, startedAt: 0, endedAt: 1_000 },
+      { entryIndex: 3, startedAt: 1_000, endedAt: 2_000 },
+    ];
+    const items = timelineItems(entries, { spans, origins, running: false });
+    expect(items.map((item) => item.kind)).toEqual(["row", "activity", "row", "activity", "row"]);
+    expect(items[1]).toMatchObject({
+      kind: "activity",
+      block: { durationMs: 1_000, steps: [{ key: "tool-one" }, { key: "thought-2" }] },
+    });
+    expect(items[2]).toMatchObject({ kind: "row", row: { kind: "user", text: "No, the new one", origin: { kind: "steer" } } });
+    expect(items[3]).toMatchObject({
+      kind: "activity",
+      block: { durationMs: 1_000, steps: [{ key: "thought-4" }, { key: "tool-two" }] },
+    });
+    expect(items[4]).toMatchObject({ kind: "row", row: { kind: "agent", text: LONG } });
   });
 
 });

@@ -86,29 +86,50 @@ type Part = { run: number; index: number } & (
 
 const QUESTION_TOOL_RE = /ask_user|askuserquestion|ask_question/i;
 
-/** The first entry of the run still going, or past the end when none is. */
-export function liveFrom(entries: ReadonlyArray<Entry>, input: FoldInput): number {
+/** Whether the span at the entry continues the step before it instead of starting a new run. */
+function continuesRun(entry: Entry | undefined, last: Part | undefined): boolean {
+  const visibleUser = entry !== undefined && "User" in entry && !isHiddenPrompt(entry.User);
+  return !visibleUser && last?.kind === "step";
+}
+
+/** The run still going, from the spans' effective runs. */
+function liveRun(entries: ReadonlyArray<Entry>, input: FoldInput, spanRuns: ReadonlyMap<number, number>): number {
   if (!input.running) return Number.POSITIVE_INFINITY;
   const spans = input.spans ?? [];
   const last = spans.at(-1);
-  if (last !== undefined && last.endedAt === null) return last.entryIndex;
+  if (last !== undefined && last.endedAt === null) return spanRuns.get(last.entryIndex) ?? last.entryIndex;
   // A session still starting, its message queued, has not reopened the run before it.
   if (spans.length > 0 && (input.turnStartedAt ?? null) === null) return Number.POSITIVE_INFINITY;
   for (let at = entries.length - 1; at >= 0; at -= 1) if ("User" in entries[at]!) return at;
   return 0;
 }
 
+/** The first entry of the run still going, or past the end when none is. */
+export function liveFrom(entries: ReadonlyArray<Entry>, input: FoldInput): number {
+  if (!input.running) return Number.POSITIVE_INFINITY;
+  const spans = input.spans ?? [];
+  const last = spans.at(-1);
+  const spanRuns = last !== undefined && last.endedAt === null ? partsOf(entries, input).spanRuns : new Map<number, number>();
+  return liveRun(entries, input, spanRuns);
+}
+
 /** Each entry as what it draws. Runs start where the host says one did, and before that at each message. */
-function partsOf(entries: ReadonlyArray<Entry>, input: FoldInput): Part[] {
+function partsOf(entries: ReadonlyArray<Entry>, input: FoldInput): { parts: Part[]; spanRuns: Map<number, number> } {
   const { timestamps = [], origins = [] } = input;
   const scouted = scoutCalls(entries);
-  const starts = new Set((input.spans ?? []).map((span) => span.entryIndex));
+  const spans = input.spans ?? [];
+  const starts = new Set(spans.map((span) => span.entryIndex));
   const timed = Math.min(Number.POSITIVE_INFINITY, ...starts);
   const parts: Part[] = [];
+  const spanRuns = new Map<number, number>();
   let run = 0;
   let seenUsers = 0;
   entries.forEach((entry, index) => {
-    if (starts.has(index) || (index < timed && "User" in entry && origins[index]?.kind !== "steer")) run = index;
+    if (starts.has(index)) {
+      // A hidden or entry-less restart continues the work it interrupted; a visible user message or a row ends it.
+      if (!continuesRun(entry, parts.at(-1))) run = index;
+      spanRuns.set(index, run);
+    } else if (index < timed && "User" in entry && origins[index]?.kind !== "steer") run = index;
     const at = { run, index };
     const timestamp = timestamps[index] ?? null;
     if ("Tool" in entry) {
@@ -143,7 +164,12 @@ function partsOf(entries: ReadonlyArray<Entry>, input: FoldInput): Part[] {
       else parts.push({ ...at, kind: "row", row });
     }
   });
-  return withCardsFromCalls(parts, entries, timestamps);
+  for (const span of spans) {
+    if (spanRuns.has(span.entryIndex)) continue;
+    // A span past the last entry so far (the live one) takes the run before it only when it continues a step.
+    spanRuns.set(span.entryIndex, continuesRun(undefined, parts.at(-1)) ? run : span.entryIndex);
+  }
+  return { parts: withCardsFromCalls(parts, entries, timestamps), spanRuns };
 }
 
 /** The calls a scout's card stands for. */
@@ -296,8 +322,8 @@ function joinCards(parts: Part[], isOpen: FoldInput["isOpen"]): void {
 }
 
 export function timelineItems(entries: ReadonlyArray<Entry>, input: FoldInput = {}): FoldedItem[] {
-  const from = liveFrom(entries, input);
-  const parts = partsOf(entries, input);
+  const { parts, spanRuns } = partsOf(entries, input);
+  const from = liveRun(entries, input, spanRuns);
   endEarlierRuns(parts);
   settle(parts, input.isOpen);
   joinCards(parts, input.isOpen);
@@ -365,7 +391,8 @@ export function timelineItems(entries: ReadonlyArray<Entry>, input: FoldInput = 
   close(from <= entries.length - 1);
 
   for (const span of input.spans ?? []) {
-    const block = span.entryIndex < from && span.endedAt !== null ? lines.get(span.entryIndex) : undefined;
+    const effectiveRun = spanRuns.get(span.entryIndex) ?? span.entryIndex;
+    const block = effectiveRun < from && span.endedAt !== null ? lines.get(effectiveRun) : undefined;
     if (block !== undefined) block.durationMs = (block.durationMs ?? 0) + Math.max(0, span.endedAt! - span.startedAt);
   }
   // The host keeps this on the session, not in the conversation, so only the last run can be known to have failed.
