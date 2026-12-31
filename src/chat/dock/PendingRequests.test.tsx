@@ -50,6 +50,20 @@ it("submits a custom answer after editing it more than once", () => {
   expect(respondQuestion).toHaveBeenCalledWith("t", "q", { colour: "Green" });
 });
 
+it("keeps the own-answer field on a single choice card and submits it", () => {
+  render(<PendingRequestCard threadId="t" requests={[{
+    id: "q", kind: "question", title: "Colour?", fields: [{
+      title: "Colour?", field: "colour", kind: "Choice",
+      options: [{ label: "Red", value: "red", description: null }],
+      note: { field: "comment", value: "None of the above" },
+    }],
+  }]} inline />);
+  const input = screen.getByPlaceholderText("Or type your own answer");
+  fireEvent.change(input, { target: { value: "Blue" } });
+  fireEvent.click(screen.getByRole("button", { name: /Submit/ }));
+  expect(respondQuestion).toHaveBeenCalledWith("t", "q", { colour: "Blue" });
+});
+
 it("keeps checked options alongside a custom multi-select answer", () => {
   render(<PendingRequestCard threadId="t" requests={[{
     id: "q", kind: "question", title: "Colours?", fields: [{

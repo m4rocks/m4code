@@ -30,13 +30,18 @@ export function questionOf(args: unknown, id: string): Question | Failure {
   });
   if (options.length === 0) return failure(NO_OPTIONS);
   const kind = at(args, "multi_select") === true ? "MultiChoice" : "Choice";
-  return { kind: "question", id, title, fields: [{ title, field: "answer", kind, options, note: null }] };
+  return { kind: "question", id, title, fields: [{ title, field: "answer", kind, options, note: { field: "other", value: null } }] };
 }
 
 function chosen(answers: Answers): string | Failure {
   const answer = at(answers, "answer");
-  if (Array.isArray(answer)) return answer.filter((one) => typeof one === "string").join(", ");
-  return typeof answer === "string" ? answer : failure("The user answered with nothing selected.");
+  const parts = (Array.isArray(answer) ? answer : [answer]).filter(
+    (one): one is string => typeof one === "string" && one !== "",
+  );
+  const other = at(answers, "other");
+  const custom = typeof other === "string" ? other.trim() : "";
+  if (custom !== "") parts.push(custom);
+  return parts.length > 0 ? parts.join(", ") : failure("The user answered with nothing selected.");
 }
 
 export function questions(host: Host) {

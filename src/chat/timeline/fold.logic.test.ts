@@ -394,6 +394,20 @@ describe("a conversation replayed as it arrives", () => {
       .toEqual(["row", "activity", "subagents", "activity", "subagents"]);
   });
 
+  it("collapses a messaged card for a subagent already carded in the run unless tool work came between", () => {
+    const s = new Session();
+    s.entries = [
+      { User: "Delegate" },
+      { Tool: spawn("s1") },
+      notice("Spawned subagent Audit (Codex).", "a"),
+      { Thought: "Checking in." },
+      notice("Messaged subagent Audit (Codex).", "a"),
+      { Tool: call("wait", { title: "wait_subagent" }) },
+      notice("Messaged subagent Audit (Codex).", "a"),
+    ];
+    expect(s.shape()).toEqual(["user:Delegate", "cards(Spawned)", "work(thought wait)", "cards(Messaged)"]);
+  });
+
   it("puts small notices in the work and leaves the rest where they happened", () => {
     const s = new Session();
     s.start("Go on");
@@ -570,10 +584,13 @@ describe("sessions saved without notices", () => {
       done(spawn("s1"), "Started subagent a on Codex. Its report arrives automatically when its turn ends."),
       notice("Spawned subagent Audit (Codex).", "a"),
       done(send("m1"), "Sent to a. Its report arrives as a message when its turn ends."),
+      { Tool: call("wait", { title: "wait_subagent" }) },
       done(send("m2"), "Queued for a: it takes it when its current turn ends. Its report arrives as a message after that."),
       { Agent: "Sent." },
     ];
-    expect(s.shape()).toEqual(["user:Delegate", "cards(Spawned)", "cards(Resumed)", "cards(Messaged)", "agent:Sent."]);
+    expect(s.shape()).toEqual([
+      "user:Delegate", "cards(Spawned)", "cards(Resumed)", "work(wait)", "cards(Messaged)", "agent:Sent.",
+    ]);
   });
 
   it("shows a refused or unanswered call for what it is", () => {

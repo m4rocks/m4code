@@ -485,6 +485,11 @@ export function askUserQuestionToElicitation(
           oneOf: titled,
         };
       }
+      properties[`${key}_other`] = {
+        type: "string",
+        title: "Other",
+        _meta: { claude: { role: "user_note", questionId: key } },
+      };
     } else {
       properties[key] = {
         type: "string",
@@ -522,8 +527,21 @@ export function elicitationReplyToAnswers(
   const answers: Record<string, string> = {};
   questions.forEach((q, idx) => {
     if (!q || typeof q.question !== "string") return;
-    const raw = content[`q_${idx}`];
-    if (typeof raw === "string") {
+    const key = `q_${idx}`;
+    const raw = content[key];
+    const otherRaw = content[`${key}_other`];
+    const other = typeof otherRaw === "string" && otherRaw.trim().length > 0 ? otherRaw.trim() : null;
+    if (q.multiSelect) {
+      const values = Array.isArray(raw) ? raw.map(String) : [];
+      if (other !== null) values.push(other);
+      if (Array.isArray(raw) || other !== null) {
+        answers[q.question] = values.join(", ");
+        return;
+      }
+    }
+    if (!q.multiSelect && other !== null) {
+      answers[q.question] = other;
+    } else if (typeof raw === "string") {
       answers[q.question] = raw;
     } else if (Array.isArray(raw)) {
       answers[q.question] = raw.map(String).join(", ");

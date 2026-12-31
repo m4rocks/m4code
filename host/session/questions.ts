@@ -69,6 +69,22 @@ export class Questions {
     }
   }
 
+  /**
+   * Dismiss every open question, as a new user message moves past it. Permission requests and lasting tool approvals stay.
+   * Whether anything was dismissed.
+   */
+  dismissQuestions(): boolean {
+    const outlives = ({ shown, asker }: Waiting) =>
+      shown.kind !== "question" || (asker.kind === "tool" && asker.lasting === true);
+    const dropped = this.#waiting.filter((waiting) => !outlives(waiting));
+    this.#waiting = this.#waiting.filter(outlives);
+    for (const { asker, acpId } of dropped) {
+      if (asker.kind === "tool") asker.reply.drop();
+      else if (asker.kind === "agent") this.#respond(acpId, cancel());
+    }
+    return dropped.length > 0;
+  }
+
   /** Forget them all: the agent that asked is gone. */
   clear(): void {
     for (const { asker } of this.#waiting) if (asker.kind === "tool") asker.reply.drop();

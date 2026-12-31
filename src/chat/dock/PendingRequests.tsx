@@ -226,15 +226,12 @@ export function PendingRequestCard({
   requests,
   embedded = false,
   inline = false,
-  answeredBelow = false,
 }: {
   threadId: string;
   requests: PendingRequest[];
   embedded?: boolean;
   /** Stands in the timeline as its own card, scrolling with the conversation instead of a clamped box. */
   inline?: boolean;
-  /** The message box under the card takes an answer of the user's own, so the card needs no field for one. */
-  answeredBelow?: boolean;
 }) {
   const request = requests[0]!;
   // Answers belong to one request: when the agent moves on to the next one, the card starts empty again.
@@ -442,7 +439,7 @@ export function PendingRequestCard({
                         onChoose={() => choose(field, option.value)}
                       />
                     ))}
-                    {note === undefined || answeredBelow ? null : (
+                    {note === undefined ? null : (
                       <Input
                         value={typeof custom === "string" ? custom : ""}
                         onChange={(event) => {

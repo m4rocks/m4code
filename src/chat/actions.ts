@@ -482,6 +482,30 @@ function pendingRequest(threadId: string, requestId: string): PendingRequest | n
 }
 
 /**
+ * Sending a normal message in place of a waiting question dismisses it: the question leaves the card and its
+ * declined settled entry takes its place. Waiting permissions are left alone. Returns a rollback for a refused send.
+ */
+export function dismissPendingQuestions(threadId: string): () => void {
+  const detail = useAppStore.getState().details[threadId];
+  const state = detail?.state ?? null;
+  const questions = state?.pending.filter((item) => item.kind === "question") ?? [];
+  if (state === null || questions.length === 0) return () => undefined;
+  const afterEntry = detail?.entries.length ?? 0;
+  const takeBackRequests = patchThreadStateOptimistic(threadId, (current) => ({
+    ...current,
+    pending: current.pending.filter((item) => item.kind !== "question"),
+  }));
+  const takeBackSettled = questions.flatMap((request) => {
+    const entry = settledQuestion(request, null, afterEntry);
+    return entry === null ? [] : [useResolvedRequests.getState().settle(threadId, entry)];
+  });
+  return () => {
+    takeBackRequests?.();
+    for (const takeBack of takeBackSettled) takeBack();
+  };
+}
+
+/**
  * Answers a request and keeps a settled card in the timeline where it stood, taken back out when the answer fails.
  * Both the card and the settled entry are drawn ahead of the host's answer, so the request never vanishes mid-read.
  */

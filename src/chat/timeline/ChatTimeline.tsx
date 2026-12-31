@@ -23,7 +23,6 @@ import { takesTyping } from "@/lib/typing";
 import { cancelQueuedSend, focusComposer, InThread, interruptThread, retryQueuedSend, subscribeTimelineEnd } from "../actions";
 import { COLUMN, GUTTER, SCROLLED_GUTTER, TEXT_GUTTER } from "../column";
 import { PendingRequestCard, SettledRequestCard } from "../dock/PendingRequests";
-import { ownAnswerField } from "../dock/question.logic";
 import { parseAnswerMessage, useResolvedRequests, type SettledRequest } from "../dock/resolvedRequests";
 import { matchesForFolded } from "../find/find.logic";
 import { useFind } from "../find/useFind";
@@ -992,7 +991,6 @@ export function ChatTimeline({
                   threadId={threadId}
                   requests={state.pending}
                   inline
-                  answeredBelow={ownAnswerField(state.pending[0]) !== null}
                 />
               </div>
             </div>

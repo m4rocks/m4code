@@ -403,7 +403,7 @@ test("ask_user shows the question and answers with what was chosen, or says it w
       title: "Which?",
       field: "answer",
       kind: "Choice",
-      note: null,
+      note: { field: "other", value: null },
       options: [
         { value: "A", label: "A", description: "first" },
         { value: "B", label: "B", description: null },
@@ -413,11 +413,24 @@ test("ask_user shows the question and answers with what was chosen, or says it w
   answer(h, thread.id, shown.id, "A");
   expect(await asked).toBe("A");
 
+  const custom = tool(thread, "ask_user", question);
+  const customShown = await pending(h, thread.id);
+  h.host.sessions.tellRunning(thread.id, { type: "answer", requestId: customShown.id, answers: { other: " Mine " } });
+  expect(await custom).toBe("Mine");
+  const both = tool(thread, "ask_user", question);
+  const bothShown = await pending(h, thread.id);
+  h.host.sessions.tellRunning(thread.id, { type: "answer", requestId: bothShown.id, answers: { answer: "A", other: " Mine " } });
+  expect(await both).toBe("A, Mine");
+
   const many = tool(thread, "ask_user", { ...question, multi_select: true });
   const second = await pending(h, thread.id);
   expect(second.fields[0]?.kind).toBe("MultiChoice");
   answer(h, thread.id, second.id, ["A", "B"]);
   expect(await many).toBe("A, B");
+  const customMany = tool(thread, "ask_user", { ...question, multi_select: true });
+  const third = await pending(h, thread.id);
+  h.host.sessions.tellRunning(thread.id, { type: "answer", requestId: third.id, answers: { answer: ["A"], other: " Mine " } });
+  expect(await customMany).toBe("A, Mine");
 
   const dismissed = refusal(thread, "ask_user", question);
   answer(h, thread.id, (await pending(h, thread.id)).id, null);

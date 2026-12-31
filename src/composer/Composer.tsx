@@ -1,8 +1,7 @@
 import { isImeKey } from "@/lib/ime";
 import { messageOf } from "@/lib/errors";
-import { interruptThread, notifyFailure, respondQuestion, restoreOutboxRowDoc, scrollTimelineToEnd, showPending, useStopping } from "@/chat/actions";
+import { dismissPendingQuestions, interruptThread, notifyFailure, restoreOutboxRowDoc, scrollTimelineToEnd, showPending, useStopping } from "@/chat/actions";
 import { GUTTER } from "@/chat/column";
-import { ownAnswerField } from "@/chat/dock/question.logic";
 import { plural } from "@/chat/markdown/markdown.logic";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { Editor, JSONContent } from "@tiptap/react";
@@ -554,21 +553,13 @@ export function Composer({
   const enterSends = menu?.kind === "mention" && /\s$/.test(menu.query) && !menu.moved;
   // With a space in it and nothing matching, an `@` is just part of the sentence: Enter sends and Escape stops.
   const openMenu = menu !== null && !(menu.kind === "mention" && /\s/.test(menu.query) && rows.length === 0) ? menu : null;
-  // Typed under a question that takes an answer of the user's own, a message is that answer.
   const asked = state?.pending[0];
-  // A question arriving mid-draft must not turn a follow-up into an answer.
-  const [question, setQuestion] = useState({ id: asked?.id, useBox: empty });
-  if (question.id !== asked?.id) setQuestion({ id: asked?.id, useBox: empty && attachmentCount === 0 });
-  const answerField = question.useBox ? ownAnswerField(asked) : null;
-  const answers = asked !== undefined && answerField !== null ? { request: asked.id, field: answerField } : null;
-
   const canStart = threadId !== null || newSession.harness !== null;
   const stoppable = threadId !== null && (working || sentPending);
   const nothingToSend = empty && attachmentCount === 0 && uploading === 0;
-  // A signed-out agent blocks sending, but not answering its own pending question.
   const canSend =
     (!empty || attachmentCount > 0) && uploading === 0 && (threadId !== null || !sending) && canStart && !unreachable
-    && (!signedOut || (answers !== null && attachmentCount === 0));
+    && !signedOut;
   const modLabel = modifierLabel(navigator.userAgent);
 
   useEffect(() => {
@@ -906,12 +897,6 @@ export function Composer({
       .map((attrs) => attrs.id)
       .filter((id): id is string => typeof id === "string" && isOfflineAttachmentId(id));
     if (text.trim() === "" && allIds.length === 0) return;
-    if (threadId !== null && answers !== null && allIds.length === 0) {
-      cleared();
-      if (!(await respondQuestion(threadId, answers.request, { [answers.field]: text.trim() })))
-        useComposerDraft.getState().insert(threadId, { kind: "text", text });
-      return;
-    }
     // A signed-out agent takes no message, however it would be sent; the draft stays in the box.
     if (signedOut) return;
     // The captured document's previews belong to the send from here on, before any await lets an edit or unmount
@@ -928,6 +913,8 @@ export function Composer({
       }
       return;
     }
+    // A message sent in place of a waiting question dismisses it; a refused send puts both back.
+    const takeBackQuestions = dismissPendingQuestions(threadId);
     const handoff = staged;
     const rollbackHandoff = handoff !== null && (!working || intent === "steer") ? patchThreadOptimistic(threadId, handoff) : null;
     if (handoff !== null) useComposerDraft.getState().setHandoff(threadId, null);
@@ -951,6 +938,7 @@ export function Composer({
         await api.sendMessage(params);
       } catch (error) {
         rollbackHandoff?.();
+        takeBackQuestions();
         if (handoff !== null) useComposerDraft.getState().setHandoff(threadId, handoff);
         takeBack?.();
         giveBack(sent);
@@ -960,7 +948,10 @@ export function Composer({
     }
     // Durable path: the outbox row is persisted before the draft clears, so a failed write never loses the message.
     // The guard covers only the persist-and-clear stretch, so a second Enter cannot enqueue the same words twice.
-    if (sendingRef.current) return;
+    if (sendingRef.current) {
+      takeBackQuestions();
+      return;
+    }
     sendingRef.current = true;
     // Only the offline chips present keep their files, in document order: a chip removed while offline never attaches
     // its file or shifts the positional image refs.
@@ -972,6 +963,7 @@ export function Composer({
       sendingRef.current = false;
       markPreviews(sent, false);
       rollbackHandoff?.();
+      takeBackQuestions();
       if (handoff !== null) useComposerDraft.getState().setHandoff(threadId, handoff);
       notifyFailure("Could not save the message to send when the device reconnects", error);
       return;
@@ -997,6 +989,7 @@ export function Composer({
         if (refused.commandId === row.commandId) {
           // This composer's own row: the handoff it carried and its document come back here.
           rollbackHandoff?.();
+          takeBackQuestions();
           if (handoff !== null) useComposerDraft.getState().setHandoff(threadId, handoff);
           if (refused.doc !== null && typeof refused.doc === "object") giveBack(refused.doc as JSONContent);
           notifyFailure(intent === "steer" ? "Could not steer the turn" : "Could not send the message", error);
@@ -1162,20 +1155,18 @@ export function Composer({
       };
     });
 
-  const sendLabel = answers !== null
-    ? "Send your answer"
-    : working
-      ? buttonFollowUp === "steer" ? "Steer message" : "Queue message"
-      : threadId === null ? "Start the session" : "Send message";
+  const sendLabel = working
+    ? buttonFollowUp === "steer" ? "Steer message" : "Queue message"
+    : threadId === null ? "Start the session" : "Send message";
   const sendKey = narrow ? `${modLabel}Enter` : "Enter";
-  const sendTooltip = answers !== null ? `Answer · ${sendKey}` : !working
+  const sendTooltip = !working
     ? `Send · ${sendKey}`
     : !canSteer
       ? `${sendKey} queues · ${steeringReason ?? "Steering unavailable for this agent"}`
       : isSlash
         ? `Slash commands always queue · ${sendKey}`
         : `${sendKey} ${primaryFollowUp}s${narrow ? "" : ` · ${modLabel}Enter ${otherFollowUp}s`}`;
-  const SendIcon = !working || answers !== null ? ArrowUp : buttonFollowUp === "steer" ? CornerDownRight : Clock;
+  const SendIcon = !working ? ArrowUp : buttonFollowUp === "steer" ? CornerDownRight : Clock;
 
   const cacheNotice = `cache:${nudgeKey}:${summary?.lastActivity ?? 0}`;
   const menuId = useId();
@@ -1396,7 +1387,7 @@ export function Composer({
             <MessageEditor
               ref={editorRef}
               label={threadId === null ? "First message" : beside ? "Message the session beside" : "Message the agent"}
-              placeholder={answers !== null ? "Or type your own answer…" : state?.pending.length ? "Or send the agent a message instead…" : !working ? "Ask anything…" : primaryFollowUp === "steer" ? "Steer the agent while it works…" : "Queue a message for after this turn…"}
+              placeholder={state?.pending.length ? "Or send the agent a message instead…" : !working ? "Ask anything…" : primaryFollowUp === "steer" ? "Steer the agent while it works…" : "Queue a message for after this turn…"}
               enterKeyHint={narrow ? "enter" : "send"}
               initial={initial}
               empty={empty}
@@ -1481,7 +1472,7 @@ export function Composer({
                   <Paperclip className="size-5" aria-hidden="true" />
                 </button>
 
-                {stoppable && answers === null && (
+                {stoppable && (
                   <RoundButton
                     aria-label={stopping ? "Stopping the turn" : "Stop the turn"}
                     tooltip={stopping ? "Stopping…" : "Stop · Esc in the session"}
@@ -1492,7 +1483,7 @@ export function Composer({
                   </RoundButton>
                 )}
                 {/* A running turn can be stopped with a message half written; with nothing written there is nothing to send. */}
-                {stoppable && nothingToSend && answers === null ? null : (
+                {stoppable && nothingToSend ? null : (
                   <RoundButton
                     aria-label={sendLabel}
                     aria-busy={sending || undefined}

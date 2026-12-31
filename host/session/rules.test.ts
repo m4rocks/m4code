@@ -43,6 +43,18 @@ describe("answers", () => {
     expect(answerMessage({ ...shown, fields }, { a: "", b: [] })).toBeNull();
   });
 
+  it("include the user's own words beside the options they chose", () => {
+    const choice = field("c", { kind: "Choice", options: [option("a")], note: { field: "c_other", value: null } });
+    const many = field("m", { kind: "MultiChoice", options: [option("a"), option("b")], note: { field: "m_other", value: null } });
+    const fields = [choice, many];
+    const ask = { kind: "question", id: "q", title: "Which?", fields } as const;
+    expect(answerMessage(ask, { c: "a", c_other: " mine " })).toBe("> Which?\n\na, mine");
+    expect(answerMessage(ask, { c_other: " typed " })).toBe("> Which?\n\ntyped");
+    expect(answerMessage(ask, { m: ["a"], m_other: " mine " })).toBe("> Which?\n\na, mine");
+    expect(answerMessage(ask, { m_other: " typed " })).toBe("> Which?\n\ntyped");
+    expect(answerMessage(ask, { c_other: "   " })).toBeNull();
+  });
+
   it("go into the form in the types it asked for", () => {
     const form = [field("yes", { kind: "Boolean" }), field("no", { kind: "Boolean" }), field("n", { kind: { Number: { whole: true } } }), field("t"), field("skipped")];
     expect(formContent(form, { yes: "true", no: false, n: "4", t: "x" })).toEqual({ yes: true, no: false, n: 4, t: "x" });

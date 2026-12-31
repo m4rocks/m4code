@@ -192,6 +192,12 @@ describe("a Claude Code launch", () => {
     expect(read(true, "not json", "")).toEqual({ authenticated: null, account: null });
   });
 
+  it("answers a question's note field with its question", () => {
+    const schema = { _meta: { claude: { role: "user_note", questionId: "q_0" } } };
+    expect(claude.protocol.elicitationNote("q_0_other", schema)).toEqual(["q_0", null]);
+    expect(claude.protocol.elicitationNote("q_0", { _meta: { claude: { questionId: "q_0" } } })).toBeNull();
+  });
+
   it("leaves out only its own notices", () => {
     const chunk = (text: string) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
     expect(claude.protocol.ignoreUpdate(chunk("\n> **Could not start Remote Control:** off"))).toBe(true);

@@ -158,6 +158,76 @@ it("redirect declines a question and queues guidance", async () => {
   expect(b.db.queued(t.id)).toMatchObject([{ text: "Use the available file list." }]);
 });
 
+// A user message dismisses every open question, but leaves permissions and lasting approvals in place.
+it("a user message dismisses pending questions but keeps permissions", async () => {
+  const b = bench();
+  const t = b.add({ permission: "auto" });
+  b.send(t.id, "review");
+  await b.settle();
+
+  b.agent.emit({
+    type: "elicitation",
+    id: 31,
+    params: {
+      sessionId: "s1",
+      mode: "form",
+      message: "Which file?",
+      requestedSchema: {
+        type: "object",
+        properties: { file: { type: "string", enum: ["a.ts"] } },
+        required: ["file"],
+      },
+    },
+  });
+  const toolReply = new OneShot<Readonly<Record<string, unknown>>>();
+  const shownOf = (id: string, title: string) => ({
+    kind: "question" as const,
+    id,
+    title,
+    fields: [
+      {
+        title,
+        field: "answer",
+        kind: "Choice" as const,
+        options: [{ value: "A", label: "A", description: null }],
+        note: { field: "other", value: null },
+      },
+    ],
+  });
+  b.session(t.id).send({ type: "ask", shown: shownOf("tool-q", "Pick one"), asker: { kind: "tool", reply: toolReply } });
+  b.session(t.id).send({ type: "ask", shown: shownOf("later-q", "Later?"), asker: { kind: "message" } });
+  const lastingReply = new OneShot<Readonly<Record<string, unknown>>>();
+  b.session(t.id).send({
+    type: "ask",
+    shown: shownOf("lasting-q", "Always allow?"),
+    asker: { kind: "tool", reply: lastingReply, lasting: true },
+  });
+  b.agent.emit({
+    type: "permission",
+    id: 32,
+    params: {
+      sessionId: "s1",
+      toolCall: { title: "Count files", kind: "execute" },
+      options: options(["allow_once", "reject_once"]),
+    },
+  });
+  await b.settle();
+  const before = (await Effect.runPromise(b.session(t.id).snapshot))?.state.pending ?? [];
+  expect(before).toHaveLength(5);
+
+  b.send(t.id, "move on");
+  await b.settle();
+
+  expect(b.agent.answered).toEqual([{ id: 31, result: { action: "cancel" } }]);
+  expect(await Effect.runPromise(toolReply.wait)).toBeNull();
+  const after = (await Effect.runPromise(b.session(t.id).snapshot))?.state.pending ?? [];
+  expect(after).toHaveLength(2);
+  expect(after.find((request) => request.kind === "permission")?.title).toBe("Count files");
+  expect(after.some((request) => request.id === "lasting-q")).toBe(true);
+  expect(after.some((request) => request.id === "tool-q" || request.id === "later-q")).toBe(false);
+  expect(after.some((request) => request.title === "Which file?")).toBe(false);
+});
+
 // session.rs:4400: a blocked child notifies its parent and a redirect is accepted only while live.
 it("blocked delegated child notifies its parent", async () => {
   const b = bench();

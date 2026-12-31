@@ -5,6 +5,7 @@ import type { Editor } from "@tiptap/react";
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { useResolvedRequests } from "@/chat/dock/resolvedRequests";
 import type { Attachment } from "@/protocol/Attachment";
 import type { Harness } from "@/protocol/Harness";
 import type { ThreadState } from "@/protocol/ThreadState";
@@ -375,6 +376,7 @@ beforeEach(() => {
   useNewSessionTarget.setState({ hostId: null, projectId: null, explicitHost: false, explicitProject: false, attachmentHostId: null, picked: {} });
   useSelection.setState({ threadId: null });
   usePendingSends.setState({ byThread: {}, starting: null });
+  useResolvedRequests.setState({ byThread: {} });
   useAppStore.setState({ threads: {}, details: {}, projects: [], harnesses: [], environments: {}, threadHosts: {}, primaryHostId: null });
   localStorage.clear();
 });
@@ -770,6 +772,32 @@ it("puts a refused message back in the box, ahead of anything typed since", asyn
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
     expect(sendMessage.mock.calls[0][0]).toMatchObject({ text: "Run the suite afterwards" });
+  });
+
+  it("dismisses a pending question when a normal message is sent, leaving permissions", async () => {
+    seed({ status: "working" });
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "Run the suite afterwards");
+    const question = {
+      id: "q", kind: "question" as const, title: "Colour?", fields: [{
+        title: "Colour?", field: "colour", kind: "Choice" as const,
+        options: [{ label: "Red", value: "red", description: null }],
+        note: { field: "comment", value: "None of the above" },
+      }],
+    };
+    const permission = {
+      id: "p", kind: "permission" as const, title: "Run?", tool: null,
+      options: [{ id: "yes", name: "Allow", kind: "allow_once" }],
+    };
+    const pending: ThreadState["pending"] = [question, permission];
+    act(() => useAppStore.setState({ details: { t1: { entries: [], state: { ...state(), pending } } } }));
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    expect(useAppStore.getState().details.t1?.state?.pending).toEqual([permission]);
+    expect(useResolvedRequests.getState().byThread.t1).toEqual([
+      expect.objectContaining({ id: "q", kind: "question", title: "Colour?", outcome: "declined", detail: null }),
+    ]);
   });
 
   it("points at the waiting request in the timeline instead of docking its card", () => {
@@ -2099,9 +2127,8 @@ it("puts a refused message back in the box, ahead of anything typed since", asyn
       expect(interruptThread).toHaveBeenCalledWith("t1");
     });
 
-    it("still answers the agent's own pending question", async () => {
+    it("keeps the composer as a normal message box even when a single-choice question is pending", async () => {
       seed();
-      signOut("claude");
       const pending: ThreadState["pending"] = [{
         id: "q", kind: "question", title: "Colour?", fields: [{
           title: "Colour?", field: "colour", kind: "Choice",
@@ -2113,11 +2140,15 @@ it("puts a refused message back in the box, ahead of anything typed since", asyn
       connect();
       renderComposer();
       const box = screen.getByLabelText("Message the agent");
-      type(box, "blue");
-      expect((screen.getByLabelText("Send your answer") as HTMLButtonElement).disabled).toBe(false);
+      expect(box.getAttribute("data-placeholder") ?? "").not.toContain("Or type your own answer");
+      type(box, "skip this");
       fireEvent.keyDown(box, { key: "Enter" });
-      await waitFor(() => expect(respondQuestion).toHaveBeenCalledWith("t1", "q", { colour: "blue" }));
-      expect(sendMessage).not.toHaveBeenCalled();
+      await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+      expect(respondQuestion).not.toHaveBeenCalled();
+      expect(useAppStore.getState().details.t1?.state?.pending).toEqual([]);
+      expect(useResolvedRequests.getState().byThread.t1).toEqual([
+        expect.objectContaining({ id: "q", kind: "question", title: "Colour?", outcome: "declined", detail: null }),
+      ]);
     });
 
     it("blocks a staged handoff to a signed-out agent", () => {

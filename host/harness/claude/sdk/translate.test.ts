@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
+import { parseElicitation } from "../../acp/elicitation.ts";
+import { claude } from "../adapter.ts";
 import {
   alwaysAllowName,
   askUserQuestionToElicitation,
@@ -217,6 +219,19 @@ describe("claude-sdk translation helpers", () => {
       mode: "form",
       message: "Claude has questions",
     });
+    const properties = (elicitation as { requestedSchema: { properties: Record<string, unknown>; required: string[] } })
+      .requestedSchema;
+    expect(properties.properties).toMatchObject({
+      q_0_other: { type: "string", title: "Other", _meta: { claude: { role: "user_note", questionId: "q_0" } } },
+      q_1_other: { type: "string", title: "Other", _meta: { claude: { role: "user_note", questionId: "q_1" } } },
+    });
+    expect(properties.required).toEqual(["q_0", "q_1"]);
+    const fields = parseElicitation(elicitation, claude.protocol.elicitationNote);
+    expect(fields.map((field) => [field.field, field.note])).toEqual([
+      ["q_0", { field: "q_0_other", value: null }],
+      ["q_1", { field: "q_1_other", value: null }],
+    ]);
+
     const answers = elicitationReplyToAnswers(input, {
       action: "accept",
       content: { q_0: "Release", q_1: ["A", "B"] },
@@ -226,6 +241,43 @@ describe("claude-sdk translation helpers", () => {
       "Features?": "A, B",
     });
     expect(elicitationReplyToAnswers(input, { action: "cancel" })).toBeNull();
+  });
+
+  it("answers AskUserQuestion from a custom typed response", () => {
+    const input = {
+      questions: [
+        { question: "Which target?", options: [{ label: "Debug" }], multiSelect: false },
+        { question: "Features?", options: [{ label: "A" }, { label: "B" }], multiSelect: true },
+      ],
+    };
+    // A custom answer overrides the options picked for a single-select question.
+    expect(
+      elicitationReplyToAnswers(input, {
+        action: "accept",
+        content: { q_0: "Debug", q_0_other: "  Something else  " },
+      }),
+    ).toEqual({ "Which target?": "Something else" });
+    // A blank custom answer falls back to the option.
+    expect(
+      elicitationReplyToAnswers(input, {
+        action: "accept",
+        content: { q_0: "Debug", q_0_other: "   " },
+      }),
+    ).toEqual({ "Which target?": "Debug" });
+    // A multi-select custom answer joins the picked options.
+    expect(
+      elicitationReplyToAnswers(input, {
+        action: "accept",
+        content: { q_1: ["A", "B"], q_1_other: "  C  " },
+      }),
+    ).toEqual({ "Features?": "A, B, C" });
+    // A multi-select custom answer alone is an answer on its own.
+    expect(
+      elicitationReplyToAnswers(input, {
+        action: "accept",
+        content: { q_1_other: "Only custom" },
+      }),
+    ).toEqual({ "Features?": "Only custom" });
   });
 
   it("builds modes and configOptions from supported models", () => {

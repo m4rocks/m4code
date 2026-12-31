@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { Effect } from "effect";
 
 import { failure } from "../../base/errors.ts";
-import { at } from "../../base/json.ts";
+import { at, text } from "../../base/json.ts";
+import type { NoteField } from "../acp/elicitation.ts";
 import {
   type Adapter,
   AUTH_UNKNOWN,
@@ -48,6 +49,12 @@ const prepare = (input: SessionInput) =>
  * set to start with every session reports, each time, that m4code's own setting refused it.
  */
 const OWN_NOTICES = ["> **Could not start Remote Control:**"];
+
+/** `AskUserQuestion` gives each question with options a companion field for the user's own answer. */
+const elicitationNote: NoteField = (_field, schema) => {
+  const question = text(at(schema, "_meta", "claude", "questionId"));
+  return at(schema, "_meta", "claude", "role") === "user_note" && question !== null ? [question, null] : null;
+};
 
 function readAuthStatus(stdout: string): AuthReading {
   let parsed: unknown;
@@ -94,6 +101,7 @@ export const claude: Adapter = {
   protocol: {
     ...DEFAULT_PROTOCOL,
     ignoreUpdate: (update) => isAgentText(update, (words) => OWN_NOTICES.some((notice) => words.trimStart().startsWith(notice))),
+    elicitationNote,
     liveSteering: () => "sessionSteering",
     // Claude Code starts turns on its own: a background task's report, a scheduled wakeup.
     worksUnprompted: true,

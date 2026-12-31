@@ -360,6 +360,34 @@ function settle(parts: Part[], entries: ReadonlyArray<Entry>, isOpen: FoldInput[
 }
 
 /**
+ * Drops a "messaged" card that repeats an earlier card for the same subagent in the same run, with only thoughts,
+ * commentary or other subagent cards between them. Tool work, a user message or an agent message in between keeps
+ * the cards apart.
+ */
+function dropRepeatedMessages(parts: Part[]): void {
+  for (let at = parts.length - 1; at >= 0; at -= 1) {
+    const card = parts[at]!;
+    if (card.kind !== "card" || card.row.threadId === null) continue;
+    if (parseSubagentNotice(card.row.text)?.action !== "messaged") continue;
+    let repeated = false;
+    for (let before = at - 1; before >= 0; before -= 1) {
+      const part = parts[before]!;
+      if (part.run !== card.run) break;
+      if (part.kind === "card") {
+        if (part.row.threadId === card.row.threadId) {
+          repeated = true;
+          break;
+        }
+        continue;
+      }
+      if (part.kind === "step" && (part.step.kind === "thought" || part.step.kind === "commentary")) continue;
+      break;
+    }
+    if (repeated) parts.splice(at, 1);
+  }
+}
+
+/**
  * Puts a card beside the one before it when the agent only thought or left a note between the two, so they become one
  * group; those steps go into the work line after them. A line the reader opened stays where it is.
  */
@@ -388,6 +416,7 @@ export function timelineItems(entries: ReadonlyArray<Entry>, input: FoldInput = 
   const from = liveRun(entries, input, spanRuns);
   endEarlierRuns(parts);
   settle(parts, entries, input.isOpen);
+  dropRepeatedMessages(parts);
   joinCards(parts, input.isOpen);
 
   /** The last message of each run, which keeps its buttons however short it is. */

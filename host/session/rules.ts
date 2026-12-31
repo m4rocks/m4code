@@ -90,10 +90,18 @@ export function answerMessage(shown: PendingRequest, answers: Answers): string |
   if (shown.kind !== "question") return null;
   const chosen = shown.fields
     .map((field) => {
+      const parts: string[] = [];
       const answer = Object.hasOwn(answers, field.field) ? answers[field.field] : undefined;
-      if (answer === undefined) return "";
-      if (Array.isArray(answer)) return answer.filter((value) => typeof value === "string").join(", ");
-      return typeof answer === "string" ? answer : JSON.stringify(answer);
+      if (answer !== undefined) {
+        if (Array.isArray(answer)) parts.push(...answer.filter((value): value is string => typeof value === "string"));
+        else {
+          const typed = typeof answer === "string" ? answer : JSON.stringify(answer);
+          if (typed !== undefined) parts.push(typed);
+        }
+      }
+      const note = field.note !== null && Object.hasOwn(answers, field.note.field) ? answers[field.note.field] : undefined;
+      if (typeof note === "string" && note.trim() !== "") parts.push(note.trim());
+      return parts.filter((part) => part !== "").join(", ");
     })
     .filter((answer) => answer !== "");
   if (chosen.length === 0) return null;
