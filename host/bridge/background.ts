@@ -63,7 +63,9 @@ export function backgroundCalls(host: Host, checks: Checks) {
           if (thread === null || thread.closedAt !== null) return;
           // Stopped, or its question went away: saying so must not start a turn.
           if (stopped || words === APPROVAL_CLOSED || words === DISMISSED || words === SECRET_DECLINED) {
-            host.sessions.addNotice(call.session, `The background ${call.label} ${ok ? "finished" : "was cancelled"}.`);
+            const left = stopped && call.label === "run_as_admin" ? words.indexOf("It may still be running") : -1;
+            const note = left >= 0 ? ` ${words.slice(left)}` : "";
+            host.sessions.addNotice(call.session, `The background ${call.label} ${ok ? "finished" : "was cancelled"}.${note}`);
           } else {
             host.sessions.deliver(call.session, newMessage(`Result of ${call.label}:\n${words}`, { origin: { kind: "check" } }), false);
           }

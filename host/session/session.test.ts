@@ -876,3 +876,30 @@ describe("session params and early titles", () => {
     expect(b.db.thread(unnamed.id)?.title).toBe("hello world");
   });
 });
+
+describe("dismissing questions on send", () => {
+  it("keeps an open question when an automated message arrives, and dismisses it for a user message", async () => {
+    const b = bench();
+    const { id } = b.add();
+    b.send(id, "go");
+    await b.settle();
+    const reply = new OneShot<Readonly<Record<string, unknown>>>();
+    b.session(id).send({
+      type: "ask",
+      shown: { kind: "question", id: "q1", title: "Password?", fields: [{ title: "Why", field: "answer", kind: { Secret: { command: "sudo ls", folder: "/tmp", admin: true } }, options: [], note: null }] },
+      asker: { kind: "tool", reply },
+    });
+    await b.settle();
+    const pendingNow = () => b.published.findLast((event) => event.type === "state");
+    expect(pendingNow()).toMatchObject({ type: "state", state: { pending: [{ id: "q1" }] } });
+    // Automated check/session messages must not cancel a waiting card.
+    b.send(id, "background finished", { origin: { kind: "check" } });
+    await b.settle();
+    expect(pendingNow()).toMatchObject({ type: "state", state: { pending: [{ id: "q1" }] } });
+    // A user message (no origin) moves past the card and dismisses it.
+    b.send(id, "never mind");
+    await b.settle();
+    expect(pendingNow()).toMatchObject({ type: "state", state: { pending: [] } });
+    expect(await Effect.runPromise(reply.wait)).toBeNull();
+  });
+});

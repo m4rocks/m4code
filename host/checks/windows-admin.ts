@@ -3,7 +3,7 @@
  * PC. The prompt names PowerShell and not the command, so m4code's own card shows the command first.
  */
 import { randomUUID } from "node:crypto";
-import { createServer } from "node:net";
+import { createServer, type Socket } from "node:net";
 
 import { Deferred, Effect, Option } from "effect";
 
@@ -18,6 +18,8 @@ const REFUSED = "m4code-refused:";
 const MAX_LINE = 30_000;
 /** Characters kept of each of its two outputs. */
 const MAX_PRINTED = 500_000;
+/** Bytes accepted over the result pipe before dropping a noisy writer (each output is up to 4 UTF-8 bytes per char). */
+const MAX_PIPE_BYTES = 8 * MAX_PRINTED + 1024;
 
 /** An argument as Windows programs split their command line: backslashes count only before a quote. */
 export const windowsArgument = (word: string): string =>
@@ -69,7 +71,10 @@ try {
     $reads[$n] = $from[$n].ReadAsync($part[$n], 0, 8192)
   }
   $p.WaitForExit()
-  $said = "$($p.ExitCode)\`n" + $all[0].ToString() + $all[1].ToString()
+  $out = $all[0].ToString()
+  $err = $all[1].ToString()
+  $sep = if ($out.Length -gt 0 -and $err.Length -gt 0 -and -not $out.EndsWith("\`n")) { "\`n" } else { "" }
+  $said = "$($p.ExitCode)\`n" + $out + $sep + $err
 } catch { $said = "failed\`n$_" }
 $b = [Text.Encoding]::UTF8.GetBytes($d.token + "\`n" + $said)
 $pipe.Write($b, 0, $b.Length); $pipe.Flush(); $pipe.WaitForPipeDrain(); $pipe.Dispose()
@@ -88,10 +93,21 @@ export const runElevated = (file: string, args: readonly string[], how: Omit<Exe
       const line = started.verbatim ? started.args.join(" ") : started.args.map(windowsArgument).join(" ");
       const [name, token] = [`m4code-${randomUUID()}`, randomUUID()];
       const heard = Deferred.makeUnsafe<string>();
+      const sockets = new Set<Socket>();
       const server = createServer((socket) => {
+        sockets.add(socket);
+        socket.once("close", () => sockets.delete(socket));
         const chunks: Buffer[] = [];
+        let bytes = 0;
         socket.on("error", () => undefined);
-        socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+        socket.on("data", (chunk: Buffer) => {
+          bytes += chunk.length;
+          if (bytes > MAX_PIPE_BYTES) {
+            socket.destroy();
+            return;
+          }
+          chunks.push(chunk);
+        });
         // Anyone on this PC can write to the pipe, but only the program started here knows the token.
         socket.on("end", () => {
           const said = Buffer.concat(chunks).toString("utf8");
@@ -104,7 +120,12 @@ export const runElevated = (file: string, args: readonly string[], how: Omit<Exe
           // For all, since the prompt can be answered with another account than the one m4code runs as.
           server.listen({ path: `\\\\.\\pipe\\${name}`, writableAll: true, readableAll: true }, () => resume(Effect.void));
         }),
-        () => Effect.sync(() => void server.close()),
+        () =>
+          Effect.sync(() => {
+            for (const socket of sockets) socket.destroy();
+            sockets.clear();
+            server.close();
+          }),
       );
       const script = outer(inner(name, token, started.file, line, how.cwd));
       if (script.length > MAX_LINE) return yield* failure("The command is too long for Windows to run as administrator.");

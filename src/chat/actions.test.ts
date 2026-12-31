@@ -19,7 +19,7 @@ import { useComposerDraft } from "@/composer/composerDraft";
 import { usePendingSends } from "@/runtime/pendingSends";
 import { useAppStore } from "@/runtime/store";
 
-import { editQueuedInComposer, interruptThread, retryTurn, sendQueuedNow, useStopping } from "./actions";
+import { dismissPendingQuestions, editQueuedInComposer, interruptThread, retryTurn, sendQueuedNow, useStopping } from "./actions";
 
 const message: QueuedMessage = { id: "q1", text: "next", attachments: [], createdAt: 1 };
 
@@ -130,5 +130,19 @@ describe("retryTurn", () => {
     refuse(new Error("no"));
     await retried;
     expect(pending()).toEqual([]);
+  });
+});
+
+describe("dismissPendingQuestions", () => {
+  it("dismisses ordinary questions while leaving lasting ones open", () => {
+    const ordinary = { kind: "question" as const, id: "q1", title: "Pick one", fields: [] };
+    const lasting = { kind: "question" as const, id: "q2", title: "Secret?", fields: [], lasting: true };
+    const state = { queued: [], turnStartedAt: null, pending: [ordinary, lasting] } as unknown as ThreadState;
+    useAppStore.setState({ details: { t1: { entries: [{ User: "hello" }], state } } });
+
+    const takeBack = dismissPendingQuestions("t1");
+    expect(useAppStore.getState().details.t1?.state?.pending).toEqual([lasting]);
+    takeBack();
+    expect(useAppStore.getState().details.t1?.state?.pending).toEqual([ordinary, lasting]);
   });
 });

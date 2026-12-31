@@ -106,13 +106,16 @@ const allowed = <A>(
   deadline: number,
   tool: string,
   card: (command: string) => Pick<SecretAsked, "title" | "command" | "admin">,
+  resolveProgram = false,
 ) =>
   Effect.gen(function* () {
     const reason = text(at(args, "reason"))?.trim();
     if (!reason || UNSEEN.test(reason) || charCount(reason) > MAX_REASON) return yield* failure("Give a short, plain `reason`.");
-    const words = commandOf(args);
-    if (words instanceof Error) return yield* words;
+    const raw = commandOf(args);
+    if (raw instanceof Error) return yield* raw;
     const folder = yield* mayRun(host, asking, args, tool);
+    // Resolve before showing the card so the user sees the exact executable that will run.
+    const words = resolveProgram ? ([yield* programOf(raw[0]!, folder), ...raw.slice(1)] as const) : raw;
     const command = shownCommand(words);
     // Half the time is the user's, so that the command always has the other half.
     const secret = yield* ask({ reason, folder, ...card(command) }, (deadline - Date.now()) / 2);
@@ -127,10 +130,10 @@ const runAsWindowsAdmin = (host: Host, needs: SecretNeeds, asking: string, args:
       title: "Run a command as administrator?",
       command,
       admin: true,
-    }));
+    }), true);
     const [program, ...rest] = words as [string, ...string[]];
     const started = Date.now();
-    const ran = yield* runElevated(yield* programOf(program, folder), rest, { cwd: folder, timeoutMs: Math.max(deadline - started, 0), stop }).pipe(
+    const ran = yield* runElevated(program, rest, { cwd: folder, timeoutMs: Math.max(deadline - started, 0), stop }).pipe(
       Effect.mapError((error) => (error.message === CANCELLED ? failure(`The call was cancelled. ${LEFT_RUNNING}`) : error)),
     );
     const report = distill(command, null, ran.raw, ran.code, Date.now() - started, null, ran.timedOut);
@@ -173,17 +176,22 @@ export const runWithSecret = (host: Host, needs: SecretNeeds, asking: string, ar
   Effect.gen(function* () {
     const label = text(at(args, "label"))?.trim();
     if (!label || UNSEEN.test(label) || charCount(label) > MAX_LABEL) return yield* failure("Give a short `label` that says what the secret is.");
-    const variable = text(at(args, "env"))?.trim() || null;
-    if (variable !== null && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(variable)) return yield* failure("`env` must be the name of an environment variable.");
+    const rawEnv = at(args, "env");
+    let variable: string | null = null;
+    if (rawEnv !== undefined && rawEnv !== null) {
+      const name = text(rawEnv);
+      if (name === null || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return yield* failure("`env` must be the name of an environment variable.");
+      variable = name;
+    }
     const { words, folder, secret } = yield* allowed(host, needs.ask, asking, args, deadline, "run_with_secret", (command) => ({
       title: `Secret needed: ${label}`,
       command: variable === null ? command : `${variable}=•••••• ${command}`,
       admin: false,
-    }));
+    }), true);
     // No system takes one in a variable, and what refuses it repeats the value.
     if (secret.includes("\0")) return yield* failure("What the user typed holds a character no command can take. The command did not run.");
     const [program, ...rest] = words as [string, ...string[]];
-    const ran = yield* execute(yield* programOf(program, folder), rest, {
+    const ran = yield* execute(program, rest, {
       cwd: folder,
       timeoutMs: Math.max(deadline - Date.now(), 0),
       stop,

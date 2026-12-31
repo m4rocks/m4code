@@ -44,6 +44,7 @@ export const createMcp = (host: Host, needs: McpNeeds): McpSupport => ({
         ["architecture", !(yield* needs.architecture.hasMap(folder))],
         ["lsp", !(yield* hasAvailableServer(folder))],
         ["check", permission === "read-only"],
+        ["secrets", permission === "read-only"],
       ];
       // Session-specific flags a settings push must never re-enable; stored so pushMcpConfig can merge them back.
       const sessionOff = useless.flatMap(([name, yes]) => (yes && !settingsOff.includes(name) ? [name] : []));

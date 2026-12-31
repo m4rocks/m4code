@@ -209,7 +209,7 @@ test("a key is not asked for when the call is not clear, and nothing runs withou
   const s = await ready();
   const refusal = (args: Record<string, unknown>) => s.refusal(s.thread, "run_with_secret", { label: "key", reason: "x", command: ["ls"], ...args });
   for (const label of ["", "a\u202eb", "a".repeat(81)]) expect(await refusal({ label })).toContain("`label`");
-  for (const env of ["A B", "1A", "A=B", "A;B"]) expect(await refusal({ env })).toContain("`env`");
+  for (const env of ["A B", "1A", "A=B", "A;B", "", "   ", 42]) expect(await refusal({ env })).toContain("`env`");
   expect(await refusal({ command: ["sudo", "ls"] })).toContain("Leave sudo");
   expect(s.h.host.live.state(s.thread.id).pending).toEqual([]);
   for (const nothing of [null, ""]) expect((await keyed(s, { command: [...GREEDY, "0"] }, nothing)).words).toContain("The command did not run");
@@ -222,7 +222,7 @@ test("a key is not asked for when the call is not clear, and nothing runs withou
   }
   writeFileSync(join(s.thread.cwd, "broken"), "#!/no/such/interpreter\n", { mode: 0o755 });
   if (process.platform !== "win32") expect((await keyed(s, { command: ["./broken"] })).words).toBe("refused: The command could not be started.");
-  expect((await keyed(s, { command: ["no-such-program-m4"] })).words).toBe("refused: no-such-program-m4 was not found, so nothing ran.");
+  expect(await s.refusal(s.thread, "run_with_secret", { label: "key", reason: "x", command: ["no-such-program-m4"] })).toContain("no-such-program-m4 was not found, so nothing ran.");
   const readOnly = await ready(true, "read-only");
   expect(await readOnly.refusal(readOnly.thread, "run_with_secret", { label: "key", reason: "x", command: ["ls"] })).toContain("ReadOnly");
 });
@@ -299,9 +299,11 @@ test.skipIf(process.platform !== "win32")("on Windows the card asks to allow a c
   expect((await run([process.execPath, "-e", "for (const to of [console.log, console.error]) for (let n = 0; n < 40000; n++) to('<é'.repeat(50)); process.exitCode = 5"], "allow")).words).toContain("FAILED (exit 5");
   // Only an administrator may ask for the sessions of the machine.
   expect((await run(["net", "session"], "allow")).words).toContain("PASSED (exit 0");
+  // Stdout and stderr without a trailing newline stay on separate lines.
+  expect((await run([process.execPath, "-e", "process.stdout.write('out'); process.stderr.write('err'); process.exit(3)"], "allow")).words).toContain("out\nerr");
   expect((await run([process.execPath, "-e", "require('fs').writeFileSync('ran','')"], "decline")).words).toContain("The command did not run");
   expect(existsSync(join(s.thread.cwd, "ran"))).toBe(false);
-  expect((await run(["no-such-program-m4"], "allow")).words).toContain("was not found");
+  expect(await s.refusal(s.thread, "run_as_admin", { reason: "To install jq", command: ["no-such-program-m4"] })).toContain("was not found");
 });
 
 test("an argument reaches a Windows program as one word", () => {
