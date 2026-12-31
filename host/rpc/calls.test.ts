@@ -635,6 +635,7 @@ describe("a session with no project", () => {
     await expect.poll(() => h.host.db.thread(made.id)?.status).toBe("working");
     const projectId = h.host.db.addProject(h.folder, "work", true);
     expect(await move(h, made.id, projectId)).toMatchObject({ code: "conflict", message: "Wait until the session finishes, then move it." });
+    await expect.poll(() => h.agents[0]?.prompts.length).toBe(1);
     h.agents[0]!.prompts[0]!.answer({ stopReason: "end_turn" });
     await expect.poll(() => h.host.db.thread(made.id)?.status).toBe("idle");
 

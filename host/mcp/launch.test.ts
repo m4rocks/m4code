@@ -34,10 +34,11 @@ test("what could do nothing in a session is left out of it", async () => {
   const off = (permission: "read-only" | "auto" | null, folder = empty, map = false) =>
     Effect.runPromise(support(h, map).toolsOff({ thread: h.add({ permission }), folder, profile: "main", targets: [] }));
   expect(await off("auto")).toEqual(["list_devices", "set_session_device", "architecture", "lsp"]);
-  expect(await off("read-only", empty, true)).toEqual(["list_devices", "set_session_device", "lsp", "check"]);
+  expect(await off("read-only", empty, true)).toEqual(["list_devices", "set_session_device", "lsp", "check", "secrets"]);
   // With no permission of its own the default decides, and none at all asks.
   expect(h.host.settings.set([["new_session.permission_mode", "read-only"]], false)).toBe(null);
   expect(await off(null)).toContain("check");
+  expect(await off(null)).toContain("secrets");
   h.host.db.upsertPeer({
     hostId: "p",
     hostName: "P",
