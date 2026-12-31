@@ -123,6 +123,7 @@ const WRITES: ReadonlySet<string> = new Set([
   "threads.continueFresh",
   "threads.create",
   "threads.delete",
+  "threads.deleteOld",
   "threads.detachGithub",
   "threads.fork",
   "threads.interrupt",

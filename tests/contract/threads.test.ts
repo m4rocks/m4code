@@ -203,6 +203,37 @@ describe("threads.delete", () => {
   });
 });
 
+describe("threads.deleteOld", () => {
+  test("dry-runs and deletes only unpinned, unsnoozed closed roots older than the cutoff", async () => {
+    const oldRoot = await client.chat(host.work);
+    const recentClosed = await client.chat(host.work);
+    const pinnedOld = await client.chat(host.work);
+    await triage(oldRoot.id, "close");
+    await triage(recentClosed.id, "close");
+    await triage(pinnedOld.id, "close");
+    await triage(pinnedOld.id, "pin", { on: true });
+
+    const longAgo = Date.now() - 31 * 86_400_000;
+    host.db((db) => {
+      db.prepare("UPDATE threads SET closed_at = ?, last_activity = ? WHERE id IN (?, ?)").run(longAgo, longAgo, oldRoot.id, pinnedOld.id);
+    });
+
+    await refuses(client.call("threads.deleteOld", { olderThanDays: 0 }), "bad_request", /positive/i);
+
+    const preview = await client.call("threads.deleteOld", { olderThanDays: 30, dryRun: true });
+    expect(preview).toEqual({ count: 1, deleted: [] });
+    expect(await client.call("threads.get", { id: oldRoot.id })).toBeTruthy();
+
+    const mark = client.mark();
+    const removed = await client.call("threads.deleteOld", { olderThanDays: 30 });
+    expect(removed).toEqual({ count: 1, deleted: [oldRoot.id] });
+    await client.event("the old root's removal", (e) => e.type === "threadRemoved" && e.id === oldRoot.id, mark);
+    await refuses(client.call("threads.get", { id: oldRoot.id }), "not_found", NO_THREAD);
+    expect(await client.call("threads.get", { id: recentClosed.id })).toBeTruthy();
+    expect(await client.call("threads.get", { id: pinnedOld.id })).toBeTruthy();
+  });
+});
+
 describe("options", () => {
   test("threads.setOption sets model and effort on the row and in the agent", async () => {
     const thread = await client.chat(host.work);

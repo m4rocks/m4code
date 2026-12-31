@@ -621,6 +621,9 @@ export const api = {
   renameThread: (id: string, title: string) => onThread<null>("threads.rename", id, { title }),
   regenerateThreadTitle: (id: string) => onThread<string>("threads.regenerateTitle", id),
   deleteThread: (id: string) => onThread<null>("threads.delete", id),
+  /** Deletes root sessions closed at least `olderThanDays` ago; with `dryRun`, only counts them. */
+  deleteOldThreads: (olderThanDays = 30, dryRun = false, hostId?: string | null) =>
+    callForSession<{ count: number; deleted: string[] }>("threads.deleteOld", { olderThanDays, dryRun }, hostId),
   setThreadProject: (id: string, projectId: string) => onThread<null>("threads.setProject", id, { projectId }),
   setThreadOption: (id: string, category: string, value: string) =>
     onThread<null>("threads.setOption", id, { category, value }),

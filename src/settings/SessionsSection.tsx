@@ -1,9 +1,12 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { XIcon } from "lucide-react";
+import { toast } from "sonner";
 
 import { cacheBudget, setCacheBudget } from "@/runtime/relay";
 import { modelEfforts } from "@/composer/controls.logic";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ModelPicker, modelCatalog, type PickerModel } from "@/components/ModelPicker";
+import { messageOf } from "@/lib/errors";
 import { config as intelligenceConfig, DEFAULTS as INTELLIGENCE, path as intelligencePath, type Config as IntelligenceConfig } from "@/intelligence/config";
 import { HARNESSES, harnessLabel } from "@/lib/harness";
 import { cn } from "@/lib/utils";
@@ -13,7 +16,9 @@ import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { LimitPolicy } from "@/protocol/LimitPolicy";
 import type { Permission } from "@/protocol/Permission";
 import type { JsonValue } from "@/protocol/serde_json/JsonValue";
-import { useAppStore } from "@/runtime/store";
+import { activeSessionHostId, api } from "@/runtime/api";
+import { evictCachedThread } from "@/runtime/details";
+import { orderEnvironments, removeThreadOptimistic, useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
 import { Slider } from "@/ui/slider";
 
@@ -94,6 +99,131 @@ function ModelRow({ label, name, description, picker, reset, resetLabel, classNa
   );
 }
 
+/** How long a closed session must stay closed before the Closing section offers to sweep it away. */
+const OLD_CLOSED_DAYS = 30;
+
+/** Permanently delete closed sessions older than thirty days, subagents and history included, after asking. */
+function DeleteOldClosedRow({ hostId }: { hostId: string | null }) {
+  const [count, setCount] = useState<number | null>(null);
+  /** The count the open confirmation freezes, so a background recount cannot change what the reader agreed to. */
+  const [asking, setAsking] = useState<number | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const requestRef = useRef(0);
+
+  const refreshCount = useCallback(async (targetHostId: string | null) => {
+    const request = ++requestRef.current;
+    try {
+      const result = await api.deleteOldThreads(OLD_CLOSED_DAYS, true, targetHostId);
+      if (request === requestRef.current) setCount(result.count);
+    } catch {
+      if (request === requestRef.current) setCount(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const request = ++requestRef.current;
+    void api
+      .deleteOldThreads(OLD_CLOSED_DAYS, true, hostId)
+      .then((result) => {
+        if (!cancelled && request === requestRef.current) setCount(result.count);
+      })
+      .catch(() => {
+        if (!cancelled && request === requestRef.current) setCount(null);
+      });
+    return () => {
+      cancelled = true;
+      // Discard any late answer for this host once the row goes away.
+      requestRef.current += 1;
+    };
+  }, [hostId]);
+
+  const removeOld = async (targetHostId: string | null, expected: number) => {
+    setDeleting(true);
+    try {
+      const result = await api.deleteOldThreads(OLD_CLOSED_DAYS, false, targetHostId);
+      const host = targetHostId ?? activeSessionHostId();
+      for (const id of result.deleted) {
+        // Only drop the copy this host owns: another host may have a live session with the same id.
+        if (host === null || useAppStore.getState().threadHosts[id] !== host) continue;
+        evictCachedThread(id);
+        removeThreadOptimistic(id);
+      }
+      if (result.count < expected) {
+        toast.warning(`Deleted ${result.count} of ${expected}; ${expected - result.count} could not be stopped`);
+      } else {
+        toast.success(
+          result.count === 0
+            ? "No old closed sessions to delete"
+            : result.count === 1
+              ? "Deleted 1 old closed session"
+              : `Deleted ${result.count} old closed sessions`,
+        );
+      }
+    } catch (cause) {
+      toast.error("Could not delete old closed sessions", { description: messageOf(cause) });
+    }
+    await refreshCount(targetHostId);
+    setDeleting(false);
+  };
+
+  const unknown = count === null;
+  const sessions = count ?? 0;
+  const word = sessions === 1 ? "session" : "sessions";
+  const description =
+    count === null
+      ? "Permanently delete closed sessions older than 30 days (including their subagents and history)."
+      : count === 0
+        ? "No closed sessions older than 30 days."
+        : `${count} closed ${word} ${count === 1 ? "is" : "are"} older than 30 days.`;
+
+  return (
+    <>
+      <SettingRow
+        label="Delete old closed sessions"
+        description={description}
+        control={
+          <Button
+            type="button"
+            variant="destructive"
+            size="compact"
+            disabled={deleting || (!unknown && sessions === 0)}
+            onFocus={() => void refreshCount(hostId)}
+            onClick={() => {
+              if (count === null) {
+                toast.error("Could not check for old closed sessions", {
+                  description: "The session count is unavailable right now. Try again.",
+                });
+                void refreshCount(hostId);
+              } else {
+                setAsking(count);
+              }
+            }}
+          >
+            {deleting ? "Deleting…" : sessions > 0 ? `Delete ${sessions} ${word}` : "Delete old sessions"}
+          </Button>
+        }
+      />
+      {asking !== null ? (
+        <ConfirmDialog
+          title="Delete old closed sessions?"
+          action={`Delete ${asking} ${asking === 1 ? "session" : "sessions"}`}
+          variant="destructive"
+          onConfirm={() => {
+            const expected = asking;
+            setAsking(null);
+            if (expected !== null) void removeOld(hostId, expected);
+          }}
+          onCancel={() => setAsking(null)}
+        >
+          Permanently delete {asking} closed {asking === 1 ? "session" : "sessions"} older than 30 days, including their
+          subagents and history. This cannot be undone.
+        </ConfirmDialog>
+      ) : null}
+    </>
+  );
+}
+
 /**
  * Settings → Sessions: what a new session starts with, how a running one takes messages, thinks and keeps its context,
  * what happens near and at a usage limit, the models that name things, and how finished turns went.
@@ -102,6 +232,10 @@ export function SessionsSection() {
   const [budget, setBudget] = useState(cacheBudget);
   const settings = useAppStore((state) => state.settings);
   const infos = useAppStore((state) => state.harnesses);
+  // Settings scopes Sessions to the primary host (falling back to the first connected one), so pin every count and
+  // delete to that same host instead of letting the active session's host decide at call time.
+  const scopedHostId = useAppStore((state) => state.primaryHostId ?? orderEnvironments(state.environments)[0]?.id ?? null);
+  const hostId = scopedHostId ?? activeSessionHostId();
   const known: Harness[] = infos.length > 0 ? infos.map((info) => info.harness) : [...HARNESSES];
 
   const defaultHarness = settingChoice<Harness>(settings, "harness", known, known[0] ?? "claude");
@@ -324,6 +458,7 @@ export function SessionsSection() {
           label="Remove its worktree once merged"
           description="Closing a session deletes its worktree when nothing in it would be lost."
         />
+        <DeleteOldClosedRow key={hostId ?? "none"} hostId={hostId} />
       </SettingsSection>
 
       <SettingsSection title="Usage limits" footnote="You always pick the agent and model. Suggestions only offer a switch.">

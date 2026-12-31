@@ -14,7 +14,7 @@ import * as d from "../store/decode.ts";
 import type { Stamp } from "../store/threads.ts";
 import { entryOrigin, githubState, handoffTarget, harness, permission } from "../store/wire.ts";
 import { createThread, newMessage } from "../threads/create.ts";
-import { deleteThread, setClosed } from "../threads/end.ts";
+import { deleteOldThreads, deleteThread, setClosed } from "../threads/end.ts";
 import { continueFresh } from "../threads/fresh.ts";
 import { detailOf, entriesNow, fork, rewind, threadOf } from "../threads/history.ts";
 import { changeOptions, handoff, moveToProject } from "../threads/move.ts";
@@ -107,6 +107,14 @@ export const threadMethods =
           return yield* host.titles.regenerate(yield* readId(params));
         case "threads.delete":
           return yield* deleteThread(host, yield* readId(params));
+        case "threads.deleteOld": {
+          const { olderThanDays, dryRun } = yield* read(params, (p) => ({
+            olderThanDays: d.maybe(p, "olderThanDays", d.u32) ?? 30,
+            dryRun: d.maybe(p, "dryRun", d.boolean) ?? false,
+          }));
+          if (olderThanDays < 1) return yield* refuse("bad_request", "`olderThanDays` must be a positive integer.");
+          return yield* deleteOldThreads(host, olderThanDays, dryRun);
+        }
         case "threads.setOption": {
           const { id, category, value } = yield* read(params, (p) => ({
             id: d.required(p, "id", d.string),

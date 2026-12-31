@@ -34,6 +34,7 @@ All types are in `src/protocol/*.ts` (hand-edited; shared by the host and the cl
 | `threads.rename` | `{ id, title }` | `null` |
 | `threads.regenerateTitle` | `{ id }` | `string` (the generated title) |
 | `threads.delete` | `{ id }` | `null` |
+| `threads.deleteOld` | `{ olderThanDays?: number, dryRun?: boolean }` (`olderThanDays` defaults to 30) | `{ count: number, deleted: string[] }`. Deletes every root session closed at least `olderThanDays` days ago and everything under it, leaving pinned, snoozed, busy, recently active or queued trees and skipping any tree that will not stop. With `dryRun`, nothing is deleted and `count` is how many trees would be deleted; otherwise `count` is how many were deleted and `deleted` lists their root ids (empty on a dry run) |
 | `threads.setOption` | `{ id, category, value }` (category from `ConfigOption.category`: `model`, `thought_level`, …) | `null` |
 | `threads.setPermission` | `{ id, permission: Permission }` | `null` |
 | `threads.setHarness` | `{ id, harness, model?, effort? }` hands the conversation to another harness | `null`; refused `unauthorized` with the target's sign-in hint when it is known signed out |
