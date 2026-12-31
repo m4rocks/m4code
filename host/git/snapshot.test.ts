@@ -37,7 +37,7 @@ describe("snapshots", () => {
     expect(await run(worktreeDigest(r))).not.toBe(before);
   });
 
-  it("changes the digest when a file's mode changes in place", async () => {
+  it.skipIf(process.platform === "win32")("changes the digest when a file's mode changes in place", async () => {
     const r = await repo();
     write(r, { "run.sh": "echo hi\n" });
     await commitAll(r, "init");
