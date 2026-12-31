@@ -54,6 +54,9 @@ export interface TestHostOptions {
   readonly harnessUpdater?: (host: Host) => HarnessUpdater;
 }
 
+// No test reads the real Hex folders. One that wants Hex points this at a folder of its own.
+process.env.HEX_APPLICATION_SUPPORT_DIR = join(tmpdir(), "m4code-test-no-hex");
+
 const open = new Set<TestHost>();
 
 /** Close every host a test made. */

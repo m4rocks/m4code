@@ -24,6 +24,7 @@ point: `--host` serves; `--pair` prints a pairing code and `--update` updates a 
 - `store/`: SQLite (`db.ts`). Migrations are a list of `("NNNN_name", sql)` pairs in `migrations.ts`, applied in order.
   `settings.ts` is the `Settings` shape the host stores and sends.
 - `mcp/`: the MCP server that m4code gives its agents; `texts.ts` holds the instruction texts, `tool-names.ts` the tool groups.
+- `hex/`: finds the captures the Hex app finishes and sends them to the session `hex_session` names.
 - `peers/`: links between desktops, and what syncs across them (`SHARED_SETTINGS`, `SHARED_THREADS` in `sync.ts`).
 - `files/`, `git/`, `github/`, `lsp/`, `terminals/`, `skills/`, `checks/`, `insight/`, `usage/`, `update/`, `architecture/`: the other
   method areas the RPC routes to (files and search, git and worktrees, the GitHub pane, language servers, PTYs, skills,

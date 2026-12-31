@@ -16,6 +16,7 @@ import { CAPABILITIES, PROTOCOL_VERSION, versionRefusal } from "../base/protocol
 import { VERSION } from "../base/version.ts";
 import { devicesOf } from "../core/devices.ts";
 import type { SettingUpdate } from "../core/settings.ts";
+import { hexInstalled } from "../hex/captures.ts";
 import { isChatFolder } from "../threads/chats.ts";
 import type { Host } from "../host.ts";
 import { homeDir } from "../platform/paths.ts";
@@ -37,7 +38,8 @@ export const descriptorOf = (host: Host, headless = false): HostDescriptor => ({
   address: host.network.address(),
   protocolVersion: PROTOCOL_VERSION,
   version: VERSION,
-  capabilities: headless ? [...CAPABILITIES, "headless"] : [...CAPABILITIES],
+  // "hex-annotate" only where Hex is installed, so clients offer its button only there.
+  capabilities: [...CAPABILITIES, ...(headless ? ["headless"] : []), ...(hexInstalled() ? ["hex-annotate"] : [])],
   pairingOpen: host.auth.pairingOpen,
   machine: hardware(host.machine),
 });

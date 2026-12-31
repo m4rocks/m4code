@@ -115,6 +115,8 @@ export function hostEnv(folders: Folders, extra: Record<string, string> = {}): R
     ...(windows ? {} : { SHELL: "/bin/bash" }),
     CLAUDE_CONFIG_DIR: join(home, ".claude"),
     CODEX_HOME: join(home, ".codex"),
+    // Never the real Hex folders, whose captures a host would send on.
+    HEX_APPLICATION_SUPPORT_DIR: join(home, "hex"),
     GH_CONFIG_DIR: join(home, ".gh"),
     GH_TOKEN: "contract-suite-no-token",
     HTTP_PROXY: dead,

@@ -121,6 +121,8 @@ export interface Settings {
   auto_update: boolean;
   start_on_login: boolean;
   auto_resume_on_startup: boolean;
+  /** The one session Hex captures are sent to, or null. Of this computer only, so never shared with linked desktops. */
+  hex_session: string | null;
 }
 
 /** Context tokens in thousands at which automatic compaction runs unless the user set another. */
@@ -331,6 +333,7 @@ const FIELDS: { readonly [K in keyof Settings]: Field<Settings[K]> } = {
   auto_update: flag(true),
   start_on_login: flag(false),
   auto_resume_on_startup: flag(false),
+  hex_session: optionField(d.string),
 };
 
 /** Reads a whole settings object; unknown keys are ignored. Throws `Invalid` in serde's words. */
