@@ -1,4 +1,4 @@
-import { Pin } from "lucide-react";
+import { Pin, Plus } from "lucide-react";
 import { Fragment, memo, useMemo } from "react";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { ScrollArea } from "@/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/ui/tooltip";
 
+import { startNewSession } from "./newSession";
 import { PinnedGroupSeparator } from "./PinnedGroupSeparator";
 import {
   activeSubagentParents,
@@ -57,6 +58,7 @@ const RailItem = memo(function RailItem({ thread, status }: { thread: SessionThr
 /** The session list at its narrowest, while a wide pane has its room: which sessions there are, and how each is doing. */
 export function SessionRail() {
   const mac = usePlatform()?.platformName === "macos";
+  const home = useSelection((state) => state.threadId === null);
   const threads = useAppStore((state) => state.threads);
   const list = useMemo(() => Object.values(threads), [threads]);
   const activeParents = useMemo(() => activeSubagentParents(threads), [threads]);
@@ -65,22 +67,46 @@ export function SessionRail() {
   return (
     <TooltipProvider delayDuration={150}>
       {/* It reaches the window's top edge, where macOS keeps its window buttons. The scrollbar floats over the rows
-          like the full list's, so the selected item still meets the sheet. */}
-      <ScrollArea
-        aria-label="Sessions"
+          like the full list's, so the selected item still meets the sheet. The New session row is selected like a row
+          and joins the sheet too, so it starts below the sheet's rounded top corner rather than beside the curve. */}
+      <div
         role="navigation"
-        className={cn("w-[112px] shrink-0", mac && "mt-7")}
-        viewportClassName="px-1.5 pt-2 pb-1"
+        aria-label="Sessions"
+        className={cn("flex min-h-0 w-[112px] shrink-0 flex-col", mac && "mt-7")}
       >
-        <div className="flex flex-col gap-1">
-          {live.map((thread, index) => (
-            <Fragment key={thread.id}>
-              <PinnedGroupSeparator threads={live} index={index} className="mx-1.5" />
-              <RailItem thread={thread} status={sessionStatus(thread, activeParents)} />
-            </Fragment>
-          ))}
+        <div className={cn("shrink-0 px-1.5", mac ? "pt-2" : "pt-[calc(var(--panel-gap)+var(--sheet-radius))]")}>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label="New session"
+                aria-current={home ? "page" : undefined}
+                onClick={() => startNewSession(null)}
+                className={cn(
+                  "flex w-full shrink-0 items-center gap-1 rounded-lg px-1.5 py-1.5 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                  home
+                    ? "w-[calc(100%+var(--spacing)*1.5)] rounded-r-none bg-background text-foreground"
+                    : "text-muted-foreground hover:bg-row-hover hover:text-foreground",
+                )}
+              >
+                <Plus aria-hidden className="size-3.5 shrink-0" />
+                <span className="truncate">New session</span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right">New session</TooltipContent>
+          </Tooltip>
         </div>
-      </ScrollArea>
+        <ScrollArea className="min-h-0 w-full flex-1" viewportClassName="px-1.5 pb-1">
+          <div className="flex flex-col gap-1">
+            {live.map((thread, index) => (
+              <Fragment key={thread.id}>
+                <PinnedGroupSeparator threads={live} index={index} className="mx-1.5" />
+                <RailItem thread={thread} status={sessionStatus(thread, activeParents)} />
+              </Fragment>
+            ))}
+          </div>
+        </ScrollArea>
+      </div>
     </TooltipProvider>
   );
 }

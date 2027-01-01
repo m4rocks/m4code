@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
@@ -46,7 +46,7 @@ function thread(id: string, overrides: Partial<ThreadSummary> = {}): ThreadSumma
   };
 }
 
-function seed(threads: ThreadSummary[], selected: string): void {
+function seed(threads: ThreadSummary[], selected: string | null): void {
   useAppStore.setState({
     projects: [],
     threads: Object.fromEntries(threads.map((entry) => [entry.id, entry])),
@@ -109,6 +109,66 @@ describe("SessionRail", () => {
     expect(selected).not.toBeNull();
     const sheetLeft = document.getElementById("main")!.getBoundingClientRect().left;
     expect(Math.abs(sheetLeft - selected!.getBoundingClientRect().right)).toBeLessThan(0.5);
+  });
+
+  it("shows the New session button in an empty rail, selected on Home", () => {
+    seed([], null);
+    useShellLayout.setState({ ...DEFAULT_LAYOUT, leftOpen: true, split: { kind: "editor" } });
+    renderRail();
+
+    const button = screen.getByRole("button", { name: "New session" });
+    expect(button.getAttribute("aria-current")).toBe("page");
+    expect(button.getBoundingClientRect().width).toBeGreaterThan(0);
+    expect(button.getBoundingClientRect().height).toBeGreaterThan(0);
+  });
+
+  it("joins the selected New session button to the sheet below its rounded corner", async () => {
+    seed([], null);
+    useShellLayout.setState({ ...DEFAULT_LAYOUT, leftOpen: true, split: { kind: "editor" } });
+    renderRail();
+
+    await expect.poll(() => document.getElementById("main")?.getBoundingClientRect().width).toBeGreaterThan(100);
+    const button = screen.getByRole("button", { name: "New session" });
+    const sheetLeft = document.getElementById("main")!.getBoundingClientRect().left;
+    const style = getComputedStyle(document.documentElement);
+    const gap = parseFloat(style.getPropertyValue("--panel-gap"));
+    const radius = parseFloat(style.getPropertyValue("--sheet-radius"));
+    const centerTop = document.getElementById("center")!.getBoundingClientRect().top;
+    expect(Math.abs(sheetLeft - button.getBoundingClientRect().right)).toBeLessThan(0.5);
+    expect(button.getBoundingClientRect().top).toBeGreaterThanOrEqual(centerTop + gap + radius - 0.5);
+  });
+
+  it("returns to Home from a selected session when New session is clicked", () => {
+    seed([thread("one")], "one");
+    useShellLayout.setState({ ...DEFAULT_LAYOUT, leftOpen: true, split: { kind: "editor" } });
+    renderRail();
+
+    const button = screen.getByRole("button", { name: "New session" });
+    expect(button.getAttribute("aria-current")).toBeNull();
+    fireEvent.click(button);
+    expect(useSelection.getState().threadId).toBeNull();
+    expect(button.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("keeps New session fixed above an overflowing list", async () => {
+    const many = Array.from({ length: 20 }, (_, index) =>
+      thread(`s${index}`, { createdAt: NOW - index * 60_000 }),
+    );
+    seed(many, "s0");
+    useShellLayout.setState({ ...DEFAULT_LAYOUT, leftOpen: true, split: { kind: "editor" } });
+    renderRail();
+
+    await expect.poll(() => document.getElementById("main")?.getBoundingClientRect().width).toBeGreaterThan(100);
+    const viewport = document.querySelector<HTMLElement>('[aria-label="Sessions"] [data-slot="scroll-area-viewport"]')!;
+    expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight);
+    const button = screen.getByRole("button", { name: "New session" });
+    expect(viewport.contains(button)).toBe(false);
+    const rail = screen.getByRole("navigation", { name: "Sessions" }).getBoundingClientRect();
+    const rect = button.getBoundingClientRect();
+    expect(rect.width).toBeGreaterThan(0);
+    expect(rect.height).toBeGreaterThan(0);
+    expect(rect.top).toBeGreaterThanOrEqual(rail.top);
+    expect(rect.bottom).toBeLessThanOrEqual(viewport.getBoundingClientRect().top);
   });
 
   it("marks pinned sessions and separates them from the others", () => {

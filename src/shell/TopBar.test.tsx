@@ -45,6 +45,7 @@ function bar(overrides: Partial<TopBarProps> = {}) {
     <TopBar
       narrow={false}
       windowButtons={false}
+      leftRail={false}
       onOpenLeft={vi.fn()}
       onOpenRight={vi.fn()}
       mobilePane={null}

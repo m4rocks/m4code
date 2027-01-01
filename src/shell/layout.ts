@@ -12,8 +12,8 @@ import { readStoredJson, writeStored } from "@/lib/storage";
 
 /**
  * What opens in the universal splitscreen pane beside the conversation: the editor, GitHub, a subagent, and
- * future panes such as side chats. Each kind declares its own minimum width, default split share, whether it
- * yields the left sidebar, and whether it persists across reloads (`SPLIT_PANE_CONFIG`).
+ * future panes such as side chats. Each kind declares its own minimum width, default split share and whether it
+ * persists across reloads (`SPLIT_PANE_CONFIG`).
  */
 export type SplitPane =
   | { kind: "architecture" }
@@ -26,25 +26,18 @@ export type SplitPaneKind = SplitPane["kind"];
 export interface SplitPaneConfig {
   /** Narrowest width (px) the pane is worth docking beside the conversation; below this it opens as an overlay. */
   minWidth: number;
-  /** Initial share (%) of the chat + split row; chat takes the larger share (`100 - defaultPercent`). */
+  /** Initial share (%) of the chat + split row; chat takes the rest. */
   defaultPercent: number;
-  /** Whether opening this pane collapses the left session list for extra horizontal room. */
-  hidesLeft: boolean;
   /** Whether reopening the app restores this pane. Ephemeral targets (GitHub, subagent) start closed. */
   persisted: boolean;
 }
 
 export const SPLIT_PANE_CONFIG: Record<SplitPaneKind, SplitPaneConfig> = {
-  architecture: { minWidth: 420, defaultPercent: 46, hidesLeft: true, persisted: false },
-  editor: { minWidth: 460, defaultPercent: 54, hidesLeft: true, persisted: true },
-  github: { minWidth: 420, defaultPercent: 42, hidesLeft: false, persisted: false },
-  subagent: { minWidth: 380, defaultPercent: 40, hidesLeft: false, persisted: false },
+  architecture: { minWidth: 420, defaultPercent: 46, persisted: false },
+  editor: { minWidth: 460, defaultPercent: 54, persisted: true },
+  github: { minWidth: 420, defaultPercent: 42, persisted: false },
+  subagent: { minWidth: 380, defaultPercent: 40, persisted: false },
 };
-
-/** Whether the active split pane borrows the left sidebar's width. */
-export function hidesLeft(pane: SplitPane | null): boolean {
-  return pane !== null && SPLIT_PANE_CONFIG[pane.kind].hidesLeft;
-}
 
 /** Minimum pixel width needed to dock `pane` beside the conversation. */
 export function splitMinWidth(pane: SplitPane | null): number {
@@ -78,12 +71,19 @@ export interface ShellLayoutState {
   leftOpen: boolean;
   rightOpen: boolean;
   split: SplitPane | null;
+  /**
+   * The left session list is folded into its rail because the active split pane needs the room. Unlike `leftOpen`,
+   * this is not persisted: it follows the pane and the window.
+   */
+  splitRail: boolean;
 
   toggleLeft: () => void;
   toggleRight: () => void;
   openSplit: (pane: SplitPane) => void;
   toggleSplit: (pane: SplitPane) => void;
   closeSplit: () => void;
+  closeSplitAndShowLeft: () => void;
+  setSplitRail: (splitRail: boolean) => void;
 }
 
 interface StoredLayout {
@@ -107,8 +107,44 @@ export const COLUMN_WIDTHS: Record<SideColumn, { initial: number; min: number; m
   cards: { initial: 280, min: 240, max: 440 },
 };
 
-/** The narrowest the conversation may get before a pane beside it opens over it instead. */
+/** The narrowest the conversation may get before a pane beside it opens over it instead, and beside a split pane. */
 export const CHAT_MIN_WIDTH = 440;
+
+/** The minimized session rail's width (`SessionRail`). */
+export const RAIL_WIDTH = 112;
+
+/** Extra room the conversation needs before a folded sidebar reopens, so dragging at the limit does not flicker. */
+export const RAIL_EXPAND_HYSTERESIS = 24;
+
+export interface SplitRailInput {
+  /** Current width of the conversation pane in pixels. */
+  mainWidth: number;
+  /** Current width of the split pane in pixels. */
+  splitWidth: number;
+  /** Whether the session list is currently folded into its rail. */
+  railShown: boolean;
+  /** Width of the full session list in pixels. */
+  leftWidth: number;
+}
+
+export type SplitRailAction = "collapse" | "expand" | null;
+
+/**
+ * When a split pane is beside the conversation, fold the session list into the rail if the conversation reaches its
+ * minimum width, or open it again once the full list still leaves the conversation at least its minimum plus the
+ * hysteresis margin. While folded, a list that is still too tight reports collapse so the fold is kept explicitly
+ * rather than depending on the window fitting check alone.
+ */
+export function splitRailAction({ mainWidth, splitWidth, railShown, leftWidth }: SplitRailInput): SplitRailAction {
+  const panesWidth = mainWidth + splitWidth;
+  const gain = leftWidth - RAIL_WIDTH;
+  if (panesWidth <= 0 || gain <= 0) return null;
+  if (railShown) {
+    const fullMain = mainWidth * ((panesWidth - gain) / panesWidth);
+    return fullMain >= CHAT_MIN_WIDTH + RAIL_EXPAND_HYSTERESIS ? "expand" : "collapse";
+  }
+  return mainWidth <= CHAT_MIN_WIDTH + 0.5 ? "collapse" : null;
+}
 
 /**
  * Stored widths and sizes, parsed once and then kept current by the saves below. Renders read these instead of
@@ -185,10 +221,11 @@ export function saveWidth(column: SideColumn, width: number): void {
   writeStored(WIDTHS_KEY, JSON.stringify(widths));
 }
 
-export const DEFAULT_LAYOUT: StoredLayout = {
+export const DEFAULT_LAYOUT: StoredLayout & Pick<ShellLayoutState, "splitRail"> = {
   leftOpen: true,
   rightOpen: true,
   split: null,
+  splitRail: false,
 };
 
 function persisted(): Pick<ShellLayoutState, "leftOpen" | "rightOpen" | "split"> {
@@ -216,17 +253,25 @@ export const useShellLayout = create<ShellLayoutState>()((set, get) => {
   };
   return {
     ...persisted(),
-    // A split pane that borrows the left sidebar yields it when the user asks for sessions; other split panes leave
-    // the left sidebar toggleable in place.
-    toggleLeft: () =>
-      patch(hidesLeft(get().split) ? { split: null, leftOpen: true } : { leftOpen: !get().leftOpen }),
+    splitRail: false,
+    toggleLeft: () => patch({ leftOpen: !get().leftOpen, splitRail: false }),
     // Every split pane takes the right column's room, so asking for the context cards closes the split pane and shows
     // the cards.
     toggleRight: () =>
-      patch(get().split !== null ? { split: null, rightOpen: true } : { rightOpen: !get().rightOpen }),
+      patch(
+        get().split !== null
+          ? { split: null, rightOpen: true, splitRail: false }
+          : { rightOpen: !get().rightOpen },
+      ),
     openSplit: (pane) => patch({ split: pane }),
-    toggleSplit: (pane) => patch({ split: sameSplitPane(get().split, pane) ? null : pane }),
-    closeSplit: () => patch({ split: null }),
+    toggleSplit: (pane) =>
+      patch(sameSplitPane(get().split, pane) ? { split: null, splitRail: false } : { split: pane }),
+    closeSplit: () => patch({ split: null, splitRail: false }),
+    closeSplitAndShowLeft: () => patch({ split: null, leftOpen: true, splitRail: false }),
+    setSplitRail: (splitRail) => {
+      if (get().splitRail === splitRail) return;
+      set({ splitRail });
+    },
   };
 });
 

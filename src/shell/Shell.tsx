@@ -38,7 +38,7 @@ import { APP_SHORTCUTS, installKeybindings } from "./commands/keybindings";
 import { registerCommands } from "./commands/registry";
 import { offerInstall } from "./installHint";
 import { applyLaunchIntent, launchIntent, listenForOpenedNotices } from "./launchIntent";
-import { CHAT_MIN_WIDTH, hidesLeft, loadWidth, splitMinWidth, useColumnWidths, useShellLayout } from "./layout";
+import { CHAT_MIN_WIDTH, RAIL_WIDTH, loadWidth, splitMinWidth, useColumnWidths, useShellLayout } from "./layout";
 import { PaneLayout } from "./PaneLayout";
 import { RightOverlay } from "./RightOverlay";
 import { SplitPaneRoot } from "./SplitPane";
@@ -51,9 +51,6 @@ const ContinueDialog = lazyPart(() => import("@/composer/ContinueDialog").then((
 // Loaded after the first paint rather than before it: it is not on screen when the app opens, and its open state lives
 // here, so a shortcut pressed before it arrives still opens it. (Settings stays: its commands register as it mounts.)
 const CommandPalette = lazyPart(() => import("./commands/CommandPalette").then((m) => m.CommandPalette));
-
-/** The session rail's width (`SessionRail`). */
-const RAIL_WIDTH = 112;
 
 /**
  * The window: top bar, connection state, the desktop panes, the palette, and on mobile a two-page flow (`sessions` →
@@ -139,18 +136,27 @@ export function Shell() {
   // Whether each pane fits beside the conversation right now; a pane that does not opens over it.
   // Checking thresholds instead of pixel width avoids re-rendering the entire shell on every resize frame.
   const leftOpen = useShellLayout((state) => state.leftOpen);
+  const splitRail = useShellLayout((state) => state.splitRail);
   // The pane mounts once this session's terminal opens or any session holds a shell, and stays: it keeps every
   // session's shells.
   const terminalOpen = useTerminalOpen();
   const hasTerminalTabs = useTerminals((state) => allTabs(state).length > 0);
-  const railShown = !narrow && leftOpen && hidesLeft(split);
   // Dragging a side column changes the widths read just below; re-render then so the fit checks follow it.
   useColumnWidths();
-  const leftWidth = railShown ? RAIL_WIDTH : !narrow && leftOpen ? loadWidth("left") : 0;
+  const splitMin = splitMinWidth(split);
+  const leftFullWidth = !narrow && leftOpen ? loadWidth("left") : 0;
+  const fitsFullUnderSplit = useWindowMinWidth(leftFullWidth + splitMin + CHAT_MIN_WIDTH);
+  const fitsRailUnderSplit = useWindowMinWidth(RAIL_WIDTH + splitMin + CHAT_MIN_WIDTH);
+  const splitPaneActive = split !== null;
+  // A split pane folds the session list into the rail when keeping the full list would squeeze the conversation below
+  // its minimum width.
+  const windowRail = splitPaneActive && !narrow && leftOpen && !fitsFullUnderSplit && fitsRailUnderSplit;
+  const railShown = splitPaneActive && !narrow && leftOpen && (windowRail || splitRail);
+  const leftWidth = railShown ? RAIL_WIDTH : leftFullWidth;
   // The right column never coexists with `split`, so measure it against the left sidebar's unhidden width.
-  const rightMinWidth = (!narrow && leftOpen ? loadWidth("left") : 0) + loadWidth("cards") + CHAT_MIN_WIDTH;
+  const rightMinWidth = leftFullWidth + loadWidth("cards") + CHAT_MIN_WIDTH;
   const rightFits = useWindowMinWidth(rightMinWidth) && !narrow;
-  const splitFits = useWindowMinWidth(leftWidth + splitMinWidth(split) + CHAT_MIN_WIDTH) && !narrow;
+  const splitFits = useWindowMinWidth(leftWidth + splitMin + CHAT_MIN_WIDTH) && !narrow;
   const rightOpen = useShellLayout((state) => state.rightOpen);
   const rightShown = rightFits && rightOpen && split === null;
   // A review can open from the context sheet even on a phone, and so can a file: on narrow the pane renders the
@@ -207,6 +213,11 @@ export function Shell() {
     if (narrowRef.current && threadId !== null) setMobilePage("thread");
   }, [threadId]);
 
+  const railShownRef = useRef(railShown);
+  useEffect(() => {
+    railShownRef.current = railShown;
+  }, [railShown]);
+
   useEffect(() => installKeybindings(), []);
 
   useEffect(
@@ -226,6 +237,7 @@ export function Shell() {
           shortcut: APP_SHORTCUTS.sessions,
           run: () => {
             if (narrowRef.current) setMobilePage((page) => (page === "sessions" ? "thread" : "sessions"));
+            else if (railShownRef.current) useShellLayout.getState().closeSplitAndShowLeft();
             else useShellLayout.getState().toggleLeft();
           },
         },
@@ -379,9 +391,11 @@ export function Shell() {
                   <TopBar
                     narrow={narrow}
                     windowButtons={!rightShown}
+                    leftRail={railShown}
                     onOpenLeft={() => {
                       if (!narrow) {
-                        useShellLayout.getState().toggleLeft();
+                        if (railShown) useShellLayout.getState().closeSplitAndShowLeft();
+                        else useShellLayout.getState().toggleLeft();
                         return;
                       }
                       setPageMotion("pop");

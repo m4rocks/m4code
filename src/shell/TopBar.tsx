@@ -12,7 +12,7 @@ import { useAppStore } from "@/runtime/store";
 import { toggleTerminal, useTerminalOpen } from "@/terminal/tabs.logic";
 
 import { runCommand } from "./commands/registry";
-import { hidesLeft, useShellLayout } from "./layout";
+import { useShellLayout } from "./layout";
 
 /**
  * The strip above the panels: the sessions toggle and the open session's title and folder on the left, the toggles for
@@ -26,6 +26,8 @@ export interface TopBarProps {
   narrow: boolean;
   /** The bar reaches the window's right edge, so it holds the window buttons; else the right column does. */
   windowButtons: boolean;
+  /** The session list is folded into its rail, because the conversation needs the room. */
+  leftRail: boolean;
   onOpenLeft: () => void;
   onOpenRight: () => void;
   /** On a phone, what covers the conversation: the bar names it and leads back instead of offering its toggles. */
@@ -94,14 +96,13 @@ function useSessionPlace(threadId: string | null, narrow: boolean): string | nul
   });
 }
 
-export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobilePane, onClosePane }: TopBarProps) {
+export function TopBar({ narrow, windowButtons, leftRail, onOpenLeft, onOpenRight, mobilePane, onClosePane }: TopBarProps) {
   const platform = usePlatform();
   const activeThreadId = useSelection((state) => state.threadId);
   const leftOpen = useShellLayout((state) => state.leftOpen);
   const rightOpen = useShellLayout((state) => state.rightOpen);
   const terminalOpen = useTerminalOpen();
   const split = useShellLayout((state) => state.split);
-  const leftHiddenBySplit = hidesLeft(split);
 
   // Only the fields the bar draws, so a thread update elsewhere does not re-render it.
   const thread = useAppStore(
@@ -121,9 +122,9 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
   const changing = useSessionChanges((state) => (activeThreadId ? state.changing[activeThreadId] : undefined));
   const mac = platform?.platformName === "macos";
   // The bar starts right of the session list or its rail, which keep macOS's window buttons; with both gone, the bar does.
-  const sidebarShown = !narrow && leftOpen && !leftHiddenBySplit;
+  const sidebarShown = !narrow && leftOpen && !leftRail;
   // The rail shows each waiting session itself.
-  const railShown = !narrow && leftOpen && leftHiddenBySplit;
+  const railShown = !narrow && leftOpen && leftRail;
   const waiting = useAppStore((state) => {
     if (sidebarShown || railShown) return 0;
     let count = 0;
@@ -146,7 +147,8 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
       // The shell's drag region maximizes on a double click of the bar itself; a handler here would also catch double
       // clicks that bubble up from the buttons.
       data-drag-region
-      className="relative flex shrink-0 select-none items-center gap-1.5"
+      // The start moves in step with the panes (`PANE_MOTION`), so the toggle never passes under macOS's buttons.
+      className="relative flex shrink-0 select-none items-center gap-1.5 transition-[padding-left] duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
       style={{ height: "var(--topbar-h)", paddingLeft: barStart, paddingRight: 8 }}
     >
 
@@ -161,7 +163,7 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
       ) : (
         <BarButton
           label={waiting === 0 ? "Toggle sessions" : `Toggle sessions, ${waiting} waiting for you`}
-          active={leftOpen && !leftHiddenBySplit}
+          active={leftOpen && !leftRail}
           onClick={onOpenLeft}
         >
           <PanelLeft className="size-4" />
