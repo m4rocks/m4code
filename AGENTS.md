@@ -29,7 +29,8 @@ point: `--host` serves; `--pair` prints a pairing code and `--update` updates a 
 - `files/`, `git/`, `github/`, `lsp/`, `terminals/`, `skills/`, `checks/`, `insight/`, `usage/`, `update/`, `architecture/`: the other
   method areas the RPC routes to (files and search, git and worktrees, the GitHub pane, language servers, PTYs, skills,
   check-output distilling, usage/cache suggestions, usage limits, app/server updates, the architecture map).
-- `platform/`: the OS glue the host itself needs (shells, finding executables, commands).
+- `platform/`: the OS glue the host itself needs (shells, finding executables, commands). `write-block.ts` holds an agent's
+  writes to its project on macOS; what each agent needs outside it is `files` in its adapter.
 - `base/`: small shared pieces (JSON, text, uuid, errors, version).
 
 **`electron/`** is the desktop shell: it starts the host as a child process, loads the client in a window, owns the tray,
@@ -121,6 +122,7 @@ installs updates. `electron-builder.yml` packages it (build resources, including
   The value is split on spaces, so the checkout path must hold no spaces. The contract tests set this up the same way
   in `tests/contract/lib/env.ts`.
 - Never point a dev host at the real data folder.
+- If you run a throwaway host with real agents (without `M4CODE_ACP_SERVER`), set `M4CODE_NO_TAILSCALE=1` so it never repoints `tailscale serve`.
 - The host writes its address and token to `host.json` in the data folder; it does not print the token.
 - A new token is issued every time the host starts.
 - To point the Vite client at it: `M4CODE_HOST_PORT=<port> vp dev --port <other port>`.

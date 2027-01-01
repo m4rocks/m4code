@@ -83,6 +83,30 @@ test("HTTPS refusals are ordered and failed or successful enable updates server 
     httpsError: null,
   });
   expect(saved).toEqual(["https://host.tail", null]);
+
+  const prev = process.env["M4CODE_NO_TAILSCALE"];
+  process.env["M4CODE_NO_TAILSCALE"] = "1";
+  try {
+    let called = false;
+    const blocked = platformMethods(host, {
+      publicUrl: () => null,
+      httpsError: () => null,
+      setPublicUrl: () => undefined,
+      tailscale: Effect.sync(() => info),
+      enableHttps: () => {
+        called = true;
+        return Effect.succeed("https://host.tail");
+      },
+    });
+    expect(await Effect.runPromise(blocked(client, "platform.enableTailscaleHttps", {}).pipe(Effect.result))).toMatchObject({
+      _tag: "Failure",
+      failure: { code: "failed", message: "Tailscale HTTPS is disabled in this environment." },
+    });
+    expect(called).toBe(false);
+  } finally {
+    if (prev === undefined) delete process.env["M4CODE_NO_TAILSCALE"];
+    else process.env["M4CODE_NO_TAILSCALE"] = prev;
+  }
 });
 
 test("opening refuses missing and disallowed folders before selecting an editor", async () => {

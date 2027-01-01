@@ -41,6 +41,8 @@ describe("tailnet rules read from the Rust host", () => {
     expect(servesTailnetHttps({})).toBe(true);
     expect(servesTailnetHttps({ M4CODE_ACP_SERVER: "D:\\missing\\fake-agent.exe" })).toBe(false);
     expect(servesTailnetHttps({ M4CODE_ACP_SERVER: "" })).toBe(false);
+    expect(servesTailnetHttps({ M4CODE_NO_TAILSCALE: "1" })).toBe(false);
+    expect(servesTailnetHttps({ M4CODE_NO_TAILSCALE: "" })).toBe(false);
 
     expect(tailnetPlan(true, true, {})).toEqual({ listen: true, https: true });
     // A fake-agent test or a packaged spike started with the marker still makes no tailscale serve command, while the

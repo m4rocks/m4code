@@ -26,7 +26,7 @@ export const TAILNET_PORT = tailnetPort(DEV);
  */
 export const exposesOnTailnet = (loopback: boolean, tailscaleServe: boolean): boolean => loopback && tailscaleServe;
 export const servesTailnetHttps = (env: Readonly<Record<string, string | undefined>>): boolean =>
-  env["M4CODE_ACP_SERVER"] === undefined;
+  env["M4CODE_ACP_SERVER"] === undefined && env["M4CODE_NO_TAILSCALE"] === undefined;
 export const tailnetPlan = (
   loopback: boolean,
   tailscaleServe: boolean,
@@ -102,6 +102,7 @@ export const tailscaleInfo: Effect.Effect<TailscaleInfo> = Effect.gen(function* 
  */
 export const serveHttps = (localPort: number, dnsName: string): Effect.Effect<string, Failure> =>
   Effect.gen(function* () {
+    if (!servesTailnetHttps(process.env)) return yield* failure("Tailscale HTTPS is disabled in this environment.");
     const program = yield* locate;
     if (program === null) return yield* failure("Could not find the tailscale CLI.");
     const said = yield* run(program, ["serve", "--bg", `--https=${TAILNET_PORT}`, `http://127.0.0.1:${localPort}`], { env: environment() }).pipe(

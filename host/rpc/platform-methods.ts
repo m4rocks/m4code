@@ -13,7 +13,7 @@ import { run } from "../platform/command.ts";
 import { EDITORS, locateEditor, openInEditor } from "../platform/editor.ts";
 import { which } from "../platform/find.ts";
 import { spawnDetached } from "../platform/process.ts";
-import { serveHttps, tailscaleInfo, type TailscaleInfo } from "../server/tailscale.ts";
+import { serveHttps, servesTailnetHttps, tailscaleInfo, type TailscaleInfo } from "../server/tailscale.ts";
 import * as d from "../store/decode.ts";
 import type { Editor } from "../store/settings.ts";
 import type { Area } from "./dispatch.ts";
@@ -115,6 +115,8 @@ export const platformMethods =
         case "platform.enableTailscaleHttps": {
           if (!host.settings.current.tailscale_serve)
             return yield* refuse("failed", "Turn on Remote access in Settings > Devices and restart m4code first.");
+          if (!servesTailnetHttps(process.env))
+            return yield* refuse("failed", "Tailscale HTTPS is disabled in this environment.");
           const ts = yield* needs.tailscale ?? tailscaleInfo;
           if (!ts.installed) return yield* refuse("unsupported", "Tailscale is not installed on this machine.");
           if (!ts.connected) return yield* refuse("failed", "Tailscale is not connected. Sign in to Tailscale first.");

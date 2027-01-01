@@ -341,6 +341,8 @@ export function createMeshProxy(needs: ProxyNeeds): MeshProxy {
       try {
         parsed = JSON.parse(reply.raw);
       } catch {
+        if (reply.status === 502 || reply.status === 503 || reply.status === 504)
+          return yield* refuse("failed", `Could not reach that host (HTTP ${reply.status} from its proxy).`);
         return yield* refuse("failed", "That host answered, but not in a form this host understands.");
       }
       if (isObject(parsed) && parsed["ok"] === true) return parsed["result"] ?? null;

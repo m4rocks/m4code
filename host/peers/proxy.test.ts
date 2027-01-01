@@ -283,6 +283,19 @@ test("mesh.call preserves B's refusal code and message, and binds live calls to 
   expect(sentBody(2)).not.toHaveProperty("liveId");
 });
 
+test("mesh.call reports a 502/503/504 empty proxy answer as unreachable rather than a protocol error", async () => {
+  for (const status of [502, 503, 504]) {
+    const down = aSide({ fetchImpl: async () => new Response("", { status }) });
+    expect(
+      await run(down.proxy.call(caller(["read"]), { targetHostId: "host-b", method: "threads.get", params: {} })),
+    ).toMatchObject({ ok: false, error: { code: "failed", message: `Could not reach that host (HTTP ${status} from its proxy).` } });
+  }
+  const garbled = aSide({ fetchImpl: async () => new Response("<html>not json</html>", { status: 200 }) });
+  expect(
+    await run(garbled.proxy.call(caller(["read"]), { targetHostId: "host-b", method: "threads.get", params: {} })),
+  ).toMatchObject({ ok: false, error: { code: "failed", message: "That host answered, but not in a form this host understands." } });
+});
+
 // ---- POST /peer-proxy on B ----------------------------------------------------------------------------------------
 
 function bSide(
