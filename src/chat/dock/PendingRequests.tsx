@@ -43,14 +43,6 @@ function isChoice(field: ElicitationField): boolean {
   return field.kind === "Choice" || field.kind === "MultiChoice";
 }
 
-/** One tally of what the card holds selected, across every field. */
-function chosenCount(fields: ElicitationField[], answers: Record<string, Answer>): number {
-  return fields.reduce((total, { field }) => {
-    const value = answers[field];
-    return total + (Array.isArray(value) ? value.length : value === undefined ? 0 : 1);
-  }, 0);
-}
-
 /** A keycap shows where its key works: in a pane's card only while that card has the focus. */
 const KEYCAP = "in-data-[pending-request=pane]:not-group-focus-within/card:hidden";
 
@@ -96,6 +88,7 @@ function OptionRow({
     <button
       type="button"
       data-option={index}
+      data-multi={multi || undefined}
       aria-pressed={checked}
       onClick={onChoose}
       className={cn(
@@ -382,7 +375,14 @@ export function PendingRequestCard({
       picked.pick();
       // The key may pick an option scrolled out of the list; bring it into view so the choice is seen.
       if (picked.field !== null) cardRef.current?.querySelector(`[data-option="${at}"]`)?.scrollIntoView({ block: "nearest" });
-    } else if (event.key === "Enter" && request.kind === "question" && target?.tagName !== "BUTTON") {
+    } else if (event.key === "Enter" && request.kind === "question") {
+      // A button keeps Enter, except an option already chosen: a click leaves it focused, and Enter then means submit.
+      // A single choice Tab has only reached is picked first; among several, Space ticks and Enter submits.
+      if (target?.tagName === "BUTTON") {
+        const chosen = target.matches('[data-option][aria-pressed="true"]');
+        const several = target.matches("[data-option][data-multi]");
+        if (event.repeat || !canSubmit || !(chosen || several)) return;
+      }
       event.preventDefault();
       submit();
     }
@@ -393,7 +393,8 @@ export function PendingRequestCard({
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 
-  const selected = chosenCount(choiceFields, response);
+  // Only a question that takes several options has a number worth saying.
+  const ticked = Object.values(response).reduce<number>((total, value) => total + (Array.isArray(value) ? value.length : 0), 0);
   const digits = numbered.length === 1 ? "1" : `1–${Math.min(9, numbered.length)}`;
   // A command is read as code, under what the agent says it is for, or a plain question when the title only repeats it.
   const command =
@@ -559,7 +560,7 @@ export function PendingRequestCard({
             {declineButton}
             <Button type="button" size="sm" disabled={!canSubmit} onClick={submit}>
               <Check aria-hidden />
-              {selected === 0 ? "Submit" : `Submit (${selected})`}
+              {ticked === 0 ? "Submit" : `Submit (${ticked})`}
             </Button>
           </div>
         </div>

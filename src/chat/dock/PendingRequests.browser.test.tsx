@@ -1,14 +1,17 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
-import { respondApproval } from "../actions";
+import { respondApproval, respondQuestion } from "../actions";
 import { PendingRequestCard } from "./PendingRequests";
 import "@/ui/theme.css";
 
 vi.mock("../actions", () => ({ respondQuestion: vi.fn(), respondApproval: vi.fn() }));
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
 
 // Whether line breaks reach the screen is the browser's to say: `innerText` follows what is rendered.
 it("shows a message to be allowed in full, line by line", () => {
@@ -59,4 +62,46 @@ it("backs out of a lasting grant on a phone without answering the request", asyn
   } finally {
     await page.viewport(1280, 860);
   }
+});
+
+const colours = (kind: "Choice" | "MultiChoice") => ({
+  kind: "question" as const, id: "q", title: "Colour?",
+  fields: [{ title: "Colour?", field: "colour", kind, note: { field: "comment", value: "None of the above" },
+    options: [{ value: "red", label: "Red", description: null }, { value: "blue", label: "Blue", description: null }] }],
+});
+
+// A click leaves the option focused, and a focused button takes Enter for itself: only real input shows that.
+it.each([false, true])("submits with Enter after an option is clicked (in a pane: %s)", async (embedded) => {
+  render(<PendingRequestCard threadId="t" requests={[colours("Choice")]} embedded={embedded} inline={!embedded} />);
+  await userEvent.click(screen.getByRole("button", { name: /Blue/ }));
+  expect(screen.getByRole("button", { name: /Submit/ }).textContent).toBe("Submit");
+  await userEvent.keyboard("{Enter}");
+  expect(respondQuestion).toHaveBeenCalledExactlyOnceWith("t", "q", { colour: "blue" });
+});
+
+it("picks the option Tab reached before Enter submits it", async () => {
+  render(<PendingRequestCard threadId="t" requests={[colours("Choice")]} inline />);
+  await userEvent.click(screen.getByRole("button", { name: /Red/ }));
+  await userEvent.keyboard("{Tab}{Enter}");
+  expect(respondQuestion).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Enter}");
+  expect(respondQuestion).toHaveBeenCalledExactlyOnceWith("t", "q", { colour: "blue" });
+});
+
+it("submits every ticked option with Enter, even from one just unticked, and counts them", async () => {
+  render(<PendingRequestCard threadId="t" requests={[colours("MultiChoice")]} inline />);
+  await userEvent.click(screen.getByRole("button", { name: /Red/ }));
+  await userEvent.click(screen.getByRole("button", { name: /Blue/ }));
+  expect(screen.getByRole("button", { name: /Submit/ }).textContent).toBe("Submit (2)");
+  await userEvent.click(screen.getByRole("button", { name: /Blue/ }));
+  await userEvent.keyboard("{Enter}");
+  expect(respondQuestion).toHaveBeenCalledExactlyOnceWith("t", "q", { colour: ["red"] });
+});
+
+it("leaves Enter on Decline to decline", async () => {
+  render(<PendingRequestCard threadId="t" requests={[colours("Choice")]} inline />);
+  await userEvent.click(screen.getByRole("button", { name: /Red/ }));
+  screen.getByRole("button", { name: "Decline" }).focus();
+  await userEvent.keyboard("{Enter}");
+  expect(respondQuestion).toHaveBeenCalledExactlyOnceWith("t", "q", null);
 });
