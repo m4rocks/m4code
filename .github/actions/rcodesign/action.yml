@@ -1,0 +1,13 @@
+name: rcodesign
+description: Installs rcodesign, which signs a Mac app without a Mac.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        url=https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
+        curl -fsSL "$url" -o "$RUNNER_TEMP/rcodesign.tar.gz"
+        echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c
+        mkdir "$RUNNER_TEMP/rcodesign"
+        tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP/rcodesign" --strip-components=1
+        echo "$RUNNER_TEMP/rcodesign" >> "$GITHUB_PATH"

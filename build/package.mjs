@@ -82,7 +82,7 @@ if (mac) {
   const output = join(root, values.spike ? `release/spike-${version}` : "release");
   const app = `${productName}.app`;
   const folder = join(output, "mac-arm64");
-  // Ad hoc: enough to run and to be swapped in place; there is no developer certificate.
+  // Ad hoc: enough to run and to be swapped in place. A release signs it again with its certificate (`build/sign-mac.mjs`).
   run(process.platform === "darwin" ? `codesign --force --deep --sign - "${app}"` : `rcodesign sign "${app}"`, folder);
   run(`tar -czf "../m4code${values.spike ? "-spike" : ""}_${version}_aarch64.app.tar.gz" "${app}"`, folder);
 }

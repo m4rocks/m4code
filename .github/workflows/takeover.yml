@@ -83,14 +83,7 @@ jobs:
           node-version-file: .node-version
           run-install: false
           cache: true
-      - name: rcodesign, which signs a Mac app without a Mac
-        run: |
-          url=https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
-          curl -fsSL "$url" -o "$RUNNER_TEMP/rcodesign.tar.gz"
-          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c
-          mkdir "$RUNNER_TEMP/rcodesign"
-          tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP/rcodesign" --strip-components=1
-          echo "$RUNNER_TEMP/rcodesign" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/rcodesign
       - run: vp install --frozen-lockfile
       - run: node build/package.mjs --mac --version 1.0.0-beta.99
       - uses: actions/download-artifact@v4
@@ -102,13 +95,18 @@ jobs:
           pattern: takeover-server-*
           merge-multiple: true
           path: release
-      - name: The release's signing and checks, with a throwaway key
+      - name: The release's signing and checks, with throwaway keys
         run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=m4code rehearsal" -addext "extendedKeyUsage=critical,codeSigning" \
+            -keyout "$RUNNER_TEMP/mac-key.pem" -out "$RUNNER_TEMP/mac-certificate.pem"
           node node_modules/@tauri-apps/cli/tauri.js signer generate --ci --password rehearsal -w "$RUNNER_TEMP/key" > /dev/null
           export TAURI_SIGNING_PRIVATE_KEY="$(cat "$RUNNER_TEMP/key")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=rehearsal
           node --input-type=module -e '
             import { readFileSync } from "node:fs";
             import { writeRelease } from "./build/release.mjs";
+            import { signMac } from "./build/sign-mac.mjs";
+            const temp = process.env.RUNNER_TEMP;
+            signMac({ path: "release/m4code_1.0.0-beta.99_aarch64.app.tar.gz", key: readFileSync(`${temp}/mac-key.pem`, "utf8"), certificate: `${temp}/mac-certificate.pem` });
             const publicKey = readFileSync(`${process.env.RUNNER_TEMP}/key.pub`, "utf8").trim();
             console.log(writeRelease({ folder: "release", version: "1.0.0-beta.99", tag: "v1.0.0-beta.99", repository: process.env.GITHUB_REPOSITORY, publicKey }).platforms);
           '

@@ -6,10 +6,10 @@ name: release
 # - the server packages (Linux x64 and arm64) go on the same release, with their SHA-256 sums;
 # - the web client is deployed to Vercel production.
 # The tag must match `version` in package.json, which is the app's version. No job runs on a Mac: the Mac app is built
-# and signed ad hoc on Linux, so a release never waits for a Mac runner.
+# and signed on Linux, so a release never waits for a Mac runner.
 #
-# Secrets: TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD (the updater's key; only the job that signs
-# sees it), and VERCEL_TOKEN, VERCEL_ORG_ID and VERCEL_PROJECT_ID.
+# Secrets: TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD (the updater's key), MAC_SIGNING_KEY (the key
+# of `build/mac-certificate.pem`; only the job that signs sees these three), and VERCEL_TOKEN, VERCEL_ORG_ID and VERCEL_PROJECT_ID.
 on:
   push:
     tags: ["v*"]
@@ -66,14 +66,7 @@ jobs:
           node-version-file: .node-version
           run-install: false
           cache: true
-      - name: rcodesign, which signs a Mac app without a Mac
-        run: |
-          url=https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
-          curl -fsSL "$url" -o "$RUNNER_TEMP/rcodesign.tar.gz"
-          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c
-          mkdir "$RUNNER_TEMP/rcodesign"
-          tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP/rcodesign" --strip-components=1
-          echo "$RUNNER_TEMP/rcodesign" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/rcodesign
       - run: vp install --frozen-lockfile
       - run: node build/package.mjs --mac
       - uses: actions/upload-artifact@v4
@@ -130,6 +123,12 @@ jobs:
           pattern: release-*
           merge-multiple: true
           path: artifacts
+      - uses: ./.github/actions/rcodesign
+      # Before the updater's signature, which is over the finished archive.
+      - name: Sign the Mac app, so macOS keeps its permissions across updates
+        run: node build/sign-mac.mjs artifacts/*.app.tar.gz
+        env:
+          MAC_SIGNING_KEY: ${{ secrets.MAC_SIGNING_KEY }}
       - name: Sign the updates and write latest.json
         run: node build/release.mjs artifacts
         env:

@@ -83,7 +83,7 @@ installs updates. `electron-builder.yml` packages it (build resources, including
     `M4CODE_INTEROP_RUST_HOST` and `M4CODE_INTEROP_RUST_FAKE_AGENT` name its binaries.
   - `fake-agent/`: the scripted ACP agent those tests (and local host demos) run against.
 - `build/`: packaging scripts (`dev.mjs`, `package.mjs`, `server.mjs` for the Linux server package, `release.mjs`,
-  `takeover.mjs`, `test-feed.mjs`) and
+  `sign-mac.mjs` (signs a release's Mac app with `mac-certificate.pem`, so macOS keeps its permissions), `takeover.mjs`, `test-feed.mjs`) and
   electron-builder build resources: `icons/` (the app icons) and `installer.nsh`.
 
 ## Commands
