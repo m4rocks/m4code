@@ -54,8 +54,10 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/ui/t
 import { ComposerMenu } from "./ComposerMenu";
 import { CacheExpiredNotice, ComposerNotice, ComposerNotices, SessionStatusNotice } from "./ComposerNotice";
 import { filesFromTransfer, isImageFile, uploadFiles } from "./attachments.logic";
+import { BOX_BUTTON } from "./boxButton";
 import { DeviceChip } from "./chips/DeviceChip";
 import { GitChip } from "./chips/GitChip";
+import { HexToggle } from "./chips/HexToggle";
 import { PermissionChip } from "./chips/PermissionChip";
 import { ProjectChip } from "./chips/ProjectChip";
 import { newSessionPicker, threadPicker } from "./chips/pickers";
@@ -141,9 +143,6 @@ interface OpenMenu extends EditorTrigger {
   moved: boolean;
   index: number;
 }
-
-const BOX_BUTTON =
-  "inline-flex size-8 shrink-0 items-center justify-center outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none";
 
 /** Attachment ids of files staged while the host was offline carry this prefix; they are local, never host ids. */
 const OFFLINE_ATTACHMENT_PREFIX = "offline:";
@@ -1465,6 +1464,9 @@ export function Composer({
               />
 
               <div className="ms-auto flex shrink-0 items-center gap-1.5">
+                {threadId !== null && summary?.parentId === null && summary.closedAt === null && targetHostId !== null && (
+                  <HexToggle threadId={threadId} hostId={targetHostId} />
+                )}
                 <button
                   type="button"
                   aria-label="Attach files"

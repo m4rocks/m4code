@@ -234,6 +234,8 @@ export function setClosed(host: Host, id: string, closed: boolean): RpcError | n
 export function publishClose(host: Host, id: string, closed: boolean): void {
   host.live.publishRow(id);
   host.peers.schedulePush();
+  // Reopening it does not turn Hex back on.
+  if (closed && host.settings.current.hex_session === id) host.settings.set([["hex_session", null]], false);
   if (closed)
     host.fork(
       Effect.gen(function* () {

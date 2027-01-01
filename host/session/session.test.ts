@@ -8,6 +8,7 @@ import { Titles } from "../core/titles.ts";
 import { type Adapter, EMPTY_PLAN } from "../harness/adapter.ts";
 import { HANGS, makeBench, testAdapter, warmBench, WARM_BENCH_TIMEOUT } from "./bench.ts";
 import type { SessionHost } from "./ports.ts";
+import { queueStopped, setQueueStopped } from "./queue-state.ts";
 
 type Made = ReturnType<typeof makeBench>;
 const benches: Made[] = [];
@@ -901,5 +902,120 @@ describe("dismissing questions on send", () => {
     await b.settle();
     expect(pendingNow()).toMatchObject({ type: "state", state: { pending: [] } });
     expect(await Effect.runPromise(reply.wait)).toBeNull();
+  });
+});
+
+describe("a message nobody asked to send now", () => {
+  const unasked = (b: Made, id: string, attachments: string[] = []) => {
+    b.session(id).send({ type: "send", message: { id: crypto.randomUUID(), text: "a capture", attachments, createdAt: 0 }, steer: true, unasked: true });
+    return b.settle();
+  };
+
+  it("never cancels the turn: it waits where the agent takes messages only by restarting", async () => {
+    for (const [adapter, attachments] of [
+      [testAdapter("vibe", { steeringAcceptsAttachments: true }, { liveSteering: () => "interruptRestart" }), []],
+      [testAdapter("codex"), ["picture"]],
+    ] as const) {
+      const b = bench(adapter);
+      const { id } = b.add();
+      b.send(id, "hello");
+      await b.settle();
+      await unasked(b, id, [...attachments]);
+      expect([b.agent.cancels, b.agent.prompts.length]).toEqual([0, 1]);
+      b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+      await b.settle();
+      expect(b.agent.promptText(1)).toContain("a capture");
+    }
+  });
+
+  it("leaves a queue the user stopped as it is, until they send again", async () => {
+    const b = bench();
+    const { id } = b.add();
+    b.send(id, "hello");
+    await b.settle();
+    b.send(id, "work I stopped");
+    b.session(id).send({ type: "interrupt" });
+    await b.settle();
+    b.agent.prompts[0]?.answer({ stopReason: "cancelled" });
+    await b.settle();
+    await unasked(b, id);
+    expect(b.agent.prompts).toHaveLength(1);
+    expect(b.db.queued(id).map(({ text }) => text)).toEqual(["work I stopped", "a capture"]);
+    b.send(id, "go on");
+    await b.settle();
+    expect(b.agent.promptText(1)).toContain("work I stopped");
+  });
+
+  it("leaves a stopped queue stopped when the session ends before its agent is up", async () => {
+    const b = bench();
+    b.onConnect = (agent) => void (agent.replies["initialize"] = HANGS);
+    const { id } = b.add();
+    b.db.enqueue(id, { id: "m1", text: "work I stopped", attachments: [], createdAt: 0 });
+    setQueueStopped(b.db, id, true);
+    await unasked(b, id);
+    await Effect.runPromise(b.session(id).stop());
+    expect(b.db.queued(id).map(({ text }) => text)).toEqual(["work I stopped", "a capture"]);
+    expect(queueStopped(b.db, id)).toBe(true);
+  });
+
+  it("does not end a turn held for work still running", async () => {
+    const b = bench(testAdapter("claude", {}, { worksUnprompted: true }));
+    const { id } = b.add();
+    b.send(id, "hello");
+    await b.settle();
+    b.agent.update({ sessionUpdate: "tool_call", toolCallId: "t1", title: "Build", kind: "execute", status: "in_progress" });
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+    await b.settle();
+    expect(b.status(id)).toBe("working");
+    await unasked(b, id);
+    expect([b.agent.prompts.length, b.status(id), b.db.queued(id).length]).toEqual([1, "working", 1]);
+    // The user's own message still does.
+    b.send(id, "next");
+    await b.settle();
+    expect(b.agent.prompts).toHaveLength(2);
+  });
+
+  it("joins the turn where it can, and waits when the agent will not take it", async () => {
+    const b = bench();
+    const { id } = b.add();
+    b.send(id, "hello");
+    await b.settle();
+    await unasked(b, id);
+    b.agent.steers[0]?.answer({ outcome: "injected" });
+    await b.settle();
+    await unasked(b, id);
+    b.agent.steers[1]?.answer({ outcome: "promptRequired" });
+    await b.settle();
+    expect([b.agent.steers.length, b.agent.cancels, b.agent.prompts.length]).toEqual([2, 0, 1]);
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+    await b.settle();
+    expect(b.agent.promptText(1)).toContain("a capture");
+  });
+
+  it("leaves a question asked while an earlier steer was on its way, and goes after the turn", async () => {
+    const b = bench();
+    const { id } = b.add();
+    b.send(id, "hello");
+    await b.settle();
+    b.send(id, "also this", { steer: true });
+    await b.settle();
+    const reply = new OneShot<Readonly<Record<string, unknown>>>();
+    b.session(id).send({
+      type: "ask",
+      shown: { kind: "question", id: "q1", title: "Which?", fields: [], options: [] } as never,
+      asker: { kind: "tool", reply },
+    });
+    await unasked(b, id);
+    b.agent.steers[0]?.answer({ outcome: "injected" });
+    await b.settle();
+    const state = b.published.findLast((event) => event.type === "state");
+    expect(state).toMatchObject({ state: { pending: [{ id: "q1" }] } });
+    expect([b.agent.steers.length, b.agent.cancels]).toEqual([1, 0]);
+    b.session(id).send({ type: "answer", requestId: "q1", answers: { answer: "this" } });
+    await b.settle();
+    expect(await Effect.runPromise(reply.wait)).toEqual({ answer: "this" });
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+    await b.settle();
+    expect(b.agent.promptText(1)).toContain("a capture");
   });
 });

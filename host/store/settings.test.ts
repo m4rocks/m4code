@@ -94,7 +94,7 @@ describe("settings", () => {
         '"auto_compact":true,"idle_compact":true,"auto_compact_k":400,"usage_display":"used","usage_groups":{},"notify_model_on_limit":true,"close_nudge_models":[],' +
         '"disable_agent_attribution":false,"notify_finished":true,"notify_needs_you":true,"notify_failed":true,"notify_limited":true,' +
         '"remove_merged_worktrees":true,"auto_close_github":true,"wake_lock":true,"close_to_tray":true,"tailscale_serve":true,' +
-        '"auto_update":true,"start_on_login":false,"auto_resume_on_startup":false}',
+        '"auto_update":true,"start_on_login":false,"auto_resume_on_startup":false,"hex_session":null}',
     );
   });
 

@@ -30,6 +30,7 @@ import { StayAwake } from "./core/stay-awake.ts";
 import { detect, mainCheckout } from "./git/info.ts";
 import { take } from "./git/snapshot.ts";
 import { createAttachedGithub } from "./github/attached.ts";
+import { forwardHex } from "./hex/forward.ts";
 import { ADAPTERS, overrideServer } from "./harness/registry.ts";
 import { createMaintenance } from "./harness/maintenance.ts";
 import { HarnessUpdater } from "./harness/updates.ts";
@@ -691,6 +692,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
       );
 
       yield* Scope.provide(Effect.forkScoped(jobs(host)), services);
+      yield* Scope.provide(Effect.forkScoped(forwardHex(host)), services);
       yield* Scope.provide(github.start, services);
       yield* Scope.provide(
         startWatching({

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, renameSync } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import { rm, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse, STATUS_CODES } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -19,7 +19,7 @@ import { type Failure, failure, messageOf } from "../base/errors.ts";
 import { at, isObject, text } from "../base/json.ts";
 import { codeNumber, LINKING_AT_ONCE, PROTOCOL_VERSION, versionRefusal } from "../base/protocol.ts";
 import { v7 } from "../base/uuid.ts";
-import type { Attachments } from "../core/attachments.ts";
+import { type Attachments, MAX_ATTACHMENT } from "../core/attachments.ts";
 import type { EventBus } from "../core/events.ts";
 import { type Address, isLoopback, showAddress } from "../core/options.ts";
 import { DEV } from "../datadir.ts";
@@ -30,7 +30,6 @@ import { ClientSocket } from "./socket.ts";
 import { isTailnetIp } from "./tailscale.ts";
 
 const MAX_FRAME = 8 * 1024 * 1024;
-const MAX_UPLOAD = 50 * 1024 * 1024;
 const MAX_JSON = 2 * 1024 * 1024;
 /** Another desktop sends its skills and what it learned along. */
 const MAX_PEER_JSON = 10 * 1024 * 1024;
@@ -437,8 +436,8 @@ class HostServer {
   /** Written beside the others as it comes in, and hashed on the way, so its size costs no memory. A host that stops
    * halfway never leaves half a file under its hash. */
   async #upload(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    if (Number(request.headers["content-length"] ?? 0) > MAX_UPLOAD) throw new Refused(413, "Attachments are limited to 50 MB.");
-    const { db, attachments } = this.#needs;
+    if (Number(request.headers["content-length"] ?? 0) > MAX_ATTACHMENT) throw new Refused(413, "Attachments are limited to 50 MB.");
+    const { attachments } = this.#needs;
     const id = v7();
     const partial = join(attachments.folder, `${id}.partial`);
     const hash = createHash("sha256");
@@ -447,7 +446,7 @@ class HostServer {
       const measured = new Transform({
         transform: (chunk: Buffer, _encoding, done) => {
           bytes += chunk.length;
-          if (bytes > MAX_UPLOAD) return done(new Refused(413, "Attachments are limited to 50 MB."));
+          if (bytes > MAX_ATTACHMENT) return done(new Refused(413, "Attachments are limited to 50 MB."));
           hash.update(chunk);
           done(null, chunk);
         },
@@ -456,9 +455,7 @@ class HostServer {
       const sha = hash.digest("hex");
       const name = formDecode(headerText(request, FILE_NAME) ?? "file");
       const mime = headerText(request, "content-type") ?? "application/octet-stream";
-      // The file and its row go in together, with nothing in between: the sweep deletes a file it finds no row for.
-      if (!existsSync(attachments.path(sha))) renameSync(partial, attachments.path(sha));
-      db.addAttachment(id, sha, name, mime, bytes);
+      attachments.keep(partial, id, sha, name, mime, bytes);
       await rm(partial, { force: true }).catch(() => undefined);
       await json(request, response, 200, { id, name, mime, bytes });
     } catch (error) {
@@ -592,7 +589,7 @@ async function readJson(request: IncomingMessage, limit = MAX_JSON): Promise<unk
 async function sendFile(response: ServerResponse, path: string, headers: Record<string, string>, missing: Refused): Promise<void> {
   const file = await stat(path).catch(() => null);
   if (file === null || !file.isFile()) throw missing;
-  if (file.size > MAX_UPLOAD) throw new Refused(413, "Image is too large.");
+  if (file.size > MAX_ATTACHMENT) throw new Refused(413, "Image is too large.");
   const stream = createReadStream(path);
   await new Promise<void>((resolve, reject) => {
     stream.once("open", () => resolve());

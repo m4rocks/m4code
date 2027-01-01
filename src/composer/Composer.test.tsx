@@ -36,6 +36,7 @@ const warmThread = vi.fn();
 const setThreadProject = vi.fn();
 const doctorCall = vi.fn();
 const respondQuestion = vi.fn();
+const setSettings = vi.fn((..._args: unknown[]) => Promise.resolve(null));
 const callForSession = vi.fn((..._args: unknown[]) => Promise.resolve(null as unknown));
 let checkpointValue: number | null = null;
 
@@ -58,6 +59,7 @@ vi.mock("@/runtime/api", () => ({
     warmThread: (...args: unknown[]) => warmThread(...args),
     setThreadProject: (...args: unknown[]) => setThreadProject(...args),
     respondQuestion: (...args: unknown[]) => respondQuestion(...args),
+    setSettings: (...args: unknown[]) => setSettings(...args),
     branches: () => Promise.resolve({ current: "main", local: ["main"] }),
     triageThread: () => Promise.resolve(null),
     unsubscribeThread: () => Promise.resolve(null),
@@ -2243,5 +2245,101 @@ it("puts a refused message back in the box, ahead of anything typed since", asyn
       expect(await screen.findByRole("menuitem", { name: /Antigravity/ })).toBeTruthy();
       expect(screen.queryByRole("menuitem", { name: /Codex/ })).toBeNull();
     });
+  });
+});
+
+describe("the Hex annotations button", () => {
+  const NAME = "Send Hex annotations to this session";
+
+  /** Session t1 on host h, which has Hex unless told otherwise, with another session beside it. */
+  function seedHex({ capabilities = ["hex-annotate"], holder = null as string | null, parentId = null as string | null } = {}) {
+    seed({ parentId });
+    const { projects, harnesses } = useAppStore.getState();
+    const threads = { ...useAppStore.getState().threads, t2: summary({ id: "t2", title: "Fix the login page" }) };
+    const welcome = { host: { capabilities, machine: null } } as never;
+    useAppStore.setState({
+      threads,
+      environments: { h: { id: "h", name: "here", url: "", address: null, isLocal: true, status: "open", welcome, projects, threads, harnesses, usage: [], settings: { hex_session: holder }, peers: [] } },
+      threadHosts: { t1: "h", t2: "h" },
+      primaryHostId: "h",
+    });
+  }
+
+  /** The setting as the host reports it, after a write from anywhere. */
+  const hostSays = (holder: string | null) =>
+    act(() => useAppStore.getState().applyEnvironmentEvent("h", { type: "settings", settings: { hex_session: holder } }));
+
+  const tooltipOf = async (button: HTMLElement) => {
+    fireEvent.focus(button);
+    return (await screen.findByRole("tooltip")).textContent;
+  };
+
+  beforeEach(() => setSettings.mockClear());
+
+  it("is hidden where the host has no Hex", () => {
+    seedHex({ capabilities: [] });
+    renderComposer();
+    expect(screen.queryByRole("button", { name: NAME })).toBeNull();
+  });
+
+  it("is hidden while the session's host is offline", () => {
+    seedHex();
+    const { environments } = useAppStore.getState();
+    useAppStore.setState({ environments: { h: { ...environments.h!, status: "offline" } } });
+    renderComposer();
+    expect(screen.queryByRole("button", { name: NAME })).toBeNull();
+  });
+
+  it("is hidden in the new-session box", () => {
+    seedHex();
+    render(<Composer threadId={null} />);
+    expect(screen.getByRole("button", { name: "Attach files" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: NAME })).toBeNull();
+  });
+
+  it("is hidden for a closed session", () => {
+    seedHex();
+    act(() => useAppStore.setState((s) => ({ threads: { ...s.threads, t1: { ...s.threads.t1!, closedAt: 1 } } })));
+    renderComposer();
+    expect(screen.queryByRole("button", { name: NAME })).toBeNull();
+  });
+
+  it("is hidden for a subagent", () => {
+    seedHex({ parentId: "t2" });
+    renderComposer();
+    expect(screen.queryByRole("button", { name: NAME })).toBeNull();
+  });
+
+  it("turns on for this session on its own host, then off", async () => {
+    seedHex();
+    renderComposer();
+    const button = screen.getByRole("button", { name: NAME });
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    expect(await tooltipOf(button)).toContain("Automatically send Hex annotations to this session");
+
+    fireEvent.click(button);
+    expect(setSettings).toHaveBeenLastCalledWith("hex_session", "t1", "h");
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(button);
+    expect(setSettings).toHaveBeenLastCalledWith("hex_session", null, "h");
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("follows the host's settings, naming the session that took it", async () => {
+    seedHex();
+    renderComposer();
+    const button = screen.getByRole("button", { name: NAME });
+    hostSays("t1");
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    expect(await tooltipOf(button)).toContain("Hex annotations are sent to this session. Click to stop");
+
+    hostSays("t2");
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("tooltip").textContent).toContain('Hex annotations go to "Fix the login page". Click to send them here instead');
+
+    // A session this client has never heard of has no title to give.
+    hostSays("gone");
+    expect(screen.getByRole("tooltip").textContent).toContain("Automatically send Hex annotations to this session");
   });
 });

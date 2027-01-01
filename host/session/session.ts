@@ -544,7 +544,8 @@ export class Session {
       case "send":
         if (command.message.origin?.kind === "githubCleanup") return false;
         host.db.enqueue(id, command.message);
-        setQueueStopped(host.db, id, stopped);
+        // One nobody asked to send is no word from the user to go on.
+        setQueueStopped(host.db, id, stopped || (command.unasked === true && queueStopped(host.db, id)));
         return true;
       case "reportLive":
         if (!host.subagents.notLive(command.message.id)) return false;
@@ -578,7 +579,7 @@ export class Session {
       const host = this.#host;
       switch (command.type) {
         case "send":
-          return yield* this.#onSend(command.message, command.steer);
+          return yield* this.#onSend(command.message, command.steer, command.unasked);
         case "interrupt":
           return yield* this.#onInterrupt();
         case "approve": {
@@ -686,7 +687,7 @@ export class Session {
     return !this.#gone && this.#agent.live !== null && this.#turn === null && this.#queue.length === 0 && this.#questions.isEmpty;
   }
 
-  readonly #onSend = (message: QueuedMessage, steer: boolean) =>
+  readonly #onSend = (message: QueuedMessage, steer: boolean, unasked = false) =>
     Effect.gen({ self: this }, function* () {
       const [host, id] = [this.#host, this.#id];
       if (message.origin?.kind === "githubCleanup") {
@@ -705,11 +706,14 @@ export class Session {
         if (state !== null && state !== "queued") return;
         this.#queue = this.#queue.filter((waiting) => waiting.id !== message.id);
       }
+      // Sent now, it could dismiss a question, end a held turn, or start a queue the user stopped.
+      const parked = this.#turn === null && this.#queue.length > 0 && queueStopped(host.db, id);
+      if (unasked && (!this.#questions.isEmpty || this.#turn?.hold || parked)) return this.#enqueue(message);
       if ((message.origin === undefined || message.origin.kind === "steer") && this.#questions.dismissQuestions()) {
         this.#publishState();
         this.#syncRow();
       }
-      yield* this.#submit(message, steer, false);
+      yield* this.#submit(message, steer, false, unasked);
     });
 
   readonly #onInterrupt = () =>
@@ -1090,7 +1094,7 @@ export class Session {
   }
 
   /** `promoted` is a message taken from the queue, which goes back to its front when it cannot join the turn. */
-  readonly #submit = (message: QueuedMessage, steers: boolean, promoted: boolean): Effect.Effect<void> =>
+  readonly #submit = (message: QueuedMessage, steers: boolean, promoted: boolean, unasked = false): Effect.Effect<void> =>
     Effect.gen({ self: this }, function* () {
       const { db } = this.#host;
       // Any message now means the user or the session carried on, so an older stop's mark is no longer owed.
@@ -1101,14 +1105,14 @@ export class Session {
       const cutsIn = wanted && message.handoff !== undefined && this.#compaction === null && !held;
       const steer = wanted && message.handoff === undefined && !message.text.trimStart().startsWith("/");
       if (steer && this.#canSteer && this.#compaction === null && !held) {
-        yield* this.#steer(message);
+        yield* this.#steer(message, unasked);
         if (promoted && !this.#queue.some((waiting) => waiting.id === message.id)) db.setQueued(message.id, "sent", null);
         return;
       }
       if (promoted) this.#queue.unshift(message);
       // The turn cannot take it (a held one has no prompt left, a compaction is not listening), so it goes next and still
       // reads as steered in, which is how it was sent.
-      else if (steer) this.#deferSteer(message);
+      else if (steer && !unasked) this.#deferSteer(message);
       else this.#enqueue(message);
       if (cutsIn) {
         this.#steerRestarting = true;
@@ -1146,17 +1150,19 @@ export class Session {
     return this.#agent.connection !== null && !this.#gone;
   }
 
-  readonly #steer = (message: QueuedMessage): Effect.Effect<void> =>
+  readonly #steer = (message: QueuedMessage, unasked = false): Effect.Effect<void> =>
     Effect.gen({ self: this }, function* () {
+      // An unasked one waits as an ordinary message: a deferred steer is tried again later, and may restart the turn then.
+      const later = () => (unasked ? this.#enqueue(message) : this.#deferSteer(message));
       const plan = decideSteer(this.#adapter, message.attachments.length > 0);
       if (plan === "refuse") return this.#enqueue(message);
       const how = plan === "active" ? this.#agent.liveSteering : plan;
-      if (how === "followUp") return this.#deferSteer(message);
-      if (how === "interruptRestart") return this.#restartWith(message);
+      if (how === "followUp") return later();
+      if (how === "interruptRestart") return unasked ? later() : this.#restartWith(message);
       if (this.#agent.live === null) return;
       if (how === "prompt") {
         // agy rejects concurrent prompts while waiting on a permission or question; defer until answered.
-        if (!this.#questions.isEmpty || this.#turn === null) return this.#deferSteer(message);
+        if (!this.#questions.isEmpty || this.#turn === null) return later();
         const prepared = this.#prepare(message.text);
         this.#given(prepared);
         const prompt = yield* this.#withFiles(prepared.blocks, message, this.#adapter.steeringAcceptsAttachments);
@@ -1171,7 +1177,7 @@ export class Session {
       const taken = yield* this.#unlessStopped(this.#agent.inject(prompt, "90 seconds"));
       if (taken === null) {
         if (prepared.loop !== null) this.#prompting.waiting = prepared.loop;
-        return this.#deferSteer(message);
+        return later();
       }
       if (taken) {
         this.#steered(message, prompt);
@@ -1179,8 +1185,8 @@ export class Session {
         return;
       }
       if (prepared.loop !== null) this.#prompting.waiting = prepared.loop;
-      if (this.#turn !== null) return this.#restartWith(message);
-      this.#deferSteer(message);
+      if (this.#turn !== null) return unasked ? later() : this.#restartWith(message);
+      later();
       yield* this.#sendNext();
     });
 

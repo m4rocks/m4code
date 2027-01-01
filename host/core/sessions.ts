@@ -113,8 +113,8 @@ export class Sessions {
     return this.#running.get(threadId)?.send(command) ?? false;
   }
 
-  deliver(threadId: string, message: QueuedMessage, steer: boolean): void {
-    this.tell(threadId, { type: "send", message, steer });
+  deliver(threadId: string, message: QueuedMessage, steer: boolean, unasked = false): void {
+    this.tell(threadId, { type: "send", message, steer, unasked });
   }
 
   /** A line in the conversation, through the session when one runs so its entries stay in step. */
