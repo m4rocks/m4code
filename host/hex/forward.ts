@@ -110,7 +110,14 @@ export function hexForwarder(host: Host, now: () => number = Date.now): HexForwa
       mine.seen = new Set();
     }
     const found = yield* Effect.tryPromise({ try: () => newCaptures(folder, mine.seen), catch: messageOf });
-    if (found === null || choice !== mine) return;
+    if (found === null) return;
+    for (const { name, finishedAt } of found) {
+      const path = join(folder, name);
+      // Also when the user chose again during the look, except for one finished since: that is for the new choice.
+      const ours = finishedAt !== null && (choice === mine || Math.floor(finishedAt) <= choice.since);
+      if (ours && !foundUnder.has(path)) foundUnder.set(path, mine);
+    }
+    if (choice !== mine) return;
     const first = mine.doubted === null;
     const doubted = (mine.doubted ??= new Set(found.flatMap(({ name, finishedAt }) => (finishedAt === null ? [name] : []))));
     for (const { name, finishedAt } of found) {
@@ -118,10 +125,8 @@ export function hexForwarder(host: Host, now: () => number = Date.now): HexForwa
         yield* logOnce(name, "it cannot be read");
         continue;
       }
-      const path = join(folder, name);
-      if (!foundUnder.has(path)) foundUnder.set(path, mine);
       const early = (first || doubted.has(name)) && Math.floor(finishedAt) <= mine.since;
-      if (early || foundUnder.get(path) !== mine) mine.seen.add(name);
+      if (early || foundUnder.get(join(folder, name)) !== mine) mine.seen.add(name);
     }
     for (const { name, finishedAt } of found) {
       if (finishedAt === null || mine.seen.has(name)) continue;

@@ -207,6 +207,25 @@ describe("forwarding Hex captures", () => {
     expect(sent.map(({ to }) => to)).toEqual([first]);
   });
 
+  it("keeps a capture for the session it was finished for, when the user moves on during the look", async () => {
+    const { h, captures, sent, tick } = await hex();
+    const second = h.add().id;
+    choose(h, h.add().id);
+    await tick();
+    const path = capture(captures, 1);
+    const real = vi.mocked(files.lstat).getMockImplementation()!;
+    vi.mocked(files.lstat).mockImplementationOnce((async (marker: string) => {
+      const info = await real(marker);
+      choose(h, second);
+      capture(captures, 2, { sheet: null });
+      return info;
+    }) as typeof files.lstat);
+    await tick();
+    touch(path);
+    await tick();
+    expect(sent.map(({ to, text }) => [to, text])).toEqual([[second, "[hex-annotate] 2"]]);
+  });
+
   it("takes no old capture for new when its folder was away at first", async () => {
     const { h, captures, sent, tick } = await hex();
     capture(captures, 1);
