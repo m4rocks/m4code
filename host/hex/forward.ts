@@ -7,20 +7,45 @@ import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 import { messageOf } from "../base/errors.ts";
 import type { Host } from "../host.ts";
-import { decideSteer } from "../session/rules.ts";
 import { newMessage } from "../threads/create.ts";
-import { type Capture, capturesFolder, newCaptures, readCapture } from "./captures.ts";
+import { capturesFolder, newCaptures, readCapture } from "./captures.ts";
 
 const EVERY = "1 second";
-/** Each question about a signed-out agent may run its CLI, so it is not asked every second. */
 const ASK_SIGN_IN_AGAIN_MS = 15_000;
 
-/** One look at the captures. The caller must not overlap two. */
-export function hexForwarder(host: Host, now: () => number = Date.now): Effect.Effect<void> {
-  /** What was there when this session was chosen, or has been sent since. Null while off. */
-  let baseline: { readonly id: string; readonly folder: string; readonly seen: Set<string> } | null = null;
+/** One time the user chose a session. Choosing again, even the same one, makes another, so a capture made for one choice
+ * never goes out under the next. */
+interface Choice {
+  readonly id: string | null;
+  /** A capture finished before this is not for it. Only asked of those there at the first look: the folder may be on a
+   * drive whose clock differs. */
+  since: number;
+  /** Those there at the first look that could not be read then. Null until that look. */
+  doubted: Set<string> | null;
+  /** Null until Hex's folder was first read. */
+  folder: string | null;
+  /** What was there before, or has been sent since. */
+  seen: Set<string>;
+  /** Each question about a signed-out agent may run its CLI, so it waits for this moment. */
+  askSignInAt: number;
+}
+
+export interface HexForwarder {
+  /** One look at the captures. The caller must not overlap two. */
+  readonly look: Effect.Effect<void>;
+  readonly stop: () => void;
+}
+
+export function hexForwarder(host: Host, now: () => number = Date.now): HexForwarder {
+  const choose = (): Choice => ({ id: host.settings.current.hex_session, since: now(), doubted: null, folder: null, seen: new Set(), askSignInAt: 0 });
+  let choice = choose();
+  /** The choice each capture was found under. Its time alone does not say, as Hex may write its marker again. */
+  const foundUnder = new Map<string, Choice>();
+  // Heard as it happens: between two looks the user may choose another session and come back.
+  const stop = host.events.subscribe(({ event }) => {
+    if (event.type === "settings" && host.settings.current.hex_session !== choice.id) choice = choose();
+  });
   const logged = new Set<string>();
-  let askSignInAt = 0;
 
   const logOnce = (what: string, why: string): Effect.Effect<void> => {
     const line = `${what}: ${why}`;
@@ -29,71 +54,78 @@ export function hexForwarder(host: Host, now: () => number = Date.now): Effect.E
     return Effect.logWarning(`could not forward ${what}`, { why });
   };
 
-  /** The session to send to now. One that is gone or closed, or a subagent, turns forwarding off. */
-  const target = () => {
-    const id = host.settings.current.hex_session;
-    if (id === null) return null;
-    const thread = host.db.thread(id);
+  /** The session to send to, while `mine` is still the user's choice. One that is gone or closed, or a subagent, turns
+   * forwarding off. */
+  const target = (mine: Choice): ThreadSummary | null => {
+    if (host.sessions.closing || choice !== mine || mine.id === null) return null;
+    const thread = host.db.thread(mine.id);
     if (thread !== null && thread.closedAt === null && thread.parentId === null) return thread;
     host.settings.set([["hex_session", null]], false);
     return null;
   };
 
-  /** Whether captures wait for now. A message would dismiss the question the user is being asked. */
-  const held = (thread: ThreadSummary): boolean =>
-    thread.status === "needsYou" || (host.harnesses.isSignedOut(thread.harness) && now() < askSignInAt);
+  /** Whether captures wait for now. The session looks for an open question itself too, as one may come up before it gets
+   * the message; waiting here keeps the capture out of its queue. */
+  const held = (mine: Choice, thread: ThreadSummary): boolean =>
+    thread.status === "needsYou" || (host.harnesses.isSignedOut(thread.harness) && now() < mine.askSignInAt);
 
   /** True when the captures after this one must wait, to stay in order. */
-  const forward = (id: string, folder: string, name: string, seen: Set<string>) =>
+  const forward = (mine: Choice, folder: string, name: string) =>
     Effect.gen(function* () {
-      const path = join(folder, name);
-      const thread = target();
+      const thread = target(mine);
       // Before the capture is read, which can be large, and before its picture is stored: neither may repeat each second.
-      if (thread?.id !== id || held(thread)) return true;
-      const capture: Capture | null = yield* Effect.tryPromise({ try: () => readCapture(path), catch: messageOf });
+      if (thread === null || held(mine, thread)) return true;
+      const capture = yield* Effect.tryPromise({ try: () => readCapture(join(folder, name)), catch: messageOf });
       if (capture === null) return false;
       const signedOut = yield* host.harnesses.refuseSignedOut(thread.harness).pipe(
         Effect.as(null),
         Effect.catch((error) => Effect.succeed(error.message)),
       );
       if (signedOut !== null) {
-        askSignInAt = now() + ASK_SIGN_IN_AGAIN_MS;
+        mine.askSignInAt = now() + ASK_SIGN_IN_AGAIN_MS;
         yield* logOnce(name, signedOut);
         return true;
       }
-      // The user may have turned it off or moved it while we waited. Nothing below waits.
-      const current = target();
-      if (current?.id !== id || held(current) || host.sessions.closing) return true;
+      // Anything may have changed while we waited. Nothing below waits.
+      const current = target(mine);
+      if (current === null || current.harness !== thread.harness || held(mine, current)) return true;
       const { image } = capture;
       const attachments = image === null ? [] : [host.attachments.add(image.bytes, image.name, image.mime)];
       const words = image === null ? capture.text : `${capture.text}\n\n[image 1: ${image.name}]`;
-      // A busy session is steered if the user's setting says so, but never by cancelling the turn it is in: that is for the
-      // user to ask, not for a message that sends itself. It queues then.
-      const plan = decideSteer(host.adapter(current.harness), attachments.length > 0);
-      const steer = host.settings.current.follow_up === "steer" && plan !== "refuse" && plan !== "interruptRestart";
-      seen.add(name);
-      host.sessions.deliver(current.id, newMessage(words, { attachments }), steer);
+      host.sessions.deliver(current.id, newMessage(words, { attachments }), host.settings.current.follow_up === "steer", true);
+      mine.seen.add(name);
       return false;
     });
 
-  return Effect.gen(function* () {
-    if (host.sessions.closing) return;
-    const id = target()?.id;
-    if (id === undefined) {
-      baseline = null;
-      return;
-    }
+  const look = Effect.gen(function* () {
+    const mine = choice;
+    if (target(mine) === null) return;
     const folder = yield* Effect.tryPromise({ try: () => capturesFolder(), catch: messageOf });
-    // Another session starts over, so it never gets a capture made for the one before it. So does another folder.
-    const known = baseline?.id === id && baseline.folder === folder ? baseline.seen : null;
-    const found = yield* Effect.tryPromise({ try: () => newCaptures(folder, known ?? new Set()), catch: messageOf });
-    if (known === null) {
-      baseline = { id, folder, seen: new Set(found) };
-      askSignInAt = 0;
-      return;
+    if (folder === null) return;
+    if (mine.folder !== folder) {
+      // Hex moved to another folder: what is already there is not for this session either.
+      if (mine.folder !== null) mine.since = now();
+      mine.doubted = null;
+      mine.folder = folder;
+      mine.seen = new Set();
     }
-    for (const name of found) {
-      const wait = yield* forward(id, folder, name, known).pipe(
+    const found = yield* Effect.tryPromise({ try: () => newCaptures(folder, mine.seen), catch: messageOf });
+    if (found === null || choice !== mine) return;
+    const first = mine.doubted === null;
+    const doubted = (mine.doubted ??= new Set(found.flatMap(({ name, finishedAt }) => (finishedAt === null ? [name] : []))));
+    for (const { name, finishedAt } of found) {
+      if (finishedAt === null) {
+        yield* logOnce(name, "it cannot be read");
+        continue;
+      }
+      const path = join(folder, name);
+      if (!foundUnder.has(path)) foundUnder.set(path, mine);
+      const early = (first || doubted.has(name)) && Math.floor(finishedAt) <= mine.since;
+      if (early || foundUnder.get(path) !== mine) mine.seen.add(name);
+    }
+    for (const { name, finishedAt } of found) {
+      if (finishedAt === null || mine.seen.has(name)) continue;
+      const wait = yield* forward(mine, folder, name).pipe(
         // One bad capture must not hold back the others, or end the loop.
         Effect.catch((why) => Effect.as(logOnce(name, why), false)),
         Effect.catchDefect((defect) => Effect.as(logOnce(name, messageOf(defect)), false)),
@@ -104,7 +136,11 @@ export function hexForwarder(host: Host, now: () => number = Date.now): Effect.E
     Effect.catch((why) => logOnce("Hex captures", why)),
     Effect.catchDefect((defect) => logOnce("Hex captures", messageOf(defect))),
   );
+  return { look, stop };
 }
 
 export const forwardHex = (host: Host): Effect.Effect<never> =>
-  Effect.suspend(() => Effect.forever(Effect.andThen(hexForwarder(host), Effect.sleep(EVERY))));
+  Effect.suspend(() => {
+    const { look, stop } = hexForwarder(host);
+    return Effect.ensuring(Effect.forever(Effect.andThen(look, Effect.sleep(EVERY))), Effect.sync(stop));
+  });

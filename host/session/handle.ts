@@ -31,7 +31,9 @@ export type SessionCommand =
   | { readonly type: "brief"; readonly reply: OneShot<string> }
   /** The one who asked for the brief stopped waiting: end it if it is what runs, and never a turn of the user's. */
   | { readonly type: "stopBrief" }
-  | { readonly type: "send"; readonly message: QueuedMessage; readonly steer: boolean }
+  /** `unasked` is a message nobody chose to send at this moment: it cancels or ends no turn, dismisses no question and
+   * starts no queue the user stopped. It waits in the queue instead. */
+  | { readonly type: "send"; readonly message: QueuedMessage; readonly steer: boolean; readonly unasked?: boolean }
   | { readonly type: "interrupt" }
   /** Only decline a specific outstanding request; never grant a permission on the parent's behalf. */
   | { readonly type: "redirectChild"; readonly requestId: string; readonly message: QueuedMessage; readonly accepted: OneShot<boolean> }

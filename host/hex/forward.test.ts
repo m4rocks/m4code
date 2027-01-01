@@ -1,4 +1,5 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import * as files from "node:fs/promises";
 import { join } from "node:path";
 
 import { Effect } from "effect";
@@ -7,9 +8,20 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { at, list } from "../base/json.ts";
 import { refuse } from "../base/errors.ts";
 import { descriptorOf } from "../rpc/host-methods.ts";
+import { setClosed } from "../threads/end.ts";
 import { closeTestHosts, type TestHost, testHost } from "../test-host.ts";
 import { supportFolder } from "./captures.ts";
 import { hexForwarder } from "./forward.ts";
+
+vi.mock("node:fs/promises", async (original) => {
+  const real = await original<typeof files>();
+  return { ...real, lstat: vi.fn(real.lstat) };
+});
+
+/** The one clock of a test, which files and the forwarder share: real file times are too coarse to order by. */
+const clock = { now: 0 };
+const later = () => ++clock.now;
+const touch = (path: string) => utimesSync(join(path, "annotation.json"), later() / 1000, clock.now / 1000);
 
 const before = process.env.HEX_APPLICATION_SUPPORT_DIR;
 
@@ -26,13 +38,13 @@ async function hex() {
   mkdirSync(captures, { recursive: true });
   writeFileSync(join(support, "settings.json"), "{}");
   process.env.HEX_APPLICATION_SUPPORT_DIR = support;
-  const clock = { now: 0 };
-  const tick = hexForwarder(h.host, () => clock.now);
-  const sent: { to: string; text: string; files: number; steer: boolean }[] = [];
-  const deliver = vi.spyOn(h.host.sessions, "deliver").mockImplementation((to, message, steer) =>
-    void sent.push({ to, text: message.text, files: message.attachments.length, steer }),
+  clock.now = 1_700_000_000_000;
+  const { look } = hexForwarder(h.host, later);
+  const sent: { to: string; text: string; files: number; steer: boolean; unasked: boolean | undefined }[] = [];
+  const deliver = vi.spyOn(h.host.sessions, "deliver").mockImplementation((to, message, steer, unasked) =>
+    void sent.push({ to, text: message.text, files: message.attachments.length, steer, unasked }),
   );
-  return { h, support, captures, clock, sent, deliver, tick: () => Effect.runPromise(tick) };
+  return { h, support, captures, sent, deliver, tick: () => Effect.runPromise(look) };
 }
 
 interface Made {
@@ -46,7 +58,10 @@ function capture(folder: string, at: number, { words = `[hex-annotate] ${at}`, s
   mkdirSync(path, { recursive: true });
   if (words !== null) writeFileSync(join(path, "summary.md"), `${words}\n`);
   if (sheet !== null) writeFileSync(join(path, sheet), `picture ${at}`);
-  if (finished) writeFileSync(join(path, "annotation.json"), "{}");
+  if (finished) {
+    writeFileSync(join(path, "annotation.json"), "{}");
+    touch(path);
+  }
   return path;
 }
 
@@ -142,7 +157,7 @@ describe("forwarding Hex captures", () => {
     expect([sent.length, stored(h)]).toEqual([0, 0]);
   });
 
-  it("steers a busy session unless the user queues or the agent cannot", async () => {
+  it("follows the user's choice to steer or queue, always as a message nobody asked to send now", async () => {
     const { h, captures, sent, tick } = await hex();
     choose(h, h.add({ status: "working" }).id);
     await tick();
@@ -151,21 +166,195 @@ describe("forwarding Hex captures", () => {
     h.host.settings.set([["follow_up", "queue"]], false);
     capture(captures, 2, { sheet: null });
     await tick();
-    h.host.settings.set([["follow_up", "steer"]], false);
-    vi.spyOn(h.host, "adapter").mockReturnValue({ ...h.host.adapter("claude"), steering: "queueOnly" });
-    capture(captures, 3, { sheet: null });
-    await tick();
-    expect(sent.map(({ steer }) => steer)).toEqual([true, false, false]);
+    expect(sent.map(({ steer, unasked }) => [steer, unasked])).toEqual([[true, true], [false, true]]);
   });
 
-  it("never cancels a running turn to steer a picture in", async () => {
+  it("starts over when the user leaves a session and comes back between two looks", async () => {
     const { h, captures, sent, tick } = await hex();
-    choose(h, h.add({ status: "working", harness: "codex" }).id);
-    await tick();
+    const first = h.add().id;
+    for (const between of [h.add().id, null]) {
+      choose(h, first);
+      await tick();
+      choose(h, between);
+      capture(captures, between === null ? 1 : 2);
+      choose(h, first);
+      await tick();
+      await tick();
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it("sends a capture finished after the session was chosen but before the first look", async () => {
+    const { h, captures, sent, tick } = await hex();
     capture(captures, 1);
+    choose(h, h.add().id);
     capture(captures, 2, { sheet: null });
     await tick();
-    expect(sent.map(({ files, steer }) => [files, steer])).toEqual([[1, false], [0, true]]);
+    expect(sent.map(({ text }) => text)).toEqual(["[hex-annotate] 2"]);
+  });
+
+  it("never sends a capture to a second session, though Hex writes its marker again", async () => {
+    const { h, captures, sent, tick } = await hex();
+    const first = h.add().id;
+    choose(h, first);
+    await tick();
+    const path = capture(captures, 1);
+    await tick();
+    choose(h, h.add().id);
+    touch(path);
+    await tick();
+    await tick();
+    expect(sent.map(({ to }) => to)).toEqual([first]);
+  });
+
+  it("takes no old capture for new when its folder was away at first", async () => {
+    const { h, captures, sent, tick } = await hex();
+    capture(captures, 1);
+    renameSync(captures, `${captures}-away`);
+    choose(h, h.add().id);
+    await tick();
+    renameSync(`${captures}-away`, captures);
+    await tick();
+    expect(sent).toEqual([]);
+    capture(captures, 2);
+    await tick();
+    expect(sent).toHaveLength(1);
+  });
+
+  it("still sends a new capture whose marker could not be read at the first look", async () => {
+    const { h, captures, sent, tick } = await hex();
+    choose(h, h.add().id);
+    capture(captures, 1);
+    vi.mocked(files.lstat).mockRejectedValueOnce(Object.assign(new Error("busy"), { code: "EBUSY" }));
+    await tick();
+    expect(sent).toEqual([]);
+    await tick();
+    expect(sent).toHaveLength(1);
+  });
+
+  it("goes by the folder, not the clock, once it has looked: a network drive's clock may be slow", async () => {
+    const { h, captures, sent, tick } = await hex();
+    choose(h, h.add().id);
+    await tick();
+    utimesSync(join(capture(captures, 1), "annotation.json"), 1, 1);
+    await tick();
+    expect(sent).toHaveLength(1);
+  });
+
+  it("sends no summary over its limit", async () => {
+    const { h, captures, sent, tick } = await hex();
+    choose(h, h.add().id);
+    await tick();
+    capture(captures, 1, { words: "x".repeat(1024 * 1024 + 1) });
+    await tick();
+    expect(sent).toEqual([]);
+  });
+
+  it("stays off for a session closed and reopened between two looks", async () => {
+    const { h, captures, sent, tick } = await hex();
+    const { id } = h.add();
+    choose(h, id);
+    await tick();
+    setClosed(h.host, id, true);
+    setClosed(h.host, id, false);
+    capture(captures, 1);
+    await tick();
+    expect([sent.length, h.host.settings.current.hex_session]).toEqual([0, null]);
+  });
+
+  it("sends nothing while Hex is not installed, whose button is gone then", async () => {
+    const { h, support, captures, sent, tick } = await hex();
+    choose(h, h.add().id);
+    await tick();
+    rmSync(join(support, "settings.json"));
+    capture(captures, 1);
+    await tick();
+    expect(sent).toEqual([]);
+    writeFileSync(join(support, "settings.json"), "{}");
+    await tick();
+    expect(sent).toHaveLength(1);
+  });
+
+  it("is not held up by a capture whose marker cannot be read, nor takes an old one for new", async () => {
+    const { h, captures, sent, tick } = await hex();
+    const real = vi.mocked(files.lstat).getMockImplementation()!;
+    let locked = "1-ab";
+    vi.mocked(files.lstat).mockImplementation(((path: string) =>
+      locked !== "" && path.includes(locked) ? Promise.reject(Object.assign(new Error("busy"), { code: "EBUSY" })) : real(path)) as typeof files.lstat);
+    try {
+      capture(captures, 1);
+      choose(h, h.add().id);
+      await tick();
+      capture(captures, 2, { sheet: null });
+      capture(captures, 3, { sheet: null });
+      locked = "2-ab";
+      await tick();
+      expect(sent.map(({ text }) => text)).toEqual(["[hex-annotate] 3"]);
+      locked = "";
+      await tick();
+      expect(sent.map(({ text }) => text)).toEqual(["[hex-annotate] 3", "[hex-annotate] 2"]);
+    } finally {
+      vi.mocked(files.lstat).mockImplementation(real);
+    }
+  });
+
+  it("asks again about the sign-in when the session moved to another agent meanwhile", async () => {
+    const { h, captures, sent, tick } = await hex();
+    const { id } = h.add();
+    const asked: string[] = [];
+    vi.spyOn(h.host.harnesses, "refuseSignedOut").mockImplementation((harness) =>
+      Effect.sync(() => {
+        asked.push(harness);
+        if (asked.length === 1) h.host.db.prepare("UPDATE threads SET harness = 'codex' WHERE id = ?1").run(id);
+      }),
+    );
+    choose(h, id);
+    await tick();
+    capture(captures, 1);
+    await tick();
+    expect(sent).toEqual([]);
+    await tick();
+    expect([asked, sent.length]).toEqual([["claude", "codex"], 1]);
+  });
+
+  it("tries again when a capture could not be handed over", async () => {
+    const { h, captures, sent, deliver, tick } = await hex();
+    choose(h, h.add().id);
+    await tick();
+    capture(captures, 1);
+    deliver.mockImplementationOnce(() => {
+      throw new Error("no");
+    });
+    await tick();
+    expect(sent).toEqual([]);
+    await tick();
+    expect(sent).toHaveLength(1);
+  });
+
+  it("takes only what Hex itself writes: its names, and files that are not links", async () => {
+    const { h, captures, sent, tick } = await hex();
+    choose(h, h.add().id);
+    await tick();
+    const junk = join(captures, "junk.hexannotation");
+    mkdirSync(junk);
+    writeFileSync(join(junk, "annotation.json"), "{}");
+    mkdirSync(join(captures, "5-ab.hexannotation", "annotation.json"), { recursive: true });
+    const secret = join(h.folder, "secret");
+    writeFileSync(secret, "secret");
+    const linked = capture(captures, 1, { words: null, sheet: null });
+    const sheet = capture(captures, 2, { sheet: null });
+    let links = true;
+    try {
+      symlinkSync(secret, join(linked, "summary.md"));
+      symlinkSync(secret, join(sheet, "contact-sheet.webp"));
+    } catch {
+      // Windows lets only some users make links.
+      links = false;
+      rmSync(linked, { recursive: true });
+    }
+    await tick();
+    expect(sent.map(({ text, files: count }) => [text, count])).toEqual([["[hex-annotate] 2", 0]]);
+    if (process.platform !== "win32") expect(links).toBe(true);
   });
 
   it("waits while the session asks the user something, whose question a message would dismiss", async () => {
@@ -193,7 +382,7 @@ describe("forwarding Hex captures", () => {
   });
 
   it("retries while the agent is signed out, storing nothing until it is sent", async () => {
-    const { h, captures, clock, sent, tick } = await hex();
+    const { h, captures, sent, tick } = await hex();
     let signedOut = true;
     const asked = vi.spyOn(h.host.harnesses, "refuseSignedOut").mockImplementation(() =>
       signedOut ? refuse("unauthorized", "Sign in.") : Effect.void,
