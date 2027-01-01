@@ -10,7 +10,7 @@ import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 import { SubagentTools } from "../agents/subagents.ts";
 import { failure } from "../base/errors.ts";
-import type { BridgeRequest } from "../mcp/files.ts";
+import { type BridgeRequest, registerBridgeSecret } from "../mcp/files.ts";
 import { PeerRefusal, type PeerTransport } from "../peers/peers.ts";
 import { type TestHost, testHost } from "../test-host.ts";
 import { createWorktrees } from "../threads/worktrees.ts";
@@ -30,13 +30,21 @@ export interface Side {
   readonly refusal: (asking: ThreadSummary | string, tool: string, args?: unknown) => Promise<string>;
 }
 
-export const requestOf = (asking: ThreadSummary | string, tool: string, args: unknown, seconds = 120): BridgeRequest => ({
-  id: `r-${Math.random().toString(36).slice(2)}`,
-  from: `code:${typeof asking === "string" ? asking : asking.id}`,
-  tool,
-  args,
-  deadline: Math.floor(Date.now() / 1000) + seconds,
-});
+export const SECRET = "test-secret";
+
+/** A call as the session's own helper files it, with the secret its launch gave it. */
+export const requestOf = (asking: ThreadSummary | string, tool: string, args: unknown, seconds = 120): BridgeRequest => {
+  const session = typeof asking === "string" ? asking : asking.id;
+  registerBridgeSecret(session, SECRET);
+  return {
+    id: `r-${Math.random().toString(36).slice(2)}`,
+    from: `code:${session}`,
+    secret: SECRET,
+    tool,
+    args,
+    deadline: Math.floor(Date.now() / 1000) + seconds,
+  };
+};
 
 /** `cancels`: a session that stops or is interrupted cancels its checks, as in the host. `sudo` stands in for the system's. */
 export async function side(transport?: PeerTransport, cancels = false, sudo?: string): Promise<Side> {

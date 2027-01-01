@@ -17,6 +17,11 @@ cwd: string | null, harness: Harness | null, model: string | null, effort: strin
  */
 worktreeName?: string, worktreeBase?: WorktreeBase,
 /**
+ * Whether its agent may write only in its project. Left out, the `new_session.project_only` setting decides. A session with a
+ * parent that is held to its project always is too.
+ */
+projectOnly?: boolean,
+/**
  * Set by a durable client outbox so a replay after a drop returns the first result instead of creating twice.
  */
 commandId?: string, };

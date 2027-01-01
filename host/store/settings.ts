@@ -38,6 +38,8 @@ export interface NewSessionDefaults {
   model: string | null;
   effort: Effort | null;
   permission_mode: Permission | null;
+  /** Whether new sessions may write only in their project, where the host can hold them to it. */
+  project_only: boolean;
 }
 
 export interface SubagentAccess {
@@ -202,7 +204,7 @@ const newSession: d.Decoder<NewSessionDefaults> = (value) => {
   const chosenEffort = d.maybe(fields, "effort", effort);
   const mode = d.maybe(fields, "permission_mode", permission);
   const id = d.maybe(fields, "mode_id", d.string);
-  return { model, effort: chosenEffort, permission_mode: mode ?? (id === null ? null : (MODE_IDS.get(id) ?? null)) };
+  return { model, effort: chosenEffort, permission_mode: mode ?? (id === null ? null : (MODE_IDS.get(id) ?? null)), project_only: d.maybe(fields, "project_only", d.boolean) ?? false };
 };
 
 const agentModel: d.Decoder<AgentModel> = (value) => {
@@ -298,7 +300,7 @@ const FIELDS: { readonly [K in keyof Settings]: Field<Settings[K]> } = {
   harness: field(harness, () => "claude"),
   limit_policy: field(limitPolicy, () => ({ kind: "pause" })),
   enabled_harnesses: optionField(d.array(harness)),
-  new_session: field(newSession, () => ({ model: null, effort: null, permission_mode: null })),
+  new_session: field(newSession, () => ({ model: null, effort: null, permission_mode: null, project_only: false })),
   text_generation_model: optionField(textGenerationModel),
   architecture_model: optionField(textGenerationModel),
   m4code_tools_off: field(features, () => []),

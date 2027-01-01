@@ -438,4 +438,6 @@ export const MIGRATIONS: ReadonlyArray<readonly [name: string, sql: string]> = [
         CREATE INDEX IF NOT EXISTS attachments_thread ON attachments(thread_id);
         CREATE INDEX IF NOT EXISTS events_at ON events(at);
     `],
+  // Sessions whose agent may write only in its project.
+  ["0025_project_only", `ALTER TABLE threads ADD COLUMN project_only INTEGER NOT NULL DEFAULT 0;`],
 ];

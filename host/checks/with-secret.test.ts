@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
-import { answer, pending, side, started, WAIT } from "../bridge/test-side.ts";
-import { askHost } from "../mcp/files.ts";
+import { answer, pending, side, started, WAIT, SECRET } from "../bridge/test-side.ts";
+import { askHost, registerBridgeSecret } from "../mcp/files.ts";
 import { closeTestHosts } from "../test-host.ts";
 import { windowsArgument } from "./windows-admin.ts";
 import { passwordArgs, shownCommand } from "./with-secret.ts";
@@ -139,13 +139,14 @@ test.skipIf(process.platform === "win32")("a card closes when time runs out or t
 test.skipIf(process.platform === "win32")("a caller that gives up takes its card away, and stops a command it had started", async () => {
   const s = await ready();
   const data = s.h.host.data;
+  registerBridgeSecret(s.thread.id, SECRET);
   await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
         yield* s.bridge.start;
         yield* Effect.promise(async () => {
           const ask = (command: string[], signal: AbortSignal) =>
-            askHost(data, `code:${s.thread.id}`, "run_as_admin", { reason: "x", command }, signal, 60_000);
+            askHost(data, `code:${s.thread.id}`, "run_as_admin", { reason: "x", command }, signal, 60_000, SECRET);
           const first = new AbortController();
           const waiting = ask(["touch", "ran"], first.signal);
           const card = await pending(s.h, s.thread.id);

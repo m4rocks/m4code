@@ -47,8 +47,8 @@ export const continueFresh = (host: Host, id: string): Effect.Effect<ThreadSumma
     yield* host.harnesses.refuseSignedOut(source.harness);
     const entries = host.db.entries(id);
     const summary = (yield* liveBrief(host, id)) ?? (yield* summarize(host, source.title, entries));
-    const { cwd, harness, model, effort, permission } = source;
-    const created = yield* storeThread(host, { cwd, harness, model, effort, permission, anywhere: false });
+    const { cwd, harness, model, effort, permission, projectOnly = false } = source;
+    const created = yield* storeThread(host, { cwd, harness, model, effort, permission, projectOnly, anywhere: false });
     // All of it is in place before the agent starts, which reads the conversation once.
     const title = titleFor(source.title);
     host.db.setTitle(created.id, title);

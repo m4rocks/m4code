@@ -14,6 +14,8 @@ import { childEnv, killTree, startScoped } from "../platform/command.ts";
 import { loginPathEnv } from "../platform/find.ts";
 import { powershell, powershellArgs } from "../platform/powershell.ts";
 import { isSameOrUnder } from "../platform/paths.ts";
+import { NO_FILES, type WriteBlock } from "../platform/write-block.ts";
+import { projectBlock } from "../threads/project-only.ts";
 import { type Approvals, approvalQuestion, awaitApproval } from "./approval.ts";
 import { distill } from "./distill.ts";
 
@@ -54,18 +56,21 @@ export interface Execution {
   readonly quiet?: boolean;
   /** Written to its input, which is then closed. Without it the program has none. */
   readonly input?: string;
+  /** Holds it to one project. */
+  readonly block?: WriteBlock | null;
 }
 
-export const executeShell = (command: string, cwd: string, timeoutMs: number, stop: Deferred.Deferred<void>, onStarted?: () => void) => {
+export const executeShell = (command: string, cwd: string, timeoutMs: number, stop: Deferred.Deferred<void>, onStarted?: () => void, block: WriteBlock | null = null) => {
   const windows = process.platform === "win32";
-  return execute(windows ? powershell : "sh", windows ? powershellArgs(command) : ["-c", command], { cwd, timeoutMs, stop, onStarted });
+  const [program, args] = windows ? [powershell, powershellArgs(command)] : ["sh", ["-c", command]];
+  return execute(program, args, { cwd, timeoutMs, stop, onStarted, block });
 };
 
 /** Wait for the program's exit, not pipe closure: a helper can keep a pipe open after its parent exits. */
 export const execute = (
   program: string,
   args: readonly string[],
-  { cwd, timeoutMs, stop, onStarted, env, quiet, input }: Execution,
+  { cwd, timeoutMs, stop, onStarted, env, quiet, input, block = null }: Execution,
 ): Effect.Effect<ShellResult, Failure> =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -73,7 +78,9 @@ export const execute = (
       const path = yield* loginPathEnv;
       // Finding the `PATH` can take seconds.
       if (yield* Deferred.isDone(stop)) return yield* failure(CANCELLED);
-      const child = yield* startScoped(program, args, { cwd, env: childEnv({ ...path, ...env }), stdio: [input === undefined ? "ignore" : "pipe", quiet ? "ignore" : "pipe", quiet ? "ignore" : "pipe"] }).pipe(
+      const asked = { program, args, cwd, env: childEnv({ ...path, ...env, ...block?.env }) };
+      const how = block === null ? asked : yield* block.wrap(asked);
+      const child = yield* startScoped(how.program, how.args, { cwd: how.cwd, env: how.env, stdio: [input === undefined ? "ignore" : "pipe", quiet ? "ignore" : "pipe", quiet ? "ignore" : "pipe"] }).pipe(
         Effect.mapError((e) => failure(`Could not start command: ${e.message}`, e)),
       );
       const captured: Buffer[][] = [[], []];
@@ -190,7 +197,19 @@ export const runCheck = (
     const remaining = Math.max(0, Math.floor((deadline - (yield* Clock.currentTimeMillis)) / 1000));
     if (remaining === 0) return yield* failure("No time remaining before the tool deadline.");
     const started = yield* Clock.currentTimeMillis;
-    const result = yield* executeShell(command, cwd, Math.min(Math.max(5, Math.min(300, requested)), remaining) * 1000, stop);
+    const patience = Math.min(Math.max(5, Math.min(300, requested)), remaining) * 1000;
+    // Read again: permission or projectOnly may have changed while the command waited for approval.
+    const current = host.db.thread(asking);
+    if (current === null) return yield* failure("m4code doesn't know this session.");
+    const currentPermission = current.permission ?? host.settings.current.new_session.permission_mode ?? "read-only";
+    if (currentPermission === "read-only") return yield* failure("run_check cannot execute commands in ReadOnly mode.");
+    const held = current.projectOnly === true;
+    const result = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const block = held ? yield* projectBlock(host, current.cwd, NO_FILES) : null;
+        return yield* executeShell(command, cwd, patience, stop, undefined, block);
+      }),
+    );
     const elapsed = (yield* Clock.currentTimeMillis) - started;
     const log = yield* writeLog(host.data, command, cwd, result.raw);
     return distill(command, optString(args, "runner"), result.raw, result.code, elapsed, log, result.timedOut);

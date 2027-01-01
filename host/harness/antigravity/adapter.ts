@@ -10,6 +10,7 @@ import { failure, messageOf } from "../../base/errors.ts";
 import { at, isObject, text } from "../../base/json.ts";
 import { dataDir } from "../../datadir.ts";
 import { ownCommand } from "../../platform/process.ts";
+import { loginKeychain } from "../../platform/write-block-mac.ts";
 import {
   type Adapter,
   AUTH_UNKNOWN,
@@ -149,6 +150,19 @@ export const antigravity: Adapter = {
   probeEachModel: true,
   deleteModelSession: false,
   prepare,
+  files: (home) => {
+    const gemini = join(home, ".gemini");
+    return {
+      // Its sign-in is in the keychain on macOS; on Windows Credential Manager stays closed inside the block.
+      state: process.platform === "win32" ? [gemini] : [gemini, ...loginKeychain(home)],
+      settings: [
+        ...["config.json", "hooks.json", "mcp_config.json", "plugins", "rules", "skills"].map((name) => join(gemini, "config", name)),
+        join(gemini, "antigravity-cli", "settings.json"),
+        join(gemini, "GEMINI.md"),
+      ],
+    };
+  },
+  ownSandbox: null,
   configureMcp: stdioMcp,
   launchArgs: noLaunchArgs,
   // agy has no mode that skips its prompts (it rejects `yolo`), so Full Access runs in `default` and the host approves

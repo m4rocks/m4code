@@ -15,10 +15,11 @@ import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 import { at, text } from "../base/json.ts";
 import { v7 as uuidv7 } from "../base/uuid.ts";
-import type { AgentEvent, Connection } from "../harness/acp/connection.ts";
+import type { AgentEvent, Connection, Launch } from "../harness/acp/connection.ts";
 import { RequestError } from "../harness/acp/errors.ts";
 import { type Adapter, DEFAULT_PROTOCOL, EMPTY_PLAN, type ProtocolHooks } from "../harness/adapter.ts";
 import { sharedCapabilities } from "../harness/capabilities.ts";
+import { NO_FILES } from "../platform/write-block.ts";
 import { Db } from "../store/db.ts";
 import { defaultSettings, type Settings } from "../store/settings.ts";
 import { type SessionHandle } from "./handle.ts";
@@ -41,6 +42,8 @@ export function testAdapter(harness: Harness, rest: Partial<Adapter> = {}, proto
     probeEachModel: false,
     deleteModelSession: false,
     prepare: () => Effect.succeed(EMPTY_PLAN),
+    files: () => NO_FILES,
+    ownSandbox: null,
     configureMcp: (_tools, plan) => Effect.succeed(plan),
     launchArgs: () => [],
     modes: { "read-only": { native: "plan" }, auto: { native: "auto" }, "full-access": { native: "bypassPermissions" }, aliases: {} },
@@ -152,6 +155,8 @@ export interface Bench {
   readonly unheard: Set<string>;
   readonly calls: string[];
   readonly agents: PlayedAgent[];
+  /** How each agent was started. */
+  readonly launched: Launch[];
   settings: Settings;
   /** Changes how the next agents answer. */
   onConnect: (agent: PlayedAgent) => void;
@@ -186,6 +191,7 @@ export function makeBench(adapter: Adapter, override: Partial<SessionHost> = {})
     unheard: new Set<string>(),
     calls,
     agents: [] as PlayedAgent[],
+    launched: [] as Launch[],
     settings: defaultSettings(),
     onConnect: (_agent: PlayedAgent) => undefined as void,
     get agent(): PlayedAgent {
@@ -245,9 +251,10 @@ export function makeBench(adapter: Adapter, override: Partial<SessionHost> = {})
       noteSend: () => undefined,
     },
     launch: {
-      connect: (_how, emit) =>
+      connect: (how, emit) =>
         Effect.acquireRelease(
           Effect.sync(() => {
+            bench.launched.push(how);
             const agent = new PlayedAgent(emit);
             bench.onConnect(agent);
             bench.agents.push(agent);
@@ -255,6 +262,7 @@ export function makeBench(adapter: Adapter, override: Partial<SessionHost> = {})
           }),
           (connection) => connection.terminate,
         ),
+      block: () => Effect.succeed({ scratch: "/scratch", env: {}, wrap: (how) => Effect.succeed({ ...how, program: "block", args: [how.program, ...how.args] }) }),
       overrideServer: () => null,
       environment: () => Effect.succeed({}),
       syncSkills: () => undefined,

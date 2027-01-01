@@ -12,7 +12,9 @@ import { createBridge } from "../bridge/bridge.ts";
 import { tempDir } from "../git/test-repo.ts";
 import { vibe } from "../harness/vibe/adapter.ts";
 import { Prompting } from "../session/prompting.ts";
+import { canBlockWrites, NO_FILES } from "../platform/write-block.ts";
 import { closeTestHosts, type TestHost, testHost } from "../test-host.ts";
+import { projectBlock } from "../threads/project-only.ts";
 import { configPath, writeConfig } from "./config.ts";
 import { createMcp } from "./launch.ts";
 import { MCP_FLAG } from "./server.ts";
@@ -81,9 +83,9 @@ test("Vibe gets the guidance in its system prompt, outside the user's message", 
   expect(instructions).toContain(mcp.promptGuidance([], "main", true));
 });
 
-test("the helper a session is started with serves its tools and reaches the host", async () => {
+test.each(canBlockWrites() ? [false, true] : [false])("the helper a session is started with serves its tools and reaches the host (held to its project: %s)", async (projectOnly) => {
   const h = await testHost();
-  const thread = h.add({ title: "Lead" });
+  const thread = h.add({ title: "Lead", ...(projectOnly ? { projectOnly } : {}) });
   const mcp = support(h);
   const request = { thread, folder: thread.cwd, profile: "main" as const, targets: ["codex" as const] };
   // A profile inherited from a parent agent must not stand in for this session's.
@@ -120,12 +122,12 @@ test("the helper a session is started with serves its tools and reaches the host
     Effect.scoped(
       Effect.gen(function* () {
         yield* bridge.start;
+        const block = projectOnly ? yield* projectBlock(h.host, tempDir(), NO_FILES) : null;
+        const args = ["--input-type=module", "-e", `const { runMcp } = await import(${server}); process.exitCode = await runMcp();`];
+        const asked = { program: process.execPath, args, env: { ...process.env, ...env, ...block?.env }, cwd: process.cwd() };
+        const how = block === null ? asked : yield* block.wrap(asked);
         yield* Effect.promise(async () => {
-          const child = spawn(
-            process.execPath,
-            ["--input-type=module", "-e", `const { runMcp } = await import(${server}); process.exitCode = await runMcp();`],
-            { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "inherit"] },
-          );
+          const child = spawn(how.program, how.args, { env: how.env, stdio: ["pipe", "pipe", "inherit"] });
           try {
             const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
             const ask = async (id: number, method: string, params: object = {}) => {
@@ -135,6 +137,8 @@ test("the helper a session is started with serves its tools and reaches the host
             expect((await ask(1, "initialize")).result["instructions"]).toBe(prepared.instructions);
             const listed = (await ask(2, "tools/list")).result["tools"] as { name: string }[];
             expect(listed.map((tool) => tool.name)).toContain("workspace_context");
+            expect(listed.some((tool) => tool.name === "start_code_session")).toBe(!projectOnly);
+            expect(prepared.instructions.includes("write only in its project folder")).toBe(projectOnly);
             const answered = await ask(3, "tools/call", { name: "list_code_sessions", arguments: {} });
             expect(JSON.stringify(answered.result)).toContain("Lead");
             expect(JSON.stringify(answered.result)).toContain("this session");

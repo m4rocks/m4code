@@ -19,6 +19,7 @@ const SHARED_SETTING_PATHS = new Set<string>([
   "new_session.model",
   "new_session.effort",
   "new_session.permission_mode",
+  "new_session.project_only",
   "text_generation_model",
   "architecture_model",
   "auto_compact",

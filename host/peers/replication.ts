@@ -589,6 +589,8 @@ export function createReplication(host: Host, needs: ReplicationNeeds = {}) {
               effort: harness === current.source.harness ? current.source.effort : null,
               permission: null,
               parented: false,
+              // One held to its project where it came from stays held here.
+              projectOnly: sourceThread.projectOnly === true ? true : null,
             }),
             { title: sourceThread.title, worktree: info?.isWorktree === true ? cwd : null },
           );

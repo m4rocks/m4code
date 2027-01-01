@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import type { Entry } from "@/protocol/Entry";
 
+import { failure } from "../base/errors.ts";
 import { OneShot } from "../base/one-shot.ts";
 import { Titles } from "../core/titles.ts";
 import { type Adapter, EMPTY_PLAN } from "../harness/adapter.ts";
@@ -1017,5 +1018,236 @@ describe("a message nobody asked to send now", () => {
     b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
     await b.settle();
     expect(b.agent.promptText(1)).toContain("a capture");
+  });
+});
+
+describe("a session that may write only in its project", () => {
+  const programs = (b: Made) => b.launched.map(({ program, args }) => [program, ...args].join(" "));
+  const notices = (b: Made, id: string) => b.entries(id).flatMap((entry) => ("Notice" in entry ? [entry.Notice.text] : []));
+  const asks = (b: Made, id: string, on: boolean) => {
+    b.db.setProjectOnly(id, on);
+    b.session(id).send({ type: "setProjectOnly" });
+  };
+  const settled = async (b: Made) => {
+    await b.settle();
+    await b.pass(250);
+  };
+  /** An agent with a sandbox of its own, as Codex. */
+  const sandboxed = (rest: Partial<Adapter> = {}) =>
+    testAdapter("codex", {
+      ownSandbox: {
+        modes: { "read-only": { native: "plan" }, auto: { native: "profile" }, "full-access": { native: "bypassPermissions" }, aliases: {} },
+        environment: () => Effect.succeed([["SANDBOX", "off"]]),
+      },
+      ...rest,
+    });
+  const modesSet = (b: Made) => b.agent.others.filter((asked) => asked.method === "session/set_mode").map((asked) => (asked.params as { modeId: string }).modeId);
+
+  it("starts its agent inside the block, and others outside it", async () => {
+    const b = bench();
+    b.send(b.add({ projectOnly: true }).id, "hello");
+    await b.settle();
+    b.send(b.add().id, "hello");
+    await b.settle();
+    expect(programs(b)).toEqual(["block agent", "agent"]);
+  });
+
+  it("gives only a blocked process the plan its adapter keeps for the block", async () => {
+    const b = bench(testAdapter("claude", { inBlock: (plan) => ({ ...plan, args: ["held"] }) }));
+    b.send(b.add({ projectOnly: true }).id, "hello");
+    await b.settle();
+    b.send(b.add().id, "hello");
+    await b.settle();
+    expect(b.launched.map((how) => how.args.includes("held"))).toEqual([true, false]);
+  });
+
+  it("starts no agent when it can't be held there", async () => {
+    const b = bench();
+    Object.assign(b.host.launch, { block: () => Effect.fail(failure("no block here")) });
+    const thread = b.add({ projectOnly: true });
+    b.send(thread.id, "hello");
+    await b.settle();
+    expect([b.agents.length, b.db.thread(thread.id)]).toMatchObject([0, { status: "failed", statusReason: "no block here" }]);
+  });
+
+  it("restarts an idle agent when it is switched on, and again when off", async () => {
+    const b = bench();
+    const thread = b.add({ permission: "auto" });
+    b.send(thread.id, "hello");
+    await b.settle();
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+    await settled(b);
+    asks(b, thread.id, true);
+    await settled(b);
+    expect(programs(b)).toEqual(["agent", "block agent"]);
+    expect([b.agents[0]?.terminated, b.agent.others.map((asked) => asked.method).includes("session/load")]).toEqual([true, true]);
+    expect(notices(b, thread.id)).toContain("Keeping its writes in this project needs a fresh Claude Code; restarting now.");
+    asks(b, thread.id, false);
+    await settled(b);
+    expect(programs(b)).toEqual(["agent", "block agent", "agent"]);
+    expect(notices(b, thread.id)).toContain("Letting it write outside this project needs a fresh Claude Code; restarting now.");
+    expect(b.db.thread(thread.id)?.permission).toBe("auto");
+  });
+
+  it("waits for the turn to end, and the next message goes to the held agent", async () => {
+    const b = bench();
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    asks(b, thread.id, true);
+    await settled(b);
+    expect([programs(b), b.agent.terminated]).toEqual([["agent"], false]);
+    b.send(thread.id, "next");
+    await b.settle();
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+    await settled(b);
+    expect(programs(b)).toEqual(["agent", "block agent"]);
+    expect(b.agent.promptText(0)).toMatch(/^next/);
+  });
+
+  it("switched on and off again during a turn leaves the agent alone", async () => {
+    const b = bench();
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    asks(b, thread.id, true);
+    asks(b, thread.id, false);
+    await settled(b);
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+    await settled(b);
+    expect([programs(b), b.agent.terminated]).toEqual([["agent"], false]);
+  });
+
+  it("does not fall back to an agent that could write anywhere when the restart fails", async () => {
+    const b = bench();
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+    await settled(b);
+    Object.assign(b.host.launch, { block: () => Effect.fail(failure("no block here")) });
+    asks(b, thread.id, true);
+    await settled(b);
+    expect([programs(b), b.agents[0]?.terminated, b.db.thread(thread.id)]).toMatchObject([["agent"], true, { status: "failed", statusReason: "no block here", projectOnly: true }]);
+    // Nor does it try the way back a model change has.
+    expect(notices(b, thread.id).filter((text) => text.startsWith("Model could not be set"))).toEqual([]);
+  });
+
+  it("keeps a model picked while the restart waits", async () => {
+    const b = bench();
+    b.onConnect = (agent) => {
+      agent.replies["session/new"] = MODEL_SESSION;
+      agent.replies["session/load"] = MODEL_SESSION;
+      agent.replies["session/set_config_option"] = NEW_MODEL_SESSION;
+    };
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    asks(b, thread.id, true);
+    b.db.setOptions(thread.id, "new", null, null);
+    b.session(thread.id).send({ type: "setOption", category: "model", value: "new" });
+    await settled(b);
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+    await settled(b);
+    expect(programs(b)).toEqual(["agent", "block agent"]);
+    expect(b.agent.others.at(-1)?.params).toMatchObject({ configId: "model", value: "new" });
+    expect(b.db.thread(thread.id)).toMatchObject({ model: "new", projectOnly: true });
+  });
+
+  it("turns off an agent's own sandbox inside the block, where its modes are others", async () => {
+    const b = bench(sandboxed());
+    const thread = b.add({ projectOnly: true, permission: "auto" });
+    b.send(thread.id, "hello");
+    await b.settle();
+    expect([programs(b), modesSet(b), b.db.thread(thread.id)?.permission]).toEqual([["block agent"], ["profile"], "auto"]);
+    b.session(thread.id).send({ type: "setPermission", permission: "full-access" });
+    await settled(b);
+    expect([programs(b), modesSet(b), b.db.thread(thread.id)?.permission]).toEqual([["block agent"], ["profile", "bypassPermissions"], "full-access"]);
+  });
+
+  it("keeps an agent's own sandbox for read-only, and puts the block up when that ends", async () => {
+    const b = bench(sandboxed());
+    const thread = b.add({ projectOnly: true, permission: "read-only" });
+    b.send(thread.id, "hello");
+    await b.settle();
+    expect([programs(b), modesSet(b)]).toEqual([["agent"], ["plan"]]);
+    b.db.setOptions(thread.id, null, null, "auto");
+    b.session(thread.id).send({ type: "setPermission", permission: "auto" });
+    await settled(b);
+    // Until the restart the agent stays read-only: it never runs in Auto without the block.
+    expect([programs(b), modesSet(b), b.db.thread(thread.id)?.permission]).toEqual([["agent"], ["plan"], "auto"]);
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+    await settled(b);
+    expect([programs(b), modesSet(b), b.db.thread(thread.id)?.permission]).toEqual([["agent", "block agent"], ["profile"], "auto"]);
+  });
+
+  it("sends no waiting message to an agent that was still starting when it was switched on", async () => {
+    const b = bench();
+    b.onConnect = (agent) => {
+      if (b.agents.length === 0) agent.replies["initialize"] = HANGS;
+    };
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    asks(b, thread.id, true);
+    b.agent.others[0]?.answer({ protocolVersion: 1, agentCapabilities: { loadSession: true } });
+    await settled(b);
+    expect([programs(b), b.agents[0]?.prompts.length]).toEqual([["agent", "block agent"], 0]);
+    expect(b.agent.promptText(0)).toContain("hello");
+  });
+
+  it("does not start when the read-only mode that stands in for the block is refused", async () => {
+    const b = bench(sandboxed());
+    b.onConnect = (agent) => {
+      agent.replies["session/new"] = { sessionId: "s1", modes: { currentModeId: "profile", availableModes: [{ id: "plan", name: "Plan" }, { id: "profile", name: "Auto" }] } };
+      agent.replies["session/set_mode"] = new Error("no");
+    };
+    const thread = b.add({ projectOnly: true, permission: "read-only" });
+    b.send(thread.id, "hello");
+    await settled(b);
+    expect([b.status(thread.id), b.agents.flatMap((agent) => agent.prompts)]).toEqual(["failed", []]);
+  });
+
+  it("holds an agent that leaves read-only by itself", async () => {
+    const b = bench(sandboxed());
+    const thread = b.add({ projectOnly: true, permission: "read-only" });
+    b.send(thread.id, "hello");
+    await b.settle();
+    b.agent.update({ sessionUpdate: "current_mode_update", currentModeId: "bypassPermissions" });
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+    await settled(b);
+    expect(programs(b)).toEqual(["agent", "block agent"]);
+  });
+
+  it("gives a permission picked while the restart waited to the agent that stays", async () => {
+    const b = bench();
+    const thread = b.add({ permission: "auto" });
+    b.send(thread.id, "hello");
+    await b.settle();
+    asks(b, thread.id, true);
+    b.db.setOptions(thread.id, null, null, "full-access");
+    b.session(thread.id).send({ type: "setPermission", permission: "full-access" });
+    await b.settle();
+    asks(b, thread.id, false);
+    await settled(b);
+    expect([programs(b), modesSet(b).at(-1), b.db.thread(thread.id)?.permission]).toEqual([["agent"], "bypassPermissions", "full-access"]);
+  });
+
+  it("says when the held agent would not take the model picked with it", async () => {
+    const b = bench();
+    b.onConnect = (agent) => {
+      for (const method of ["session/new", "session/load", "session/set_config_option"]) agent.replies[method] = MODEL_SESSION;
+    };
+    const thread = b.add();
+    b.send(thread.id, "hello");
+    await b.settle();
+    asks(b, thread.id, true);
+    b.db.setOptions(thread.id, "new", null, null);
+    b.session(thread.id).send({ type: "setOption", category: "model", value: "new" });
+    await settled(b);
+    b.agent.prompts[0]?.answer({ stopReason: "end_turn" });
+    await settled(b);
+    expect([programs(b), b.db.thread(thread.id)?.model, b.status(thread.id)]).toEqual([["agent", "block agent"], "old", "idle"]);
+    expect(notices(b, thread.id).some((text) => text.startsWith("Model could not be set to New"))).toBe(true);
   });
 });

@@ -28,6 +28,9 @@ export const SHORT_WAIT = "short_tool_wait";
 /** The agent gets compact instructions in its system prompt instead of an extra user text block. */
 export const MCP_ONLY = "first_prompt_guidance";
 
+/** Also an entry rather than a tool: the instructions say that writes outside the project are refused. */
+export const PROJECT_ONLY = "project_only";
+
 const GROUPS: readonly (readonly [group: string, tools: readonly string[]])[] = [
   ["ask_user", INTERACTIVE_TOOLS],
   ["secrets", SECRET_TOOLS],
@@ -41,6 +44,19 @@ const GROUPS: readonly (readonly [group: string, tools: readonly string[]])[] = 
 /** Off as a whole group, or by its own name for an adapter that turns off a single tool. */
 export const isOff = (off: readonly string[], tool: string): boolean =>
   off.includes(tool) || GROUPS.some(([group, tools]) => off.includes(group) && tools.includes(tool));
+
+/**
+ * What a session held to its project may not use: each has the host, or a session that isn't held, write elsewhere for it.
+ * `run_check` stays, inside the same block, and its subagents are held like it.
+ */
+export const OUTSIDE_TOOLS: readonly string[] = [
+  ...SECRET_TOOLS,
+  "start_code_session",
+  "send_session_message",
+  "set_session_device",
+  "switch_worktree",
+  "delete_worktree",
+];
 
 /** What the server leaves out of a session: the features switched off, then what the adapter hides. */
 export function toolsOff(features: readonly Feature[], extra: readonly string[]): string[] {

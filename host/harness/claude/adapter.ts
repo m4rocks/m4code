@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { Effect } from "effect";
 
 import { failure } from "../../base/errors.ts";
-import { at, text } from "../../base/json.ts";
+import { at, isObject, type JsonObject, text } from "../../base/json.ts";
+import { loginKeychain } from "../../platform/write-block-mac.ts";
 import type { NoteField } from "../acp/elicitation.ts";
 import {
   type Adapter,
@@ -19,8 +20,10 @@ import {
   type SessionPlan,
   SIGNED_OUT,
   signedInAs,
+  withEnv,
 } from "../adapter.ts";
 import { sharedCapabilities, supported, type Terms } from "../capabilities.ts";
+import { claudeHome } from "./costly.ts";
 import { find, isAgentText, noLaunchArgs, stdioMcp } from "../subagents.ts";
 import { discover, prepareSession, probeEnv, server } from "./launch.ts";
 import { canResumeElsewhere, followedWorktree } from "./transcript.ts";
@@ -32,6 +35,20 @@ const TERMS: Terms = {
 };
 
 const NOT_FOUND = "Could not find the Claude Code CLI. Install it or set its path in Settings.";
+
+/** Git Bash can't start inside Windows' write block, so Claude gets its PowerShell tool there and no Bash tool. */
+function inBlock(plan: SessionPlan): SessionPlan {
+  if (process.platform !== "win32") return plan;
+  const options = at(plan.meta, "claudeCode", "options");
+  const settings = at(options, "settings");
+  const permissions = at(settings, "permissions");
+  const deny = at(permissions, "deny");
+  const held = { ...objectAt(permissions), deny: [...(Array.isArray(deny) ? deny : []), "Bash"] };
+  const meta = { ...plan.meta, claudeCode: { options: { ...objectAt(options), settings: { ...objectAt(settings), permissions: held } } } };
+  return { ...withEnv(plan, "CLAUDE_CODE_USE_POWERSHELL_TOOL", "1"), meta };
+}
+
+const objectAt = (value: unknown): JsonObject => (isObject(value) ? value : {});
 
 const prepare = (input: SessionInput) =>
   Effect.suspend(() => {
@@ -81,6 +98,21 @@ export const claude: Adapter = {
   probeEachModel: true,
   deleteModelSession: false,
   prepare,
+  files: (home) => {
+    const config = join(process.env["CLAUDE_CONFIG_DIR"] || home, ".claude.json");
+    const state = [claudeHome(), join(home, ".cache", "claude"), join(home, ".local", "state", "claude")];
+    return {
+      // Its config is beside its folder. macOS has its sign-in in the keychain, and replaces the config through files of
+      // the same name; Windows has the sign-in in its folder, and writes the config in place when it can't replace it.
+      state:
+        process.platform === "win32"
+          ? [...state, { prefix: config }]
+          : [...state, { prefix: config }, join(home, "Library", "Caches", "claude-cli-nodejs"), ...loginKeychain(home)],
+      settings: ["settings.json", "settings.local.json", "CLAUDE.md", "agents", "commands", "hooks", "plugins", "rules", "skills"].map((name) => join(claudeHome(), name)),
+    };
+  },
+  ownSandbox: null,
+  inBlock,
   configureMcp: stdioMcp,
   launchArgs: noLaunchArgs,
   modes: {

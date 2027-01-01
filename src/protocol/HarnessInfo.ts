@@ -26,6 +26,10 @@ checking?: boolean,
 modelsError?: string | null,
 models: Array<ModelInfo>, efforts: Array<Effort>, permissions: Array<Permission>, capabilities: Array<string>,
 /**
+ * Whether this host can hold its sessions to their project (`ThreadSummary.projectOnly`). Absent when it can't.
+ */
+projectOnly?: boolean,
+/**
  * How this harness handles a message steered into a running turn.
  */
 steering: SteeringMode, 

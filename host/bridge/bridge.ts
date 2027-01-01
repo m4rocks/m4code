@@ -17,7 +17,8 @@ import { Checks, runCheck } from "../checks/checks.ts";
 import { runAsAdmin, runWithSecret, type SecretNeeds } from "../checks/with-secret.ts";
 import type { Host } from "../host.ts";
 import type { LspPool } from "../lsp/pool.ts";
-import { profileAllows } from "../mcp/features.ts";
+import { overrideServer } from "../harness/registry.ts";
+import { OUTSIDE_TOOLS, profileAllows } from "../mcp/features.ts";
 import { type Answer, answerRequest, type BridgeRequest, CANCEL, DETACH_ASK, GATED_TOOLS, takeRequests, verifyBridgeSecret } from "../mcp/files.ts";
 import { progressPlan, progressReply } from "../mcp/progress.ts";
 import { LSP_TOOLS, SECRET_TOOLS, SUBAGENT_TOOLS } from "../mcp/tool-names.ts";
@@ -96,7 +97,11 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
    * anything that writes to the data folder can make.
    */
   const refused = (asking: string, tool: string): Failure | null => {
-    if (host.db.thread(asking) === null) return failure("Unknown session.");
+    const thread = host.db.thread(asking);
+    if (thread === null) return failure("Unknown session.");
+    if (thread.projectOnly === true && OUTSIDE_TOOLS.includes(tool)) {
+      return failure(`The user lets this session write only in its project, so it may not use ${tool}.`);
+    }
     const profile = parseProfile(host.db.threadMeta(asking)["mcpProfile"]);
     return profileAllows(profile, tool) ? null : failure(`This session may not use ${tool}.`);
   };
@@ -193,10 +198,15 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
    * the result comes as a message. */
   const withSecret = (asking: string, request: BridgeRequest): Effect.Effect<string, Failure> => {
     const windowMs = background.window(asking);
+    const recheck = <A>(effect: Effect.Effect<A, Failure>): Effect.Effect<A, Failure> =>
+      Effect.flatMap(effect, (value) => {
+        const no = refused(asking, request.tool);
+        return no === null ? Effect.succeed(value) : Effect.fail(no);
+      });
     const work = (stop: Deferred.Deferred<void>, deadline: number) => {
       const needed: SecretNeeds = {
-        ask: (asked, patienceMs) => ask.askSecret(asking, request.id, asked, patienceMs, stop, windowMs !== null),
-        approve: (asked, patienceMs) => ask.askAdmin(asking, asked, patienceMs, stop, windowMs !== null),
+        ask: (asked, patienceMs) => recheck(ask.askSecret(asking, request.id, asked, patienceMs, stop, windowMs !== null)),
+        approve: (asked, patienceMs) => recheck(ask.askAdmin(asking, asked, patienceMs, stop, windowMs !== null)),
         sudo: needs.sudo,
       };
       return (request.tool === "run_as_admin" ? runAsAdmin : runWithSecret)(host, needed, asking, request.args, deadline, stop);
@@ -209,6 +219,13 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
     return work(stop, request.deadline * 1000 - SECRET_ENDING_MS).pipe(Effect.ensuring(Effect.sync(() => checks.end(request.id))));
   };
 
+  /** Wraps a gate so turning on projectOnly while an approval card is open still blocks execution. */
+  const guardedGate = (asking: string, tool: string, gate: Gate): Gate => (describe) =>
+    Effect.flatMap(gate(describe), () => {
+      const no = refused(asking, tool);
+      return no === null ? Effect.void : Effect.fail(no);
+    });
+
   /** Any other long call of an agent that would cancel it. */
   const longCall = (asking: string, request: BridgeRequest, windowMs: number, how: "stoppable" | "once allowed") =>
     background.run(
@@ -218,7 +235,7 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
         key: [request.tool, sorted(request.args)],
         label: request.tool,
         work: (stop, deadline) => {
-          const gate = gateFor(host, { approvals: ask.lastingApproval, asking, stop, deadline });
+          const gate = guardedGate(asking, request.tool, gateFor(host, { approvals: ask.lastingApproval, asking, stop, deadline }));
           const work = answer(asking, { ...request, deadline: Math.floor(deadline / 1000) }, gate);
           return how === "stoppable" ? stoppable(stop, work) : work;
         },
@@ -232,7 +249,7 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
    */
   const begin = (request: BridgeRequest): Effect.Effect<string, Failure> => {
     const asking = requester(request.from);
-    if (!verifyBridgeSecret(asking, request.secret)) return Effect.fail(failure("Invalid session credential."));
+    if (!verifyBridgeSecret(asking, request.secret, overrideServer() !== null)) return Effect.fail(failure("Invalid session credential."));
     const no = refused(asking, request.tool);
     if (no !== null) return Effect.fail(no);
     if (request.tool === "ask_user") return ask.askUser(asking, request.args, request.deadline * 1000, request.id);
@@ -252,7 +269,7 @@ export function createBridge(host: Host, needs: BridgeNeeds): Bridge {
     // On record now, like a check, so that nothing that stops it can come before there is something to stop.
     const stop = checks.begin(asking, request.id);
     // Refused a little before the deadline, so that the refusal is still read.
-    const gate = gateFor(host, { approvals: ask.approval, asking, stop, deadline: request.deadline * 1000 - 2_000 });
+    const gate = guardedGate(asking, request.tool, gateFor(host, { approvals: ask.approval, asking, stop, deadline: request.deadline * 1000 - 2_000 }));
     return Effect.suspend(() => answer(asking, request, gate)).pipe(Effect.ensuring(Effect.sync(() => checks.end(request.id))));
   };
 

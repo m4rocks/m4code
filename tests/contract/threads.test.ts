@@ -249,6 +249,22 @@ describe("options", () => {
     await refuses(client.call("threads.setOption", { id: thread.id, category: "model" }), "bad_request", /^Bad parameters: missing field `value`/);
   });
 
+  test("threads.setProjectOnly", async () => {
+    const thread = await client.chat(host.work);
+    if (process.platform !== "darwin") {
+      await refuses(client.call("threads.setProjectOnly", { id: thread.id, on: true }), "bad_request", /on macOS/);
+      return;
+    }
+    expect(await client.call("threads.setProjectOnly", { id: thread.id, on: true })).toBeNull();
+    await client.until("the restart", () => client.text(thread.id).includes("Keeping its writes in this project"));
+    // The agent starts again inside the block, and goes on with the conversation.
+    await client.turn(thread.id, "are you there");
+    expect(row(thread.id)).toMatchObject({ projectOnly: true, status: "idle" });
+    expect(await client.call("threads.setProjectOnly", { id: thread.id, on: false })).toBeNull();
+    await client.until("the row", () => row(thread.id).projectOnly === undefined);
+    await refuses(client.call("threads.setProjectOnly", { id: "nope", on: true }), "not_found", NO_THREAD);
+  });
+
   test("threads.setPermission", async () => {
     const thread = await client.chat(host.work);
     for (const permission of ["read-only", "full-access", "auto"]) {

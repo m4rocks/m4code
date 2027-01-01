@@ -32,6 +32,16 @@ protocols:
 win:
   target: [{ target: nsis, arch: [x64] }]
   icon: build/icons/icon.ico
+  # What holds an agent's writes to its project (`host/platform/write-block-windows.ts`): of Microsoft's MXC SDK, the one
+  # program that is run, the `package.json` it is found by, and its license. `wxc-exec.exe` loads only Windows' own DLLs.
+  # These only add files, so they can be under `win`, and nothing else gets them.
+  files:
+    - filter:
+        - node_modules/@microsoft/mxc-sdk/{package.json,LICENSE.md}
+        - node_modules/@microsoft/mxc-sdk/bin/${arch}/wxc-exec.exe
+  # A program cannot be started from inside the archive.
+  asarUnpack:
+    - node_modules/@microsoft/mxc-sdk/**
 nsis:
   oneClick: true
   perMachine: false

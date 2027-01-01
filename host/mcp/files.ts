@@ -58,10 +58,12 @@ export function registerBridgeSecret(sessionId: string, secret: string): void {
   bridgeSecrets.set(sessionId, secret);
 }
 
-/** Verifies the helper's secret when a secret was issued for `sessionId`. */
-export function verifyBridgeSecret(sessionId: string, provided: string | undefined): boolean {
+/** Verifies the helper's secret. Every session that runs was issued one, and a request naming any other is made up: anything
+ * that may write a request could otherwise speak for a session that is allowed more. `standIn`: the host runs a scripted agent in
+ * place of every real one, for tests and demos, and issues none. */
+export function verifyBridgeSecret(sessionId: string, provided: string | undefined, standIn = false): boolean {
   const expected = bridgeSecrets.get(sessionId);
-  if (expected === undefined) return true;
+  if (expected === undefined) return standIn;
   if (typeof provided !== "string" || provided.length !== expected.length) return false;
   return timingSafeEqual(Buffer.from(expected, "utf8"), Buffer.from(provided, "utf8"));
 }

@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 
 import { Effect, Fiber } from "effect";
 import { afterEach, expect, test, vi } from "vite-plus/test";
@@ -7,13 +7,14 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 import { repo, sh, tempDir } from "../git/test-repo.ts";
-import { askHost, DETACHED_ASK, takeRequests } from "../mcp/files.ts";
+import { askHost, DETACHED_ASK, takeRequests, registerBridgeSecret } from "../mcp/files.ts";
 import { allTools } from "../mcp/tools.ts";
+import { canBlockWrites } from "../platform/write-block.ts";
 import { closeTestHosts, type TestHost } from "../test-host.ts";
 import { turnEnds } from "../threads/end.ts";
 import { createWorktrees } from "../threads/worktrees.ts";
 import { HARNESSES } from "../store/wire.ts";
-import { answer, linked, pending, requestOf, side, started, WAIT } from "./test-side.ts";
+import { answer, linked, pending, requestOf, side, started, WAIT, SECRET } from "./test-side.ts";
 
 vi.setConfig({ testTimeout: 60_000 });
 afterEach(closeTestHosts);
@@ -526,8 +527,9 @@ test("the request folder is answered, and word of a caller giving up reaches the
         yield* bridge.start;
         const data = h.host.data;
         const from = `code:${thread.id}`;
+        registerBridgeSecret(thread.id, SECRET);
         const ask = (tool: string, args: unknown, signal?: AbortSignal) =>
-          Effect.promise(() => askHost(data, from, tool, args, signal));
+          Effect.promise(() => askHost(data, from, tool, args, signal, undefined, SECRET));
         expect((yield* ask("list_devices", {})).text).toContain("this device");
         expect(yield* ask("nothing", {})).toEqual({ ok: false, text: "m4code has no answer for nothing." });
 
@@ -688,4 +690,35 @@ test("a session with no project travels to another device as one", async () => {
   expect(row).toMatchObject({ projectId: null, title: "Just talking", cwd: join(to.h.host.data, "chats", arrived.id) });
   expect(arrived.folder).toBe(row?.cwd);
   expect(to.h.host.db.projects()).toEqual([]);
+});
+
+test("a session held to its project can't have the host or another session write for it", async () => {
+  const { h, tool, refusal } = await side();
+  const held = h.add({ projectOnly: true, permission: "full-access" });
+  for (const name of ["run_as_admin", "run_with_secret", "start_code_session", "send_session_message", "set_session_device", "switch_worktree", "delete_worktree"])
+    expect(await refusal(held, name, { id: "x" }), name).toBe(`The user lets this session write only in its project, so it may not use ${name}.`);
+  expect(await tool(held, "list_devices")).toContain("this device");
+});
+
+test("a request with no secret, or for a session that was never started, is refused", async () => {
+  const { h, bridge } = await side();
+  const thread = h.add();
+  const call = { ...requestOf(thread, "list_devices", {}) };
+  const why = (request: typeof call) => Effect.runPromise(Effect.flip(bridge.handle(request))).then((error) => error.message);
+  const { secret: _, ...bare } = call;
+  expect(await why(bare)).toBe("Invalid session credential.");
+  expect(await why({ ...bare, from: `code:${h.add().id}` })).toBe("Invalid session credential.");
+});
+
+test.skipIf(!canBlockWrites())("run_check is held to the project of the session that asks", async () => {
+  const { h, tool } = await side();
+  const outside = join(h.folder, "..", `${basename(h.folder)}-outside`);
+  h.host.db.addProject(h.folder, "Demo", true);
+  const command = `echo in > in.txt; echo out > "${outside}"`;
+  const held = h.add({ projectOnly: true, permission: "full-access" });
+  expect(await tool(held, "run_check", { command })).toMatch(/Operation not permitted|UnauthorizedAccessException/);
+  expect([existsSync(join(h.folder, "in.txt")), existsSync(outside)]).toEqual([true, false]);
+  await tool(h.add({ permission: "full-access" }), "run_check", { command });
+  expect(existsSync(outside)).toBe(true);
+  rmSync(outside);
 });

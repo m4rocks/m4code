@@ -144,7 +144,7 @@ export const fork = (host: Host, id: string, entryIndex: number): Effect.Effect<
     // Forked while it writes, a session has said more than it has saved. A client may name an entry past the end.
     const kept = (yield* entriesNow(host, id)).slice(0, entryIndex + 1);
     const { model, effort, permission, worktree } = source;
-    const thread: ThreadSummary = { ...newThread(source.cwd, source.projectId, source.harness), title: `${source.title} (fork)`, model, effort, permission, worktree };
+    const thread: ThreadSummary = { ...newThread(source.cwd, source.projectId, source.harness), title: `${source.title} (fork)`, model, effort, permission, worktree, ...(source.projectOnly === true ? { projectOnly: true } : {}) };
     db.insertThread(thread);
     db.saveEntries(thread.id, kept.map((entry, index) => [index, entry] as const), kept.length);
     db.copyEntryAttachments(id, thread.id, kept.length);

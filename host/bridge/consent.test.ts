@@ -7,10 +7,10 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 import type { Permission } from "@/protocol/Permission";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
-import { askHost } from "../mcp/files.ts";
+import { askHost, registerBridgeSecret } from "../mcp/files.ts";
 import { closeTestHosts, type TestHost } from "../test-host.ts";
 import { needsUser } from "./consent.ts";
-import { answer, linked, pending, requestOf, type Side, side, started, WAIT } from "./test-side.ts";
+import { answer, linked, pending, requestOf, type Side, side, started, WAIT, SECRET } from "./test-side.ts";
 
 vi.setConfig({ testTimeout: 60_000 });
 afterEach(closeTestHosts);
@@ -363,6 +363,7 @@ test("a client that gives up on a gated call takes its question away, and nothin
   const s = await side();
   project(s.h);
   const asking = await reader(s.h);
+  registerBridgeSecret(asking.id, SECRET);
   await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
@@ -370,7 +371,7 @@ test("a client that gives up on a gated call takes its question away, and nothin
         const gaveUp = new AbortController();
         const call = yield* Effect.forkChild(
           Effect.promise(() =>
-            askHost(s.h.host.data, `code:${asking.id}`, "start_code_session", { folder: "demo" }, gaveUp.signal),
+            askHost(s.h.host.data, `code:${asking.id}`, "start_code_session", { folder: "demo" }, gaveUp.signal, undefined, SECRET),
           ),
         );
         yield* Effect.promise(() => pending(s.h, asking.id));

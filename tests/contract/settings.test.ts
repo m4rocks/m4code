@@ -39,7 +39,7 @@ describe("settings", () => {
 
   test("a dot path sets one key inside an object", async () => {
     expect(await set("new_session.effort", "low")).toBeNull();
-    expect((await get()).new_session).toEqual({ model: null, effort: "low", permission_mode: null });
+    expect((await get()).new_session).toEqual({ model: null, effort: "low", permission_mode: null, project_only: false });
     await set("new_session.effort", null);
   });
 

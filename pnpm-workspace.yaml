@@ -9,3 +9,7 @@ catalog:
 overrides:
   vite@*: "catalog:"
   dompurify: 3.5.1
+  # Only the SDK's `wxc-exec.exe` is used, never its code, so what that code needs is not installed (koffi has an
+  # install script).
+  "@microsoft/mxc-sdk>koffi": "-"
+  "@microsoft/mxc-sdk>node-pty": "-"

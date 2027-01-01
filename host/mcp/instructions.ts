@@ -1,6 +1,6 @@
 /** What the server tells the model at `initialize`, and what the first prompt repeats for agents that find tools late. */
 import type { McpProfile } from "../session/ports.ts";
-import { isOff, MCP_ONLY, PREFER_OWN_TOOLS, SHORT_WAIT } from "./features.ts";
+import { isOff, MCP_ONLY, PREFER_OWN_TOOLS, PROJECT_ONLY, SHORT_WAIT } from "./features.ts";
 import * as words from "./texts.ts";
 import { BRIDGE_TOOLS, PROGRESS_TOOL } from "./tool-names.ts";
 
@@ -8,6 +8,7 @@ import { BRIDGE_TOOLS, PROGRESS_TOOL } from "./tool-names.ts";
 export function promptGuidance(off: readonly string[], profile: McpProfile, hasTargets: boolean): string {
   if (profile !== "main") {
     let text = words.MODEL_ROUTING + words.SECRETS;
+    if (off.includes(PROJECT_ONLY)) text += words.PROJECT_ONLY_WRITES;
     if (profile === "subagent") text += words.SKILL_TRIGGERING;
     if (!isOff(off, "lsp_definition")) {
       text +=
@@ -29,6 +30,7 @@ export function promptGuidance(off: readonly string[], profile: McpProfile, hasT
   if (!isOff(off, PROGRESS_TOOL)) text += words.PROGRESS_INSTRUCTIONS;
   if (!isOff(off, "ask_user")) text += off.includes(SHORT_WAIT) ? words.CHOICES_ASYNC : words.CHOICES;
   text += words.SECRETS;
+  if (off.includes(PROJECT_ONLY)) text += words.PROJECT_ONLY_WRITES;
   if (!isOff(off, "run_with_secret")) text += words.WITH_SECRET;
   if (!isOff(off, "run_as_admin")) text += words.ADMIN;
   if (hasTargets && !isOff(off, "delegate")) text += words.DELEGATION;

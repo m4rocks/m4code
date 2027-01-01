@@ -1,4 +1,5 @@
 import { writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vite-plus/test";
@@ -6,7 +7,10 @@ import { describe, expect, it } from "vite-plus/test";
 import { stdioServer } from "../mcp/session.ts";
 import { decodeSettings, defaultSettings, subagentAccess } from "../store/settings.ts";
 import { HARNESSES } from "../store/wire.ts";
+import { EMPTY_PLAN } from "./adapter.ts";
 import { GROUPS, type Group, refusal, subagentRefusal } from "./capabilities.ts";
+import { claude } from "./claude/adapter.ts";
+import { opencode } from "./opencode/adapter.ts";
 import { isHostApproved, offeredPermissions, PERMISSIONS, permissionOf } from "./permission.ts";
 import { ADAPTERS, adapterOf, overrideServer, parseOverride } from "./registry.ts";
 import { scratch, throwawayHome } from "./test-kit.ts";
@@ -129,5 +133,29 @@ describe("the agent a test host runs instead", () => {
       args: ["--mcp-title"],
       env: [{ name: "M4CODE_RECORD", value: "r1" }],
     });
+  });
+});
+
+// Windows' write block takes exact files and folders, and Git Bash can't start inside it.
+describe.runIf(process.platform === "win32")("inside Windows' write block", () => {
+  it("names every folder an agent writes, and only uses prefixes for single-file configs", () => {
+    for (const adapter of ADAPTERS) {
+      for (const path of adapter.files(homedir()).state) {
+        if (typeof path === "string") continue;
+        expect([adapter.harness, path.prefix.endsWith(".claude.json")]).toEqual(["claude", true]);
+      }
+    }
+  });
+
+  it("gives Claude its PowerShell tool and no Bash tool, and keeps what else the session asked for", () => {
+    const meta = { claudeCode: { options: { allowedTools: ["a"], settings: { attribution: {}, permissions: { deny: ["WebSearch"] } } } } };
+    const plan = claude.inBlock!({ ...EMPTY_PLAN, env: [["A", "1"]], meta });
+    expect(plan.env).toEqual([["A", "1"], ["CLAUDE_CODE_USE_POWERSHELL_TOOL", "1"]]);
+    expect(plan.meta).toEqual({ claudeCode: { options: { allowedTools: ["a"], settings: { attribution: {}, permissions: { deny: ["WebSearch", "Bash"] } } } } });
+  });
+
+  it("pins OpenCode to PowerShell on top of the config it already starts with", () => {
+    const plan = opencode.inBlock!({ ...EMPTY_PLAN, env: [["OPENCODE_CONFIG_CONTENT", '{"shell":"bash","model":"m"}']] });
+    expect(JSON.parse(plan.env[0]![1])).toEqual({ shell: "powershell", model: "m" });
   });
 });

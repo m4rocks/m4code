@@ -175,6 +175,7 @@ export const threadSummary: d.Decoder<ThreadSummary> = (raw) => {
     ...(p["limitResetsAt"] == null ? {} : { limitResetsAt: d.u64(p["limitResetsAt"]) }),
     ...(p["resumes"] === undefined ? {} : { resumes: d.boolean(p["resumes"]) }),
     native: d.optional(p, "native", d.boolean, false),
+    ...(d.maybe(p, "projectOnly", d.boolean) === true ? { projectOnly: true } : {}),
   };
 };
 export const device: d.Decoder<Device> = (raw) => {

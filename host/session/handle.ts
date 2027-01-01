@@ -41,6 +41,8 @@ export type SessionCommand =
   | { readonly type: "answer"; readonly requestId: string; readonly answers: Answers | null }
   | { readonly type: "setOption"; readonly category: string; readonly value: string }
   | { readonly type: "setPermission"; readonly permission: Permission }
+  /** Whether it may write only in its project changed, in its row. */
+  | { readonly type: "setProjectOnly" }
   | { readonly type: "compact" }
   | { readonly type: "removeQueued"; readonly id: string }
   | { readonly type: "sendQueued"; readonly id: string }

@@ -757,6 +757,7 @@ function sameThreadSummary(a: ThreadSummary, b: ThreadSummary): boolean {
     a.titlePending === b.titlePending &&
     a.limitResetsAt === b.limitResetsAt &&
     a.resumes === b.resumes &&
+    a.projectOnly === b.projectOnly &&
     a.native === b.native
   );
 }

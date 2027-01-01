@@ -45,6 +45,7 @@ import { closedWithParent, placeName, wakeTimeLabel } from "@/sessions/sessionLi
 import { HarnessActionButton, HarnessTerminal } from "@/settings/harness/HarnessAction";
 import { refreshHarnesses } from "@/settings/harness/harnessApi";
 import { followUpSetting, readSetting, settingChoice } from "@/settings/settings.logic";
+import { writeSetting } from "@/settings/writer";
 import { runCommand } from "@/shell/commands/registry";
 import { Button } from "@/ui/button";
 import { Reveal } from "@/ui/reveal";
@@ -495,6 +496,8 @@ export function Composer({
   const effectiveHarness = threadId === null ? newSession.harness : (staged?.harness ?? summary?.harness ?? null);
   const activeHarnessInfo = harnesses.find((info) => info.harness === effectiveHarness);
   // A signed-out agent takes no message until it is signed in again; the composer says so and offers the way back.
+  /** Whether the host can hold this session's writes to its project. */
+  const canHold = activeHarnessInfo?.projectOnly === true;
   const signedOut = activeHarnessInfo?.signedOut === true;
   const canSteer = staged !== null || (activeHarnessInfo?.steering ?? "followUp") !== "queueOnly";
   const steeringReason = staged !== null ? null : (activeHarnessInfo?.steeringReason ?? null);
@@ -785,6 +788,7 @@ export function Composer({
       model: newSession.model,
       effort: newSession.effort,
       permission: newSession.permission,
+      ...(canHold && { projectOnly: readSetting(settings, "new_session.project_only") === true }),
       prompt,
       attachments: attachmentIds,
       parentId: null,
@@ -1453,6 +1457,20 @@ export function Composer({
               <PermissionChip
                 value={threadId === null ? newSession.permission : (summary?.permission ?? null)}
                 allowed={activeHarnessInfo?.permissions}
+                // Also where the host can't, for a session that came from one that can: it runs again once it is off.
+                {...((canHold || summary?.projectOnly === true) && {
+                  projectOnly: threadId === null ? readSetting(settings, "new_session.project_only") === true : summary?.projectOnly === true,
+                })}
+                onProjectOnly={(on) => {
+                  // The last choice is what new sessions start with.
+                  writeSetting("new_session.project_only", on, targetHostId);
+                  if (threadId === null) return;
+                  const rollback = patchThreadOptimistic(threadId, { projectOnly: on });
+                  void api.setThreadProjectOnly(threadId, on).catch((error: unknown) => {
+                    rollback?.();
+                    notifyFailure("Could not change where it may write", error);
+                  });
+                }}
                 onPick={(permission) => {
                   if (threadId === null) return pick({ permission });
                   const rollback = patchThreadOptimistic(threadId, { permission });

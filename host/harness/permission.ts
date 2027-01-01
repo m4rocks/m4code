@@ -73,3 +73,10 @@ export function availableMode(
 export function offeredPermissions(adapter: Adapter, modes: readonly (readonly [string, string])[]): Permission[] {
   return PERMISSIONS.filter((permission) => "id" in availableMode(adapter, permission, modes));
 }
+
+/**
+ * Whether the session's agent runs inside a write block. A read-only session of an agent with its own sandbox keeps that
+ * one, which already lets it write nothing.
+ */
+export const needsBlock = (adapter: Pick<Adapter, "ownSandbox">, projectOnly: boolean | undefined, permission: Permission | null): boolean =>
+  projectOnly === true && !(adapter.ownSandbox !== null && permission === "read-only");

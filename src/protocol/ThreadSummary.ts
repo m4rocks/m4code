@@ -43,4 +43,9 @@ resumes?: boolean,
 /**
  * True when this child thread is projected from a provider-native subagent rather than spawned by m4code.
  */
-native: boolean, };
+native: boolean, 
+/**
+ * True while its agent may write only in its project (and its own temporary and state folders), which the host's system
+ * enforces. Absent when it may write anywhere its permission mode lets it.
+ */
+projectOnly?: boolean, };

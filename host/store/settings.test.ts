@@ -83,7 +83,7 @@ describe("settings", () => {
   it("serialise every key, in the order Rust declared them", () => {
     expect(JSON.stringify(defaultSettings())).toBe(
       '{"claude_path":null,"shell":null,"update_url":null,"editor":null,"scale":null,"chrome_default":false,"harness":"claude",' +
-        '"limit_policy":{"kind":"pause"},"enabled_harnesses":null,"new_session":{"model":null,"effort":null,"permission_mode":null},' +
+        '"limit_policy":{"kind":"pause"},"enabled_harnesses":null,"new_session":{"model":null,"effort":null,"permission_mode":null,"project_only":false},' +
         '"text_generation_model":null,"architecture_model":null,"m4code_tools_off":[],' +
         '"trimmed_tools":[],"applied_trims":[],"limits":{"skills_off":[]},"custom_subagents":{' +
         ["codex", "opencode", "antigravity", "vibe"]

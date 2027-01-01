@@ -123,6 +123,7 @@ export async function testHost(options: TestHostOptions = {}): Promise<TestHost>
         ),
       overrideServer: () => null,
       environment: () => Effect.succeed({}),
+      block: () => Effect.succeed({ scratch: "/scratch", env: {}, wrap: (how) => Effect.succeed({ ...how, program: "block", args: [how.program, ...how.args] }) }),
       syncSkills: () => undefined,
       toolsOff: () => Effect.succeed([]),
       tools: () => Effect.succeed({ server: { command: "m4code", args: [], env: [], revision: "1" }, instructions: "" }),

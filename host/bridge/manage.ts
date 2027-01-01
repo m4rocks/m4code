@@ -49,6 +49,8 @@ interface Transfer {
   readonly model: string | null;
   readonly effort: string | null;
   readonly permission: Permission | null;
+  /** It may write only in its project, on the next device too. */
+  readonly projectOnly?: boolean;
   readonly entries: readonly Entry[];
 }
 
@@ -61,6 +63,7 @@ const transferOf: d.Decoder<Transfer> = (value) => {
     model: d.maybe(fields, "model", d.string),
     effort: d.maybe(fields, "effort", d.string),
     permission: d.maybe(fields, "permission", permission),
+    ...(d.maybe(fields, "projectOnly", d.boolean) === true ? { projectOnly: true } : {}),
     entries: d.required(fields, "entries", d.array(entry)),
   };
 };
@@ -532,6 +535,7 @@ export function managing(host: Host, needs: ManagingNeeds) {
         model: thread.model,
         effort: thread.effort,
         permission: thread.permission,
+        ...(thread.projectOnly === true ? { projectOnly: true } : {}),
         entries: host.db.entries(id),
       };
       return Effect.succeed(JSON.stringify(transfer));
@@ -571,6 +575,7 @@ export function managing(host: Host, needs: ManagingNeeds) {
         model,
         effort: effort ?? transfer.effort,
         permission: transfer.permission,
+        ...(transfer.projectOnly === true ? { projectOnly: true } : {}),
         anywhere: true,
       }).pipe(Effect.mapError((error) => failure(error.message)));
       const from = fromHost ?? "another device";

@@ -18,6 +18,7 @@ import { isHiddenPrompt } from "../harness/thread/prompt.ts";
 import type { Host } from "../host.ts";
 import { gitBranch } from "../platform/git-branch.ts";
 import { isSameOrUnder } from "../platform/paths.ts";
+import { canBlockWrites } from "../platform/write-block.ts";
 import type { McpProfile } from "../session/ports.ts";
 import type { Settings } from "../store/settings.ts";
 import { isChatFolder, makeChatFolder } from "./chats.ts";
@@ -56,17 +57,22 @@ interface Chosen {
   readonly permission: Permission | null;
   /** It works for another session. */
   readonly parented: boolean;
+  /** Null follows the settings. */
+  readonly projectOnly: boolean | null;
 }
 
 /** The options a new session starts with. */
-export function startingOptions(settings: Settings, chosen: Chosen): Pick<ThreadSummary, "model" | "effort" | "permission"> {
-  const { model, effort, permission_mode } = settings.new_session;
+export function startingOptions(settings: Settings, chosen: Chosen): Pick<ThreadSummary, "model" | "effort" | "permission" | "projectOnly"> {
+  const { model, effort, permission_mode, project_only } = settings.new_session;
   return {
     model: chosen.model ?? (settings.harness === chosen.harness ? model : null),
     // The default effort is for the user's own sessions. One started by another session takes its model's own: a default its
     // model refuses would fail its start for a spawn the caller did nothing wrong on.
     effort: chosen.effort ?? (chosen.parented ? null : effort),
     permission: chosen.permission ?? permission_mode,
+    // The setting follows the user to computers that can't do it, where it must not stop every new session. One asked for by
+    // name, or by a session held to its project, is kept there too: its agent then refuses to start rather than run open.
+    ...((chosen.projectOnly ?? (project_only && canBlockWrites())) ? { projectOnly: true } : {}),
   };
 }
 
@@ -115,7 +121,8 @@ export const storeThread = (host: Host, wanted: NewSession): Effect.Effect<Threa
       publishProjects(host);
     }
     const { model = null, effort = null, permission = null } = wanted;
-    const options = startingOptions(settings, { harness, model, effort, permission, parented: parentId !== null });
+    const { projectOnly = null } = wanted;
+    const options = startingOptions(settings, { harness, model, effort, permission, parented: parentId !== null, projectOnly });
     const row = { ...newThread(cwd, projectId, harness), id };
     const name = wanted.worktreeName?.trim() ?? "";
     let folder = place.linked ? cwd : null;
@@ -133,6 +140,8 @@ export const storeThread = (host: Host, wanted: NewSession): Effect.Effect<Threa
       parentId,
       side: wanted.side ?? false,
       title: row.title,
+      // Read now: the parent may have been held to its project while the worktree was made.
+      ...(parentId !== null && db.thread(parentId)?.projectOnly === true ? { projectOnly: true } : {}),
     };
     yield* Effect.try({ try: () => db.insertThread(thread), catch: (error) => refuse("failed", (error as Error).message) });
     // The session reads what tools it gets before it takes its first message.

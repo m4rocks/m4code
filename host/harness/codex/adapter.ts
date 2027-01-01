@@ -2,13 +2,15 @@
  * OpenAI Codex, through Zed's `codex-acp`, the same server Codex subagents use. It builds on Codex's own Rust core
  * rather than the `codex` binary, but reads the user's `~/.codex` config and `codex login`.
  */
+import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { Effect } from "effect";
 
-import { type Failure, failure } from "../../base/errors.ts";
+import { type Failure, failure, messageOf } from "../../base/errors.ts";
 import { at, isObject, type JsonObject, text } from "../../base/json.ts";
 import type { SessionTools } from "../../mcp/session.ts";
+import { batchArgument } from "../../platform/command.ts";
 import { findExecutable } from "../../platform/find.ts";
 import type { NoteField } from "../acp/elicitation.ts";
 import {
@@ -142,6 +144,60 @@ const textGeneration = () =>
     };
   });
 
+/** The permission profile a session inside m4code's block runs with. */
+const PROFILE = "m4code";
+
+/** Where `npx` keeps what it fetched: `%LOCALAPPDATA%` leads elsewhere inside Windows' block, so it has to be named. */
+const npmCache = (): string | null => {
+  if (process.platform !== "win32") return null;
+  const local = process.env["LOCALAPPDATA"];
+  return process.env["npm_config_cache"] || (local ? join(local, "npm-cache") : null);
+};
+
+/** The script that starts Codex with `config` on top: a batch file on Windows, which codex-acp starts through `cmd.exe`. */
+function profileScript(scratch: string, codex: string, config: readonly string[]): string {
+  if (process.platform === "win32") {
+    const script = join(scratch, "codex.cmd");
+    const words = config.flatMap((entry) => ["-c", batchArgument(entry)]).join(" ");
+    // Without the variable, `cmd.exe` looks for a bare `codex` in the project before the PATH.
+    writeFileSync(script, `@echo off\r\nset "NoDefaultCurrentDirectoryInExePath=1"\r\n${batchArgument(codex)} ${words} %*\r\n`);
+    return script;
+  }
+  const script = join(scratch, "codex");
+  const quoted = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`;
+  writeFileSync(script, `#!/bin/sh\nexec ${quoted(codex)} ${config.map((entry) => `-c ${quoted(entry)}`).join(" ")} "$@"\n`);
+  chmodSync(script, 0o700);
+  return script;
+}
+
+/**
+ * Codex runs each command in a sandbox of its own, which can't be started inside m4code's. With a profile that allows
+ * everything it starts none, while Auto keeps its reviewer for what Codex finds risky. codex-acp only lists the profiles
+ * of the Codex it starts, and takes no arguments for it, so it is pointed at a script that adds them.
+ */
+const sandboxOff = (scratch: string) =>
+  Effect.gen(function* () {
+    // `npx` puts the Codex that came with codex-acp on the PATH; an installed codex-acp leaves it to the user's own.
+    const named = process.env["CODEX_PATH"];
+    if (!named && (yield* findExecutable("codex-acp")) !== null && (yield* findExecutable("codex")) === null) {
+      return yield* failure("“Only write in this project” needs the Codex CLI on your PATH.");
+    }
+    // TOML's literal strings take no escaping in a batch file. Codex refuses to start when no profile is the default.
+    const config = [
+      `default_permissions='${PROFILE}'`,
+      `permissions.${PROFILE}.filesystem={':root'='write'}`,
+      `permissions.${PROFILE}.network={enabled=true}`,
+      "approval_policy='on-request'",
+      "approvals_reviewer='auto_review'",
+    ];
+    const script = yield* Effect.try({
+      try: () => profileScript(scratch, named || "codex", config),
+      catch: (error) => failure(`m4code couldn't ready Codex for this project: ${messageOf(error)}`, error),
+    });
+    const cache = npmCache();
+    return [["CODEX_PATH", script] as const, ...(cache === null ? [] : [["npm_config_cache", cache] as const])];
+  });
+
 const TERMS: Terms = {
   url: "https://github.com/openai/codex/blob/main/LICENSE",
   sentence: "OpenAI Codex CLI is licensed under Apache-2.0 and runs with the user's own account under OpenAI's Terms of Use.",
@@ -186,6 +242,20 @@ export const codex: Adapter = {
         ? { ...plan, params: { systemPrompt: { mode: "append", content: [{ type: "text", text: SOURCE_CONTROL_PREFERENCE.trimStart() }] } } }
         : plan,
     );
+  },
+  files: (home) => {
+    const root = process.env["CODEX_HOME"] || join(home, ".codex");
+    const cache = npmCache();
+    return { state: cache === null ? [root] : [root, cache], settings: ["config.toml", "hooks.json", "AGENTS.md", "AGENTS.override.md", "prompts", "rules", "skills"].map((name) => join(root, name)) };
+  },
+  ownSandbox: {
+    modes: {
+      "read-only": { native: "read-only" },
+      auto: { native: `permission-profile:${PROFILE}` },
+      "full-access": { native: "agent-full-access" },
+      aliases: {},
+    },
+    environment: sandboxOff,
   },
   configureMcp,
   launchArgs: (model) => (model === null ? [] : ["-c", `model=${JSON.stringify(model)}`]),

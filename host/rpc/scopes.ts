@@ -136,6 +136,7 @@ const WRITES: ReadonlySet<string> = new Set([
   "threads.setOption",
   "threads.setPermission",
   "threads.setProject",
+  "threads.setProjectOnly",
   "threads.triage",
   "threads.unlinkSession",
   "threads.warm",

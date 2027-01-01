@@ -84,7 +84,7 @@ describe("opening", () => {
   // one changes it, and then the value here is replaced.
   it("keeps the migrations as they were released", () => {
     const all = MIGRATIONS.map(([name, sql]) => `${name}\0${sql}`).join("\0");
-    expect([MIGRATIONS.length, createHash("sha256").update(all).digest("hex")]).toEqual([24, "68d5105e976f5b5f999969f8cddf5a464886b252497c00fb13afaa65b6095494"]);
+    expect([MIGRATIONS.length, createHash("sha256").update(all).digest("hex")]).toEqual([25, "221035ae3224952acf57b86fd439b40067cddf897da0f4d2a25725d697743553"]);
   });
 
   it("records each migration once, and opening again adds none", () => {

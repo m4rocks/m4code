@@ -151,6 +151,7 @@ export class NativeChildren {
       parentId: id,
       worktree: parent?.worktree ?? null,
       native: true,
+      ...(parent?.projectOnly === true ? { projectOnly: true } : {}),
     };
     host.db.insertThread(row);
     host.publishNew(row);

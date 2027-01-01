@@ -8,6 +8,7 @@ import { refuse, type RpcError } from "../base/errors.ts";
 import { isBusy } from "../core/sessions.ts";
 import { handoffRefusal } from "../harness/capabilities.ts";
 import type { Host } from "../host.ts";
+import { canBlockWrites, CANNOT_BLOCK } from "../platform/write-block.ts";
 import { allowsScope } from "../server/auth.ts";
 import { decideSteer } from "../session/rules.ts";
 import * as d from "../store/decode.ts";
@@ -18,6 +19,7 @@ import { deleteOldThreads, deleteThread, setClosed } from "../threads/end.ts";
 import { continueFresh } from "../threads/fresh.ts";
 import { detailOf, entriesNow, fork, rewind, threadOf } from "../threads/history.ts";
 import { changeOptions, handoff, moveToProject } from "../threads/move.ts";
+import { heldByParent, setProjectOnly } from "../threads/project-only.ts";
 import type { Area } from "./dispatch.ts";
 import { notFound, read, readId } from "./params.ts";
 
@@ -77,6 +79,7 @@ export const threadMethods =
         case "threads.create": {
           const wanted = yield* read(params, (p) => {
             const [name, base] = [d.maybe(p, "worktreeName", d.string), d.maybe(p, "worktreeBase", worktreeBase)];
+            const projectOnly = d.maybe(p, "projectOnly", d.boolean);
             return {
               cwd: d.required(p, "cwd", d.nullable(d.string)),
               harness: d.maybe(p, "harness", harness),
@@ -90,6 +93,7 @@ export const threadMethods =
               worktree: d.required(p, "worktree", d.boolean),
               ...(name === null ? {} : { worktreeName: name }),
               ...(base === null ? {} : { worktreeBase: base }),
+              ...(projectOnly === null ? {} : { projectOnly }),
             };
           });
           return yield* createThread(host, { ...wanted, anywhere: allowsScope(client.identity, "orchestrate") });
@@ -138,6 +142,14 @@ export const threadMethods =
           db.setOptions(chosen.id, null, null, chosen.permission);
           live.publishRow(chosen.id);
           sessions.tellRunning(chosen.id, { type: "setPermission", permission: chosen.permission });
+          return null;
+        }
+        case "threads.setProjectOnly": {
+          const { id, on } = yield* read(params, (p) => ({ id: d.required(p, "id", d.string), on: d.required(p, "on", d.boolean) }));
+          const thread = yield* threadOf(host, id);
+          if (on && !canBlockWrites()) return yield* refuse("bad_request", CANNOT_BLOCK);
+          if (!on && heldByParent(host, thread)) return yield* refuse("conflict", "It works for a session that may write only in its project. Turn it off there.");
+          setProjectOnly(host, id, on);
           return null;
         }
         case "threads.setHarness": {

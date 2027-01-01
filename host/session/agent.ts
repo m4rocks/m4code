@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+
 import { Deferred, type Duration, Effect, Exit, Option, Scope } from "effect";
 
 import type { Permission } from "@/protocol/Permission";
@@ -10,9 +12,10 @@ import { UNNAMED } from "../core/titles.ts";
 import type { AgentEvent, Connection } from "../harness/acp/connection.ts";
 import { CANNOT_REOPEN, initializeParams, initialMode, reopenMethod } from "../harness/acp/messages.ts";
 import { authenticationRequired, RequestError } from "../harness/acp/errors.ts";
-import { type Adapter, EMPTY_PLAN, type LiveSteering, type SessionPlan } from "../harness/adapter.ts";
-import { availableMode, isHostApproved, nativeMode, PERMISSION_LABELS, permissionOf } from "../harness/permission.ts";
+import { type Adapter, EMPTY_PLAN, type Environment, type LiveSteering, type SessionPlan } from "../harness/adapter.ts";
+import { availableMode, isHostApproved, nativeMode, needsBlock, PERMISSION_LABELS, permissionOf } from "../harness/permission.ts";
 import type { Thread } from "../harness/thread/thread.ts";
+import type { WriteBlock } from "../platform/write-block.ts";
 import { executablePath, harnessModels, setHarnessCommands, setHarnessModels, setHarnessModes, type Settings, subagentAccess } from "../store/settings.ts";
 import { type McpProfile, parseProfile, type SessionHost } from "./ports.ts";
 import { isConversationUpdate, mergeMeta } from "./rules.ts";
@@ -80,11 +83,24 @@ export class Agent {
    * adapter's ordinary prompting one, so prompts are approved only on this.
    */
   chosenPermission: Permission | null = null;
+  /** Whether its process was started so that it can write only in its project. */
+  blocked = false;
 
   constructor(owner: AgentOwner) {
     this.#owner = owner;
     this.sessionId = owner.host.db.sessionId(owner.id);
     this.seedHistory = owner.host.db.threadMeta(owner.id)["seedHistory"] === true;
+  }
+
+  /** The adapter with the modes this process runs in: an agent's own sandbox is off inside the write block. */
+  get #adapter(): Adapter {
+    const { adapter } = this.#owner;
+    return this.blocked && adapter.ownSandbox !== null ? { ...adapter, modes: adapter.ownSandbox.modes } : adapter;
+  }
+
+  /** Whether this process is held to its project as the session now asks. */
+  isBlockedAsAsked(projectOnly: boolean | undefined, permission: Permission | null): boolean {
+    return this.blocked === needsBlock(this.#owner.adapter, projectOnly, permission);
   }
 
   /** The connection and the session on it, when there are both. */
@@ -161,19 +177,22 @@ export class Agent {
       // Tests and the dev runner point every harness at one fake agent, which needs none of the harness's setup.
       const override = host.launch.overrideServer();
       this.#reopens = false;
-      const { plan, instructions } = yield* this.#plan(summary, settings, profile, override !== null);
+      const planned = yield* this.#plan(summary, settings, profile, override !== null);
+      const { instructions } = planned;
 
       const options: [category: string, value: string][] = [];
       if (summary.model) options.push(["model", summary.model]);
       if (summary.effort !== null) options.push(["thought_level", summary.effort]);
-      options.push(...plan.options.map(([category, value]): [string, string] => [category, value]));
-      const permission = plan.permission ?? summary.permission;
+      options.push(...planned.plan.options.map(([category, value]): [string, string] => [category, value]));
+      const permission = planned.plan.permission ?? summary.permission;
       const model = options.find(([category]) => category === "model")?.[1] ?? null;
       const server = override ?? (yield* adapter.server);
+      this.blocked = needsBlock(adapter, summary.projectOnly, permission);
+      const plan = this.blocked && override === null && adapter.inBlock ? adapter.inBlock(planned.plan) : planned.plan;
       yield* this.#connect({
         program: server.program,
         args: [...server.args, ...plan.args, ...adapter.launchArgs(model)],
-        env: yield* host.launch.environment(plan.env),
+        env: plan.env,
       });
 
       const initialized = yield* this.#request("starting the agent", "initialize", initializeParams(adapter.protocol.clientMeta)).pipe(
@@ -197,6 +216,9 @@ export class Agent {
       if (failsOnConfigErrors(profile, summary) && this.configErrors.length > 0) return yield* failure(this.configErrors.join(" "));
       if (profile !== "main" && this.permission() !== summary.permission) {
         return yield* failure("The worker could not apply the requested permissions.");
+      }
+      if (summary.projectOnly === true && !this.blocked && this.permission() !== "read-only") {
+        return yield* failure(`${adapter.name} didn't confirm Read-only, which is what keeps this session from writing outside its project.`);
       }
       this.syncRow();
     });
@@ -230,16 +252,26 @@ export class Agent {
       return { plan: yield* adapter.configureMcp(server, prepared, { instructions, cwd: folder() }), instructions };
     });
 
-  readonly #connect = (how: { program: string; args: readonly string[]; env: NodeJS.ProcessEnv }) =>
+  readonly #connect = (how: { program: string; args: readonly string[]; env: Environment }) =>
     Effect.gen({ self: this }, function* () {
       const scope = yield* Scope.make();
       if (this.#closing !== null) this.#previousCloses.push(this.#closing);
       this.#scope = scope;
       this.#closing = null;
       this.startedIn = this.#owner.folder();
-      const connection = yield* this.#owner.host.launch.connect({ ...how, cwd: this.startedIn }, (event) => {
-        // News of an agent that was replaced is nobody's.
-        if (this.#scope === scope) this.#owner.post({ event });
+      const { launch } = this.#owner.host;
+      const { adapter } = this.#owner;
+      const cwd = this.startedIn;
+      const connection = yield* Effect.gen({ self: this }, function* () {
+        // Made before the process and closed after it, as they share the scope.
+        const block: WriteBlock | null = this.blocked ? yield* launch.block(cwd, adapter.files(homedir())) : null;
+        const sandboxOff = block === null || adapter.ownSandbox === null || launch.overrideServer() !== null ? [] : yield* adapter.ownSandbox.environment(block.scratch);
+        const env = yield* launch.environment([...how.env, ...Object.entries(block?.env ?? {}), ...sandboxOff]);
+        const asked = { ...how, env, cwd };
+        return yield* launch.connect(block === null ? asked : yield* block.wrap(asked), (event) => {
+          // News of an agent that was replaced is nobody's.
+          if (this.#scope === scope) this.#owner.post({ event });
+        });
       }).pipe(Scope.provide(scope));
       this.connection = connection;
     });
@@ -252,7 +284,8 @@ export class Agent {
     requireResume: boolean,
   ) =>
     Effect.gen({ self: this }, function* () {
-      const { adapter, folder, thread, id } = this.#owner;
+      const { folder, thread, id } = this.#owner;
+      const adapter = this.#adapter;
       const capabilities = at(initialized, "agentCapabilities");
       // The same fields open a new, loaded or resumed session, so the agent gets the instructions every time.
       const extra = instructions === null ? null : adapter.protocol.sessionMeta(initialized, instructions);
@@ -401,7 +434,8 @@ export class Agent {
 
   readonly applyPermission = (permission: Permission): Effect.Effect<void> =>
     Effect.gen({ self: this }, function* () {
-      const { thread, adapter } = this.#owner;
+      const { thread } = this.#owner;
+      const adapter = this.#adapter;
       this.chosenPermission = permission;
       const mode = availableMode(adapter, permission, thread.modes);
       if ("refusal" in mode) {
@@ -431,7 +465,8 @@ export class Agent {
    * the row keeps what the user chose rather than taking Full Access from it.
    */
   permission(): Permission | null {
-    const { thread, adapter } = this.#owner;
+    const { thread } = this.#owner;
+    const adapter = this.#adapter;
     if (thread.mode === null) return null;
     if (this.chosenPermission !== null && nativeMode(adapter, this.chosenPermission) === thread.mode) return this.chosenPermission;
     const permission = permissionOf(adapter, thread.mode);

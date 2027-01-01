@@ -12,6 +12,7 @@ import { Failure } from "../base/errors.ts";
 import { type PlayedAgent, testAdapter } from "../session/bench.ts";
 import { newMessage } from "../threads/create.ts";
 import { deleteThread } from "../threads/end.ts";
+import { setProjectOnly } from "../threads/project-only.ts";
 import { closeTestHosts, type TestHost, testHost, type TestHostOptions } from "../test-host.ts";
 import { HARNESSES } from "../store/wire.ts";
 import { effortRefusal, modelEffortRefusal, modelToRun } from "./models.ts";
@@ -1150,4 +1151,20 @@ test("a child whose queued follow-up runs after a restart is reported once, when
   finish(next.h.agents[0]!, "Followed up.");
   await vi.waitFor(() => expect(delivered(next.h)).toHaveLength(1), WAIT);
   expect(delivered(next.h)[0]).toContain("Followed up.");
+});
+
+test("a child of a session held to its project is held too, whenever that was switched on", async () => {
+  const { h, spawn } = await setup();
+  const parent = parentOf(h, { projectOnly: true });
+  const child = await spawn(parent);
+  expect(child.thread().projectOnly).toBe(true);
+  const client = h.client();
+  await expect(h.call(client, "threads.setProjectOnly", { id: child.id, on: false })).resolves.toMatchObject({ code: "conflict" });
+  const open = parentOf(h);
+  const early = await spawn(open);
+  expect(early.thread().projectOnly).toBeUndefined();
+  setProjectOnly(h.host, open.id, true);
+  expect([h.host.db.thread(open.id)?.projectOnly, early.thread().projectOnly]).toEqual([true, true]);
+  expect(await h.call(client, "threads.setProjectOnly", { id: open.id, on: false })).toBeNull();
+  expect([h.host.db.thread(open.id)?.projectOnly, early.thread().projectOnly]).toEqual([undefined, undefined]);
 });

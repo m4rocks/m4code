@@ -66,13 +66,14 @@ import { createSkillMethods } from "./rpc/skill-methods.ts";
 import { worktreeMethods } from "./rpc/worktree-methods.ts";
 import type { Dispatch } from "./server/client.ts";
 import { serve, type ServerNeeds } from "./server/http.ts";
-import { servesTailnetHttps, serveHttps, TAILNET_PORT, tailscaleInfo } from "./server/tailscale.ts";
+import { serveHttps, TAILNET_PORT, tailnetPlan, tailscaleInfo } from "./server/tailscale.ts";
 import { consumeResumeOnStartup, queueStopped } from "./session/queue-state.ts";
 import { devicesEpoch } from "./store/devices.ts";
 import { executablePath } from "./store/settings.ts";
 import { createTerminals, type Terminals } from "./terminals/terminals.ts";
 import { createWorktrees } from "./threads/worktrees.ts";
 import { newMessage } from "./threads/create.ts";
+import { projectBlock } from "./threads/project-only.ts";
 import { serverRoot, serverUpdater } from "./update/server.ts";
 
 /** How long a new host waits for the folder: an update or restart starts it while the old one is still closing. */
@@ -316,6 +317,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
               connect: launch,
               overrideServer,
               environment: agentEnv,
+              block: (folder, files) => projectBlock(host, folder, files),
               syncSkills: (harness) => skillSync(harness),
               ...createMcp(host, { subagents, architecture: maps }),
             },
@@ -626,7 +628,7 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
        */
       const exposeOnTailnet = (https: boolean): Effect.Effect<void> =>
         Effect.gen(function* () {
-          let [listens, serves] = [false, !https];
+          let [listens, serves, httpsTries] = [false, !https, 0];
           while (!(listens && serves)) {
             const info = yield* tailscaleInfo;
             if (!info.installed) return;
@@ -654,20 +656,20 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
               // Without MagicDNS there is no name to serve HTTPS on.
               if (!serves && info.dnsName === null) serves = true;
               if (!serves && info.dnsName !== null) {
-                // An error here is the tailnet's settings (HTTPS certificates off, say), which a retry will not change:
-                // it is kept for Settings, where the user can enable Serve again once it is fixed.
+                // Retry a few times in case Tailscale is still waking up, then stop and keep the error for Settings so
+                // a tailnet config problem (HTTPS certs off, say) does not spin forever.
+                httpsTries++;
                 yield* serveHttps(address.port, info.dnsName).pipe(
                   Effect.match({
                     onSuccess: (url) => {
-                      [publicUrl, httpsError] = [url, null];
-                      moved = true;
+                      [publicUrl, httpsError, serves, moved] = [url, null, true, true];
                     },
                     onFailure: (error) => {
                       [publicUrl, httpsError] = [null, error.message];
+                      if (httpsTries >= 3) serves = true;
                     },
                   }),
                 );
-                serves = true;
               }
             }
             // Peers recorded the address this host had until now, which they may not be able to reach.
@@ -676,9 +678,10 @@ export const start = (needs: StartNeeds): Effect.Effect<Started | Attach, Failur
           }
         });
       // The listener follows loopback and tailscale_serve; HTTPS Serve is skipped whenever
-      // M4CODE_ACP_SERVER is set, so fake-agent demos never repoint the machine's tailnet address.
-      if (isLoopback(address.ip) && host.settings.current.tailscale_serve) {
-        forkAfterReturn(exposeOnTailnet(servesTailnetHttps(process.env)));
+      // M4CODE_ACP_SERVER or M4CODE_NO_TAILSCALE is set, so fake-agent or throwaway hosts never repoint the machine's tailnet address.
+      const tailnet = tailnetPlan(isLoopback(address.ip), host.settings.current.tailscale_serve, process.env);
+      if (tailnet.listen) {
+        forkAfterReturn(exposeOnTailnet(tailnet.https));
       }
 
       const url = `ws://${showAddress(address)}/ws`;

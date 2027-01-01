@@ -7,6 +7,7 @@ import type { SteeringMode } from "@/protocol/SteeringMode";
 
 import type { Failure } from "../base/errors.ts";
 import { at } from "../base/json.ts";
+import type { AgentFiles } from "../platform/write-block.ts";
 import type { SessionTools } from "../mcp/session.ts";
 import type { AgentModel, Settings } from "../store/settings.ts";
 import type { NoteField } from "./acp/elicitation.ts";
@@ -36,6 +37,14 @@ export interface Adapter {
   readonly deleteModelSession: boolean;
   /** What a session of this harness starts with, besides m4code's own tools. */
   readonly prepare: (input: SessionInput) => Effect.Effect<SessionPlan, Failure>;
+  /** What it writes outside a project, for a session that may write only in its own. */
+  readonly files: (home: string) => AgentFiles;
+  /** For an agent with a sandbox of its own, which macOS can't start inside m4code's: how it runs inside one. Null for the
+   * others, which run there as they do anywhere. */
+  readonly ownSandbox: OwnSandbox | null;
+  /** The session plan of a process that runs inside the block, where it needs another one: Git Bash, and anything else on
+   * MSYS, can't start inside Windows'. Absent for an agent that runs there as it does anywhere. */
+  readonly inBlock?: (plan: SessionPlan) => SessionPlan;
   /** The plan with m4code's MCP server in it. `instructions` are the server's own, for an agent that needs them elsewhere. */
   readonly configureMcp: (
     tools: SessionTools,
@@ -122,6 +131,14 @@ export interface SessionPlan {
   /** Extra top-level fields for the session/new and session/load request, for an agent that takes them there rather
    * than in `_meta`. */
   readonly params?: object;
+}
+
+/** How an agent that sandboxes its own commands runs inside m4code's block, which then does that for it. */
+export interface OwnSandbox {
+  /** Its modes there. Read-only keeps the agent's own sandbox, so a read-only session gets no block around it. */
+  readonly modes: Modes;
+  /** What its process needs, given a folder it may leave files in. */
+  readonly environment: (scratch: string) => Effect.Effect<Environment, Failure>;
 }
 
 export const EMPTY_PLAN: SessionPlan = { permission: null, options: [], env: [], args: [], meta: null, mcpServers: [] };

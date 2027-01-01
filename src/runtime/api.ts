@@ -630,6 +630,7 @@ export const api = {
   interruptThread: (id: string) => onThread<null>("threads.interrupt", id),
   setThreadPermission: (id: string, permission: Permission) =>
     onThread<null>("threads.setPermission", id, { permission }),
+  setThreadProjectOnly: (id: string, on: boolean) => onThread<null>("threads.setProjectOnly", id, { on }),
   setThreadHarness: (id: string, harness: Harness, model?: string | null, effort?: string | null) =>
     onThread<null>("threads.setHarness", id, { harness, model, effort }),
   triageThread: (id: string, action: TriageAction, until?: number) =>

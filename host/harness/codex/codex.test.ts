@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -5,6 +6,7 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 
 import { failure } from "../../base/errors.ts";
+import { invocation } from "../../platform/command.ts";
 import { defaultSettings } from "../../store/settings.ts";
 import { fakeProgram, scratch, scriptedAgent, throwawayHome } from "../test-kit.ts";
 import { SOURCE_CONTROL_PREFERENCE } from "../thread/prompt.ts";
@@ -284,4 +286,29 @@ it("reads a sign-in status in each CLI's own words, and says nothing it cannot r
   expect(read(false, "", "Not logged in")).toEqual({ authenticated: false, account: null });
   expect(read(false, "", "Permission denied")).toEqual({ authenticated: null, account: null });
   expect(read(true, "Warning: config", "Logged in using ChatGPT")).toEqual({ authenticated: true, account: "ChatGPT" });
+});
+
+describe("Codex inside the write block", () => {
+  it("starts through a script that turns its own sandbox off and passes the rest on", async () => {
+    const bin = folder("bin with space");
+    process.env["CODEX_PATH"] = fakeProgram(bin, "codex", "console.log(JSON.stringify(process.argv.slice(2)))");
+    const env = Object.fromEntries(await run(codex.ownSandbox!.environment(folder("scratch"))));
+    const how = invocation(env["CODEX_PATH"]!, ["app-server", "-c", "model=m"]);
+    const out = spawnSync(how.file, how.args, { encoding: "utf8", windowsVerbatimArguments: how.verbatim }).stdout;
+    expect(JSON.parse(out)).toEqual([
+      "-c",
+      "default_permissions='m4code'",
+      "-c",
+      "permissions.m4code.filesystem={':root'='write'}",
+      "-c",
+      "permissions.m4code.network={enabled=true}",
+      "-c",
+      "approval_policy='on-request'",
+      "-c",
+      "approvals_reviewer='auto_review'",
+      "app-server",
+      "-c",
+      "model=m",
+    ]);
+  });
 });

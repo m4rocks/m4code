@@ -10,6 +10,7 @@ import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 import type { Failure } from "../base/errors.ts";
+import type { AgentFiles, WriteBlock } from "../platform/write-block.ts";
 import type { AgentEvent, Connection, Launch } from "../harness/acp/connection.ts";
 import type { Adapter, Environment, Server } from "../harness/adapter.ts";
 import type { PaceWindow, PeerUsage } from "../harness/limits/pace.ts";
@@ -106,6 +107,8 @@ export interface LaunchSupport {
   readonly overrideServer: () => Server | null;
   /** The environment an agent starts in, with the login shell's PATH. */
   readonly environment: (extra: Environment) => Effect.Effect<NodeJS.ProcessEnv>;
+  /** Holds a session's agent to writing in `folder`, until the scope closes. */
+  readonly block: (folder: string, files: AgentFiles) => Effect.Effect<WriteBlock, Failure, Scope.Scope>;
   readonly syncSkills: (harness: Harness) => void;
   /** Parts of m4code's tools switched off for this harness, plus those that could do nothing in this session. */
   readonly toolsOff: (request: ToolsRequest) => Effect.Effect<readonly string[]>;

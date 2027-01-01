@@ -86,6 +86,7 @@ async function started(mode: "start" | "option" | "cancel" | "ended" | "stubborn
     extensions: {
       launch: {
         connect: launch,
+        block: () => Effect.succeed({ scratch: "/scratch", env: {}, wrap: (how) => Effect.succeed({ ...how, program: "block", args: [how.program, ...how.args] }) }),
         overrideServer: () => null,
         environment: () => Effect.succeed({ ...process.env, M4CODE_TEST_DIR: folder }),
         syncSkills: () => undefined,

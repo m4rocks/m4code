@@ -15,7 +15,7 @@ import { harness, permission, threadStatus } from "./wire.ts";
 export const THREAD_COLUMNS =
   "id, project_id, cwd, title, harness, model, effort, permission, status, status_reason, created_at, " +
   "last_activity, last_visited_at, snoozed_until, pinned_at, closed_at, parent_id, side, worktree, tokens, cost_usd, " +
-  "context_used, context_size, position, native";
+  "context_used, context_size, position, native, project_only";
 
 /** A row holding `THREAD_COLUMNS`. */
 export function threadRow(row: Row): ThreadSummary {
@@ -46,6 +46,7 @@ export function threadRow(row: Row): ThreadSummary {
     context: used === null || size === null ? null : { used, size },
     position: numberOrNull(row["position"]),
     native: number(row["native"]) !== 0,
+    ...(number(row["project_only"]) === 0 ? {} : { projectOnly: true }),
   };
 }
 
@@ -124,8 +125,8 @@ export const withThreads = <T extends Base>(Parent: T) =>
     insertThread(thread: ThreadSummary): void {
       try {
         this.prepare(
-          `INSERT INTO threads (id, project_id, cwd, title, harness, model, effort, permission, status, created_at, last_activity, parent_id, side, worktree, native)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)`,
+          `INSERT INTO threads (id, project_id, cwd, title, harness, model, effort, permission, status, created_at, last_activity, parent_id, side, worktree, native, project_only)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)`,
         ).run(
           thread.id,
           thread.projectId,
@@ -142,6 +143,7 @@ export const withThreads = <T extends Base>(Parent: T) =>
           thread.side ? 1 : 0,
           thread.worktree,
           thread.native ? 1 : 0,
+          thread.projectOnly === true ? 1 : 0,
         );
       } catch (error) {
         throw failure(messageOf(error), error);
@@ -237,6 +239,10 @@ export const withThreads = <T extends Base>(Parent: T) =>
         effort,
         mode,
       );
+    }
+
+    setProjectOnly(id: string, on: boolean): void {
+      this.write("UPDATE threads SET project_only = ?2 WHERE id = ?1", id, on ? 1 : 0);
     }
 
     /** Puts the model and effort back as given, clearing either when null; `mode` null leaves permission as it is. */

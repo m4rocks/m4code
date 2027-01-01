@@ -5,6 +5,7 @@ import { Clock, Deferred, Effect, Fiber } from "effect";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import type { PendingRequest } from "@/protocol/PendingRequest";
+import type { Permission } from "@/protocol/Permission";
 import type { PermissionOption } from "@/protocol/PermissionOption";
 import type { PlanItem } from "@/protocol/PlanItem";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
@@ -130,12 +131,14 @@ interface Compaction {
 type Outcome = { readonly value: unknown } | { readonly error: string; readonly limited: boolean };
 type RestartOutcome = { readonly type: "done" } | { readonly type: "failed" };
 
-/** A model change waiting for a fresh agent that knows the model. */
+/** A change waiting for a fresh agent: one that knows the model, or one started inside or outside the write block. */
 interface PendingSwitch {
-  model: string;
+  model: string | null;
   effort: string | null;
   readonly previousModel: string | null;
   readonly previousEffort: string | null;
+  /** The agent has to start again to be held to its project, or let out, in this permission. */
+  readonly block?: { readonly permission: Permission | null };
 }
 
 /** One session: it owns the agent and the conversation, takes commands from the host, and tells clients what changed. */
@@ -409,7 +412,7 @@ export class Session {
       const before: SessionCommand[] = [];
       const after: SessionCommand[] = [];
       for (const command of rest) {
-        if (command.type === "setPermission" || command.type === "setOption") before.push(command);
+        if (command.type === "setPermission" || command.type === "setOption" || command.type === "setProjectOnly") before.push(command);
         else after.push(command);
       }
       for (const command of before) {
@@ -595,7 +598,17 @@ export class Session {
           return;
         case "setPermission":
           if (this.#agent.connection === null) return;
+          if (this.#restartForBlock(command.permission)) return;
           yield* this.#unlessStopped(this.#agent.applyPermission(command.permission));
+          return this.#syncRow();
+        case "setProjectOnly":
+          if (this.#agent.connection === null) return;
+          {
+            const waiting = this.#pendingSwitch?.block?.permission ?? null;
+            if (this.#restartForBlock(waiting ?? this.#agent.permission()) || waiting === null) return;
+            // No restart will bring the permission picked meanwhile any more, so this agent takes it.
+            yield* this.#unlessStopped(this.#agent.applyPermission(waiting));
+          }
           return this.#syncRow();
         case "compact":
           return yield* this.#compact();
@@ -792,7 +805,7 @@ export class Session {
           this.#pendingSwitch = { ...this.#pendingSwitch, effort: value };
           return;
         }
-        if (agent.needsRestartForModel(value)) {
+        if (agent.needsRestartForModel(value) || this.#pendingSwitch.block !== undefined) {
           if (this.#pendingSwitch.model !== value) {
             this.#pendingSwitch = { ...this.#pendingSwitch, model: value };
             this.#announceSwitch();
@@ -843,13 +856,41 @@ export class Session {
   }
 
   /** A model by its name in the agent's catalog; one it does not list goes by its id. */
-  #modelName(id: string): string {
+  #modelName(id: string | null): string {
+    if (id === null) return "the default model";
     return harnessModels(this.#host.settings(), this.#adapter.harness).find((model) => model.id === id)?.name ?? id;
+  }
+
+  /**
+   * A process can't be held to its project, or let out, while it runs. Starts it again when it is free if the session now
+   * asks for the other, and answers whether it will.
+   */
+  #restartForBlock(permission: Permission | null): boolean {
+    const [agent, pending] = [this.#agent, this.#pendingSwitch];
+    const row = this.#host.db.thread(this.#id);
+    if (row === null) return false;
+    if (agent.isBlockedAsAsked(row.projectOnly, permission)) {
+      if (pending?.block === undefined) return false;
+      // Changed back before the agent was free. A model it was given meanwhile still waits for the restart.
+      const { block: _, ...rest } = pending;
+      this.#pendingSwitch = rest.model === rest.previousModel && rest.effort === rest.previousEffort ? null : rest;
+      return false;
+    }
+    const [model, effort] = [agent.choice("model") ?? row.model, agent.choice("thought_level") ?? row.effort];
+    this.#pendingSwitch = { ...(pending ?? { model, effort, previousModel: model, previousEffort: effort }), block: { permission } };
+    if (pending?.block === undefined) this.#announceSwitch();
+    return true;
   }
 
   #announceSwitch(): void {
     const pending = this.#pendingSwitch;
     if (pending === null) return;
+    if (pending.block !== undefined) {
+      const held = this.#host.db.thread(this.#id)?.projectOnly === true;
+      const change = held ? "Keeping its writes in this project" : "Letting it write outside this project";
+      this.#notice(`${change} needs a fresh ${this.#adapter.name}; ${this.#canRestartNow ? "restarting now." : "it will restart when the current work ends."}`);
+      return;
+    }
     const when = this.#canRestartNow ? "restarting now." : "it will restart when the current work ends.";
     this.#notice(`Switching to ${this.#modelName(pending.model)} needs a fresh ${this.#adapter.name}; ${when}`);
   }
@@ -859,6 +900,8 @@ export class Session {
     const pending = this.#pendingSwitch;
     if (pending === null) return;
     this.#pendingSwitch = null;
+    // The row keeps what was asked, and the next agent starts that way.
+    if (pending.block !== undefined) return;
     const [host, id] = [this.#host, this.#id];
     host.db.setOptionsExact(id, pending.previousModel, pending.previousEffort, null);
     host.publishRow(id);
@@ -931,24 +974,43 @@ export class Session {
         this.#pendingSwitch = null;
         return { type: "failed" };
       }
-      const target: ThreadSummary = { ...summary, model: pending.model, effort: pending.effort };
+      const target: ThreadSummary = {
+        ...summary,
+        model: pending.model,
+        effort: pending.effort,
+        ...(pending.block === undefined ? {} : { permission: pending.block.permission ?? summary.permission }),
+      };
       const next = this.#newAgent();
       this.#agent = next;
-      const opened = yield* next.open(target, { requireResume: true }).pipe(
+      const opened = yield* next.open(target, { requireResume: pending.block === undefined }).pipe(
         Effect.match({
           onFailure: (error) => ({ ok: false as const, why: error.message }),
           onSuccess: () => ({ ok: true as const, why: null }),
         }),
       );
       let why: string | null = opened.why;
-      if (opened.ok && next.choice("model") !== pending.model) {
+      if (opened.ok && pending.block === undefined && next.choice("model") !== pending.model) {
         why = next.configErrors.at(-1) ?? `${this.#adapter.name} kept its own model`;
       }
       if (why === null) {
         this.#pendingSwitch = null;
+        const model = next.choice("model");
+        if (pending.block !== undefined && pending.model !== pending.previousModel && model !== pending.model) {
+          // The agent stays, held as it was asked to be, with the model it has.
+          host.db.setOptionsExact(id, model, next.choice("thought_level"), null);
+          host.publishRow(id);
+          this.#notice(next.configErrors.at(-1) ?? `Model could not be set to ${this.#modelName(pending.model)}: ${this.#adapter.name} kept its own model`, true);
+        }
         return { type: "done" };
       }
       yield* next.end();
+      if (pending.block !== undefined) {
+        // There is no going back to an agent that could write where the user said it may not.
+        this.#pendingSwitch = null;
+        this.#fail(why);
+        this.#finished = true;
+        return { type: "failed" };
+      }
       return yield* this.#rollbackSwitch(pending, why);
     });
 
@@ -1641,7 +1703,11 @@ export class Session {
         host.publishRow(id);
       }
       if (previousPlan !== null && !samePlan(previousPlan, thread.plan)) this.#prompting.monitor.notePlanUpdated();
-      if (kind === "current_mode_update" || kind === "config_option_update") this.#syncRow();
+      if (kind === "current_mode_update" || kind === "config_option_update") {
+        this.#syncRow();
+        // An agent that left read-only by itself has left the only thing that held it.
+        if (this.#pendingSwitch === null) this.#restartForBlock(this.#agent.permission());
+      }
       if (kind === "available_commands_update") this.#agent.recordCommands();
     });
 
@@ -2313,7 +2379,8 @@ export class Session {
       return;
     }
     const [host, id] = [this.#host, this.#id];
-    host.db.setOptions(id, null, null, agent.permission());
+    // A permission that waits for the restart is the row's already.
+    if (this.#pendingSwitch.block === undefined) host.db.setOptions(id, null, null, agent.permission());
     host.publishRow(id);
   }
 

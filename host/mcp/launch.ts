@@ -11,7 +11,7 @@ import type { Architecture } from "../architecture/architecture.ts";
 import type { Host } from "../host.ts";
 import { ownCommand } from "../platform/process.ts";
 import type { LaunchSupport } from "../session/ports.ts";
-import { MCP_ONLY, SHORT_WAIT, toolsOff } from "./features.ts";
+import { MCP_ONLY, OUTSIDE_TOOLS, PROJECT_ONLY, SHORT_WAIT, toolsOff } from "./features.ts";
 import { configPath, CONFIG_ENV, removeConfig } from "./config.ts";
 import { registerBridgeSecret } from "./files.ts";
 import { promptGuidance, sessionInstructions } from "./instructions.ts";
@@ -45,6 +45,8 @@ export const createMcp = (host: Host, needs: McpNeeds): McpSupport => ({
         ["lsp", !(yield* hasAvailableServer(folder))],
         ["check", permission === "read-only"],
         ["secrets", permission === "read-only"],
+        [PROJECT_ONLY, thread.projectOnly === true],
+        ...OUTSIDE_TOOLS.map((tool) => [tool, thread.projectOnly === true] as const),
       ];
       // Session-specific flags a settings push must never re-enable; stored so pushMcpConfig can merge them back.
       const sessionOff = useless.flatMap(([name, yes]) => (yes && !settingsOff.includes(name) ? [name] : []));

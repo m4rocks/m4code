@@ -15,6 +15,7 @@ import {
   EMPTY_PLAN,
   type Provider,
   type SessionInput,
+  type SessionPlan,
   SIGNED_OUT,
   signedInAs,
   withEnv,
@@ -165,6 +166,16 @@ const prepare = (input: SessionInput) =>
     (config) => withEnv(EMPTY_PLAN, CONFIG_ENV, config),
   );
 
+/**
+ * OpenCode takes PowerShell on Windows unless its config or `SHELL` names another shell, and Git Bash can't start inside
+ * the write block, so there it is pinned.
+ */
+function inBlock(plan: SessionPlan): SessionPlan {
+  if (process.platform !== "win32") return plan;
+  const config = plan.env.find(([name]) => name === CONFIG_ENV)?.[1] ?? "{}";
+  return withEnv(plan, CONFIG_ENV, JSON.stringify({ ...(JSON.parse(config) as JsonObject), shell: "powershell" }));
+}
+
 /** A text-generation run, with every permission denied. */
 const textGeneration = () =>
   Effect.map(inlineConfig(CONFIG_ENV), (inherited) => {
@@ -220,6 +231,15 @@ export const opencode: Adapter = {
   probeEachModel: true,
   deleteModelSession: true,
   prepare,
+  files: (home) => {
+    const config = configRoot(home);
+    return {
+      state: [config, join(home, ".local", "share", "opencode"), join(home, ".local", "state", "opencode"), join(home, ".cache", "opencode")],
+      settings: ["opencode.json", "opencode.jsonc", "config.json", "AGENTS.md", "agent", "agents", "command", "commands", "plugin", "plugins", "skills"].map((name) => join(config, name)),
+    };
+  },
+  ownSandbox: null,
+  inBlock,
   configureMcp: stdioMcp,
   launchArgs: noLaunchArgs,
   // OpenCode's `build` agent asks only where the user's OpenCode config says to, which is Auto. It has no agent that

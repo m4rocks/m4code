@@ -10,6 +10,7 @@ import { retryWait } from "../base/retry.ts";
 import type { Adapter, AuthReading, HarnessCatalog } from "../harness/adapter.ts";
 import { allows, type Group, GROUPS } from "../harness/capabilities.ts";
 import { offeredPermissions } from "../harness/permission.ts";
+import { canBlockWrites } from "../platform/write-block.ts";
 import {
   aggregatedModelsFor,
   type CatalogModel,
@@ -124,6 +125,7 @@ export class Harnesses {
         models: problem === null ? modelsOf(settings, harness) : [],
         efforts: [...EFFORTS],
         permissions: offeredPermissions(adapter, ownValue(settings.harness_modes, harness) ?? []),
+        ...(canBlockWrites() ? { projectOnly: true } : {}),
         capabilities: (Object.keys(GROUPS) as Group[]).filter((group) => allows(adapter.capabilities, group)),
         steering: adapter.steering,
         steeringInterruptsTools: adapter.steeringInterruptsTools,

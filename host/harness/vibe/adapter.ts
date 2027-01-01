@@ -8,6 +8,7 @@ import { failure, messageOf } from "../../base/errors.ts";
 import { at, isObject, text } from "../../base/json.ts";
 import { dataDir } from "../../datadir.ts";
 import type { SessionTools } from "../../mcp/session.ts";
+import { loginKeychain } from "../../platform/write-block-mac.ts";
 import { type Adapter, DEFAULT_PROTOCOL, EMPTY_PLAN, type Provider, type SessionPlan } from "../adapter.ts";
 import { sharedCapabilities, supported, type Terms } from "../capabilities.ts";
 import { callNews, compactionUpdate } from "../compaction.ts";
@@ -81,6 +82,12 @@ export const vibe: Adapter = {
     input.childEdits === false
       ? Effect.fail(failure(READ_ONLY))
       : Effect.succeed({ ...EMPTY_PLAN, env: sessionEnv(input.settings.disable_agent_attribution) }),
+  files: (home) => {
+    const root = configRoot(home);
+    // Its sign-in may be in the keychain on macOS; on Windows Credential Manager stays closed inside the block.
+    return { state: process.platform === "win32" ? [root] : [root, ...loginKeychain(home)], settings: ["config.toml", "agents", "hooks.toml", "prompts", "skills", "tools"].map((name) => join(root, name)) };
+  },
+  ownSandbox: null,
   configureMcp,
   launchArgs: noLaunchArgs,
   // Vibe 3.2 separates approval policies from agent profiles. Explore is a subagent only.
